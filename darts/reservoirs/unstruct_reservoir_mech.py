@@ -1575,7 +1575,12 @@ class UnstructReservoirMech:
                         cell_data['strain'].append(
                             np.zeros((self.n_matrix, 6), dtype=np.float64)
                         )
-                        stress = cell_data['delta_eff_stress'][-1]
+                        # Strain is produced by the Biot effective stress sigma_tot - biot*p, not
+                        # the Terzaghi (biot=1) stress used for failure. Pore pressure is isotropic,
+                        # so it enters only the normal components (0..2), never the shear (3..5).
+                        biot = getattr(self, 'biot', 1.0)
+                        stress = cell_data['delta_tot_stress'][-1].copy()
+                        stress[:, 0:3] -= biot * delta_pressure[:, None]
                         E = cell_data['E'][-1]
                         poisson = cell_data['poisson'][-1]
                         cell_data['strain'][-1][:, 0] = (
