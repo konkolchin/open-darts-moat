@@ -1427,6 +1427,11 @@ class UnstructReservoirMech:
         #    self.mech_operators.eval_stresses(physics.engine.X, self.mesh.bc_prev, physics.engine.op_vals_arr)
 
         dX = np.asarray(engine.dX, copy=False)
+        # Physical particle velocity needs the displacement increment over the last timestep,
+        # (X - Xn1), NOT engine.dX which is the last Newton increment (~0 at convergence).
+        # After post_newtonloop Xn == X (current step) and Xn1 holds the previous step, so
+        # X - Xn1 is exactly u(t+dt) - u(t).
+        Xn1 = np.asarray(engine.Xn1, copy=False)
 
         if not hasattr(self, 'displs_initial'):
             self.displs_initial = dict()
@@ -1609,7 +1614,7 @@ class UnstructReservoirMech:
 
                 # if engine.momentum_inertia > 0.0 and dt != 0:  # dynamic simulation
                 if dt != 0:
-                    # velocity
+                    # velocity = (u(t+dt) - u(t)) / dt, from the displacement increment X - Xn1
                     days2sec = 86400
                     if 'v_x' not in cell_data:
                         cell_data['v_x'] = []
@@ -1617,8 +1622,9 @@ class UnstructReservoirMech:
                         cell_data['v_y'] = []
                     if 'v_z' not in cell_data:
                         cell_data['v_z'] = []
+                    dU = property_array - Xn1
                     cell_data['v_x'].append(
-                        -dX[
+                        dU[
                             props_num * start_geom_cell_id : props_num
                             * (cell_size + start_geom_cell_id) : props_num
                         ]
@@ -1626,7 +1632,7 @@ class UnstructReservoirMech:
                         / days2sec
                     )
                     cell_data['v_y'].append(
-                        -dX[
+                        dU[
                             props_num * start_geom_cell_id + 1 : props_num
                             * (cell_size + start_geom_cell_id) : props_num
                         ]
@@ -1634,7 +1640,7 @@ class UnstructReservoirMech:
                         / days2sec
                     )
                     cell_data['v_z'].append(
-                        -dX[
+                        dU[
                             props_num * start_geom_cell_id + 2 : props_num
                             * (cell_size + start_geom_cell_id) : props_num
                         ]
