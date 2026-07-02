@@ -24,7 +24,8 @@ add_tstep_range_plot(tstep_plot_dict, name='during_slip', timestep_start = 350, 
 #add_tstep_range_plot(tstep_plot_dict, name='after_slip',  timestep_start = 700, timestep_end = 1500, timestep_stride = 1)
 #add_tstep_range_plot(tstep_plot_dict, name='after_slip2',  timestep_start = 1300, timestep_end = 1500, timestep_stride = 1)
 
-def plot_contour(fname_prefix, array_dict, output_folder, points_x=None, points_y=None, layer=0):
+def plot_contour(fname_prefix, array_dict, output_folder, points_x=None, points_y=None, layer=0,
+                 xlabel='Timestep index'):
     # plot contours XY plane, 1 layer by z
     for arr_name, arr in array_dict.items():
         if len(arr.shape) == 3:
@@ -43,7 +44,7 @@ def plot_contour(fname_prefix, array_dict, output_folder, points_x=None, points_
         plt.colorbar(cs)
         #plt.gca().set_aspect('equal')
         #plt.tight_layout()
-        plt.xlabel('Timestep index')
+        plt.xlabel(xlabel)
         plt.ylabel('Coordinate(m)')
         plt.title(arr_name)
         plt.savefig(os.path.join(output_folder, fname_prefix + arr_name + '.png'))
@@ -52,11 +53,16 @@ def plot_contour(fname_prefix, array_dict, output_folder, points_x=None, points_
 def plot_strain(tstep_plot_name, tstep_plot, plot_1d=False):
     fname_prefix = tstep_plot_name + '_'
 
+    # physical times (in seconds, relative to the first plotted step) of the selected reporting
+    # steps. During the dynamic phase dt spans days down to ~500 us, so a timestep-index axis is
+    # strongly non-uniform in time and distorts wave move-out; use physical time for the contours.
+    t_plot_sec = None
     if True: # set to False if run for unfinished simulation, where there is no .pvd (it stored in the end of simulation)
         import pyvista as pv
         pvd_filename = os.path.join(vtk_directory, 'solution.pvd')
         reader = pv.get_reader(pvd_filename)
         t_steps = np.asarray(reader.time_values)[tstep_plot]
+        t_plot_sec = (t_steps - t_steps[0]) * 86400.0  # days -> seconds, relative to window start
         print("Timesteps for plotting:", t_steps[:5], '...', t_steps[-5:])
 
     vtk_files = []
@@ -179,6 +185,11 @@ def plot_strain(tstep_plot_name, tstep_plot, plot_1d=False):
         plt.close()
 
     ############ contour
+    # use physical time on the x-axis when available, otherwise fall back to timestep index
+    if t_plot_sec is not None:
+        contour_x, contour_xlabel = t_plot_sec, 'Time, s'
+    else:
+        contour_x, contour_xlabel = tstep_plot, 'Timestep index'
     if False:
         # surface
         n_timesteps = len(strain_xx_surface_list)
@@ -187,7 +198,7 @@ def plot_strain(tstep_plot_name, tstep_plot, plot_1d=False):
         for k in range(n_timesteps):
             strain_2d[:, k] = strain_xx_surface_list[k]
         array_dict = {'Strain_XX_change_surface_contour': strain_2d}
-        plot_contour(fname_prefix, array_dict, points_x=tstep_plot, points_y=x_range_surface, output_folder=output_directory)
+        plot_contour(fname_prefix, array_dict, points_x=contour_x, points_y=x_range_surface, output_folder=output_directory, xlabel=contour_xlabel)
     # well - strain change
     n_timesteps = len(strain_yy_well_list)
     n_points = strain_yy_well_list[0].size
@@ -195,11 +206,11 @@ def plot_strain(tstep_plot_name, tstep_plot, plot_1d=False):
     for k in range(n_timesteps):
         strain_2d[:, k] = strain_yy_well_list[k]
     array_dict = {'Strain_YY_change_well_contour': strain_2d}
-    plot_contour(fname_prefix, array_dict, points_x=tstep_plot, points_y=y_range_well, output_folder=output_directory)
+    plot_contour(fname_prefix, array_dict, points_x=contour_x, points_y=y_range_well, output_folder=output_directory, xlabel=contour_xlabel)
     # well rsv part - strain change
     y_range_well_rsv = (-350 < y_range_well) & (y_range_well < 350)
     array_dict = {'Strain_YY_change_well_contour_rsv': strain_2d[y_range_well_rsv, :]}
-    plot_contour(fname_prefix, array_dict, points_x=tstep_plot, points_y=y_range_well[y_range_well_rsv], output_folder=output_directory)
+    plot_contour(fname_prefix, array_dict, points_x=contour_x, points_y=y_range_well[y_range_well_rsv], output_folder=output_directory, xlabel=contour_xlabel)
     # well - strain rate
     n_timesteps = len(strain_rate_yy_well_list)
     n_points = strain_rate_yy_well_list[0].size
@@ -207,10 +218,10 @@ def plot_strain(tstep_plot_name, tstep_plot, plot_1d=False):
     for k in range(n_timesteps):
         strain_2d[:, k] = strain_rate_yy_well_list[k]
     array_dict = {'Strain_rate_YY_change_well_contour': strain_2d}
-    plot_contour(fname_prefix, array_dict, points_x=tstep_plot, points_y=y_range_well, output_folder=output_directory)
+    plot_contour(fname_prefix, array_dict, points_x=contour_x, points_y=y_range_well, output_folder=output_directory, xlabel=contour_xlabel)
     # well rsv part - strain rate change
     array_dict = {'Strain_rate_YY_change_well_contour_rsv': strain_2d[y_range_well_rsv, :]}
-    plot_contour(fname_prefix, array_dict, points_x=tstep_plot, points_y=y_range_well[y_range_well_rsv], output_folder=output_directory)
+    plot_contour(fname_prefix, array_dict, points_x=contour_x, points_y=y_range_well[y_range_well_rsv], output_folder=output_directory, xlabel=contour_xlabel)
 
     # well - velocity
     if False:
@@ -220,7 +231,7 @@ def plot_strain(tstep_plot_name, tstep_plot, plot_1d=False):
         for k in range(n_timesteps):
             strain_2d[:, k] = v_y_well_list[k]
         array_dict = {'Velocity_Y_well_contour': strain_2d}
-        plot_contour(fname_prefix, array_dict, points_x=tstep_plot, points_y=y_range_well, output_folder=output_directory)
+        plot_contour(fname_prefix, array_dict, points_x=contour_x, points_y=y_range_well, output_folder=output_directory, xlabel=contour_xlabel)
 
     ############# fault
     if False:
