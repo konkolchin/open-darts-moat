@@ -5,11 +5,35 @@ from scipy.interpolate import griddata as gd
 from matplotlib import pyplot as plt
 
 vtk_directory = 'sol_mixed_well_slip_weakening'
-prop_names = ['strain', 'v_y', 'strain_rate']
+prop_names = ['strain', 'v_y', 'strain_rate', 'u_y']
 
+# DAS gauge length (m): the kinematic strain eps_yy = d(u_y)/dy is evaluated as a centered
+# finite difference over this length along the fiber, mimicking a real DAS interrogator and
+# giving a controlled spatial resolution instead of the mesh-dependent nearest-neighbor staircase.
+das_gauge_length = 10.0
 
 output_directory = os.path.join(vtk_directory, 'plots')
 os.makedirs(output_directory, exist_ok=True)
+
+
+def das_strain(signal, coord, gauge_length):
+    """Kinematic axial strain d(signal)/d(coord) via a centered difference over gauge_length.
+
+    coord is assumed uniformly spaced (may be descending); edges are filled with the nearest
+    valid gauge value. This is the strain a DAS fiber of the given gauge length would report.
+    """
+    signal = np.asarray(signal, dtype=float)
+    coord = np.asarray(coord, dtype=float)
+    dcoord = abs(coord[1] - coord[0])
+    half = max(1, int(round(0.5 * gauge_length / dcoord)))
+    strain = np.zeros_like(signal)
+    if signal.size <= 2 * half:  # gauge longer than the line: single one-sided estimate
+        strain[:] = (signal[-1] - signal[0]) / (coord[-1] - coord[0])
+        return strain
+    strain[half:-half] = (signal[2 * half:] - signal[:-2 * half]) / (coord[2 * half:] - coord[:-2 * half])
+    strain[:half] = strain[half]
+    strain[-half:] = strain[-half - 1]
+    return strain
 
 def add_tstep_range_plot(tstep_plot_dict, name : str, timestep_start : int, timestep_end : int, timestep_stride : int):
     tstep_plot = np.arange(timestep_start, timestep_end, timestep_stride, dtype=np.int32)
@@ -86,6 +110,8 @@ def plot_strain(tstep_plot_name, tstep_plot, plot_1d=False):
 
     strain_yy_well_list = []
     strain_rate_yy_well_list = []
+    strain_yy_kin_well_list = []       # kinematic eps_yy = d(u_y)/dy (true DAS strain)
+    strain_rate_yy_kin_well_list = []  # kinematic strain rate = d(v_y)/dy
     strain_xx_surface_list = []
     v_y_well_list = []
     for k, filename in enumerate(vtk_files):
@@ -108,6 +134,11 @@ def plot_strain(tstep_plot_name, tstep_plot, plot_1d=False):
         else:
             v_y = props['v_y'][0]
 
+        if 'u_y' not in props.keys():
+            u_y = np.zeros_like(strain_yy)
+        else:
+            u_y = props['u_y'][0]
+
         # interpolate the solution (arr) from cell centers to given set of points
         strain_yy_well = gd((centroids[:, 0], centroids[:, 1], centroids[:, 2]), \
                                          strain_yy,
@@ -124,13 +155,26 @@ def plot_strain(tstep_plot_name, tstep_plot, plot_1d=False):
                             (points_well[:,0], points_well[:,1], points_well[:,2]),
                             method='nearest')
 
+        u_y_well = gd((centroids[:, 0], centroids[:, 1], centroids[:, 2]), \
+                                         u_y,
+                            (points_well[:,0], points_well[:,1], points_well[:,2]),
+                            method='nearest')
+
         strain_xx_surface = gd((centroids[:, 0], centroids[:, 1], centroids[:, 2]), \
                                          strain_xx,
                             (points_surface[:,0], points_surface[:,1], points_surface[:,2]),
                             method='nearest')
 
+        # Kinematic (displacement-gradient) strain along the fiber. This is what a DAS fiber
+        # actually measures and is independent of the stress reconstruction, moduli and Biot
+        # assumptions used for the stress-derived 'strain' field above.
+        strain_yy_kin_well = das_strain(u_y_well, y_range_well, das_gauge_length)
+        strain_rate_yy_kin_well = das_strain(v_y_well, y_range_well, das_gauge_length)
+
         strain_yy_well_list.append(strain_yy_well)
         strain_rate_yy_well_list.append(strain_rate_yy_well)
+        strain_yy_kin_well_list.append(strain_yy_kin_well)
+        strain_rate_yy_kin_well_list.append(strain_rate_yy_kin_well)
         strain_xx_surface_list.append(strain_xx_surface)
 
         v_y_well_list.append(v_y_well)
@@ -158,6 +202,28 @@ def plot_strain(tstep_plot_name, tstep_plot, plot_1d=False):
         plt.grid()
         plt.savefig(os.path.join(output_directory, fname_prefix + 'strain_rate_yy_well.png'))
         #plt.show()
+        plt.close()
+
+        # Plot kinematic strain (d u_y / d y) along the well vs the stress-derived strain
+        for k, strain_yy_kin_well in enumerate(strain_yy_kin_well_list):
+            plt.plot(y_range_well, strain_yy_kin_well, label='tstep_'+str(tstep_plot[k]))#, marker='.')
+        plt.xlabel('Y-coordinate, m.')
+        plt.title('Kinematic strain YY (d u_y / d y) along the well, gauge=%g m' % das_gauge_length)
+        plt.ylabel('Strain YY')
+        plt.legend()
+        plt.grid()
+        plt.savefig(os.path.join(output_directory, fname_prefix + 'strain_yy_kinematic_well.png'))
+        plt.close()
+
+        # Plot kinematic strain rate (d v_y / d y) along the well
+        for k, strain_rate_yy_kin_well in enumerate(strain_rate_yy_kin_well_list):
+            plt.plot(y_range_well, strain_rate_yy_kin_well, label='tstep_'+str(tstep_plot[k]))#, marker='.')
+        plt.xlabel('Y-coordinate, m.')
+        plt.title('Kinematic strain rate YY (d v_y / d y) along the well, gauge=%g m' % das_gauge_length)
+        plt.ylabel('Strain rate YY, 1/s')
+        plt.legend()
+        plt.grid()
+        plt.savefig(os.path.join(output_directory, fname_prefix + 'strain_rate_yy_kinematic_well.png'))
         plt.close()
 
         # Plot strain_xx along the surface
@@ -221,6 +287,28 @@ def plot_strain(tstep_plot_name, tstep_plot, plot_1d=False):
     plot_contour(fname_prefix, array_dict, points_x=contour_x, points_y=y_range_well, output_folder=output_directory, xlabel=contour_xlabel)
     # well rsv part - strain rate change
     array_dict = {'Strain_rate_YY_change_well_contour_rsv': strain_2d[y_range_well_rsv, :]}
+    plot_contour(fname_prefix, array_dict, points_x=contour_x, points_y=y_range_well[y_range_well_rsv], output_folder=output_directory, xlabel=contour_xlabel)
+
+    # well - kinematic strain (d u_y / d y), the DAS-native measurement
+    n_timesteps = len(strain_yy_kin_well_list)
+    n_points = strain_yy_kin_well_list[0].size
+    strain_2d = np.zeros((n_points, n_timesteps))
+    for k in range(n_timesteps):
+        strain_2d[:, k] = strain_yy_kin_well_list[k]
+    array_dict = {'Strain_YY_kinematic_well_contour': strain_2d}
+    plot_contour(fname_prefix, array_dict, points_x=contour_x, points_y=y_range_well, output_folder=output_directory, xlabel=contour_xlabel)
+    array_dict = {'Strain_YY_kinematic_well_contour_rsv': strain_2d[y_range_well_rsv, :]}
+    plot_contour(fname_prefix, array_dict, points_x=contour_x, points_y=y_range_well[y_range_well_rsv], output_folder=output_directory, xlabel=contour_xlabel)
+
+    # well - kinematic strain rate (d v_y / d y), the DAS-native strain-rate signal
+    n_timesteps = len(strain_rate_yy_kin_well_list)
+    n_points = strain_rate_yy_kin_well_list[0].size
+    strain_2d = np.zeros((n_points, n_timesteps))
+    for k in range(n_timesteps):
+        strain_2d[:, k] = strain_rate_yy_kin_well_list[k]
+    array_dict = {'Strain_rate_YY_kinematic_well_contour': strain_2d}
+    plot_contour(fname_prefix, array_dict, points_x=contour_x, points_y=y_range_well, output_folder=output_directory, xlabel=contour_xlabel)
+    array_dict = {'Strain_rate_YY_kinematic_well_contour_rsv': strain_2d[y_range_well_rsv, :]}
     plot_contour(fname_prefix, array_dict, points_x=contour_x, points_y=y_range_well[y_range_well_rsv], output_folder=output_directory, xlabel=contour_xlabel)
 
     # well - velocity
