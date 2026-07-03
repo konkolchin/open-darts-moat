@@ -152,7 +152,16 @@ def run_timestep_python(m, dt, t):
             print('Restart newton iterations due to exceed of contact residual cut-off exceeded!!!')
             break
 
-        r_code = self.e.solve_linear_equation()
+        if getattr(self, 'use_pardiso', False):
+            # Solve J dX = RHS with pypardiso (direct sparse solver). Requires the pm engine to
+            # expose its Jacobian to python (engine_pm_cpu::init -> expose_jacobian). get_linear_system
+            # returns the assembled matrix, RHS and a view on engine.dX which apply_newton_update reads.
+            import pypardiso
+            mat, rhs, sol = self.get_linear_system()
+            sol[:] = pypardiso.spsolve(mat, rhs)
+            r_code = 0
+        else:
+            r_code = self.e.solve_linear_equation()
         self.timer.node["newton update"].start()
         self.e.apply_newton_update(dt)
         self.timer.node["newton update"].stop()
@@ -185,6 +194,8 @@ def run_and_plot(config: dict, plot_analytics: bool=False, compare_with_ref=Fals
     ## model setup
     m = Model(config=config)
     m.init()
+    # optionally use pypardiso (direct sparse solver) instead of the engine's built-in solver
+    m.use_pardiso = config.get('use_pardiso', False)
     m.output_directory = get_output_folder(config)
     redirect_darts_output(os.path.join(m.output_directory, 'log.txt'))
     m.timer.node["update"] = timer_node()
