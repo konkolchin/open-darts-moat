@@ -17,6 +17,7 @@ void pybind_contact(py::module &m)
 	py::class_<contact>(m, "contact") \
 		.def(py::init<>()) \
 		.def("init_fault", (int(contact::*)())& contact::init_fault) \
+		.def("init_fault_mech", (int(contact::*)(conn_mesh*))& contact::init_fault_mech) \
 		.def("init_local_iterations", (int(contact::*)())& contact::init_local_iterations) \
 		.def("init_friction", (int(contact::*)(pm_discretizer*, conn_mesh*))& contact::init_friction) \
 		.def("set_state", &contact::set_state) \
@@ -42,6 +43,8 @@ void pybind_contact(py::module &m)
 		.def_readwrite("eps_t", &contact::eps_t) \
 		.def_readwrite("eps_n", &contact::eps_n) \
 		.def_readwrite("eta", &contact::eta) \
+		.def_readwrite("mu_rock", &contact::mu_rock) \
+		.def_readwrite("young_rock", &contact::young_rock) \
 		.def_readwrite("rsf", &contact::rsf) \
 		.def_readwrite("sd_props", &contact::sd_props)
 		.def_readwrite("normal_condition", &contact::normal_condition)

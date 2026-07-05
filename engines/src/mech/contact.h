@@ -23,10 +23,12 @@ namespace pm
 	enum ContactSolver { FLUX_FROM_PREVIOUS_ITERATION, RETURN_MAPPING, LOCAL_ITERATIONS };
 	enum CriticalStress { TERZAGHI, BIOT };
 	enum NormalCondition { PENALIZED, ZERO_GAP_CHANGE };
+	// which discretizer produced the transmissibilities this contact object works with
+	enum ContactDiscrScheme { PM_DISCR, MECH_DISCR };
 
-	struct RSF_props 
-	{ 
-		value_t a, b, vel0, Dc; 
+	struct RSF_props
+	{
+		value_t a, b, vel0, Dc;
 		std::vector<value_t> theta, theta_n;
 		std::vector<value_t> mu_rate, mu_state;
 		value_t min_vel;
@@ -56,6 +58,29 @@ namespace pm
 		pm_discretizer* discr;
 		conn_mesh* mesh;
 
+		// which discretizer scheme this contact serves (set by init_fault / init_fault_mech)
+		ContactDiscrScheme scheme;
+		// per-segment fault unit normal (cached at init; discretizer-independent)
+		std::vector<Matrix> seg_normals;
+		// reference fault normal (segment 0) that fixes the sign convention along the fault
+		Matrix ref_normal;
+		// mech-scheme transmissibility arrays (conn_mesh two-way arrays)
+		value_t *hooke_tran_p, *biot_tran_p;
+		uint8_t N_HOOKE, N_BIOT; // mech block sizes: N_HOOKE = ND*NT, N_BIOT = ND
+
+		// self-contained element search (replaces pm_discretizer::findInVector)
+		inline std::pair<bool, size_t> findInVector(const std::vector<index_t>& vec, const index_t& element) const
+		{
+			for (size_t k = 0; k < vec.size(); ++k)
+				if (vec[k] == element) return { true, k };
+			return { false, static_cast<size_t>(-1) };
+		}
+		// sign that makes the gap convention uniform along the fault (replaces discr->get_fault_sign)
+		inline value_t get_fault_sign_self(const Matrix& n) const
+		{
+			return (n.transpose() * ref_normal).values[0] > 0.0 ? 1.0 : -1.0;
+		}
+
 		// data necessary for merging tractions
 		index_t n_blocks, n_matrix, n_res_blocks;
 		uint8_t permut[ND];
@@ -75,6 +100,12 @@ namespace pm
 			const std::vector<value_t>& fluxes_n, const std::vector<value_t>& fluxes_biot_n, const std::vector<value_t>& Xn,
 			const std::vector<value_t>& fluxes_ref, const std::vector<value_t>& fluxes_biot_ref, const std::vector<value_t>& Xref,
 			const std::vector<value_t>& fluxes_ref_n, const std::vector<value_t>& fluxes_biot_ref_n, const std::vector<value_t>& Xn_ref);
+		// mech_discretizer traction merge: reconstruct the fault traction from the conn_mesh
+		// hooke_tran/biot_tran arrays and the engine hooke_forces/biot_forces (indexed ND*conn_id+d).
+		// hooke_forces are passed via the 'fluxes' args, biot_forces via 'fluxes_biot'.
+		void merge_tractions_mech(const index_t i,
+			const std::vector<value_t>& hooke_forces, const std::vector<value_t>& biot_forces, const std::vector<value_t>& X,
+			const std::vector<value_t>& hooke_forces_n, const std::vector<value_t>& biot_forces_n, const std::vector<value_t>& Xn);
 		int add_to_jacobian_slip(index_t id, value_t dt, std::vector<value_t>& RHS);
 		int add_to_jacobian_stuck(index_t id, value_t dt, std::vector<value_t>& RHS);
 
@@ -122,6 +153,9 @@ namespace pm
 		// fault tag to identify one particular fault in multi-fault system
 		index_t fault_tag;
 
+		// per-segment rock moduli for the penalties (mech scheme, python-provided)
+		std::vector<value_t> mu_rock, young_rock;
+
 		// penalty parameter ~ f_scale
 		value_t f_scale;
 		// maximum gap change allowed per iteration
@@ -137,6 +171,8 @@ namespace pm
 		~contact();
 		int init_friction(pm_discretizer* _discr, conn_mesh* _mesh);
 		int init_fault();
+		// mech_discretizer variant: no pm_discretizer needed, uses conn_mesh fault data + python moduli
+		int init_fault_mech(conn_mesh* _mesh);
 		int init_local_iterations();
 
 		// returm-mapping algorithm for penalized contact constraints
@@ -156,9 +192,9 @@ namespace pm
 																													const std::vector<value_t>& Xn_ref, const std::vector<value_t>& fluxes_ref_n, const std::vector<value_t>& fluxes_biot_ref_n);
 		int solve_explicit_scheme(std::vector<value_t>& RHS, std::vector<value_t>& dX);
 
-		
+
 		void set_state(const ContactState& state);
-		
+
 		int apply_direction_chop(const std::vector<value_t>& X, const std::vector<value_t>& Xn, std::vector<value_t>& dX);
 	};
 };

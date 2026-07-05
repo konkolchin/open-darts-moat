@@ -39,6 +39,11 @@ contact::contact()
 	output_counter = 0;
 	normal_condition = ZERO_GAP_CHANGE;
 	implicit_scheme_multiplier = 1.0;
+	scheme = PM_DISCR;
+	hooke_tran_p = nullptr;
+	biot_tran_p = nullptr;
+	N_HOOKE = N_BIOT = 0;
+	ref_normal = Matrix(ND, 1);
 }
 contact::~contact()
 {
@@ -133,6 +138,14 @@ int contact::init_fault()
 	value_t avg_vol, avg_mu, avg_lam, avg_young;
 	index_t cell_id, res;
 	Matrix Asvd(ND, ND), Zsvd(ND, ND), w_svd(ND, 1), buf(ND, 1), n(ND, 1);
+	scheme = PM_DISCR;
+	seg_normals.clear();
+	// reference normal (segment 0) fixes the sign convention; cache so the shared return-mapping
+	// body is discretizer-independent (see get_fault_sign_self)
+	{
+		const auto& ref_faces = discr->faces[cell_ids[0]];
+		ref_normal.values = ref_faces[ref_faces.size() - 1].n.values;
+	}
 	for (index_t i = 0; i < cell_ids.size(); i++)
 	{
 		cell_id = cell_ids[i];
@@ -142,8 +155,9 @@ int contact::init_fault()
 		const auto& n_ref = face1.n;
 		const auto& conn_ids = mesh->fault_conn_id[cell_id - n_matrix];
 		//sign = ((discr->cell_centers[mesh->block_p[conn_ids[0]]] - discr->cell_centers[mesh->block_m[conn_ids[0]]]).transpose() * n_ref).values[0] >= 0.0 ? 1.0 : -1.0;//discr->get_fault_sign(n_ref);
+		seg_normals.push_back(n_ref);
 
-		n = discr->get_fault_sign(n_ref, cell_ids[0]) * n_ref;
+		n = get_fault_sign_self(n_ref) * n_ref;
 		// null space
 		fill_n(&Asvd.values[0], Asvd.values.size(), 0.0);
 		fill_n(&Zsvd.values[0], Zsvd.values.size(), 0.0);
@@ -195,6 +209,177 @@ int contact::init_fault()
 	jacobian_explicit_scheme.resize(cell_ids.size());
 
 	return 0;
+}
+
+int contact::init_fault_mech(conn_mesh* _mesh)
+{
+	// mech_discretizer contact setup: no pm_discretizer; fault geometry from conn_mesh,
+	// penalties from python-provided per-segment rock moduli (mu_rock / young_rock)
+	mesh = _mesh;
+	discr = nullptr;
+	scheme = MECH_DISCR;
+
+	n_blocks = mesh->n_blocks;
+	n_matrix = mesh->n_matrix;
+	n_res_blocks = mesh->n_res_blocks;
+	block_m = mesh->block_m.data();
+	block_p = mesh->block_p.data();
+	stencil = mesh->stencil.data();
+	offset = mesh->offset.data();
+	hooke_tran_p = mesh->hooke_tran.data();
+	biot_tran_p = mesh->biot_tran.data();
+	N_VARS_SQ = N_VARS * N_VARS;
+	NT_SQ = NT * NT;
+	N_HOOKE = ND * NT;
+	N_BIOT = ND;
+
+	assert(mu_rock.size() == cell_ids.size() && young_rock.size() == cell_ids.size() &&
+		"init_fault_mech: set mu_rock and young_rock (per fault segment) before init_fault_mech");
+
+	// preallocations (same as pm init_fault)
+	const uint8_t MAX_STENCIL = pm::pm_discretizer::MAX_STENCIL;
+	Fcoef = Matrix(ND, MAX_STENCIL * ND);
+	Fpres_coef = Matrix(ND, MAX_STENCIL);
+	Frhs = Matrix(ND, 1);
+	flux = Matrix(ND, 1);
+	flux_n = Matrix(ND, 1);
+	dg = Matrix(ND, 1);
+	dg_iter = Matrix(ND, 1);
+	F_trial = Matrix(ND, 1);
+	I3 = pm::pm_discretizer::I3;
+	st.reserve(MAX_STENCIL);
+	ind.reserve(MAX_STENCIL);
+	for (uint8_t st_size = 1; st_size < MAX_STENCIL; st_size++)
+	{
+		pre_F[st_size] = Matrix(ND, st_size * ND);
+		pre_Fpres[st_size] = Matrix(ND, st_size);
+		pre_Fn[st_size] = Matrix(1, st_size * ND);
+		pre_Fn_pres[st_size] = Matrix(1, st_size);
+	}
+
+	// per-segment fault normals (from conn_mesh fault_normals) and local basis
+	seg_normals.clear();
+	{
+		const index_t local0 = cell_ids[0] - n_matrix;
+		ref_normal.values = std::valarray<value_t>({ mesh->fault_normals[ND * local0 + 0],
+			mesh->fault_normals[ND * local0 + 1], mesh->fault_normals[ND * local0 + 2] });
+	}
+	index_t res;
+	Matrix Asvd(ND, ND), Zsvd(ND, ND), w_svd(ND, 1), buf(ND, 1), n(ND, 1), n_ref(ND, 1);
+	for (index_t i = 0; i < cell_ids.size(); i++)
+	{
+		const index_t local = cell_ids[i] - n_matrix;
+		n_ref.values = std::valarray<value_t>({ mesh->fault_normals[ND * local + 0],
+			mesh->fault_normals[ND * local + 1], mesh->fault_normals[ND * local + 2] });
+		seg_normals.push_back(n_ref);
+
+		n = get_fault_sign_self(n_ref) * n_ref;
+		// local basis via SVD null space (same as pm init_fault)
+		fill_n(&Asvd.values[0], Asvd.values.size(), 0.0);
+		fill_n(&Zsvd.values[0], Zsvd.values.size(), 0.0);
+		fill_n(&w_svd.values[0], w_svd.values.size(), 0.0);
+		Asvd(0, { ND, 1 }, { ND, 1 }) = n.values;
+		res = Asvd.svd(Zsvd, w_svd.values);
+		if (!res) { cout << "SVD failed!\n"; exit(-1); }
+		Asvd(0, { ND }, { 1 }) = n.values;
+		buf = Asvd * n;
+		assert(fabs(buf.values[0] - 1.0) < 1.E-10 && fabs(buf.values[1]) < 1.E-10 && fabs(buf.values[2]) < 1.E-10);
+		S.push_back(Asvd);
+		res = Asvd.inv();
+		if (!res) { cout << "Inversion failed!\n"; exit(-1); }
+		Sinv.push_back(Asvd);
+		states.push_back(TRUE_STUCK);
+
+		// penalties from python-provided moduli (both sides averaged upstream)
+		eps_t.push_back(f_scale * mu_rock[i]);
+		eps_n.push_back(f_scale * young_rock[i]);
+		eta.push_back(0.0); // no radiation damping in the quasi-static poroelastic case
+	}
+	phi.resize(cell_ids.size());
+	fault_stress.resize(ND * cell_ids.size());
+	jacobian_explicit_scheme.resize(cell_ids.size());
+
+	return 0;
+}
+
+void contact::merge_tractions_mech(const index_t i,
+	const vector<value_t>& hooke_forces, const vector<value_t>& biot_forces, const vector<value_t>& X,
+	const vector<value_t>& hooke_forces_n, const vector<value_t>& biot_forces_n, const vector<value_t>& Xn)
+{
+	// reconstruct the fault traction (and its Jacobian coefficients wrt gap / pressure) for segment i
+	// from the across-fault traction connection produced by the mech_discretizer.
+	std::pair<bool, size_t> res;
+	index_t conn_st_id;
+	size_t id;
+	uint8_t d, v;
+	st.resize(0);
+	st.reserve(pm::pm_discretizer::MAX_STENCIL);
+	fill_n(&Fcoef.values[0], Fcoef.values.size(), 0.0);
+	fill_n(&Fpres_coef.values[0], Fpres_coef.values.size(), 0.0);
+	fill_n(&Frhs.values[0], Frhs.values.size(), 0.0); // BC free terms are folded into the forces
+	fill_n(&flux.values[0], flux.values.size(), 0.0);
+	fill_n(&flux_n.values[0], flux_n.values.size(), 0.0);
+
+	const auto& cell_id = cell_ids[i];
+	const auto& conn_ids = mesh->fault_conn_id[cell_id - n_matrix];
+	// orient the segment normal from block_m to block_p of the traction connection
+	Matrix n = seg_normals[i];
+	const index_t conn0 = conn_ids[0];
+	// (no cell centers in the mech engine; the traction connection is m1->m2 = block_m->block_p,
+	//  and fault_normals already point from the fracture cell towards its first matrix neighbour)
+	const value_t sign = get_fault_sign_self(n);
+	const bool terzaghi = (friction_criterion == TERZAGHI);
+
+	const index_t conn_id = conn0;
+	for (conn_st_id = offset[conn_id]; conn_st_id < offset[conn_id + 1]; conn_st_id++)
+	{
+		res = findInVector(st, stencil[conn_st_id]);
+		if (res.first) { id = res.second; }
+		else { id = st.size(); st.push_back(stencil[conn_st_id]); }
+		for (d = 0; d < ND; d++)
+		{
+			for (v = 0; v < ND; v++)
+			{
+				// hooke_tran block is ND x NT (U-first), gap columns are v = U_VAR_T + v
+				Fcoef.values[d * Fcoef.N + id * ND + v] += sign * hooke_tran_p[conn_st_id * N_HOOKE + d * NT + (U_VAR_T + v)];
+			}
+			// pressure column of the effective (hooke) traction
+			Fpres_coef.values[d * Fpres_coef.N + id] += sign * hooke_tran_p[conn_st_id * N_HOOKE + d * NT + P_VAR_T];
+			if (terzaghi)
+			{
+				// total traction = hooke + biot; effective (Terzaghi) subtracts the fault pressure below
+				Fpres_coef.values[d * Fpres_coef.N + id] += sign * biot_tran_p[conn_st_id * N_BIOT + d];
+			}
+		}
+	}
+
+	// the traction value (already multiplied by the face area in the discretizer)
+	for (d = 0; d < ND; d++)
+	{
+		flux.values[d] += sign * hooke_forces[ND * conn_id + d];
+		flux_n.values[d] += sign * hooke_forces_n[ND * conn_id + d];
+		if (terzaghi)
+		{
+			flux.values[d] += sign * (biot_forces[ND * conn_id + d] - X[N_VARS * cell_id + P_VAR] * n.values[d]);
+			flux_n.values[d] += sign * (biot_forces_n[ND * conn_id + d] - Xn[N_VARS * cell_id + P_VAR] * n.values[d]);
+		}
+	}
+	if (terzaghi)
+	{
+		// subtract the fault pressure from the normal in Fpres for the gap cell
+		res = findInVector(st, cell_id);
+		if (res.first) { id = res.second; }
+		else { printf("Traction does not depend on the gap!\n"); exit(-1); }
+		for (d = 0; d < ND; d++)
+			Fpres_coef.values[d * Fpres_coef.N + id] -= sign * n.values[d];
+	}
+
+	std::copy(std::begin(flux.values), std::end(flux.values), fault_stress.begin() + (size_t)(ND * i));
+
+	// sort merged stencil
+	ind.resize(st.size());
+	iota(ind.begin(), ind.begin() + st.size(), 0);
+	stable_sort(ind.begin(), ind.end(), [this](index_t i1, index_t i2) { return st[i1] < st[i2]; });
 }
 
 int contact::init_local_iterations()
@@ -450,7 +635,10 @@ int contact::add_to_jacobian_return_mapping(value_t dt, csr_matrix_base* jacobia
 			gn.values[d] = Xn[N_VARS * cell_id + U_VAR + d];
 		}
 
-		if (friction_criterion == BIOT)
+		if (scheme == MECH_DISCR)
+			// mech engine passes hooke_forces via 'fluxes', biot_forces via 'fluxes_biot'
+			merge_tractions_mech(i, fluxes, fluxes_biot, X, fluxes_n, fluxes_biot_n, Xn);
+		else if (friction_criterion == BIOT)
 			merge_tractions_biot(i, fluxes, fluxes_biot, X, fluxes_n, fluxes_biot_n, Xn, fluxes_ref, fluxes_biot_ref, Xref, fluxes_ref_n, fluxes_biot_ref_n, Xn_ref);
 		else if (friction_criterion == TERZAGHI)
 			merge_tractions_terzaghi(i, fluxes, fluxes_biot, X, fluxes_n, fluxes_biot_n, Xn, fluxes_ref, fluxes_biot_ref, Xref, fluxes_ref_n, fluxes_biot_ref_n, Xn_ref);
@@ -470,10 +658,10 @@ int contact::add_to_jacobian_return_mapping(value_t dt, csr_matrix_base* jacobia
 			Fpres.values = Fpres_coef(0, { ND, st.size() }, { (uint8_t)Fpres_coef.N, 1 });
 
 			// local basis
-			const auto& n_ref = discr->faces[cell_id].back().n;
+			const auto& n_ref = seg_normals[i];
 			const auto& conn_ids = mesh->fault_conn_id[cell_id - n_matrix];
 			//sign = ((discr->cell_centers[mesh->block_p[conn_ids[0]]] - discr->cell_centers[mesh->block_m[conn_ids[0]]]).transpose() * n_ref).values[0] >= 0.0 ? 1.0 : -1.0;//discr->get_fault_sign(n_ref);
-			n = discr->get_fault_sign(n_ref, cell_ids[0]) * n_ref;
+			n = get_fault_sign_self(n_ref) * n_ref;
 			const auto& S_cur = S[i];
 			//const auto& Sf = S_fault[i];
 			const auto& Sinv_cur = Sinv[i];
@@ -490,7 +678,7 @@ int contact::add_to_jacobian_return_mapping(value_t dt, csr_matrix_base* jacobia
 			//assert(flux(0, 0) >= 0.0);
 
 			// gap id
-			res = discr->findInVector(st, cell_id);
+			res = findInVector(st, cell_id);
 			if (res.first) { id = res.second; }
 			else { printf("Traction does not depend on the gap!\n");	exit(-1); }
 
@@ -515,7 +703,7 @@ int contact::add_to_jacobian_return_mapping(value_t dt, csr_matrix_base* jacobia
 			// trial traction
 			//max_allowed_gap_change = std::max(max_allowed_gap_change, fabs(sqrt(flux.values[1] * flux.values[1] + flux.values[2] * flux.values[2]) -
 			//	sqrt(flux_n.values[1] * flux_n.values[1] + flux_n.values[2] * flux_n.values[2])) / (fabs(F(1, ND * id + 1)) + fabs(F(2, ND * id + 2))));
-			sign_trial = -discr->get_fault_sign(n, cell_ids[0]);
+			sign_trial = -get_fault_sign_self(n);
 			assert(sign_trial < 0);
 			//assert(dg.values[1] <= 0);
 			F_trial = flux_n + sign_trial * eps_t[i] * dg;
@@ -731,10 +919,10 @@ int contact::add_to_jacobian_linear(value_t dt, csr_matrix_base* jacobian, vecto
 			Fpres.values = Fpres_coef(0, { ND, st.size() }, { (uint8_t)Fpres_coef.N, 1 });
 
 			// local basis
-			const auto& n_ref = discr->faces[cell_id].back().n;
+			const auto& n_ref = seg_normals[i];
 			const auto& conn_ids = mesh->fault_conn_id[cell_id - n_matrix];
 			//sign = ((discr->cell_centers[mesh->block_p[conn_ids[0]]] - discr->cell_centers[mesh->block_m[conn_ids[0]]]).transpose() * n_ref).values[0] >= 0.0 ? 1.0 : -1.0;//discr->get_fault_sign(n_ref);
-			n = discr->get_fault_sign(n_ref, cell_ids[0]) * n_ref;
+			n = get_fault_sign_self(n_ref) * n_ref;
 			const auto& S_cur = S[i];
 			//const auto& Sf = S_fault[i];
 			const auto& Sinv_cur = Sinv[i];
@@ -1047,7 +1235,9 @@ int contact::add_to_jacobian_slip(index_t id, value_t dt, vector<value_t>& RHS)
 				{
 					Jac[st_id * N_VARS_SQ + (U_VAR + permut[d]) * N_VARS + U_VAR + v] += implicit_scheme_multiplier * F.values[d * F.N + ind[conn_st_id] * ND + v];
 				}
-				Jac[st_id * N_VARS_SQ + (U_VAR + permut[d]) * N_VARS + ND] += implicit_scheme_multiplier * Fpres.values[d * Fpres.N + ind[conn_st_id]];
+				// pressure column of the traction Jacobian; P_VAR (not ND) - identical for pm (P_VAR=ND=3),
+				// correct for the mech engine where P_VAR=0
+				Jac[st_id * N_VARS_SQ + (U_VAR + permut[d]) * N_VARS + P_VAR] += implicit_scheme_multiplier * Fpres.values[d * Fpres.N + ind[conn_st_id]];
 			}
 			conn_st_id++;
 		}
