@@ -378,7 +378,10 @@ void Mesh::gmsh_mesh_construct_connections(const PhysicalTags& tags)
 							conn.calculate_area(nodes, conn_nodes);
 							conn.area *= ( init_apertures[el1.elem_id - region_ranges[FRACTURE].first] + init_apertures[el2.elem_id - region_ranges[FRACTURE].first] ) / 2.0;
 							conn.calculate_normal(nodes, conn_nodes, elems, elem_nodes);
-							id1[id_size1++] = el2.elem_id;
+							// push_back (not id1[id_size1++]): conn_set rows are only reserve()d, so
+							// operator[] past size() is out of range (fracture-fracture path)
+							id1.push_back(el2.elem_id);
+							id_size1++;
 							offset += conn.n_pts;
 
 							conn.type = CONN_TYPE_TABLE.at( { el1.loc, el2.loc } );

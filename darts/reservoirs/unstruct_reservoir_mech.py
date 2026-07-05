@@ -817,6 +817,9 @@ class UnstructReservoirMech:
                     self.discr.thermal_expansions.append(
                         disc_matrix33(idata.rock.th_expn)
                     )
+            # fracture-cell properties must exist before gradient reconstruction (perms are read for
+            # MAT_FRAC connections); biots/stfs are read later by the fault traction discretization
+            self._append_frac_properties(idata)
         elif self.discretizer_name == 'pm_discretizer':
             for _cell_id in range(self.unstr_discr.mat_cells_tot):
                 perm = idata.rock.get_permxyz()
@@ -917,6 +920,7 @@ class UnstructReservoirMech:
                 self.cs[cell_id] = get_rock_compressibility(
                     kd=kd, biot=biot, poro0=poro
                 )
+            # TODO fracture-cell properties for heterogeneous mech contact (needs idata here)
         elif self.discretizer_name == 'pm_discretizer':
             self.cs = np.zeros(
                 self.unstr_discr.mat_cells_tot + self.unstr_discr.frac_cells_tot
@@ -2077,6 +2081,28 @@ class UnstructReservoirMech:
                 frac_apers = idata.other.frac_apers
         return frac_apers
 
+    def _append_frac_properties(self, idata: InputData):
+        '''
+        Append fracture-cell entries to the mech discretizer property vectors (perms/biots/stfs).
+        Must run before gradient reconstruction (perms are read for MAT_FRAC connections).
+        '''
+        if self.discretizer_name != 'mech_discretizer' or self.n_fracs == 0:
+            return
+        frac_range = self.discr_mesh.region_ranges[elem_loc.FRACTURE]
+        biot_frac = (
+            idata.rock.biot if np.isscalar(idata.rock.biot) else idata.rock.biot[0]
+        )
+        perm_frac = idata.other.perm_frac
+        for _frac_id in range(frac_range[0], frac_range[1]):
+            self.discr.perms.append(disc_matrix33(perm_frac))  # isotropic
+            self.discr.biots.append(disc_matrix33(biot_frac))
+            self.discr.stfs.append(
+                disc_stiffness(0.0, 0.0)
+            )  # unused (matrix stiffness drives the fault)
+            if self.thermoporoelasticity:
+                self.discr.heat_conductions.append(disc_matrix33(0.0))
+                self.discr.thermal_expansions.append(disc_matrix33(0.0))
+
     def init_fractures(self, idata: InputData):
         '''
         Initializes fractures in the unstructured discretizer:
@@ -2170,23 +2196,7 @@ class UnstructReservoirMech:
 
             frac_range = self.discr_mesh.region_ranges[elem_loc.FRACTURE]
             n_fracs = frac_range[1] - frac_range[0]
-
-            # fracture-cell properties (the discretizer property vectors currently cover matrix cells
-            # only; the fault discretization reads perms/biots for fracture cells)
-            biot_frac = (
-                idata.rock.biot if np.isscalar(idata.rock.biot) else idata.rock.biot[0]
-            )
-            perm_frac = idata.other.perm_frac
-            for _frac_id in range(frac_range[0], frac_range[1]):
-                # isotropic fracture perm (rotation not needed for an isotropic tensor)
-                self.discr.perms.append(disc_matrix33(perm_frac))
-                self.discr.biots.append(disc_matrix33(biot_frac))
-                self.discr.stfs.append(
-                    disc_stiffness(0.0, 0.0)
-                )  # unused (matrix stiffness drives the fault)
-                if self.thermoporoelasticity:
-                    self.discr.heat_conductions.append(disc_matrix33(0.0))
-                    self.discr.thermal_expansions.append(disc_matrix33(0.0))
+            # fracture-cell perms/biots/stfs are appended earlier (see _append_frac_properties)
 
             # reference fracture cell per fault (defines the gap sign convention); single fault here
             self.ref_contact_cells = np.full(n_fracs, frac_range[0], dtype=np.intc)
