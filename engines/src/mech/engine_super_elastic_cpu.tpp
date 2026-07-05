@@ -1267,6 +1267,26 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
   CFL_max = CFL_max_local;
 #endif
 
+  // contact mechanics: the fracture cells' momentum rows are owned by the contact conditions,
+  // which clear and rewrite them (mech scheme: hooke_forces/biot_forces passed as the flux args,
+  // reference arrays are unused by merge_tractions_mech)
+  for (auto &contact : contacts)
+  {
+	contact.implicit_scheme_multiplier = 1.0;
+	if (FIND_EQUILIBRIUM)
+	  contact.set_state(pm::TRUE_STUCK);
+	if (contact_solver == pm::RETURN_MAPPING)
+	  contact.add_to_jacobian_return_mapping(dt, jacobian, RHS, X, hooke_forces, biot_forces,
+		Xn, hooke_forces_n, biot_forces_n,
+		contact_empty_ref, contact_empty_ref, contact_empty_ref,
+		contact_empty_ref, contact_empty_ref, contact_empty_ref);
+	else
+	{
+	  std::cout << "Only RETURN_MAPPING contact solver is supported with the mech_discretizer engine.\n";
+	  exit(-1);
+	}
+  }
+
   for (ms_well *w : wells)
   {
     value_t *jac_well_head = &(jacobian->get_values()[jacobian->get_rows_ptr()[w->well_head_idx] * n_vars * n_vars]);
@@ -1653,6 +1673,9 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::post_newtonloop(value_t deltat, v
 		std::copy(biot_forces_n.begin(), biot_forces_n.end(), biot_forces.begin());
 		if constexpr (THERMAL)
 		  std::copy(thermal_forces_n.begin(), thermal_forces_n.end(), thermal_forces.begin());
+		// restore contact states from the last converged step
+		for (auto &contact : contacts)
+		  contact.states = contact.states_n;
 		std::cout << buffer << std::flush;
 	}
 	else //convergence reached
@@ -1693,6 +1716,9 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::post_newtonloop(value_t deltat, v
 		std::copy(biot_forces.begin(), biot_forces.end(), biot_forces_n.begin());
 		if constexpr (THERMAL)
 		  std::copy(thermal_forces.begin(), thermal_forces.end(), thermal_forces_n.begin());
+		// commit contact states for the next step
+		for (auto &contact : contacts)
+		  contact.states_n = contact.states;
 		op_vals_arr_n = op_vals_arr;
 		t += dt;
 	}
@@ -1724,7 +1750,7 @@ std::vector<value_t> engine_super_elastic_cpu<NC, NP, THERMAL>::calc_newton_dev(
 template <uint8_t NC, uint8_t NP, bool THERMAL>
 std::vector<value_t> engine_super_elastic_cpu<NC, NP, THERMAL>::calc_newton_dev_L2()
 {
-	std::vector<value_t> dev_by_balance(THERMAL + NC + 2, 0.0); // mass + momentum + energy
+	std::vector<value_t> dev_by_balance(4, 0.0); // 0: mass, 1: momentum, 2: energy, 3: gap
 	std::vector<value_t> dev(n_vars, 0);
 	std::vector<value_t> norm(n_vars, 0);
 	value_t gap_dev = 0.0, norm_gap = 0.0;
@@ -1783,9 +1809,11 @@ std::vector<value_t> engine_super_elastic_cpu<NC, NP, THERMAL>::calc_newton_dev_
 		dev_by_balance[1] = std::max(dev_by_balance[1], sqrt(dev[U_VAR + c] / norm[U_VAR + c]));
 	}
 	dev_u_prev = dev_u;		dev_u = dev_by_balance[1];
-	// gap norm
+	// gap norm (contact mechanics)
+	dev_g_prev = dev_g;
 	if (mesh->n_res_blocks > mesh->n_matrix)
 		dev_by_balance[3] = sqrt(gap_dev / norm_gap);
+	dev_g = dev_by_balance[3];
 
 	return dev_by_balance;
 }

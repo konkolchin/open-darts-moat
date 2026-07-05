@@ -201,6 +201,8 @@ public:
   bool FIND_EQUILIBRIUM;
   std::vector<pm::contact> contacts;
   pm::ContactSolver contact_solver;
+  // empty reference arrays passed to the (pm-shared) contact return-mapping; unused in the mech scheme
+  std::vector<value_t> contact_empty_ref;
   std::vector<index_t> geomechanics_mode;
   std::array<value_t, ND> gravity;
 

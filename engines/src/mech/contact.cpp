@@ -295,6 +295,7 @@ int contact::init_fault_mech(conn_mesh* _mesh)
 		eps_n.push_back(f_scale * young_rock[i]);
 		eta.push_back(0.0); // no radiation damping in the quasi-static poroelastic case
 	}
+	states_n = states;
 	phi.resize(cell_ids.size());
 	fault_stress.resize(ND * cell_ids.size());
 	jacobian_explicit_scheme.resize(cell_ids.size());
