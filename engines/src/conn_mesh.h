@@ -337,6 +337,8 @@ public:
   /// [n_fracs] array of pairs of ids of contact cells
   std::vector<std::pair<index_t, index_t>> contact_cell_ids;
   std::vector<value_t> fault_normals;
+  /// [n_fracs] fault face areas (python-filled); used by mech_discretizer contact traction merging
+  std::vector<value_t> fault_areas;
   /// @} // end of Mesh
 
   std::vector<value_t> one_way_flux;

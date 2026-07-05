@@ -1511,6 +1511,10 @@ conn_mesh::reverse_and_sort_pm_mech_discretizer()
   {
 	const auto& face1 = t_idxs[i][t_idxs[i].size() - 1];
 	const auto& face2 = t_idxs[i][t_idxs[i].size() - 2];
+	// the last two connections of a fracture cell must be its two fracture->matrix connections
+	// (the discretizer emits them last); guard the convention
+	assert(face1.second < n_matrix && face2.second < n_matrix &&
+		"reverse_and_sort_pm_mech_discretizer: last two connections of a fracture cell must be fracture->matrix");
 	contact_cell_ids.push_back({ face1.second, face2.second });
   }
   std::vector<std::pair<index_t, index_t>>::iterator it;
@@ -1672,6 +1676,10 @@ conn_mesh::reverse_and_sort_pme_mech_discretizer()
   {
 	const auto& face1 = t_idxs[i][t_idxs[i].size() - 1];
 	const auto& face2 = t_idxs[i][t_idxs[i].size() - 2];
+	// the last two connections of a fracture cell must be its two fracture->matrix connections
+	// (the discretizer emits them last); guard the convention
+	assert(face1.second < n_matrix && face2.second < n_matrix &&
+		"reverse_and_sort_pm_mech_discretizer: last two connections of a fracture cell must be fracture->matrix");
 	contact_cell_ids.push_back({ face1.second, face2.second });
   }
   std::vector<std::pair<index_t, index_t>>::iterator it;

@@ -40,6 +40,8 @@ struct mech_discretizer_exposer
 	  .def_readwrite("fourier", &MechDiscretizer<MODE>::fourier)
 	  .def_readwrite("stress_approx", &MechDiscretizer<MODE>::stress_approx)
 	  .def_readwrite("velocity_approx", &MechDiscretizer<MODE>::velocity_approx)
+	  .def_readwrite("ref_contact_ids", &MechDiscretizer<MODE>::ref_contact_ids)
+	  .def_readwrite("fault_normals", &MechDiscretizer<MODE>::fault_normals)
 	  .def_readwrite("neumann_boundaries_grad_reconstruction", &MechDiscretizer<MODE>::NEUMANN_BOUNDARIES_GRAD_RECONSTRUCTION)
 	  .def_readwrite("gradients_extended_stencil", &MechDiscretizer<MODE>::GRADIENTS_EXTENDED_STENCIL)
 	  .def("reconstruct_displacement_gradients_per_cell", &MechDiscretizer<MODE>::reconstruct_displacement_gradients_per_cell)

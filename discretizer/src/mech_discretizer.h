@@ -155,8 +155,19 @@ namespace dis
 	  Matrix y1, y2;  ///< 3x1 vectors, tangential components of vectors between cell and interface centers.
 	  value_t r1, r2; ///< Distances from cell centers to the interface.
 	  };
-	  
+
 	std::vector<std::map<index_t, InnerMatrices>> inner; ///< Cached matrices for matrix-matrix connections.
+
+	/**
+	  * @brief Info about a matrix-fracture (fault) connection, cached at init().
+	  */
+	  struct FaultConnInfo
+	  {
+	  index_t frac_id;   ///< global id of the fracture cell
+	  index_t m2;        ///< global id of the matrix cell on the opposite side of the fault
+	  index_t conn_id2;  ///< local connection index (within m2's adjacency row) of m2's MAT_FRAC connection to frac_id
+	  };
+	  std::vector<std::map<index_t, FaultConnInfo>> fault_info; ///< Cached fault connection info per matrix cell, keyed by local connection index.
 
 	std::unordered_map<index_t, Matrix> pre_grad_A_u; ///< Pre-allocated matrices for gradient reconstruction.
 	std::unordered_map<index_t, Matrix> pre_grad_R_u; ///< Pre-allocated matrices for gradient reconstruction.
@@ -179,7 +190,7 @@ namespace dis
 	  * @return std::pair<bool, size_t> A pair where the first element is true if found,
 	  *         false otherwise, and the second element is the position in the vector.
 	  */
-	  inline std::pair<bool, size_t> findInVector(const std::vector<index_t>& vec, 
+	  inline std::pair<bool, size_t> findInVector(const std::vector<index_t>& vec,
 												  const index_t& element)
 	  {
 	  for (size_t i = 0; i < vec.size(); ++i)
@@ -200,9 +211,9 @@ namespace dis
 	  * @param cell_id The ID of the cell.
 	  * @param conn_id The ID of the connection.
 	  */
-	  void calc_matrix_matrix_mech(const mesh::Connection& conn, 
-									MechApproximation<MODE>& flux, 
-									index_t cell_id, 
+	  void calc_matrix_matrix_mech(const mesh::Connection& conn,
+									MechApproximation<MODE>& flux,
+									index_t cell_id,
 									index_t conn_id);
 
 	/**
@@ -212,9 +223,54 @@ namespace dis
 	  * @param flux The flux to store approximation.
 	  * @param conn_id The ID of the connection.
 	  */
-	  void calc_matrix_boundary_mech(const mesh::Connection& conn, 
-									  MechApproximation<MODE>& flux, 
+	  void calc_matrix_boundary_mech(const mesh::Connection& conn,
+									  MechApproximation<MODE>& flux,
 									  index_t conn_id);
+
+	/**
+	  * @brief One-sided approximation of the traction at a fault face (contact mechanics).
+	  *
+	  * Mech analog of pm_discretizer::calc_contact_flux_new with piecewise-constant gap:
+	  * traction from the side of cell_id expressed via its displacement gradient, cell values of
+	  * both matrix neighbours, the gap (displacement of the fracture cell) and the fault pressure.
+	  * Stencils of the outputs are sorted (ready for merge()).
+	  *
+	  * @param cell_id The matrix cell on this side of the fault.
+	  * @param conn_id Local connection index (within cell_id's adjacency row) of its MAT_FRAC connection.
+	  * @param hooke_approx Output: traction approximation (displacement + fault pressure columns).
+	  * @param biot_approx Output: Biot term in traction (fracture-cell pressure column).
+	  */
+	  void calc_contact_traction_mech(index_t cell_id, index_t conn_id,
+									  ApproximationType<MODE>& hooke_approx,
+									  LinearApproximation<Pvar>& biot_approx);
+
+	/**
+	  * @brief One-sided approximation of the Biot u*n term (volumetric strain) at a fault face.
+	  *
+	  * Mech analog of the flow-Biot part of pm_discretizer::calc_contact_flux_new: the normal
+	  * displacement of the fault wall entering the mass balance of the fracture and matrix cells,
+	  * including the gap contribution. Stencil of the output is sorted.
+	  *
+	  * @param cell_id The matrix cell on this side of the fault.
+	  * @param conn_id Local connection index (within cell_id's adjacency row) of its MAT_FRAC connection.
+	  * @param vs_approx Output: volumetric strain approximation (1 row).
+	  */
+	  void calc_fault_vol_strain_mech(index_t cell_id, index_t conn_id,
+									  ApproximationType<MODE>& vs_approx);
+
+	/**
+	  * @brief Expands an approximation to a wider (sorted, superset) stencil, zero-filling new entries.
+	  */
+	  template <VarName... Vs>
+	  inline void expand_to_stencil(LinearApproximation<Vs...>& ap, const std::vector<index_t>& st_union)
+	  {
+		if (ap.stencil == st_union) return;
+		LinearApproximation<Vs...> zero(static_cast<index_t>(ap.a.M), static_cast<index_t>(st_union.size()));
+		zero.stencil = st_union;
+		zero.a.values = 0.0;
+		zero.rhs.values = 0.0;
+		ap = merge(zero, ap, 1.0);
+	  };
 
 	/**
 	  * @brief Writes mechanical transmissibilities in plain arrays
@@ -245,7 +301,7 @@ namespace dis
 		  // block_biot[abs(block_biot) < EQUALITY_TOLERANCE] = 0.0;
 		  // block_vol_strain[abs(block_vol_strain) < EQUALITY_TOLERANCE] = 0.0;
 		  // add transmissibilities
-		  if (abs(block_hooke).max() > EQUALITY_TOLERANCE || 
+		  if (abs(block_hooke).max() > EQUALITY_TOLERANCE ||
 			  abs(block_biot).max() > EQUALITY_TOLERANCE ||
 			  abs(block_vol_strain).max() > EQUALITY_TOLERANCE ||
 			  abs(coef_darcy) > EQUALITY_TOLERANCE)
@@ -301,6 +357,25 @@ namespace dis
 	std::vector<Matrix33> biots; ///< 3x3 matrices of Biot coefficients for each cell.
 	std::vector<Stiffness> stfs; ///< 6x6 stiffness matrices for each cell.
 	std::vector<Matrix33> th_exps; ///< 3x3 matrices of thermal expansion coefficients for each cell.
+
+	std::vector<index_t> ref_contact_ids; ///< Per fracture cell (local index): global id of the reference fracture cell of its fault (defines the gap sign convention).
+	std::vector<value_t> fault_normals;   ///< Per fracture cell (local index): ND components of the fault normal, computed at init(); single source of truth for the gap sign.
+
+	/**
+	  * @brief Sign that makes the gap sign convention uniform along a fault.
+	  *
+	  * @param n Normal at the current fault face (oriented from the current matrix cell towards the fault).
+	  * @param ref_frac_id Global id of the reference fracture cell (from ref_contact_ids).
+	  * @return +1.0 if n is aligned with the reference fault normal, -1.0 otherwise.
+	  */
+	  inline value_t get_fault_sign(const Matrix& n, index_t ref_frac_id) const
+	  {
+		const index_t local = ref_frac_id - mesh->region_ranges.at(mesh::FRACTURE).first;
+		value_t d = 0.0;
+		for (uint8_t k = 0; k < ND; k++)
+		  d += n.values[k] * fault_normals[ND * local + k];
+		return (d >= 0.0) ? 1.0 : -1.0;
+	  };
 
 	std::vector<ApproximationType<MODE>> u_grads; ///< The approximation of cell-wise displacement gradients.
 
