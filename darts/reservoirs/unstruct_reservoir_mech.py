@@ -2165,9 +2165,75 @@ class UnstructReservoirMech:
 
                 self.contacts.append(con)
         elif self.discretizer_name == 'mech_discretizer':
-            assert self.unstr_discr.frac_cells_tot == 0, (
-                "Fractures are not supported in mech discretizer"
+            if self.n_fracs == 0:
+                return
+
+            frac_range = self.discr_mesh.region_ranges[elem_loc.FRACTURE]
+            n_fracs = frac_range[1] - frac_range[0]
+
+            # fracture-cell properties (the discretizer property vectors currently cover matrix cells
+            # only; the fault discretization reads perms/biots for fracture cells)
+            biot_frac = (
+                idata.rock.biot if np.isscalar(idata.rock.biot) else idata.rock.biot[0]
             )
+            perm_frac = idata.other.perm_frac
+            for _frac_id in range(frac_range[0], frac_range[1]):
+                # isotropic fracture perm (rotation not needed for an isotropic tensor)
+                self.discr.perms.append(disc_matrix33(perm_frac))
+                self.discr.biots.append(disc_matrix33(biot_frac))
+                self.discr.stfs.append(
+                    disc_stiffness(0.0, 0.0)
+                )  # unused (matrix stiffness drives the fault)
+                if self.thermoporoelasticity:
+                    self.discr.heat_conductions.append(disc_matrix33(0.0))
+                    self.discr.thermal_expansions.append(disc_matrix33(0.0))
+
+            # reference fracture cell per fault (defines the gap sign convention); single fault here
+            self.ref_contact_cells = np.full(n_fracs, frac_range[0], dtype=np.intc)
+            self.discr.ref_contact_ids = index_vector(self.ref_contact_cells)
+
+            # copy the per-fracture fault normals computed by the discretizer into conn_mesh
+            # (the contact object reads mesh.fault_normals)
+            self.mesh.fault_normals = value_vector(
+                np.array(self.discr.fault_normals, copy=True)
+            )
+
+            # per-fracture fault areas (from the fracture-cell volume / aperture ~ face area) for slip-area reporting
+            frac_apers = (
+                idata.other.frac_apers if hasattr(idata.other, 'frac_apers') else 1.0e-4
+            )
+            if not np.isscalar(frac_apers):
+                frac_apers = frac_apers[0]
+            areas = np.array(
+                [
+                    self.discr_mesh.volumes[c] / frac_apers
+                    for c in range(frac_range[0], frac_range[1])
+                ]
+            )
+            self.mesh.fault_areas = value_vector(areas)
+
+            # build one contact object per fault tag
+            self.contacts = contact_vector()
+            E_rock = idata.rock.E if np.isscalar(idata.rock.E) else idata.rock.E[0]
+            nu_rock = idata.rock.nu if np.isscalar(idata.rock.nu) else idata.rock.nu[0]
+            lam_r, mu_r = get_lambda_mu(E_rock, nu_rock)
+            young_rock = mu_r * (3 * lam_r + 2 * mu_r) / (lam_r + mu_r)
+            for tag in self.domain_tags[elem_loc.FRACTURE]:
+                con = contact()
+                con.f_scale = 1.0e8
+                cell_ids = [
+                    c
+                    for c in range(frac_range[0], frac_range[1])
+                    if self.tags[c] == tag
+                ]
+                con.fault_tag = tag
+                con.cell_ids = index_vector(cell_ids)
+                con.friction_criterion = critical_stress.BIOT
+                con.mu0 = value_vector(idata.other.friction * np.ones(len(cell_ids)))
+                con.mu = con.mu0
+                con.mu_rock = value_vector(mu_r * np.ones(len(cell_ids)))
+                con.young_rock = value_vector(young_rock * np.ones(len(cell_ids)))
+                self.contacts.append(con)
 
     def calc_slip_areas(self, engine):
         '''
@@ -2190,5 +2256,16 @@ class UnstructReservoirMech:
                     full_area += curr_area
                 slip_areas.append(slip_area / full_area)
         elif self.discretizer_name == 'mech_discretizer':
-            raise Exception('calc_slip_area is not supported in mech discretizer')
+            frac_range = self.discr_mesh.region_ranges[elem_loc.FRACTURE]
+            fault_areas = np.array(self.mesh.fault_areas, copy=False)
+            for contact in engine.contacts:
+                cell_ids = np.array(contact.cell_ids, copy=True)
+                slip_area = 0.0
+                full_area = 0.0
+                for i in range(cell_ids.size):
+                    area = fault_areas[cell_ids[i] - frac_range[0]]
+                    if contact.states[i] == contact_state.SLIP:
+                        slip_area += area
+                    full_area += area
+                slip_areas.append(slip_area / full_area)
         return slip_areas

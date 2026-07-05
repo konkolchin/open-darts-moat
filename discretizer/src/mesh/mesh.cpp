@@ -237,6 +237,13 @@ void Mesh::gmsh_mesh_construct_connections(const PhysicalTags& tags)
 	index_t nebr_id, counter = 0, offset = 0, node_id;
 	size_t len;
 
+	// default fracture apertures if not provided from python (contact mechanics: zero-thickness fault,
+	// a small default keeps the fault-fault flow area nonzero)
+	const value_t default_aperture = 1.e-4;
+	const index_t n_fracs_local = region_ranges[FRACTURE].second - region_ranges[FRACTURE].first;
+	if (init_apertures.size() < static_cast<size_t>(n_fracs_local))
+		init_apertures.resize(n_fracs_local, default_aperture);
+
 	// vector of cell's indices pairs to check if particular one was already created
 	vector<vector<index_t>> conn_set;
 	conn_set.resize(num_of_elements);

@@ -244,6 +244,17 @@ class THMCModel(DartsModel):
         if self.discretizer_name == 'mech_discretizer':
             self.physics.engine.set_discretizer(self.reservoir.discr)
             self.physics.engine.gravity = self.reservoir.discr.grav_vec.values
+            if hasattr(self.reservoir, 'contacts'):
+                for contact in self.reservoir.contacts:
+                    contact.N_VARS = self.physics.engine.N_VARS
+                    contact.U_VAR = self.physics.engine.U_VAR
+                    contact.P_VAR = self.physics.engine.P_VAR
+                    # transmissibility-block order (mech_discretizer: U-first)
+                    contact.NT = self.physics.engine.NT
+                    contact.U_VAR_T = self.physics.engine.U_VAR_T
+                    contact.P_VAR_T = self.physics.engine.P_VAR_T
+                    contact.init_fault_mech(self.reservoir.mesh)
+                self.physics.engine.contacts = self.reservoir.contacts
         elif self.discretizer_name == 'pm_discretizer' and hasattr(
             self.reservoir, 'contacts'
         ):
