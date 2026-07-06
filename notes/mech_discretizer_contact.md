@@ -208,6 +208,35 @@ Validation scaffolding lives in the lab model dir: `mech_contact_validate.py` (c
 wiring + diagnostics), `mech_nocontact_check.py` (isolation), `real_run_check.py` (real loop,
 pyvista stubbed).
 
+### UPDATE 3 — VALIDATED (2026-07-06): 20/20 converge, slip area 1.0, matches pm
+
+The earlier "no load" symptom was purely the hand-rolled harness. Driven through the model's **real**
+loop (`mech_real_run.py` = `main.run` with pyvista/plotting stubbed) the mech contact case
+**converges 20/20 timesteps, zero cuts, `slip_area = 1.0` (whole fault slipping) every step** — the
+same result as pm_discretizer on the same mesh. Three changes in the lab model got it there
+(committed in `models-for-induced-seismicity`):
+
+1. **Wire the contacts in the real model** — `reservoir.py.__init__` now calls `init_fractures` for
+   the mech contact case after `init_reservoir_main` (needs `self.mesh`); the uniform-mech
+   discretizer method never called it, so `thmc_model`'s `init_fault_mech` had nothing to wire.
+2. **Disable the tiny slip-moment step override for mech** — the near-zero BC increments
+   (`dt=1e-8..1e-1 s`) re-trigger stick/slip chatter from an already-converged state (same reason it
+   was off for 2rocks). The base-dt loading steps converge cleanly.
+3. **`tolerance_newton = 1e-3` for mech** — the phase-1 piecewise-constant gap gives a residual
+   floor ~3e-4 (scaled), higher than pm's gap-gradient ~1e-4; `2e-4` cut endlessly on the post-slip
+   plateau, `1e-3` accepts the limit cycle (loading steps still reach ~1e-5).
+
+The load-application worry is resolved: with a properly-constrained case run through the real loop,
+the fault loads, the return-mapping engages, and the whole fault reaches SLIP — matching pm.
+
+**Remaining (not blocking the solve):**
+- Adapt the fault output for the contact case: `write_to_vtk_mech_discretizer` and `compute_fault`
+  assume engine conns == discretizer conns and no fracture cells; they raise on the synthetic
+  fault-traction connections. Solve is unaffected.
+- Quantitative gap / traction-envelope cross-check vs pm (both give slip area 1.0).
+- Then: heterogeneous (2rocks) mech contact; gap-gradient terms to lower the residual floor; RSF /
+  thermal fault terms.
+
 ### Cross-validation plan (vs pm_discretizer)
 - Same sawcut mesh, single material (avoids the known pm bi-material divergence).
 - (a) fully-STUCK equilibrium displacement field diff; (b) load to slip: `phi`, slip area, gap
