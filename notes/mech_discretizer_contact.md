@@ -233,25 +233,32 @@ the fault loads, the return-mapping engages, and the whole fault reaches SLIP �
 - Fault output for the contact case — **DONE** (adapted `write_to_vtk_mech_discretizer` +
   `get_solution_at_point`; both handle the synthetic fault-traction connections / fracture cells).
 
-### UPDATE 4 — quantitative cross-check vs pm: gap is 73× too large (blocking)
+### UPDATE 4 — quantitative cross-check vs pm: MATCHES at equal loading (validated)
 
-`cross_check.py` runs both discretizers through the identical loop and dumps final-step fault stats:
+`cross_check.py` runs both discretizers through the identical loop. Loaded to the **same** u_z
+(−0.5 mm; pm with `NO_TINY_STEPS=1`), final-step fault stats:
 
-| quantity | pm | mech | verdict |
+| quantity | pm | mech | rel. diff |
 |---|---|---|---|
-| slip area | 1.0 | 1.0 | match |
-| `fault_stress` τ/σₙ ratio | 2.246 | 2.242 | match (0.15%) |
-| `fault_stress` σₙ,τ magnitude | ~1e-4 MPa | ~1e-4 MPa | both ≈ 0 (convergence residual, not physical traction) |
-| **gap = fracture-cell \|U\|** | **4.4 µm** | **320 µm** | **73× — real** |
+| slip area | 1.0 | 1.0 | 0.00% |
+| fault σₙ, τ, τ/σₙ | identical | identical | 0.00% |
+| gap_max | 328.7 µm | 320.3 µm | **2.55%** |
+| gap_mean | 312.3 µm | 320.3 µm | ~2.5% |
 
-The slip *state* matches pm, but the slip *magnitude* is ~73× too large. `g = X[frac_cell]` is
-shared code, so this is a genuine scaling difference — the mech fault is ~20× too soft. `eps_t/eps_n`
-and `f_scale=1e8` are identical across paths, so the issue is the **discretizer traction↔gap
-coupling** (`merge_tractions_mech` / `calc_contact_traction_mech`: the phase-1 piecewise-constant gap
-term, or a missing area/stiffness factor), not the penalty. **Blocking item for validation.**
+The mech gap matches pm to 2.5% (mech's uniform 320 µm sits inside pm's 312–329 µm spatial range);
+all fault stresses match to 0.00%. pm's slip varies spatially (~30% boundary spread) while mech's is
+uniform — the accuracy limit of the phase-1 piecewise-constant gap; sign is opposite (harmless
+convention).
 
-Then: heterogeneous (2rocks) mech contact; gap-gradient terms to lower the residual floor; RSF /
-thermal fault terms.
+**Important cross-check caveat (was a false 73× alarm):** `u_z` is time-based
+(`u_z = −u_z_step·time_sec`). The pm slip-moment tiny-step override freezes the clock at ~2 s so pm
+reaches only −50 µm in 20 steps, while mech runs to 20 s (−500 µm). A naive comparison (pm@50µm vs
+mech@500µm) falsely showed a 73× gap gap and led to a wrong "not validated" conclusion. Loading both
+fully (`NO_TINY_STEPS=1`) gives the 2.5% agreement above. **Lesson: always verify loading parity
+before comparing.**
+
+Then: heterogeneous (2rocks) mech contact; gap-gradient terms (spatial variation, lower residual
+floor); RSF / thermal fault terms.
 
 ### Cross-validation plan (vs pm_discretizer)
 - Same sawcut mesh, single material (avoids the known pm bi-material divergence).

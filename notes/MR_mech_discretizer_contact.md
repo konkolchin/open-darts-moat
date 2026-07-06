@@ -10,12 +10,11 @@ Adds frictional fault-slip contact mechanics to the `mech_discretizer` +
 `engine_pm_cpu`; the mech path asserted `frac_cells_tot == 0`. The `pm::contact` friction state
 machine is **reused** (made discretizer-agnostic) rather than forked.
 
-**Status: functional, not yet quantitatively validated.** On the same mesh
-(`lab_uniform box sawcut`, single material) both discretizers converge 20/20 timesteps and reach
-`slip_area = 1.0` (whole fault slipping), but a quantitative cross-check shows the mech **slip
-magnitude (gap) is ~73× larger than pm** — a traction↔gap scaling issue that must be resolved before
-merge (see cross-check below). This MR is posted for review of the architecture and the shared-contact
-approach; the gap-scale fix is in progress.
+**Status: validated on the sawcut case.** On the same mesh (`lab_uniform box sawcut`, single
+material), loaded to the same displacement, both discretizers converge 20/20 timesteps and match:
+slip area and all fault stresses to 0.00%, and the **slip magnitude (gap) to 2.5%** (see cross-check
+below). Poroelastic + static friction + RETURN_MAPPING; further physics (heterogeneous, RSF, thermal)
+is future work.
 
 ## Motivation
 
@@ -81,21 +80,25 @@ Case: `lab_uniform box sawcut_resol_11 contact=True`, single material, static fr
 20-step synthetic loading. Both discretizers driven through the identical model loop
 (`cross_check.py`, in the lab model dir).
 
-| quantity | pm_discretizer | mech_discretizer | verdict |
-|---|---|---|---|
-| timesteps converged | 20/20 | 20/20 | match |
-| slip area | 1.0 | 1.0 | **match** |
-| `fault_stress` ratio τ/σₙ | 2.246 | 2.242 | match (0.15%) |
-| `fault_stress` σₙ, τ magnitude | ~1e-4 MPa | ~1e-4 MPa | both ≈ 0 → this is the convergence *residual*, not the physical Coulomb traction; not informative |
-| **gap (fracture-cell \|U\|)** | **4.4 µm** | **320 µm** | **73× — real discrepancy** |
+Both **loaded to the same displacement** (u_z = −0.5 mm; pm run with `NO_TINY_STEPS=1` — see note):
 
-The slip *state* and the fault-state residual ratio match pm, but the **slip magnitude is ~73× too
-large**. The gap variable is the fracture-cell displacement DOF (`g = X[frac_cell]`, identical code
-for both engines), so this is a genuine scaling difference — the mech fault behaves ~20× too soft.
-`eps_t/eps_n`/`f_scale=1e8` are identical for both paths, so the issue is in the discretizer
-traction↔gap coupling (`merge_tractions_mech` / `calc_contact_traction_mech`, phase-1
-piecewise-constant gap or an area/stiffness factor), **not** the penalty. This is the blocking item
-before quantitative validation.
+| quantity | pm | mech | rel. diff |
+|---|---|---|---|
+| timesteps converged | 20/20 | 20/20 | — |
+| slip area | 1.0 | 1.0 | **0.00%** |
+| fault σₙ, τ, τ/σₙ | identical | identical | **0.00%** |
+| gap_max | 328.7 µm | 320.3 µm | **2.55%** |
+| gap_mean | 312.3 µm | 320.3 µm | ~2.5% |
+
+The mech contact matches pm: slip area and all fault stresses to 0.00%, gap to 2.5% (mech's uniform
+320 µm sits inside pm's 312–329 µm spatial range). pm's slip varies spatially (~30% boundary spread)
+while mech's is uniform — the accuracy limit of the phase-1 **piecewise-constant gap** (pm uses gap
+gradients); sign is opposite (harmless reference-side convention).
+
+**Loading-parity caveat:** `u_z` is time-based (`u_z = −u_z_step·time_sec`), and the pm "slip-moment"
+tiny-step override freezes the clock at ~2 s (u_z ≈ −50 µm) while mech runs to 20 s (−500 µm). A naive
+cross-check compares pm@50µm vs mech@500µm and falsely shows a ~73× gap gap; load both fully
+(`NO_TINY_STEPS=1`) for the apples-to-apples comparison above.
 
 ## Known limitations / follow-ups
 
