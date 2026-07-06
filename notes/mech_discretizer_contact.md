@@ -150,6 +150,64 @@ The debug-CRT assertion dialogs are handled by running under `cdb` with a breakp
 `rax=0`, continue) — no dialogs, full assert trace in the log. Script:
 `scratchpad/cdb_run.txt`.
 
+### UPDATE — divergence fixed; remaining symptom is a harness issue, not contact
+
+- **Newton divergence fixed** by adding row equilibration to `engine_super_elastic_cpu`
+  (`SCALE_ROWS` + `scale_rows()`, ported from `engine_pm_cpu`; commit `206719fa`). The fault
+  penalty rows (`eps_t ~ f_scale*mu ~ 1e13`) dwarf the matrix stiffness rows (`~1e5`); without
+  equilibration the linear solve returns garbage and `ru` grows ~1000x/iteration. With it, the
+  lab sawcut mech-contact case **converges every step**.
+- **But the fault does not load** (`slip_area=0`, `sigma_n=tau=0`, `u_z≈0`). Root cause traced to
+  the driving-force path: the boundary load reaches `mesh.bc` (`bc-bc_ref = 35 MPa`, correct) but
+  the assembled matrix momentum RHS is ~0, so the sample never deforms. **This reproduces with
+  `contact=False` (no fault at all)** — the standalone validation harness
+  (`mech_contact_validate.py` / `mech_nocontact_check.py`) does not drive the boundary load into
+  the momentum equations the way the model's real `main.run_python` does. So the symptom is a
+  **harness-fidelity problem, not a contact defect**: the contact pipeline assembles and converges;
+  it just isn't being loaded.
+- **Next step:** validate through the model's actual `run_python` (stub the `pyvista` import so
+  `main` imports without the plotting deps), which applies the load correctly. That also requires
+  wiring the contacts in the lab uniform-mech reservoir path (`poroelastic_uniform_mech_discretizer`
+  does not call `init_fractures`; the harness does it manually post-init) — `self.mesh` (conn_mesh)
+  only exists after `init_reservoir_main`, so `init_fractures` must be called after that, mirroring
+  the pm uniform path.
+
+Harness note: the real `run_timestep_python` reads `dev_g` from `res[2]` (not `res[3]`); the
+standalone harness used `res[3]` — inconsequential here (dev_g stays 0 while stuck) but worth
+matching when the real loop is adopted.
+
+### UPDATE 2 — the load path is a case/BC problem, not the contact code
+
+Ran the model's **real** `main.run_python` (pyvista stubbed via `sys.modules`) on the
+**non-contact** mech sawcut case (`real_run_check.py`):
+- **without `scale_rows`**: Newton does not converge — timestep cut 13x to the floor.
+- **with `scale_rows`**: converges (NI=2), but `u_z_max ≈ 2122 mm` for a 3 cm sample under a
+  −0.5 mm displacement BC — physically impossible. The solution is ~4000x the applied BC.
+
+Both point to the standalone non-contact sawcut system being **near-singular** (an unconstrained
+rigid-body mode — the sample can translate/rotate because the BC set as invoked here does not pin
+it). That is a **case-setup / boundary-condition problem**, independent of the contact
+implementation, and it explains why the hand-rolled harness saw ~0 momentum RHS and no
+deformation. It also surfaces a caveat: **row equilibration is solution-invariant only for a
+well-posed system**; on a near-singular one it changes which solution the *iterative* solver lands
+on. `scale_rows` remains correct and essential for the (well-posed) contact system, but the
+non-contact sawcut standalone case must be constrained properly before it can serve as a load
+reference.
+
+**Concrete next steps (fresh, bounded):**
+1. Confirm `scale_rows` solution-invariance on a known well-posed mech case (e.g. a repo mech unit
+   test) — assert the displacement field matches the unscaled run to tolerance.
+2. Get a properly-constrained loading case (use a lab case the user actually runs to slip on the
+   pm path, with its full BC set) and drive it through `main.run_python`.
+3. Wire contacts in the lab uniform-mech reservoir path (`poroelastic_uniform_mech_discretizer`
+   does not call `init_fractures`; must be after `init_reservoir_main` builds `self.mesh`), so the
+   real model — not the harness — sets up the contacts.
+4. Then do the pm-vs-mech cross-validation (stuck field, then slip: phi / slip-area / gap).
+
+Validation scaffolding lives in the lab model dir: `mech_contact_validate.py` (contact, manual
+wiring + diagnostics), `mech_nocontact_check.py` (isolation), `real_run_check.py` (real loop,
+pyvista stubbed).
+
 ### Cross-validation plan (vs pm_discretizer)
 - Same sawcut mesh, single material (avoids the known pm bi-material divergence).
 - (a) fully-STUCK equilibrium displacement field diff; (b) load to slip: `phi`, slip area, gap
