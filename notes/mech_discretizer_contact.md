@@ -5,7 +5,8 @@
 `engine_super_elastic_cpu` path, poroelastic case first, static friction + RETURN_MAPPING solver.
 Until now contact existed only for `pm_discretizer` + `engine_pm_cpu`.
 
-Status date: 2026-07-06. **Implementation complete (6 phases), validation in progress.**
+Status date: 2026-07-06. **Implementation complete (6 phases); validated vs pm on the sawcut case
+(gap 2.5%, fault stresses 0.00% at equal loading).**
 
 ---
 
@@ -71,7 +72,7 @@ See `notes/mech_discretizer_contact_schema.md` for the visual schematic.
 | 3 | Make `pm::contact` discretizer-agnostic | `engines/src/mech/contact.{h,cpp}`, pybind | `da2d4e31` |
 | 4 | Wire contacts into `engine_super_elastic_cpu` | `engine_super_elastic_cpu.{hpp,tpp}` | `d38fd4a9` |
 | 5 | Python wiring + mesh aperture default | `unstruct_reservoir_mech.py`, `thmc_model.py`, `mesh.cpp` | `c8bfc883` |
-| 6 | Validation fixes (in progress) | `mesh.cpp`, `discretizer.cpp`, python | `ed3e5d08`, wip |
+| 6 | Validation + fixes (row scaling, output, cross-check) | `mesh.cpp`, `discretizer.cpp`, `engine_super_elastic`, python | `ed3e5d08`…`3055b194` |
 
 ### Phase 1 — MechDiscretizer fault terms
 - `init()` caches each MAT_FRAC connection (`fault_info`) and per-fracture fault normals.
