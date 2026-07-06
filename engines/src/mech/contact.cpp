@@ -295,7 +295,10 @@ int contact::init_fault_mech(conn_mesh* _mesh)
 		eps_n.push_back(f_scale * young_rock[i]);
 		eta.push_back(0.0); // no radiation damping in the quasi-static poroelastic case
 	}
-	states_n = states;
+	// NOTE: do NOT pre-size states_n here (as pm::init_fault also does not). set_state() only fills
+	// states_n when it is still empty; pre-sizing it to TRUE_STUCK would make the model's
+	// set_state(SLIP) leave states_n=TRUE_STUCK, and a timestep cut (post_newtonloop: states=states_n)
+	// would then reset the whole fault to TRUE_STUCK permanently (never releases) -> spuriously stuck.
 	phi.resize(cell_ids.size());
 	fault_stress.resize(ND * cell_ids.size());
 	jacobian_explicit_scheme.resize(cell_ids.size());
