@@ -874,9 +874,11 @@ class UnstructReservoirMech:
                             print('in set_props_tags: ', prop + ' is None')
                             exit(1)
 
-    def init_heterogeneous_properties(self):
+    def init_heterogeneous_properties(self, idata: InputData = None):
         '''
         set matrix poperties using self.props[tag]
+        :param idata: needed only for the mech_discretizer contact path, to append fracture-cell
+                      properties before gradient reconstruction (see _append_frac_properties)
         :return:
         '''
         if self.discretizer_name == 'mech_discretizer':
@@ -920,7 +922,9 @@ class UnstructReservoirMech:
                 self.cs[cell_id] = get_rock_compressibility(
                     kd=kd, biot=biot, poro0=poro
                 )
-            # TODO fracture-cell properties for heterogeneous mech contact (needs idata here)
+            # fracture-cell properties must exist before gradient reconstruction (see init_uniform_properties)
+            if idata is not None:
+                self._append_frac_properties(idata)
         elif self.discretizer_name == 'pm_discretizer':
             self.cs = np.zeros(
                 self.unstr_discr.mat_cells_tot + self.unstr_discr.frac_cells_tot
