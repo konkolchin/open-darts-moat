@@ -1576,13 +1576,28 @@ void Discretizer::calc_matrix_matrix(const mesh::Connection& conn, FlowHeatAppro
 	flux.darcy.a(0, id1) -= Fh;
 	flux.darcy.a(0, id2) += Fh;
 
-	vec1 = conn.c - x1; T1 = dot(vec1, n) / dot(vec1, vec1);
-	vec2 = conn.c - x2;	T2 = -dot(vec2, n) / dot(vec2, vec2);
-	assert(T1 >= 0.0 && T2 >= 0.0);
-	T = (T1 + T2) > EQUALITY_TOLERANCE ? T1 * T2 / (T1 + T2) : 0.0;
+	// Fick (molecular-diffusion) transmissibility via the two-point projection T = T1*T2/(T1+T2).
+	// T1, T2 are the perpendicular projections of the two cell->interface vectors, and they are
+	// only guaranteed non-negative when the two cells sit on OPPOSITE sides of the interface (the
+	// usual matrix-matrix case). For a fault connection (MAT_FRAC / FRAC_MAT / FRAC_FRAC) the
+	// fracture cell is a (near) zero-thickness element lying ON the interface, so its centroid is on
+	// the same side as the interface centroid and T2 (or T1) becomes negative — this is geometrically
+	// degenerate, not a bug in the caller. Molecular diffusion across a zero-thickness fault is not
+	// defined by this two-point scheme (and is unused by the poromechanics engine anyway), so we set
+	// the Fick term to zero for fault connections. The Darcy (pressure) coupling above uses fabs()
+	// distances and remains valid.
+	const bool is_fault_conn = (conn.type == mesh::MAT_FRAC || conn.type == mesh::FRAC_MAT ||
+	                            conn.type == mesh::FRAC_FRAC);
 	flux.fick.a.values = 0.0;
-	flux.fick.a(0, id1) = T;
-	flux.fick.a(0, id2) = -T;
+	if (!is_fault_conn)
+	{
+		vec1 = conn.c - x1; T1 = dot(vec1, n) / dot(vec1, vec1);
+		vec2 = conn.c - x2;	T2 = -dot(vec2, n) / dot(vec2, vec2);
+		assert(T1 >= 0.0 && T2 >= 0.0);
+		T = (T1 + T2) > EQUALITY_TOLERANCE ? T1 * T2 / (T1 + T2) : 0.0;
+		flux.fick.a(0, id1) = T;
+		flux.fick.a(0, id2) = -T;
+	}
 
 	if (with_thermal)
 	{

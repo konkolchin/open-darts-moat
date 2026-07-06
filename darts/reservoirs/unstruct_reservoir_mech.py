@@ -2112,8 +2112,8 @@ class UnstructReservoirMech:
         :param idata: InputData (frac apertures, perm, biot, initial_pressure)
         :return:
         '''
-        frac_apers = self.get_frac_apers(idata)
         if self.discretizer_name == 'pm_discretizer':
+            frac_apers = self.get_frac_apers(idata)  # pm path uses unstr_discr
             # fracture
             for frac_id in range(
                 self.unstr_discr.mat_cells_tot,
