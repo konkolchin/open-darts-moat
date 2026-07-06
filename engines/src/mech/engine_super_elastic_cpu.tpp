@@ -54,6 +54,8 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::init(conn_mesh *mesh_, std::vecto
   geomechanics_mode.resize(mesh_->n_blocks, 0);
   gravity = {0.0, 0.0, 0.0};
   discr = nullptr;
+  SCALE_ROWS = false;
+  max_row_values.resize(mesh_->n_blocks * N_VARS, 0.0);
 
   init_base(mesh_, well_list_, acc_flux_op_set_list_, thermal_var_etor_, params_, timer_);
   this->expose_jacobian();
@@ -1298,7 +1300,61 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 	}
   }
 
+  // equilibrate rows once the whole system (incl. the stiff contact penalty rows) is assembled
+  if (SCALE_ROWS)
+	scale_rows(jacobian);
+
   return 0;
+}
+
+// Row equilibration: divide each Jacobian row and the matching RHS entry by the largest absolute
+// value in that row. Mirrors engine_pm_cpu::scale_rows. Essential with contact mechanics, where the
+// fault penalty rows (eps_t ~ f_scale * mu ~ 1e13) are ~1e8 larger than the matrix stiffness rows;
+// without equilibration the linear solver returns a meaningless update and Newton diverges.
+template <uint8_t NC, uint8_t NP, bool THERMAL>
+void engine_super_elastic_cpu<NC, NP, THERMAL>::scale_rows(csr_matrix_base* jacobian)
+{
+  const index_t n_blocks = mesh->n_blocks;
+  value_t* Jac = jacobian->get_values();
+  const index_t* rows = jacobian->get_rows_ptr();
+  index_t csr_idx_start, csr_idx_end;
+  value_t tmp;
+
+  // largest |entry| per (block-row, variable-equation)
+  std::fill_n(max_row_values.data(), n_blocks * N_VARS, 0.0);
+  for (index_t i = 0; i < n_blocks; i++)
+  {
+	csr_idx_start = rows[i];
+	csr_idx_end = rows[i + 1];
+	for (index_t j = csr_idx_start; j < csr_idx_end; j++)
+	  for (uint8_t c = 0; c < N_VARS; c++)
+		for (uint8_t v = 0; v < N_VARS; v++)
+		{
+		  tmp = fabs(Jac[j * N_VARS_SQ + c * N_VARS + v]);
+		  if (max_row_values[i * N_VARS + c] < tmp)
+			max_row_values[i * N_VARS + c] = tmp;
+		}
+  }
+
+  // divide each row (and its RHS) by that maximum; skip empty rows (max == 0)
+  for (index_t i = 0; i < n_blocks; i++)
+  {
+	csr_idx_start = rows[i];
+	csr_idx_end = rows[i + 1];
+	for (index_t j = csr_idx_start; j < csr_idx_end; j++)
+	  for (uint8_t c = 0; c < N_VARS; c++)
+	  {
+		const value_t s = max_row_values[i * N_VARS + c];
+		if (s == 0.0) continue;
+		for (uint8_t v = 0; v < N_VARS; v++)
+		  Jac[j * N_VARS_SQ + c * N_VARS + v] /= s;
+	  }
+	for (uint8_t c = 0; c < N_VARS; c++)
+	{
+	  const value_t s = max_row_values[i * N_VARS + c];
+	  if (s != 0.0) RHS[i * N_VARS + c] /= s;
+	}
+  }
 }
 
 template <uint8_t NC, uint8_t NP, bool THERMAL>

@@ -206,6 +206,12 @@ public:
   std::vector<index_t> geomechanics_mode;
   std::array<value_t, ND> gravity;
 
+  // row equilibration of the Jacobian/RHS (essential for contact: the fault penalty rows ~1e13 dwarf
+  // the matrix stiffness rows ~1e5, so without scaling the linear solve produces garbage updates)
+  bool SCALE_ROWS;
+  std::vector<value_t> max_row_values;
+  void scale_rows(csr_matrix_base* jacobian);
+
   void apply_global_chop_correction_new(std::vector<value_t> &X, std::vector<value_t> &dX);
   void apply_global_chop_correction(std::vector<value_t> &X, std::vector<value_t> &dX);
 
