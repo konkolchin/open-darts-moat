@@ -229,13 +229,29 @@ same result as pm_discretizer on the same mesh. Three changes in the lab model g
 The load-application worry is resolved: with a properly-constrained case run through the real loop,
 the fault loads, the return-mapping engages, and the whole fault reaches SLIP — matching pm.
 
-**Remaining (not blocking the solve):**
-- Adapt the fault output for the contact case: `write_to_vtk_mech_discretizer` and `compute_fault`
-  assume engine conns == discretizer conns and no fracture cells; they raise on the synthetic
-  fault-traction connections. Solve is unaffected.
-- Quantitative gap / traction-envelope cross-check vs pm (both give slip area 1.0).
-- Then: heterogeneous (2rocks) mech contact; gap-gradient terms to lower the residual floor; RSF /
-  thermal fault terms.
+**Remaining:**
+- Fault output for the contact case — **DONE** (adapted `write_to_vtk_mech_discretizer` +
+  `get_solution_at_point`; both handle the synthetic fault-traction connections / fracture cells).
+
+### UPDATE 4 — quantitative cross-check vs pm: gap is 73× too large (blocking)
+
+`cross_check.py` runs both discretizers through the identical loop and dumps final-step fault stats:
+
+| quantity | pm | mech | verdict |
+|---|---|---|---|
+| slip area | 1.0 | 1.0 | match |
+| `fault_stress` τ/σₙ ratio | 2.246 | 2.242 | match (0.15%) |
+| `fault_stress` σₙ,τ magnitude | ~1e-4 MPa | ~1e-4 MPa | both ≈ 0 (convergence residual, not physical traction) |
+| **gap = fracture-cell \|U\|** | **4.4 µm** | **320 µm** | **73× — real** |
+
+The slip *state* matches pm, but the slip *magnitude* is ~73× too large. `g = X[frac_cell]` is
+shared code, so this is a genuine scaling difference — the mech fault is ~20× too soft. `eps_t/eps_n`
+and `f_scale=1e8` are identical across paths, so the issue is the **discretizer traction↔gap
+coupling** (`merge_tractions_mech` / `calc_contact_traction_mech`: the phase-1 piecewise-constant gap
+term, or a missing area/stiffness factor), not the penalty. **Blocking item for validation.**
+
+Then: heterogeneous (2rocks) mech contact; gap-gradient terms to lower the residual floor; RSF /
+thermal fault terms.
 
 ### Cross-validation plan (vs pm_discretizer)
 - Same sawcut mesh, single material (avoids the known pm bi-material divergence).
