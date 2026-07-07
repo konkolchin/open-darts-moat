@@ -82,6 +82,15 @@ slip→0 at the tips and produces the taper. The mech path does not yet enforce 
 BCs, so with a fully-slipping, uniformly-loaded, edge-spanning fault the equilibrium is genuinely
 uniform.
 
+### Shortcut B (verified): pin the tips → the taper appears
+`B_pin_tips.py` pins the fault TIP cells (top/bottom z-extremes, 22/121) as `TRUE_STUCK` from python
+after `setup_contact_friction`, then runs with `GAP_GRADIENTS=1`. Result (20/20 converge, 0 cuts):
+the gap now **varies (tapers)** — `|U|` from **0.000 mm at the pinned tips** to **0.1185 mm in the
+interior** (was perfectly uniform 320 µm without pins). This confirms end-to-end: the gap-gradient
+term is the enabler, the tip constraint is the driver; together they reproduce the tapered
+(spatially-varying) slip. B is a python-only heuristic (geometric tip detection, no ROLLER-sides) —
+the proper version is A below.
+
 ### Remaining to reproduce pm's taper
 1. **Fault-edge / tip boundary conditions** for the mech path (the actual *driver* of variation) —
    pin the fault cells where the fault meets the domain boundary (analog of pm's STUCK-tip /
