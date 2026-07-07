@@ -393,6 +393,7 @@ namespace dis
 	bool USE_CONNECTION_BASED_GRADIENTS; ///< Flag for using connection-based gradients
 	bool NEUMANN_BOUNDARIES_GRAD_RECONSTRUCTION; ///< Flag for using Neumann boundaries in gradient reconstruction
 	bool GRADIENTS_EXTENDED_STENCIL; ///< Flag for using extended stencil in gradient reconstruction
+	bool FRACTURE_GAP_GRADIENTS; ///< Reconstruct in-fault gap gradients so the fault traction carries a gap-gradient term (spatially-varying slip). Off = phase-1 piecewise-constant gap.
 
 	THMBoundaryCondition bc_thm; ///< THM boundary condition
 
@@ -402,6 +403,14 @@ namespace dis
 	  * @param bc_mech The array of THM boundary conditions.
 	  */
 	  void reconstruct_displacement_gradients_per_cell(const THMBoundaryCondition& bc_mech);
+
+	/**
+	  * @brief Reconstructs the in-fault displacement (gap) gradient within each fracture cell from its
+	  *   FRAC_FRAC neighbours (least squares, regularised in the fault-normal direction). Populates
+	  *   u_grads for the fracture cells so calc_contact_traction_mech can add a gap-gradient term.
+	  *   Only meaningful when FRACTURE_GAP_GRADIENTS is set.
+	  */
+	  void reconstruct_fracture_gap_gradients();
 
 	/**
 	  * @brief Calculates the approximations of fluxes at all interfaces in computational grid

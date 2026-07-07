@@ -58,11 +58,37 @@ Mirror the way the matrix Hooke traction already uses a reconstructed displaceme
    `get_fault_sign_self`) so the gradient term is oriented consistently with the piecewise-constant
    term.
 
-### Status
-- [ ] Study pm `calc_contact_flux_new` gap-gradient reconstruction (reference).
-- [ ] Reconstruct fault-gap gradient in MechDiscretizer.
-- [ ] Add gradient term to `calc_contact_traction_mech`.
-- [ ] Extend stencils + contact CSR walk.
-- [ ] Build, run `lab_uniform sawcut`, check the gap now varies (~30 % taper) and matches pm.
+### Status (2026-07-07)
+- [x] Study pm `calc_contact_flux_new` gap-gradient reconstruction (reference: lines 2565–2581,
+      `frac_grad_coef = -sign·(T·bd((c−y2)ᵀ) + coef2·G2)` applied to `grad[fracture_cell]`).
+- [x] Reconstruct fault-gap gradient in MechDiscretizer — `reconstruct_fracture_gap_gradients()`:
+      least-squares over FRAC_FRAC neighbours, regularised in the fault-normal direction
+      (`M = Σ d_k d_kᵀ + reg·n nᵀ`, invert, `coef_k = M⁻¹ d_k`, `∂u_a/∂x_b += coef_k[b]·(u_k−u_f)`).
+- [x] Add gradient term to `calc_contact_traction_mech` (mirrors pm), extend the traction stencil.
+- [x] Behind flag `FRACTURE_GAP_GRADIENTS` (pybind `fracture_gap_gradients`), **off by default**;
+      lab model enables it with `GAP_GRADIENTS=1`.
+- [x] Build + run `lab_uniform sawcut_resol_11`: **compiles, runs, converges 20/20, 0 cuts**; the
+      reconstruction finds neighbours (121 fault cells, 440 FRAC_FRAC neighbours ≈ 3.6/cell), and the
+      extended stencil is handled by conn_mesh (no CSR out-of-range).
 
-_(Started 2026-07-07.)_
+### Finding — implemented & active, but the uniform test stays uniform
+With the term on, the gap is **still uniform** (`Ux=+183.7 µm` identical every cell) and identical to
+the piecewise-constant result. This is **not** a bug in the term: the gradient of a uniform field is
+zero, so a uniform slip is a self-consistent equilibrium and the gradient term (zero there) cannot
+spontaneously break it. **The gradient term is a necessary *enabler* of spatially-varying slip, but
+not the *driver*.** pm's ~30 % variation on the same case is driven by the **fault-edge / tip
+constraints** — pm pins the fault tips (STUCK edge BCs, from the pm contact fixes), which forces
+slip→0 at the tips and produces the taper. The mech path does not yet enforce equivalent fault-edge
+BCs, so with a fully-slipping, uniformly-loaded, edge-spanning fault the equilibrium is genuinely
+uniform.
+
+### Remaining to reproduce pm's taper
+1. **Fault-edge / tip boundary conditions** for the mech path (the actual *driver* of variation) —
+   pin the fault cells where the fault meets the domain boundary (analog of pm's STUCK-tip /
+   ROLLER-edge treatment in `set_idata_boundary`).
+2. Then re-run with `GAP_GRADIENTS=1` and cross-check the slip profile against pm (expect the
+   ~30 % taper, no longer uniform).
+3. Alternatively, validate the term directly on a case with genuinely non-uniform slip (non-uniform
+   load or fault tips interior to the domain).
+
+_(Started 2026-07-07; term implemented + verified active; driver BCs are the remaining piece.)_

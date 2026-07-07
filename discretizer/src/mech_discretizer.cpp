@@ -33,6 +33,7 @@ MechDiscretizer<MODE>::MechDiscretizer() : W(9, 6)
 
   NEUMANN_BOUNDARIES_GRAD_RECONSTRUCTION = true;
   GRADIENTS_EXTENDED_STENCIL = false;
+  FRACTURE_GAP_GRADIENTS = false;
 }
 
 template <MechDiscretizerMode MODE>
@@ -588,8 +589,94 @@ void MechDiscretizer<MODE>::reconstruct_displacement_gradients_per_cell(const TH
 
   keep_same_stencil_gradients();
 
+  if (FRACTURE_GAP_GRADIENTS)
+    reconstruct_fracture_gap_gradients();
+
   t2 = steady_clock::now();
   cout << "Reconstruction of displacements gradients:\t" << duration_cast<std::chrono::milliseconds>(t2 - t1).count() << "\t[ms]" << endl;
+}
+
+template <MechDiscretizerMode MODE>
+void MechDiscretizer<MODE>::reconstruct_fracture_gap_gradients()
+{
+  // In-fault (tangential) gap gradient per fracture cell, from its FRAC_FRAC neighbours.
+  // Least squares: minimise sum_k |grad*d_k - (u_k - u_f)|^2, d_k = c_k - c_f (in the fault plane).
+  // The normal matrix M = sum_k d_k d_k^T is rank-deficient on a planar fault (null space = fault
+  // normal); regularise with reg*n*n^T so it inverts - the ill-defined normal-direction gradient is
+  // then ~0 (d_k . n = 0 for in-plane neighbours, so the normal component of the coefficients stays 0).
+  const auto& frac_range = mesh->region_ranges.at(mesh::FRACTURE);
+  const uint8_t NU = n_unknowns;
+
+  for (index_t f = frac_range.first; f < frac_range.second; f++)
+  {
+    const index_t local = f - frac_range.first;
+    Matrix nrm(ND, 1);
+    for (uint8_t k = 0; k < ND; k++) nrm.values[k] = fault_normals[ND * local + k];
+
+    // in-fault (FRAC_FRAC) neighbours
+    std::vector<index_t> nbrs;
+    for (index_t j = mesh->adj_matrix_offset[f]; j < mesh->adj_matrix_offset[f + 1]; j++)
+    {
+      const auto& conn = mesh->conns[mesh->adj_matrix[j]];
+      if (conn.type == mesh::FRAC_FRAC)
+      {
+        const index_t kc = mesh->adj_matrix_cols[j];
+        if (kc != f && kc >= frac_range.first && kc < frac_range.second) nbrs.push_back(kc);
+      }
+    }
+
+    auto& g = u_grads[f];
+    // no in-fault neighbours (isolated fault cell): fall back to piecewise-constant (zero gradient)
+    if (nbrs.empty())
+    {
+      g = ApproximationType<MODE>(ND * ND, 1);
+      g.stencil.assign(1, f);
+      g.a.values = 0.0; g.rhs.values = 0.0;
+      continue;
+    }
+
+    const auto& cf = mesh->centroids[f];
+    Matrix M(ND, ND); M.values = 0.0;
+    std::vector<Matrix> d(nbrs.size(), Matrix(ND, 1));
+    value_t scale = 0.0;
+    for (size_t kk = 0; kk < nbrs.size(); kk++)
+    {
+      const auto& ck = mesh->centroids[nbrs[kk]];
+      for (uint8_t r = 0; r < ND; r++) d[kk].values[r] = (ck - cf).values[r];
+      M = M + d[kk] * d[kk].transpose();
+      scale += (d[kk].transpose() * d[kk]).values[0];
+    }
+    M = M + (scale / nbrs.size()) * (nrm * nrm.transpose());  // fill the fault-normal null space
+    if (!M.inv())
+    {
+      g = ApproximationType<MODE>(ND * ND, 1);
+      g.stencil.assign(1, f); g.a.values = 0.0; g.rhs.values = 0.0;
+      continue;
+    }
+
+    std::vector<index_t> st; st.reserve(nbrs.size() + 1);
+    st.push_back(f);
+    for (auto kc : nbrs) st.push_back(kc);
+
+    g = ApproximationType<MODE>(ND * ND, static_cast<index_t>(st.size()));
+    g.a.values = 0.0; g.rhs.values = 0.0;
+    g.stencil = st;
+
+    // grad[a][b] = sum_k (M^{-1} d_k)[b] * (u_k[a] - u_f[a])  -> row a*ND+b, columns u_a of k and f
+    for (size_t kk = 0; kk < nbrs.size(); kk++)
+    {
+      Matrix coef = M * d[kk];  // ND x 1
+      const index_t idk = static_cast<index_t>(kk + 1);  // f is stencil index 0
+      for (uint8_t a = 0; a < ND; a++)
+        for (uint8_t b = 0; b < ND; b++)
+        {
+          const index_t row = a * ND + b;
+          g.a(row, NU * idk + a) += coef.values[b];
+          g.a(row, NU * 0   + a) -= coef.values[b];
+        }
+    }
+    g.sort();  // sorted stencil required for merging
+  }
 }
 
 template <MechDiscretizerMode MODE>
@@ -1148,6 +1235,39 @@ void MechDiscretizer<MODE>::calc_contact_traction_mech(index_t cell_id, index_t 
 	B2n = biots[m2] * n;
 	hooke_approx.a(n_unknowns * idf, { (size_t)hooke_approx.a.M, ND }, { (size_t)hooke_approx.a.N, 1 }) += sign * T.values;
 	hooke_approx.a(n_unknowns * idf + ND, { (size_t)hooke_approx.a.M, 1 }, { (size_t)hooke_approx.a.N, 1 }) += (coef2 * (B1n - B2n)).values;
+
+	// Gap-gradient term (spatially-varying slip): the gap at the fault face is gap_f + grad_g*(c - x_f),
+	// so the traction gains grad_coef*(reconstructed fault-cell gradient), coupling the fault cell to its
+	// in-fault neighbours (mech analog of pm_discretizer::calc_contact_flux_new gap-gradient block).
+	if (FRACTURE_GAP_GRADIENTS)
+	{
+	  Matrix cy2(ND, 1);
+	  for (uint8_t k = 0; k < ND; k++) cy2.values[k] = conn.c.values[k] - y2.values[k];
+	  Matrix frac_grad_coef(ND, ND * ND);
+	  frac_grad_coef = (T * make_block_diagonal(cy2.transpose(), ND) + coef2 * G2) * (-sign);
+
+	  const auto& fg = u_grads[f];
+	  Matrix contrib = frac_grad_coef * fg.a;  // (ND x n_unknowns * fg.stencil)
+	  for (size_t s = 0; s < fg.stencil.size(); s++)
+	  {
+		const index_t cellk = fg.stencil[s];
+		std::pair<bool, size_t> rk = findInVector(hooke_approx.stencil, cellk);
+		size_t idk;
+		if (rk.first) { idk = rk.second; }
+		else
+		{
+		  idk = hooke_approx.stencil.size();
+		  hooke_approx.stencil.push_back(cellk);
+		  Matrix a_new(static_cast<index_t>(hooke_approx.a.M), static_cast<index_t>(hooke_approx.a.N) + n_unknowns);
+		  for (index_t row = 0; row < hooke_approx.a.M; row++)
+			copy_n(std::begin(hooke_approx.a.values) + row * hooke_approx.a.N, hooke_approx.a.N, std::begin(a_new.values) + row * a_new.N);
+		  hooke_approx.a = a_new;
+		}
+		for (uint8_t d = 0; d < ND; d++)
+		  for (uint8_t v = 0; v < n_unknowns; v++)
+			hooke_approx.a(d, n_unknowns * idk + v) += contrib(d, n_unknowns * s + v);
+	  }
+	}
 
 	hooke_approx.sort(); // sorted stencil is required for merging with the opposite side
 
