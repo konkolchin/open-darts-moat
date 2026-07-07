@@ -212,6 +212,11 @@ public:
   std::vector<value_t> max_row_values;
   void scale_rows(csr_matrix_base* jacobian);
 
+  // damped Newton for contact: when the residual stops decreasing (stick/slip chatter on a
+  // bi-material fault produces a limit cycle), under-relax the update by this factor to break it.
+  // <= 0 disables. Applied only when contacts are present.
+  value_t contact_newton_damping;
+
   void apply_global_chop_correction_new(std::vector<value_t> &X, std::vector<value_t> &dX);
   void apply_global_chop_correction(std::vector<value_t> &X, std::vector<value_t> &dX);
 

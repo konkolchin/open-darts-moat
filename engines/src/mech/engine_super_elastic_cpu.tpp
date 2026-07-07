@@ -56,6 +56,7 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::init(conn_mesh *mesh_, std::vecto
   discr = nullptr;
   SCALE_ROWS = false;
   max_row_values.resize(mesh_->n_blocks * N_VARS, 0.0);
+  contact_newton_damping = 0.0;  // disabled by default; set >0 (e.g. 0.2) for bi-material contact
 
   init_base(mesh_, well_list_, acc_flux_op_set_list_, thermal_var_etor_, params_, timer_);
   this->expose_jacobian();
@@ -1582,13 +1583,25 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::apply_newton_update(value_t dt)
 	if (op_axis_min[0].size() > 0)
 		apply_obl_axis_local_correction(X, dX);
 
+	// Damped Newton for contact chatter: on a bi-material fault the return-mapping stick/slip flip
+	// settles into a limit cycle where the displacement residual oscillates instead of decreasing.
+	// A consistent (always-on) under-relaxation by contact_newton_damping freezes the flipping active
+	// set — with a small enough factor the trial traction barely changes between iterations, the
+	// stick/slip states stop flipping, and Newton converges to that active set's solution. Damping
+	// only "when the residual increases" does not work: the intervening full steps re-excite the
+	// cycle. Kept off (=0) by default so single-material runs are undamped/fast. Only active with
+	// contacts and damping > 0.
+	value_t nu_coef = newton_update_coefficient;
+	if (contact_newton_damping > 0.0 && !contacts.empty())
+		nu_coef *= contact_newton_damping;
+
 	for (index_t i = 0; i < mesh->n_blocks; i++)
 	{
 		for (uint8_t c = 0; c < NC_ - 1; c++)
-			X[N_VARS * i + Z_VAR + c] -= newton_update_coefficient * dX[N_VARS * i + Z_VAR + c];
+			X[N_VARS * i + Z_VAR + c] -= nu_coef * dX[N_VARS * i + Z_VAR + c];
 		for (uint8_t d = 0; d < ND; d++)
-			X[N_VARS * i + U_VAR + d] -= newton_update_coefficient * dX[N_VARS * i + U_VAR + d];
-		X[N_VARS * i + P_VAR] -= newton_update_coefficient * dX[N_VARS * i + P_VAR];
+			X[N_VARS * i + U_VAR + d] -= nu_coef * dX[N_VARS * i + U_VAR + d];
+		X[N_VARS * i + P_VAR] -= nu_coef * dX[N_VARS * i + P_VAR];
 	}
 	if (THERMAL)
 	{
