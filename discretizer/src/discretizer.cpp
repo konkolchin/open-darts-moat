@@ -480,7 +480,10 @@ void Discretizer::reconstruct_pressure_gradients_per_cell(const BoundaryConditio
 		for (int j = mesh->adj_matrix_offset[i]; j < mesh->adj_matrix_offset[i + 1]; j++)
 		{
 			const auto& conn = mesh->conns[mesh->adj_matrix[j]];
-			if (conn.type == mesh::FRAC_FRAC || conn.type == mesh::FRAC_FRAC)
+			// count FRAC_FRAC and FRAC_BOUND: the iteration below advances `counter` for both, so A /
+			// temp_stencil must be sized for both (the FRAC_BOUND branch was latent until fault-edge
+			// connections were created - see mesh gmsh_mesh_construct_connections).
+			if (conn.type == mesh::FRAC_FRAC || conn.type == mesh::FRAC_BOUND)
 				conns_num++;
 		}
 

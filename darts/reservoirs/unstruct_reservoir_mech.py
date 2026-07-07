@@ -638,10 +638,14 @@ class UnstructReservoirMech:
         self.pz_bounds_rhs = np.zeros(self.n_state * self.n_bounds)
 
         if self.discretizer_name == 'mech_discretizer':
-            # mapping boundary connections
-            self.id_sorted = np.argsort(self.adj_matrix_cols)[
-                -self.n_bounds :
-            ]  # store it to self. as it will be used in init_bc_rhs() further
+            # mapping boundary connections: select the connections whose neighbour is a MATRIX boundary
+            # element (region BOUNDARY), sorted ascending by element id so id_sorted[i] <-> boundary
+            # element (BOUNDARY.first + i). Selecting by region (not by the largest adj_matrix_cols)
+            # excludes FRAC_BOUND connections, whose FRACTURE_BOUNDARY neighbours have even higher ids.
+            amc = np.asarray(self.adj_matrix_cols)
+            bnd0, bnd1 = self.discr_mesh.region_ranges[elem_loc.BOUNDARY]
+            sel = np.where((amc >= bnd0) & (amc < bnd1))[0]
+            self.id_sorted = sel[np.argsort(amc[sel])]  # used in init_bc_rhs() further
             self.id_boundary_conns = self.adj_matrix[self.id_sorted]
 
             ap = np.ones(self.n_bounds)

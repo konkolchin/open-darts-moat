@@ -388,7 +388,37 @@ void Mesh::gmsh_mesh_construct_connections(const PhysicalTags& tags)
 							conns.push_back(conn);
 							counter++;
 						}
-						//else if(el2.loc == FRACTURE || el2.loc == FRACTURE_BOUNDARY)
+						else if ((el1.loc == FRACTURE && el2.loc == FRACTURE_BOUNDARY) ||
+								 (el1.loc == FRACTURE_BOUNDARY && el2.loc == FRACTURE))
+						{
+							// fault edge / tip: a fracture cell (2D) shares an edge (2 nodes) with a
+							// fracture-boundary line element - create a FRAC_BOUND connection so the
+							// fault-edge BC (STUCK tips / ROLLER sides) can be applied there.
+							const bool e1_frac = (el1.loc == FRACTURE);
+							const auto& frac_el = e1_frac ? el1 : el2;
+							const auto& bnd_el  = e1_frac ? el2 : el1;
+							Connection conn;
+							conn.conn_id = counter;
+							conn.pts_offset = offset;
+							conn.n_pts = static_cast<uint8_t>(len);
+							conn_nodes.insert(conn_nodes.end(), intersect.end() - len, intersect.end());
+							conn.elem_id1 = frac_el.elem_id;   // fracture cell first (as MAT_BOUND: cell first)
+							conn.elem_id2 = bnd_el.elem_id;
+							conn.calculate_centroid(nodes, conn_nodes);
+							conn.calculate_area(nodes, conn_nodes);
+							conn.area *= init_apertures[frac_el.elem_id - region_ranges[FRACTURE].first]; // edge length * aperture
+							// no calculate_normal: it indexes cell connectivity (elems/elem_nodes) that does
+							// not apply to a 1D fracture-boundary element; the normal is unused for FRAC_BOUND
+							// (this connection only carries the fault-edge BC detection, not a flux).
+							conn.n.values[0] = conn.n.values[1] = conn.n.values[2] = 0.0;
+							// dedup: record in the FRACTURE cell's conn_set (always a valid cell row)
+							if (e1_frac) { id1.push_back(el2.elem_id); id_size1++; }
+							else         { id2.push_back(el1.elem_id); id_size2++; }
+							offset += conn.n_pts;
+							conn.type = FRAC_BOUND;
+							conns.push_back(conn);
+							counter++;
+						}
 					}
 				}
 			}

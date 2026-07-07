@@ -360,6 +360,7 @@ namespace dis
 
 	std::vector<index_t> ref_contact_ids; ///< Per fracture cell (local index): global id of the reference fracture cell of its fault (defines the gap sign convention).
 	std::vector<value_t> fault_normals;   ///< Per fracture cell (local index): ND components of the fault normal, computed at init(); single source of truth for the gap sign.
+	std::vector<std::vector<index_t>> fault_boundary_elems; ///< Per fracture cell (local index): global ids of the boundary elements it connects to via FRAC_BOUND (fault edges/tips). Python maps these to tags -> BC to pin STUCK fault edges.
 
 	/**
 	  * @brief Sign that makes the gap sign convention uniform along a fault.

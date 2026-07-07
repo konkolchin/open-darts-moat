@@ -91,13 +91,30 @@ term is the enabler, the tip constraint is the driver; together they reproduce t
 (spatially-varying) slip. B is a python-only heuristic (geometric tip detection, no ROLLER-sides) —
 the proper version is A below.
 
-### Remaining to reproduce pm's taper
-1. **Fault-edge / tip boundary conditions** for the mech path (the actual *driver* of variation) —
-   pin the fault cells where the fault meets the domain boundary (analog of pm's STUCK-tip /
-   ROLLER-edge treatment in `set_idata_boundary`).
-2. Then re-run with `GAP_GRADIENTS=1` and cross-check the slip profile against pm (expect the
-   ~30 % taper, no longer uniform).
-3. Alternatively, validate the term directly on a case with genuinely non-uniform slip (non-uniform
-   load or fault tips interior to the domain).
+### Proper fault-edge BCs A (implemented + verified)
+The driver of the taper — the fault-edge/tip BCs — was entirely absent from the mech path, at **three**
+levels (all now fixed):
+1. **Mesh** (`mesh.cpp gmsh_mesh_construct_connections`): the `len==2` edge-sharing branch only made
+   FRACTURE–FRACTURE (FRAC_FRAC) connections; **no FRAC_BOUND** (fracture cell ↔ fracture-boundary
+   line) connections were created, even though the FRACTURE_BOUNDARY elements (tags 91/92) exist.
+   Added the FRAC_BOUND construction (skips `calculate_normal` — unused for a 1D boundary; dedup in
+   the fracture cell's `conn_set`). → 44 FRAC_BOUND connections now created.
+2. **Flow discretizer** (`discretizer.cpp reconstruct_pressure_gradients_per_cell`): the FRAC_BOUND
+   branch that advances `counter` was **latent** (never ran) and the pre-count had a typo
+   (`FRAC_FRAC || FRAC_FRAC`) so `A`/`temp_stencil` were undersized → out-of-range once FRAC_BOUND
+   connections appeared. Fixed the pre-count to include FRAC_BOUND.
+3. **Boundary-array mapping** (`unstruct_reservoir_mech.init_arrays_boundary_condition`): boundary
+   connections were selected as the largest-`adj_matrix_cols` connections; FRACTURE_BOUNDARY ids
+   (2013–2057) are higher than matrix BOUNDARY (1331–2013), so FRAC_BOUND connections were wrongly
+   picked. Fixed to select by the BOUNDARY region range.
 
-_(Started 2026-07-07; term implemented + verified active; driver BCs are the remaining piece.)_
+Discretizer exposes `fault_boundary_elems` (per fracture cell: adjacent fracture-boundary element
+ids). `model.setup_contact_friction` maps those to tags → `idata.boundary` and pins the STUCK-tip
+cells (`at != 0`) as `TRUE_STUCK`; ROLLER sides are left slipping — the real BC, not geometry.
+
+**Result** (`GAP_GRADIENTS=1`, 20/20 converge, 0 cuts): 22/121 fault cells pinned from tag-92 STUCK;
+the gap **tapers**, `Ux [0, 0.068] mm`, `Uz [0, 0.097] mm` (0 at tips → interior peak) — identical to
+the geometric shortcut B, now driven by the actual mesh BC. **Spatially-varying slip achieved
+end-to-end (mesh → discretizer → contact).**
+
+_(2026-07-07: gap-gradient term + proper FRAC_BOUND fault-edge BCs both implemented and verified.)_

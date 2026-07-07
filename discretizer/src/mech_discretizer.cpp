@@ -95,6 +95,7 @@ void MechDiscretizer<MODE>::init()
   fault_info.clear();
   fault_info.resize(mesh->region_ranges.at(mesh::MATRIX).second);
   fault_normals.assign(ND * n_fracs, 0.0);
+  fault_boundary_elems.assign(n_fracs, std::vector<index_t>());
   if (n_fracs > 0)
   {
 	if constexpr (MODE == THERMOPOROELASTIC)
@@ -112,6 +113,12 @@ void MechDiscretizer<MODE>::init()
 	  for (index_t j = mesh->adj_matrix_offset[f]; j < mesh->adj_matrix_offset[f + 1]; j++)
 	  {
 		const auto& conn = mesh->conns[mesh->adj_matrix[j]];
+		// fault-edge / tip: record the boundary element so python can apply its BC (STUCK/ROLLER)
+		if (conn.type == mesh::FRAC_BOUND)
+		{
+		  fault_boundary_elems[f - frac_range.first].push_back(mesh->adj_matrix_cols[j]);
+		  continue;
+		}
 		if (conn.type != mesh::FRAC_MAT && conn.type != mesh::MAT_FRAC) continue;
 		const index_t m = mesh->adj_matrix_cols[j];
 
@@ -150,6 +157,11 @@ void MechDiscretizer<MODE>::init()
 	// default reference cells: the first fracture cell (python can override ref_contact_ids)
 	if (ref_contact_ids.size() != static_cast<size_t>(n_fracs))
 	  ref_contact_ids.assign(n_fracs, frac_range.first);
+
+	index_t n_edge = 0, n_be = 0;
+	for (const auto& v : fault_boundary_elems) { if (!v.empty()) n_edge++; n_be += static_cast<index_t>(v.size()); }
+	cout << "[fault-boundary] " << n_edge << "/" << n_fracs << " fracture cells touch a FRAC_BOUND edge ("
+		 << n_be << " boundary connections)" << endl;
   }
 }
 

@@ -42,6 +42,7 @@ struct mech_discretizer_exposer
 	  .def_readwrite("velocity_approx", &MechDiscretizer<MODE>::velocity_approx)
 	  .def_readwrite("ref_contact_ids", &MechDiscretizer<MODE>::ref_contact_ids)
 	  .def_readwrite("fault_normals", &MechDiscretizer<MODE>::fault_normals)
+	  .def_readwrite("fault_boundary_elems", &MechDiscretizer<MODE>::fault_boundary_elems)
 	  .def_readwrite("neumann_boundaries_grad_reconstruction", &MechDiscretizer<MODE>::NEUMANN_BOUNDARIES_GRAD_RECONSTRUCTION)
 	  .def_readwrite("gradients_extended_stencil", &MechDiscretizer<MODE>::GRADIENTS_EXTENDED_STENCIL)
 	  .def_readwrite("fracture_gap_gradients", &MechDiscretizer<MODE>::FRACTURE_GAP_GRADIENTS)
