@@ -279,11 +279,22 @@ silence it.
 
 ---
 
+## Done since the initial phases
+
+- **Validated vs pm** (single material): gap 2.5%, fault stresses 0.00% at equal loading (UPDATE 4).
+- **Fault VTK / MCC output** adapted for the contact case.
+- **Bi-material (2rocks) mech contact**: converges via damped Newton (`contact_newton_damping`);
+  `_append_frac_properties` wired for the heterogeneous path. mech runs the true bi-material fault,
+  which pm cannot (see `contact_status.md`). Fixed the `states_n` pre-sizing bug (permanent
+  TRUE_STUCK after a cut).
+- **Spatially-varying slip**: gap-gradient term (`GAP_GRADIENTS`) + proper FRAC_BOUND fault-edge BCs
+  (mesh + discretizer + BC mapping + tip pinning). The gap now tapers to the STUCK tips, matching
+  pm's elliptical profile. See `notes/gap_gradient_terms.md`.
+
 ## Open items
 
-- Complete the assembly / Newton solve and the pm cross-validation (Phase 6).
-- Heterogeneous (2rocks) mech contact: `_append_frac_properties` for the heterogeneous property
-  path needs `idata` (currently uniform only).
+- Re-cross-check the (now tip-pinned, tapered) mech slip profile vs pm at equal loading.
+- Adaptive damping to recover single-material Newton speed (damping costs ~3→~16 it/step).
 - `apply_direction_chop` and `LOCAL_ITERATIONS`/`FLUX_FROM_PREVIOUS_ITERATION` solvers are still
   pm-only; only RETURN_MAPPING is wired for mech.
 - RSF / slip-weakening / thermal (THERMOPOROELASTIC) fault terms are future work.

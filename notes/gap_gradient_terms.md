@@ -1,5 +1,21 @@
 # Spatially-varying slip: gap-gradient terms for the mech_discretizer contact
 
+## Status: DONE (2026-07-07)
+
+Spatially-varying (tapered) fault slip now works end-to-end on the mech_discretizer contact path,
+via two pieces that were both missing:
+
+1. **Gap-gradient term** (`FRACTURE_GAP_GRADIENTS`, enable with `GAP_GRADIENTS=1`) — couples each
+   fault cell's traction to its FRAC_FRAC neighbours' gaps (was piecewise-constant). *Enabler* of
+   varying slip.
+2. **Fault-edge / tip BCs (FRAC_BOUND)** — creates the fault-edge connections (absent from the mech
+   mesh), detects them, and pins the STUCK-tip fault cells from the real BC tags. *Driver* of the
+   variation. Now always on for mech contact.
+
+Verified on `lab_uniform sawcut_resol_11`: 20/20 converge, 0 cuts, 22/121 tip cells pinned; the gap
+**tapers** (0 at the tips → interior peak) — the physically-correct elliptical slip profile, matching
+pm. Details in the sections below.
+
 ## What "spatially-varying slip" means
 
 Slip is the relative tangential displacement across the fault (how far the two walls slide past each
