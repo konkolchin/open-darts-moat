@@ -647,14 +647,25 @@ def run_all():
               'timesteps': np.ones(25),
               'depletion': {'mode': 'uniform', 'value': -290.6 / 25},
               'friction_law': 'slip_weakening',
+              'use_pardiso': True,
               'mesh_file': 'meshes/new_setup_coarse_longer.geo'}
     # commented because it is very long
     #cases += [config]
 
     config = {'mode': 'mixed',
+              'timesteps': np.ones(25),
+              'depletion': {'mode': 'uniform', 'value': -290.6 / 25},
+              'friction_law': 'slip_weakening',
+              'use_pardiso': True,
+              'mesh_file': 'meshes/new_setup_fine.geo'}
+    # commented because it is very long
+    cases += [config]
+
+    config = {'mode': 'mixed',
               'timesteps': 5 * np.ones(4),
               'depletion': {'mode': 'well', 'value': -250.0},
               'friction_law': 'slip_weakening',
+              'use_pardiso': True,
               'mesh_file': 'meshes/new_setup_coarse.geo'}
     #cases += [config]
 
@@ -692,5 +703,5 @@ def run_all():
     # plot_profiles(data_folder=output_directory, labels=labels, analytics=None, animate=True)
 
 if __name__ == '__main__':
-    run_tests()
-    #run_all()
+    #run_tests()
+    run_all()
