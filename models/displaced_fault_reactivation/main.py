@@ -14,7 +14,34 @@ try:
 except:
     pass
 
-def run_python(m, days=0, restart_dt=0, log_3d_body_path=0, init_step = False):
+def format_simulation_time(t: float) -> str:
+    """Converts a time in days (float) into a string showing 
+
+    days, minutes, seconds, and milliseconds.
+    """
+    # 1. Extract whole days
+    days = int(t)
+
+    # 2. Convert remaining fractional days to total minutes
+    # (1 day = 1440 minutes)
+    remaining_days = t - days
+    total_minutes = remaining_days * 1440
+    minutes = int(total_minutes)
+
+    # 3. Convert remaining fractional minutes to total seconds
+    remaining_minutes = total_minutes - minutes
+    total_seconds = remaining_minutes * 60
+    seconds = int(total_seconds)
+
+    # 4. Convert remaining fractional seconds to milliseconds
+    remaining_seconds = total_seconds - seconds
+    milliseconds = int(round(remaining_seconds * 1000))
+
+    # Return the formatted string
+    return f"{days} days + {minutes} min + {seconds} sec + {milliseconds} msec"
+
+
+def run_python(m, days=0, restart_dt=0, max_time_steps_num=6000, log_3d_body_path=0, init_step = False):
     if days:
         runtime = days
     else:
@@ -56,12 +83,15 @@ def run_python(m, days=0, restart_dt=0, log_3d_body_path=0, init_step = False):
         if converged:
             t += dt
             ts = ts + 1
-            print("# %d \tT = %3g\tDT = %2g\tNI = %d\tLI=%d"
-                   % (ts, t, dt, m.e.n_newton_last_dt, m.e.n_linear_last_dt))
+            t_str = format_simulation_time(t)
+            print("# %d\t%s\tDT = %2g\tNI = %d\tLI=%d"
+                   % (ts, t_str, dt, m.e.n_newton_last_dt, m.e.n_linear_last_dt))
             if not init_step:
-                m.reservoir.write_to_vtk(m.output_directory, m.ith_step + 1, m.physics.engine, dt)
+                if m.ith_step > 1000 and m.ith_step % 10 == 0:
+                    m.reservoir.write_to_vtk(m.output_directory, m.ith_step + 1, m.physics.engine, dt)
                 m.ith_step += 1
-                if m.ith_step > 1000:
+                if m.ith_step > max_time_steps_num:
+					print('Exit due to exceed of max_time_steps_num=', max_time_steps_num)
                     exit(0)
 
             if m.physics.engine.n_newton_last_dt < 4:
@@ -650,7 +680,7 @@ def run_all():
               'use_pardiso': True,
               'mesh_file': 'meshes/new_setup_coarse_longer.geo'}
     # commented because it is very long
-    #cases += [config]
+    cases += [config]
 
     config = {'mode': 'mixed',
               'timesteps': np.ones(25),
@@ -659,7 +689,7 @@ def run_all():
               'use_pardiso': True,
               'mesh_file': 'meshes/new_setup_fine.geo'}
     # commented because it is very long
-    cases += [config]
+    #cases += [config]
 
     config = {'mode': 'mixed',
               'timesteps': 5 * np.ones(4),
@@ -674,14 +704,14 @@ def run_all():
               'depletion': {'mode': 'uniform', 'value': -250.0},
               'friction_law': 'static',
               'mesh_file': 'meshes/new_setup_coarse.geo'}
-    cases += [config]
+    #cases += [config]
 
     config = {'mode': 'quasi_static',
               'timesteps': [1.0],
               'depletion': {'mode': 'uniform', 'value': -172.4}, # -172.685 is more precise, requires finer mesh
               'friction_law': 'slip_weakening',
               'mesh_file': 'meshes/new_setup_coarse.geo'}
-    cases += [config]
+    #cases += [config]
 
     config = {'mode': 'quasi_static',
               'timesteps': 25 * [1.0],
