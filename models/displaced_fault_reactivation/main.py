@@ -91,7 +91,7 @@ def run_python(m, days=0, restart_dt=0, max_time_steps_num=6000, log_3d_body_pat
                     m.reservoir.write_to_vtk(m.output_directory, m.ith_step + 1, m.physics.engine, dt)
                 m.ith_step += 1
                 if m.ith_step > max_time_steps_num:
-					print('Exit due to exceed of max_time_steps_num=', max_time_steps_num)
+                    print('Exit due to exceed of max_time_steps_num=', max_time_steps_num)
                     exit(0)
 
             if m.physics.engine.n_newton_last_dt < 4:
@@ -217,7 +217,8 @@ def run_timestep_python(m, dt, t):
     return converged
 
 def get_output_folder(config={'mode': 'quasi_static', 'depletion': {'mode': 'uniform'}, 'friction_law': 'static'}):
-    return 'sol_' + config['mode'] + '_' + config['depletion']['mode'] + '_' + config['friction_law']
+    return 'sol_' + config['mode'] + '_' + config['depletion']['mode'] + '_' + config['friction_law'] + '_' + os.path.basename(config['mesh_file'])
+    
 def run_and_plot(config: dict, plot_analytics: bool=False, compare_with_ref=False):
     t = config['timesteps']
 
