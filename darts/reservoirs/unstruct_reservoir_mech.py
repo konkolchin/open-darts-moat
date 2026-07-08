@@ -2108,7 +2108,13 @@ class UnstructReservoirMech:
                 disc_stiffness(0.0, 0.0)
             )  # unused (matrix stiffness drives the fault)
             if self.thermoporoelasticity:
-                self.discr.heat_conductions.append(disc_matrix33(0.0))
+                # give the fault a real heat conductivity (matrix value) so it conducts heat across
+                # itself and its temperature DOF is constrained (a zero-conductivity fault leaves the
+                # fault-cell energy row singular -> the thermal contact solve blows up). Thermal
+                # expansion of the thin fault is left at zero (no fault thermal-stress term yet).
+                kcond = idata.rock.thermal_conductivity
+                kcond = kcond if np.isscalar(kcond) else kcond[0]
+                self.discr.heat_conductions.append(disc_matrix33(kcond))
                 self.discr.thermal_expansions.append(disc_matrix33(0.0))
 
     def init_fractures(self, idata: InputData):

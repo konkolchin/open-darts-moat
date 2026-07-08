@@ -892,10 +892,12 @@ void MechDiscretizer<MODE>::calc_interface_approximations()
 		  flux2.biot_traction = LinearApproximation<Pvar>(ND, static_cast<index_t>(st_union2.size()));
 		  flux2.biot_traction.stencil = st_union2;
 		  if constexpr (MODE == THERMOPOROELASTIC) {
-			// fault treated as thermally insulating for now (heat_conductions[fracture]==0): zero heat
-			// flux and thermal traction on this connection, sized on the common stencil.
+			// two-point conductive heat flux across the fault (matrix<->fault); constrains the fault
+			// temperature so its energy row is non-singular. Thermal traction (thermal stress) is zero.
 			flux2.flow.fourier = LinearApproximation<Tvar>(1, static_cast<index_t>(st_union2.size()));
 			flux2.flow.fourier.stencil = st_union2;
+			calc_fault_fourier_twopoint(conn, st_union2, flux2.flow.fourier);
+			flux2.flow.fourier.a.values *= sign * conn.area;
 			flux2.thermal_traction = LinearApproximation<Tvar>(ND, static_cast<index_t>(st_union2.size()));
 			flux2.thermal_traction.stencil = st_union2;
 		  }
@@ -974,6 +976,8 @@ void MechDiscretizer<MODE>::calc_interface_approximations()
 		if constexpr (MODE == THERMOPOROELASTIC) {
 			flux.flow.fourier = LinearApproximation<Tvar>(1, static_cast<index_t>(st.size()));
 			flux.flow.fourier.stencil = st;
+			calc_fault_fourier_twopoint(conn, st, flux.flow.fourier);
+			flux.flow.fourier.a.values *= sign * conn.area;
 			flux.thermal_traction = LinearApproximation<Tvar>(ND, static_cast<index_t>(st.size()));
 			flux.thermal_traction.stencil = st;
 		}
@@ -1026,9 +1030,11 @@ void MechDiscretizer<MODE>::calc_interface_approximations()
 		flux.biot_traction = LinearApproximation<Pvar>(ND, static_cast<index_t>(st_union.size()));
 		flux.biot_traction.stencil = st_union;
 		if constexpr (MODE == THERMOPOROELASTIC) {
-			// insulating fault: zero heat flux and thermal traction, sized on the common stencil
+			// two-point conductive heat flux across the fault (fault<->matrix)
 			flux.flow.fourier = LinearApproximation<Tvar>(1, static_cast<index_t>(st_union.size()));
 			flux.flow.fourier.stencil = st_union;
+			calc_fault_fourier_twopoint(conn, st_union, flux.flow.fourier);
+			flux.flow.fourier.a.values *= sign * conn.area;
 			flux.thermal_traction = LinearApproximation<Tvar>(ND, static_cast<index_t>(st_union.size()));
 			flux.thermal_traction.stencil = st_union;
 		}
@@ -1418,6 +1424,40 @@ void MechDiscretizer<MODE>::calc_fault_vol_strain_mech(index_t cell_id, index_t 
 	vs_approx.a.values[n_unknowns * idf + ND] += r11 * r2 * (coef_biot * (B1n - B2n)).values[0];
 
 	vs_approx.sort();
+}
+
+template <MechDiscretizerMode MODE>
+void MechDiscretizer<MODE>::calc_fault_fourier_twopoint(const mesh::Connection& conn,
+	const std::vector<index_t>& stencil, LinearApproximation<Tvar>& fourier)
+{
+	// Two-point conductive heat flux across a fault flow connection (matrix<->fault or fault<->fault):
+	//   q = Fh * (T_1 - T_2),  Fh = -lam1*lam2 / (lam1*d2 + lam2*d1)   (harmonic co-normal conductance)
+	// written on the supplied superset stencil (fourier must already be sized/zeroed on it). This is
+	// the heat analog of Discretizer::calc_fault_fault (which does the same for darcy). Without it the
+	// fault-cell temperature is unconstrained and the thermal-contact energy row is singular.
+	Matrix n(ND, 1), C1n(ND, 1), C2n(ND, 1);
+	const auto& x1 = mesh->centroids[conn.elem_id1];
+	const auto& x2 = mesh->centroids[conn.elem_id2];
+	copy_n(std::begin(conn.n.values), ND, std::begin(n.values));
+	if (dot(conn.c - x1, conn.n) < 0.0) n.values *= -1.0;
+
+	C1n = heat_conductions[conn.elem_id1] * n;
+	C2n = heat_conductions[conn.elem_id2] * n;
+	const value_t lam1 = (n.transpose() * C1n).values[0];
+	const value_t lam2 = (n.transpose() * C2n).values[0];
+	const value_t d1 = fabs(dot(conn.c - x1, n));
+	const value_t d2 = fabs(dot(x2 - conn.c, n));
+	const value_t denom = lam1 * d2 + lam2 * d1;
+	if (denom <= EQUALITY_TOLERANCE) return; // one side non-conductive -> no heat flux
+	const value_t Fh = -lam1 * lam2 / denom;
+
+	const auto it1 = std::find(stencil.begin(), stencil.end(), conn.elem_id1);
+	const auto it2 = std::find(stencil.begin(), stencil.end(), conn.elem_id2);
+	if (it1 == stencil.end() || it2 == stencil.end()) return; // both cells must be in the stencil
+	const size_t id1 = std::distance(stencil.begin(), it1);
+	const size_t id2 = std::distance(stencil.begin(), it2);
+	fourier.a(0, static_cast<index_t>(id1)) -= Fh;
+	fourier.a(0, static_cast<index_t>(id2)) += Fh;
 }
 
 template <MechDiscretizerMode MODE>

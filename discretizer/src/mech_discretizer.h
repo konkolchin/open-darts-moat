@@ -259,6 +259,16 @@ namespace dis
 									  ApproximationType<MODE>& vs_approx);
 
 	/**
+	  * @brief Two-point (TPFA) heat-conduction flux for a fault flow connection, written directly on
+	  *        the supplied (superset) stencil. Mirrors Discretizer::calc_fault_fault (darcy) but uses
+	  *        heat_conductions and no DARCY_CONSTANT. Constrains the fault-cell temperature so its
+	  *        energy row is not singular. Result is per unit area (caller scales by sign*conn.area).
+	  */
+	  void calc_fault_fourier_twopoint(const mesh::Connection& conn,
+									   const std::vector<index_t>& stencil,
+									   LinearApproximation<Tvar>& fourier);
+
+	/**
 	  * @brief Expands an approximation to a wider (sorted, superset) stencil, zero-filling new entries.
 	  */
 	  template <VarName... Vs>
