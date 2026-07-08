@@ -424,8 +424,12 @@ int contact::init_local_iterations()
 void contact::set_state(const ContactState& state)
 {
 	fill_n(states.begin(), states.size(), state);
+	// Initialise the committed state as well when it is still empty. NOTE: the previous code did
+	// fill_n(states_n.begin(), states_n.size(), state) which is a no-op on an empty vector (size()==0),
+	// so states_n stayed empty; the first timestep cut then restored states = states_n (empty) and the
+	// next assembly indexed states[i] out of range. assign() sizes and fills it in one step.
 	if (!states_n.size())
-		fill_n(states_n.begin(), states_n.size(), state);
+		states_n.assign(states.size(), state);
 }
 void contact::merge_tractions_biot(const index_t i, const vector<value_t>& fluxes, const vector<value_t>& fluxes_biot, const vector<value_t>& X,
 													const vector<value_t>& fluxes_n, const vector<value_t>& fluxes_biot_n, const vector<value_t>& Xn,

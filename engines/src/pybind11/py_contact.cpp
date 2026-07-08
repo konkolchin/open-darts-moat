@@ -39,6 +39,7 @@ void pybind_contact(py::module &m)
 		.def_readwrite("phi", &contact::phi) \
 		.def_readwrite("S", &contact::S) \
 		.def_readwrite("states", &contact::states) \
+		.def_readwrite("states_n", &contact::states_n) \
 		.def_readwrite("fault_tag", &contact::fault_tag) \
 		.def_readwrite("eps_t", &contact::eps_t) \
 		.def_readwrite("eps_n", &contact::eps_n) \

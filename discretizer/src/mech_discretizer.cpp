@@ -98,11 +98,10 @@ void MechDiscretizer<MODE>::init()
   fault_boundary_elems.assign(n_fracs, std::vector<index_t>());
   if (n_fracs > 0)
   {
-	if constexpr (MODE == THERMOPOROELASTIC)
-	{
-	  cout << "Fault (contact) discretization is not supported in THERMOPOROELASTIC mode yet!\n";
-	  exit(-1);
-	}
+	// THERMOPOROELASTIC contact: the fault carries the mechanical + Biot(pressure) traction and
+	// conducts heat across it (Fourier on the flow connection). The fault's own thermal-stress
+	// contribution (thermal-expansion mismatch) is not yet added - the matrix thermal stress still
+	// loads the fault - so thermal-traction fault terms are zero for now. See calc_interface_approximations.
 
 	for (index_t f = frac_range.first; f < frac_range.second; f++)
 	{
@@ -830,7 +829,6 @@ void MechDiscretizer<MODE>::calc_interface_approximations()
 	  {
 		// fault crossing: emit (a) the across-fault traction connection with the gap (fracture cell)
 		// in its stencil and (b) the matrix->fault fluid flow connection with the Biot u*n term
-		if constexpr (MODE == POROELASTIC)
 		{
 		  const auto& info = fault_info[cell_id1].at(conn_id);
 		  const index_t f = info.frac_id;
@@ -858,6 +856,14 @@ void MechDiscretizer<MODE>::calc_interface_approximations()
 		  flux.flow.fick = LinearApproximation<Pvar>(1, static_cast<index_t>(st_union.size()));
 		  flux.flow.fick.stencil = st_union;
 
+		  if constexpr (MODE == THERMOPOROELASTIC) {
+			// no heat flux / thermal traction on the traction connection (heat crosses via the
+			// matrix->fault flow connection); zeroed but sized on the same stencil
+			flux.flow.fourier = LinearApproximation<Tvar>(1, static_cast<index_t>(st_union.size()));
+			flux.flow.fourier.stencil = st_union;
+			flux.thermal_traction = LinearApproximation<Tvar>(ND, static_cast<index_t>(st_union.size()));
+			flux.thermal_traction.stencil = st_union;
+		  }
 		  flux.hooke.a.values *= conn.area;
 		  flux.hooke.rhs.values *= conn.area;
 		  flux.biot_traction.a.values *= conn.area;
@@ -885,6 +891,14 @@ void MechDiscretizer<MODE>::calc_interface_approximations()
 		  flux2.hooke.stencil = st_union2;
 		  flux2.biot_traction = LinearApproximation<Pvar>(ND, static_cast<index_t>(st_union2.size()));
 		  flux2.biot_traction.stencil = st_union2;
+		  if constexpr (MODE == THERMOPOROELASTIC) {
+			// fault treated as thermally insulating for now (heat_conductions[fracture]==0): zero heat
+			// flux and thermal traction on this connection, sized on the common stencil.
+			flux2.flow.fourier = LinearApproximation<Tvar>(1, static_cast<index_t>(st_union2.size()));
+			flux2.flow.fourier.stencil = st_union2;
+			flux2.thermal_traction = LinearApproximation<Tvar>(ND, static_cast<index_t>(st_union2.size()));
+			flux2.thermal_traction.stencil = st_union2;
+		  }
 
 		  flux2.flow.darcy.a.values *= sign * conn.area;
 		  flux2.flow.darcy.rhs.values *= sign * conn.area;
@@ -936,7 +950,6 @@ void MechDiscretizer<MODE>::calc_interface_approximations()
   // loop through fracture elements (contact mechanics): FRAC_FRAC flow along the fault first,
   // then the two fracture->matrix connections LAST - conn_mesh derives contact_cell_ids
   // from the last two connections of each fracture cell
-  if constexpr (MODE == POROELASTIC)
   {
 	const auto& frac_range = mesh->region_ranges.at(mesh::FRACTURE);
 	for (index_t i = frac_range.first; i < frac_range.second; i++)
@@ -958,6 +971,12 @@ void MechDiscretizer<MODE>::calc_interface_approximations()
 		const std::vector<index_t> st = flux.flow.darcy.stencil;
 		flux.flow.fick = LinearApproximation<Pvar>(1, static_cast<index_t>(st.size()));
 		flux.flow.fick.stencil = st;
+		if constexpr (MODE == THERMOPOROELASTIC) {
+			flux.flow.fourier = LinearApproximation<Tvar>(1, static_cast<index_t>(st.size()));
+			flux.flow.fourier.stencil = st;
+			flux.thermal_traction = LinearApproximation<Tvar>(ND, static_cast<index_t>(st.size()));
+			flux.thermal_traction.stencil = st;
+		}
 		flux.hooke = ApproximationType<MODE>(ND, static_cast<index_t>(st.size()));
 		flux.hooke.stencil = st;
 		flux.biot_traction = LinearApproximation<Pvar>(ND, static_cast<index_t>(st.size()));
@@ -992,7 +1011,7 @@ void MechDiscretizer<MODE>::calc_interface_approximations()
 
 		auto& flux = mech_fluxes[0];
 		flux.flow = FlowHeatApproximation(MAX_STENCIL);
-		calc_matrix_matrix(conn, flux.flow);
+		calc_matrix_matrix(conn, flux.flow); // insulating fault: fourier zeroed below (not from calc_matrix_matrix)
 		ApproximationType<MODE> vs(1, MAX_STENCIL);
 		calc_fault_vol_strain_mech(cell_id2, m_conn_id, vs);
 		flux.vol_strain = vs * (-1.0); // reverse of the matrix->fault Biot u*n term
@@ -1006,6 +1025,13 @@ void MechDiscretizer<MODE>::calc_interface_approximations()
 		flux.hooke.stencil = st_union;
 		flux.biot_traction = LinearApproximation<Pvar>(ND, static_cast<index_t>(st_union.size()));
 		flux.biot_traction.stencil = st_union;
+		if constexpr (MODE == THERMOPOROELASTIC) {
+			// insulating fault: zero heat flux and thermal traction, sized on the common stencil
+			flux.flow.fourier = LinearApproximation<Tvar>(1, static_cast<index_t>(st_union.size()));
+			flux.flow.fourier.stencil = st_union;
+			flux.thermal_traction = LinearApproximation<Tvar>(ND, static_cast<index_t>(st_union.size()));
+			flux.thermal_traction.stencil = st_union;
+		}
 
 		flux.flow.darcy.a.values *= sign * conn.area;
 		flux.flow.darcy.rhs.values *= sign * conn.area;

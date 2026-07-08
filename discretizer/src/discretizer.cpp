@@ -932,7 +932,7 @@ void Discretizer::reconstruct_pressure_temperature_gradients_per_cell(const Boun
 	for (int j = mesh->adj_matrix_offset[i]; j < mesh->adj_matrix_offset[i + 1]; j++)
 	{
 	  const auto& conn = mesh->conns[mesh->adj_matrix[j]];
-	  if (conn.type == mesh::FRAC_FRAC || conn.type == mesh::FRAC_FRAC)
+	  if (conn.type == mesh::FRAC_FRAC || conn.type == mesh::FRAC_BOUND) // FRAC_BOUND: iteration advances counter for it too
 		conns_num++;
 	}
 
