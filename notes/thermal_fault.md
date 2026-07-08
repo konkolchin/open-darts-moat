@@ -91,21 +91,67 @@ to log + continue, or `kn` + quit) so no dialog ever blocks a run.
   step cuts. Cause: the fault traction omits the thermal-stress term while the matrix carries it, so
   the fault force balance is off by the thermal stress.
 
-## Remaining: fault thermal-traction term (for full momentum convergence)
+## TEST STATUS
 
-Add the thermal-expansion contribution to the fault traction — the mech analog of the matrix
-`flux.thermal_traction = A1n * t_beta` (`A1n = th_exps[cell] * n`), one-sided/co-normal like the
-fault Biot term in `calc_contact_traction_mech`, and plumb it into the contact traction merge:
+The thermal+contact **case was run repeatedly** (manual harness under cdb), but it does **not pass**
+end-to-end — the timestep does not converge, so there is no green test. No formal `pytest` regression
+was added/run (Phase-6 item still open). What was run:
 
-1. `calc_contact_traction_mech`: fill the T column of the fault hooke block (or emit a
-   `thermal_approx` alongside `biot_approx`) with the co-normal thermal-expansion term using the
-   matrix-side temperature reconstruction.
-2. `contact::merge_tractions_mech`: read `thermal_tran` (as it already reads `hooke_tran` / `biot_tran`)
-   and add `sign * thermal_tran` into the trial traction, plus the fault's own `-alpha*T_f*n` if the
-   thin-fault thermal stress is included.
+| What | Command / harness | Result |
+|---|---|---|
+| Thermal contact **init** | `_thermal_test.py` (`m.init()` only) | PASS — discretizer builds, MPFA trans OK |
+| Thermal contact **full run** | `_thermal_run.py` (`case='lab_uniform_thermal', subcase='sawcut_resol_11', contact=True`) | **FAIL** — energy converges (`rg/re 2e18->1e-13`), **momentum floors ~3%**, step cuts out (0–1 steps depending on damping) |
+| **Non-contact** thermal | `_thermal_nc.py` (`contact=False`) | PASS — 10/10 steps |
+| Poroelastic contact **regression** | `disp_diag.py mech_discretizer` (`GAP_GRADIENTS=1`) | PASS — 20/20, gap taper `Ux[0,0.068]` unchanged (guards the shared `set_state` change) |
 
-Expected effect: the ~3% momentum floor drops to the poroelastic residual floor (~3e-4) and the
-thermal contact case converges like the poroelastic one.
+Convergence knobs tried on the failing case (all still cut): `CONTACT_DAMPING` ∈ {0.5, 1.0},
+`MAX_NEWTON` ∈ {60, 120, 200}. Damped 0.5 reduces `ru` 0.37→0.033 then limit-cycles at ~0.033;
+undamped plateaus at ~0.34. Temperature field is realistic in both (fault cooling ~-31 C).
+
+Cheap diagnostic not yet run: set `th_expn ≈ 0` (removes thermal stress, keeps heat conduction) — if
+the momentum floor collapses and the case converges, that confirms the floor is the missing
+thermal-traction term (TODO below) before investing in it.
+
+## TODOs
+
+Fault **thermal-traction term** (for full momentum convergence). The fault force balance is
+`traction = elastic(hooke) − Biot·p_f − thermal·(αT)`; the fault currently carries the first two but
+**not** the thermal stress, while the surrounding matrix does (`flux.thermal_traction = A1n·t_beta`)
+— that asymmetry is the ~3% floor. Two changes:
+
+1. **`calc_contact_traction_mech`** (discretizer) — add the thermal term to the one-sided fault
+   traction, mirroring the fault Biot term already built there. Physically the matrix `A1n·t_beta`
+   shape (`A1n = th_exps[cell]*n`), co-normal / one-sided across the fault.
+   - **Complication:** `t_beta` needs `t_grads`, but **fracture cells don't get temperature gradients
+     reconstructed** (the reconstruction fracture loop does pressure only) — the same wall as the
+     fourier. Clean route: a **two-point face temperature** `T_face` from the two cell temperatures
+     (like `calc_fault_fourier_twopoint` does for heat), not a full MPFA `t_beta`. Keeps it consistent
+     with the heat term and avoids reconstructing fracture `t_grads`.
+   - Output: fill the **T column** of the fault hooke block (offset `T_VAR_T = 4`) with
+     `−sign · A1n · (∂T_face/∂T_k)`, plus the fault's own thin-fault thermal stress `−α·T_f·n` on the
+     gap cell if included.
+
+2. **`contact::merge_tractions_mech`** (engine) — currently reconstructs the trial traction from only
+   the U and P columns of `hooke_tran`:
+   ```cpp
+   for (v=0; v<ND; v++) Fcoef[...] += sign * hooke_tran_p[st*N_HOOKE + d*NT + (U_VAR_T+v)]; // gap
+   Fpres_coef[...]                 += sign * hooke_tran_p[st*N_HOOKE + d*NT +  P_VAR_T];      // pressure
+   // --- MISSING: the T column  d*NT + T_VAR_T(=4) ---
+   ```
+   Add a temperature term: an `Fther_coef` (like `Fpres_coef` but for the T unknowns), read
+   `hooke_tran_p[... + T_VAR_T]`, fold `Fther_coef·T` into the trial traction `flux`, and add its
+   Jacobian entries into the fault momentum rows at the temperature column (`P_VAR + 1` in the U-last
+   engine order) per stencil cell — exactly mirroring the existing pressure-column handling. Wire
+   `T_VAR_T` (and a `T_VAR`) in `thmc_model.py` next to the existing `NT / U_VAR_T / P_VAR_T`.
+
+**Expected (diagnosis, not verified):** the ~3% momentum floor drops to the poroelastic floor
+(~3e-4, below the 1e-3 tolerance) and the thermal contact case converges like the poroelastic one.
+
+Also open (lower priority): the fault `thermal_traction` slot is currently sized-but-zero, so once (1)
+emits a real thermal traction, decide whether to carry it in the hooke T column (read by
+`merge_tractions_mech` as above) or in the separate `thermal_traction` array (would need its own read
+in the merge); and add the Phase-6 `pytest` regression for the poroelastic sawcut so the shared
+contact code is guarded automatically.
 
 ## Files
 
