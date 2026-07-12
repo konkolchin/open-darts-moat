@@ -1280,6 +1280,34 @@ void MechDiscretizer<MODE>::calc_contact_traction_mech(index_t cell_id, index_t 
 	hooke_approx.a(n_unknowns * idf, { (size_t)hooke_approx.a.M, ND }, { (size_t)hooke_approx.a.N, 1 }) += sign * T.values;
 	hooke_approx.a(n_unknowns * idf + ND, { (size_t)hooke_approx.a.M, 1 }, { (size_t)hooke_approx.a.N, 1 }) += (coef2 * (B1n - B2n)).values;
 
+	// Thermal term in the one-sided fault traction (fills the T column of the hooke block, offset ND+1).
+	// The matrix carries thermal stress in a separate thermal_traction slot, but fracture cells never get
+	// t_grads reconstructed, so here we use a two-point (flux-continuous) face temperature between the two
+	// matrix neighbours (cell_id, m2) - the same harmonic weighting as calc_fault_fourier_twopoint - instead
+	// of a full MPFA t_beta. This keeps the fault traction consistent with the matrix (flux += A1n*T_face)
+	// and is read by the engine's hooke_forces loop (all NT columns) and by contact::merge_tractions_mech.
+	if constexpr (MODE == THERMOPOROELASTIC)
+	{
+		const Matrix A1n = th_exps[cell_id] * n;         // ND x 1 : co-normal thermal expansion of this side
+		const Matrix C1n = heat_conductions[cell_id] * n;
+		const Matrix C2n = heat_conductions[m2] * n;
+		const value_t lam1_t = (n.transpose() * C1n).values[0];
+		const value_t lam2_t = (n.transpose() * C2n).values[0];
+		const value_t d1_t = fabs(dot(n_vec, conn.c - c1));
+		const value_t d2_t = fabs(dot(n_vec, c2 - conn.c));
+		const value_t denom_t = lam1_t * d2_t + lam2_t * d1_t;
+		if (denom_t > EQUALITY_TOLERANCE)
+		{
+			const value_t w1 = lam1_t * d2_t / denom_t;  // dT_face / dT[cell_id]
+			const value_t w2 = lam2_t * d1_t / denom_t;  // dT_face / dT[m2]
+			for (uint8_t d = 0; d < ND; d++)
+			{
+				hooke_approx.a.values[d * hooke_approx.a.N + n_unknowns * id1 + ND + 1] += A1n.values[d] * w1;
+				hooke_approx.a.values[d * hooke_approx.a.N + n_unknowns * id2 + ND + 1] += A1n.values[d] * w2;
+			}
+		}
+	}
+
 	// Gap-gradient term (spatially-varying slip): the gap at the fault face is gap_f + grad_g*(c - x_f),
 	// so the traction gains grad_coef*(reconstructed fault-cell gradient), coupling the fault cell to its
 	// in-fault neighbours (mech analog of pm_discretizer::calc_contact_flux_new gap-gradient block).

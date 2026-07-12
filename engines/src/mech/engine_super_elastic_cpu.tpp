@@ -1878,6 +1878,24 @@ std::vector<value_t> engine_super_elastic_cpu<NC, NP, THERMAL>::calc_newton_dev_
 		dev_by_balance[1] = std::max(dev_by_balance[1], sqrt(dev[U_VAR + c] / norm[U_VAR + c]));
 	}
 	dev_u_prev = dev_u;		dev_u = dev_by_balance[1];
+	if (getenv("DBG_MOM")) {
+		// locate the matrix cell dominating dev_u's numerator (largest RAW momentum residual)
+		int argc = -1; value_t worst = -1.0; int n_fault_adj = 0;
+		for (int i = 0; i < mesh->n_matrix; i++) {
+			value_t r = 0.0;
+			for (int c = 0; c < ND; c++) r += RHS[i * n_vars + U_VAR + c] * RHS[i * n_vars + U_VAR + c];
+			r = sqrt(r);
+			if (r > worst) { worst = r; argc = i; }
+		}
+		// count how many matrix cells have raw residual within 10x of the worst (spread of the residual)
+		for (int i = 0; i < mesh->n_matrix; i++) {
+			value_t r = 0.0;
+			for (int c = 0; c < ND; c++) r += RHS[i * n_vars + U_VAR + c] * RHS[i * n_vars + U_VAR + c];
+			if (sqrt(r) > 0.1 * worst) n_fault_adj++;
+		}
+		printf("  [DBG-mom] dev_u=%.4e worst_cell=%d raw_resid=%.4e vol=%.3e  n_cells>0.1*worst=%d\n",
+			dev_u, argc, worst, mesh->volume[argc], n_fault_adj); fflush(stdout);
+	}
 	// gap norm (contact mechanics)
 	dev_g_prev = dev_g;
 	if (mesh->n_res_blocks > mesh->n_matrix)

@@ -31,6 +31,10 @@ void pybind_contact(py::module &m)
 		.def_readwrite("NT", &contact::NT) \
 		.def_readwrite("U_VAR_T", &contact::U_VAR_T) \
 		.def_readwrite("P_VAR_T", &contact::P_VAR_T) \
+		.def_readwrite("T_VAR", &contact::T_VAR) \
+		.def_readwrite("T_VAR_T", &contact::T_VAR_T) \
+		.def_readwrite("has_thermal", &contact::has_thermal) \
+		.def_readwrite("zero_strike_gap", &contact::zero_strike_gap) \
 		.def_readwrite("friction_model", &contact::friction_model) \
 		.def_readwrite("friction_criterion", &contact::friction_criterion) \
 		.def_readwrite("mu0", &contact::mu0) \

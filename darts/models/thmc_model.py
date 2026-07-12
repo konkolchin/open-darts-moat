@@ -253,6 +253,13 @@ class THMCModel(DartsModel):
                     contact.NT = self.physics.engine.NT
                     contact.U_VAR_T = self.physics.engine.U_VAR_T
                     contact.P_VAR_T = self.physics.engine.P_VAR_T
+                    # thermal fault-traction coupling (THERMOPOROELASTIC only): NT carries an extra T
+                    # column (NT = ND + 2). T sits just before U in the engine order (U_VAR = NE = NC + 1,
+                    # T_VAR = NC = U_VAR - 1); T_VAR_T is the temperature column of the U-first trans block.
+                    if self.physics.engine.NT > self.physics.engine.P_VAR_T + 1:
+                        contact.has_thermal = True
+                        contact.T_VAR = self.physics.engine.U_VAR - 1
+                        contact.T_VAR_T = self.physics.engine.P_VAR_T + 1
                     contact.init_fault_mech(self.reservoir.mesh)
                 self.physics.engine.contacts = self.reservoir.contacts
         elif self.discretizer_name == 'pm_discretizer' and hasattr(

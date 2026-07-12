@@ -115,6 +115,7 @@ int contact::init_fault()
 	const uint8_t MAX_STENCIL = discr->MAX_STENCIL;
 	Fcoef = Matrix(ND, MAX_STENCIL * ND);
 	Fpres_coef = Matrix(ND, MAX_STENCIL);
+	Fther_coef = Matrix(ND, MAX_STENCIL);
 	Frhs = Matrix(ND, 1);
 	flux = Matrix(ND, 1);
 	flux_n = Matrix(ND, 1);
@@ -129,9 +130,11 @@ int contact::init_fault()
 		// full
 		pre_F[st_size] = Matrix(ND, st_size * ND);
 		pre_Fpres[st_size] = Matrix(ND, st_size);
+		pre_Fther[st_size] = Matrix(ND, st_size);
 		// normal
 		pre_Fn[st_size] = Matrix(1, st_size * ND);
 		pre_Fn_pres[st_size] = Matrix(1, st_size);
+		pre_Fn_ther[st_size] = Matrix(1, st_size);
 	}
 
 	// transition to local basis
@@ -240,6 +243,7 @@ int contact::init_fault_mech(conn_mesh* _mesh)
 	const uint8_t MAX_STENCIL = pm::pm_discretizer::MAX_STENCIL;
 	Fcoef = Matrix(ND, MAX_STENCIL * ND);
 	Fpres_coef = Matrix(ND, MAX_STENCIL);
+	Fther_coef = Matrix(ND, MAX_STENCIL);
 	Frhs = Matrix(ND, 1);
 	flux = Matrix(ND, 1);
 	flux_n = Matrix(ND, 1);
@@ -253,8 +257,10 @@ int contact::init_fault_mech(conn_mesh* _mesh)
 	{
 		pre_F[st_size] = Matrix(ND, st_size * ND);
 		pre_Fpres[st_size] = Matrix(ND, st_size);
+		pre_Fther[st_size] = Matrix(ND, st_size);
 		pre_Fn[st_size] = Matrix(1, st_size * ND);
 		pre_Fn_pres[st_size] = Matrix(1, st_size);
+		pre_Fn_ther[st_size] = Matrix(1, st_size);
 	}
 
 	// per-segment fault normals (from conn_mesh fault_normals) and local basis
@@ -320,6 +326,7 @@ void contact::merge_tractions_mech(const index_t i,
 	st.reserve(pm::pm_discretizer::MAX_STENCIL);
 	fill_n(&Fcoef.values[0], Fcoef.values.size(), 0.0);
 	fill_n(&Fpres_coef.values[0], Fpres_coef.values.size(), 0.0);
+	fill_n(&Fther_coef.values[0], Fther_coef.values.size(), 0.0);
 	fill_n(&Frhs.values[0], Frhs.values.size(), 0.0); // BC free terms are folded into the forces
 	fill_n(&flux.values[0], flux.values.size(), 0.0);
 	fill_n(&flux_n.values[0], flux_n.values.size(), 0.0);
@@ -354,6 +361,11 @@ void contact::merge_tractions_mech(const index_t i,
 				// total traction = hooke + biot; effective (Terzaghi) subtracts the fault pressure below
 				Fpres_coef.values[d * Fpres_coef.N + id] += sign * biot_tran_p[conn_st_id * N_BIOT + d];
 			}
+			// temperature column of the (hooke) traction - fault thermal stress (THERMOPOROELASTIC).
+			// The discretizer fills the hooke T column (calc_contact_traction_mech), so hooke_forces already
+			// carries the thermal traction value; here we recover its Jacobian wrt the temperature unknowns.
+			if (has_thermal)
+				Fther_coef.values[d * Fther_coef.N + id] += sign * hooke_tran_p[conn_st_id * N_HOOKE + d * NT + T_VAR_T];
 		}
 	}
 
@@ -664,6 +676,9 @@ int contact::add_to_jacobian_return_mapping(value_t dt, csr_matrix_base* jacobia
 			F.values = Fcoef(0, { ND, st.size() * ND }, { (uint8_t)Fcoef.N, 1 });
 			auto& Fpres = pre_Fpres[st.size()];
 			Fpres.values = Fpres_coef(0, { ND, st.size() }, { (uint8_t)Fpres_coef.N, 1 });
+			// temperature-column coefficients (thermal fault traction); zero for the poroelastic path
+			auto& Fther = pre_Fther[st.size()];
+			Fther.values = Fther_coef(0, { ND, st.size() }, { (uint8_t)Fther_coef.N, 1 });
 
 			// local basis
 			const auto& n_ref = seg_normals[i];
@@ -675,6 +690,7 @@ int contact::add_to_jacobian_return_mapping(value_t dt, csr_matrix_base* jacobia
 			const auto& Sinv_cur = Sinv[i];
 			F.values = (S_cur * F * make_block_diagonal(Sinv_cur, st.size())).values;
 			Fpres.values = (S_cur * Fpres).values;
+			Fther.values = (S_cur * Fther).values;
 			Frhs.values = (S_cur * Frhs).values;
 			flux.values = (S_cur * flux).values;
 			flux_n.values = (S_cur * flux_n).values;
@@ -727,8 +743,10 @@ int contact::add_to_jacobian_return_mapping(value_t dt, csr_matrix_base* jacobia
 			// normal
 			auto& Fn = pre_Fn[st.size()];
 			auto& Fn_pres = pre_Fn_pres[st.size()];
+			auto& Fn_ther = pre_Fn_ther[st.size()];
 			Fn.values = F(0, { (uint8_t)F.N }, { 1 });
 			Fn_pres.values = Fpres(0, { (uint8_t)Fpres.N }, { 1 });
+			Fn_ther.values = Fther(0, { (uint8_t)Fther.N }, { 1 });
 
 			// update state
 			if (flux(0, 0) < -100 * EQUALITY_TOLERANCE && false)
@@ -761,6 +779,7 @@ int contact::add_to_jacobian_return_mapping(value_t dt, csr_matrix_base* jacobia
 				// dFn
 				F -= mu[i] / Ft_trial_norm * outer_product(F_trial, Fn);
 				Fpres -= mu[i] / Ft_trial_norm * outer_product(F_trial, Fn_pres);
+				Fther -= mu[i] / Ft_trial_norm * outer_product(F_trial, Fn_ther);
 				// dmu
 				F(ND * id, { ND, ND }, { (uint8_t)F.N, 1 }) -= flux(0, 0) / Ft_trial_norm * outer_product(F_trial, dmu.transpose()).values;
 				jacobian_explicit_scheme[i].values = -flux(0, 0) / Ft_trial_norm * outer_product(F_trial, Matrix(jacobian_explicit_scheme[i](0, {ND}, {1}), 1, ND)).values;
@@ -828,6 +847,7 @@ int contact::add_to_jacobian_return_mapping(value_t dt, csr_matrix_base* jacobia
 				//// f_n - eps_n * <g_n> = 0
 				F(0, { (uint8_t)F.N }, { 1 }) = Fn.values;
 				Fpres(0, { (uint8_t)Fpres.N }, { 1 }) = Fn_pres.values;
+				Fther(0, { (uint8_t)Fther.N }, { 1 }) = Fn_ther.values;
 				F(0, ND * id) += sign_trial * (g(0, 0) >= 0.0 ? 1.0 : 0.0) * eps_n[i];
 				flux(0, 0) += sign_trial * eps_n[i] * ( g(0,0) + fabs(g(0,0)) ) / 2;
 				jacobian_explicit_scheme[i](0, 0) = (g(0, 0) >= 0.0 ? 1.0 : 0.0) * sign_trial * eps_n[i];
@@ -837,6 +857,7 @@ int contact::add_to_jacobian_return_mapping(value_t dt, csr_matrix_base* jacobia
 				//// dg_n = 0
 				F(0, { (uint8_t)F.N }, { 1 }) = 0.0;
 				Fpres(0, { (uint8_t)Fpres.N }, { 1 }) = 0.0;
+				Fther(0, { (uint8_t)Fther.N }, { 1 }) = 0.0;
 				F(0, ND * id) = eps_n[i];
 				flux(0, 0) = eps_n[i] * dg(0, 0);
 				jacobian_explicit_scheme[i](0, 0) = eps_n[i];
@@ -844,9 +865,27 @@ int contact::add_to_jacobian_return_mapping(value_t dt, csr_matrix_base* jacobia
 			jacobian_explicit_scheme[i](0, 1) = 0.0;
 			jacobian_explicit_scheme[i](0, 2) = 0.0;
 
+			// 2.5D: replace the strike-tangential slip equation with a stick penalty (see contact.h).
+			// Columns are still in the local frame here (rotated back to cartesian below), so a diagonal
+			// entry at the strike row constrains exactly the strike gap component.
+			if (zero_strike_gap)
+			{
+				// strike = tangential local row (1 or 2) whose basis vector has the largest global-Y component
+				const uint8_t rs = (fabs(S_cur.values[1 * ND + 1]) >= fabs(S_cur.values[2 * ND + 1])) ? (uint8_t)1 : (uint8_t)2;
+				F(rs * F.N, { (uint8_t)F.N }, { 1 }) = 0.0;
+				Fpres(rs * Fpres.N, { (uint8_t)Fpres.N }, { 1 }) = 0.0;
+				Fther(rs * Fther.N, { (uint8_t)Fther.N }, { 1 }) = 0.0;
+				F(rs, ND * id + rs) = eps_t[i];
+				Frhs.values[rs] = 0.0;
+				flux(rs, 0) = eps_t[i] * g(rs, 0);
+				jacobian_explicit_scheme[i](rs, 0) = jacobian_explicit_scheme[i](rs, 1) = jacobian_explicit_scheme[i](rs, 2) = 0.0;
+				jacobian_explicit_scheme[i](rs, rs) = eps_t[i];
+			}
+
 			// scale the equations
 			F.values /= sqrt(eps_n[i]);
 			Fpres.values /= sqrt(eps_n[i]);
+			Fther.values /= sqrt(eps_n[i]);
 			flux.values /= sqrt(eps_n[i]);
 			jacobian_explicit_scheme[i].values /= sqrt(eps_n[i]);
 
@@ -1223,6 +1262,7 @@ int contact::add_to_jacobian_slip(index_t id, value_t dt, vector<value_t>& RHS)
 {
 	const auto& F = pre_F[st.size()];
 	const auto& Fpres = pre_Fpres[st.size()];
+	const auto& Fther = pre_Fther[st.size()];
 	const index_t cell_id = cell_ids[id];
 
 	// assemble jacobian
@@ -1246,6 +1286,9 @@ int contact::add_to_jacobian_slip(index_t id, value_t dt, vector<value_t>& RHS)
 				// pressure column of the traction Jacobian; P_VAR (not ND) - identical for pm (P_VAR=ND=3),
 				// correct for the mech engine where P_VAR=0
 				Jac[st_id * N_VARS_SQ + (U_VAR + permut[d]) * N_VARS + P_VAR] += implicit_scheme_multiplier * Fpres.values[d * Fpres.N + ind[conn_st_id]];
+				// temperature column of the traction Jacobian (THERMOPOROELASTIC fault thermal stress)
+				if (has_thermal)
+					Jac[st_id * N_VARS_SQ + (U_VAR + permut[d]) * N_VARS + T_VAR] += implicit_scheme_multiplier * Fther.values[d * Fther.N + ind[conn_st_id]];
 			}
 			conn_st_id++;
 		}

@@ -49,9 +49,9 @@ namespace pm
 		static const uint8_t ND = 3;
 		static const uint8_t MAX_LOCAL_ITER_NUM = 10;
 		value_t dgt_norm, dgt_iter_norm, Ft_trial_norm;
-		Matrix Fcoef, Fpres_coef, Frhs, flux, flux_n, dg, dg_iter, I3, F_trial;
+		Matrix Fcoef, Fpres_coef, Fther_coef, Frhs, flux, flux_n, dg, dg_iter, I3, F_trial;
 		std::vector<index_t> st, ind;
-		std::map<uint8_t, Matrix> pre_F, pre_Fpres, pre_Fn, pre_Fn_pres;
+		std::map<uint8_t, Matrix> pre_F, pre_Fpres, pre_Fn, pre_Fn_pres, pre_Fther, pre_Fn_ther;
 
 		index_t file_id;
 
@@ -124,6 +124,17 @@ namespace pm
 	public:
 		uint8_t N_VARS, U_VAR, P_VAR, N_VARS_SQ;
 		uint8_t NT, U_VAR_T, P_VAR_T, NT_SQ;
+		// thermal coupling (mech scheme, THERMOPOROELASTIC): T_VAR = engine-order temperature unknown,
+		// T_VAR_T = temperature column in the U-first trans blocks (= P_VAR_T + 1). has_thermal gates the
+		// fault thermal-traction Jacobian so the poroelastic path (no T column) is untouched.
+		uint8_t T_VAR = 0, T_VAR_T = 0;
+		bool has_thermal = false;
+		// 2.5D geometries (lab sawcut): constrain the strike-parallel gap component to zero by replacing
+		// the strike-tangential slip equation with a stick penalty. Removes the degenerate tangential
+		// direction of the 3D Coulomb return mapping: when the trial shear is ~0 (proportional load paths
+		// crossing sigma1==sigma3) the slip direction is otherwise picked from noise and the strike gap
+		// runs away, hijacking the friction direction (in-plane slip becomes frictionless).
+		bool zero_strike_gap = false;
 		std::vector<index_t> cell_ids;
 		std::vector<ContactState> states, states_n;
 		std::vector<Matrix> S, Sinv, S_fault;
