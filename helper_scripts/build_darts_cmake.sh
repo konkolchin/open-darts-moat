@@ -18,7 +18,7 @@ Help_Info()
   echo "   -c : cleans up build to prepare a new fresh build. Default: don't clean"
   echo "   -t : Enable testing: ctest of solvers and install open-darts[test]. Default: don't test"
   echo "   -w : Enable generation of python wheel. Default: false"
-  echo "   -m : Enable Multi-thread MT (with OMP) build. Warning: Solvers is not MT. Default: true"
+  echo "   -m : Enable Multi-thread MT (with OpenMP) build. Note: the open-source linear solvers themselves run single-threaded. Default: false (always on with bos_solvers)"
   echo "   -G : Enable GPU build. Warning: Requires GPU bos solvers. Default: false"
   echo "   -r : Skip building thirdparty libraries (if you have them already compiled). Default: false"
   echo "   -a : Update private artifacts bos_solvers (instead of openDARTS solvers). This is meant to be used by CI/CD. Default: false"
@@ -87,7 +87,7 @@ install_test_extra=false # Whether to install the Python package with the test e
 wheel=false       # Whether to generate python wheel.
 bos_solvers_artifact=false # Fetch the bos_solvers library from artifacts (for CI/CD purposes)
 iter_solvers=false # Iterative linear solvers, will be set below depending on -a and -b flags
-MT=true           # Build openDARTS multi-threaded. This is for engines and bos_solvers (if defined)
+MT=false          # Build openDARTS multi-threaded (OpenMP). Enabled with -m, or automatically with bos_solvers.
 GPU=false         # Build openDARTS with GPU. This applies to engines and bos_solvers.
 skip_req=false    # Skip building requirements.
 config="Release"  # Default configuration (install).
@@ -150,10 +150,10 @@ if [ "$iter_solvers" == false ]; then
   if [ "$GPU" == true ]; then
     echo GPU build requires GPU bos solvers. Specify the path with -b.
     exit 1
-  elif [ "$MT" == true ]; then
-   echo -e '\n Warning: Open-DARTS linear solvers do not support multi-threading. Switched to the sequentional build.'
-   MT=false
   fi
+else
+  # bos_solvers builds are always multi-threaded (previous default behaviour)
+  MT=true
 fi
 #
 # ------------------------------------------------------------------------------

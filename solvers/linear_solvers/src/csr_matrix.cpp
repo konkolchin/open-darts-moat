@@ -21,6 +21,10 @@
 #include <type_traits>
 #include <vector>
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 #include "openDARTS/linear_solvers/csr_matrix.hpp"
 #include "openDARTS/linear_solvers/data_types.hpp"
 
@@ -36,7 +40,7 @@ namespace opendarts
       this->n_rows = 0;
       this->n_cols = 0;
       this->n_non_zeros = 0;
-      
+
       this->init(n_rows, n_cols, n_non_zeros);
     }
 
@@ -66,7 +70,7 @@ namespace opendarts
       this->n_cols = n_cols_input;
       this->n_non_zeros = n_non_zeros_input;
       this->n_total_non_zeros = this->n_non_zeros * this->b_sqr;
-      
+
       if (n_rows_input == n_cols_input)
       {
         if (n_rows_input != 0)
@@ -82,10 +86,22 @@ namespace opendarts
       {
         this->is_square = 0;
       }
-      
-      this->row_thread_starts.resize(2);          // set row_thread_starts to the value 
-      this->row_thread_starts[0] = 0;             // of single thread, since multi-threads
-      this->row_thread_starts[1] = this->n_rows;  //  are not supported
+
+      // Partition the rows evenly over the OpenMP threads available at init time.
+      // The simulation engines rely on this partition to assemble the Jacobian in
+      // parallel: thread t owns rows [row_thread_starts[t], row_thread_starts[t + 1]).
+      // Without OpenMP this reduces to the single entry pair {0, n_rows}.
+#ifdef _OPENMP
+      const int n_threads = omp_get_max_threads();
+#else
+      const int n_threads = 1;
+#endif
+      this->row_thread_starts.resize(n_threads + 1);
+      for (int thread_id = 0; thread_id <= n_threads; thread_id++)
+      {
+        this->row_thread_starts[thread_id] = static_cast<opendarts::config::index_t>(
+            (static_cast<long long>(this->n_rows) * thread_id) / n_threads);
+      }
 
       // Allocate memory for storage vectors containing block csr matrix representation
       this->values.assign(this->n_total_non_zeros,
@@ -96,12 +112,12 @@ namespace opendarts
 
       return 0;
     }
-    
-    // TODO: n_block_size_input makes no sense as input parameter, since this is 
-    //       a templated matrix with block size as the template parameter. By allowing 
-    //       this, one can declare the matrix with block size N and then with this 
+
+    // TODO: n_block_size_input makes no sense as input parameter, since this is
+    //       a templated matrix with block size as the template parameter. By allowing
+    //       this, one can declare the matrix with block size N and then with this
     //       function set it to M, which gives rise to all sorts of errors.
-    //       Was kept for now for backwards compatibility, but as optional, so that 
+    //       Was kept for now for backwards compatibility, but as optional, so that
     //       it is removed in the (very near) future.
     template <uint8_t N_BLOCK_SIZE>
     int csr_matrix<N_BLOCK_SIZE>::init(opendarts::config::index_t n_rows_input,
@@ -110,7 +126,7 @@ namespace opendarts
         const std::vector<opendarts::config::mat_float> &values_input,
         const std::vector<opendarts::config::index_t> &rows_ptr_input,
         const std::vector<opendarts::config::index_t> &cols_ind_input)
-    {  
+    {
       // First init the matrix to match the sizes of csr_matrix
       this->init(n_rows_input, n_cols_input, n_non_zeros_input);
 
@@ -147,7 +163,7 @@ namespace opendarts
     {
       return this->cols_ind.data();
     }
-    
+
     template <uint8_t N_BLOCK_SIZE> opendarts::config::index_t *csr_matrix<N_BLOCK_SIZE>::get_diag_ind()
     {
       return this->diag_ind.data();
@@ -387,7 +403,7 @@ namespace opendarts
 
       return error_output;
     }
-    
+
     template <uint8_t N_BLOCK_SIZE>
     int csr_matrix<N_BLOCK_SIZE>::import_matrix_from_file_csr(const std::string &filename)
     {
@@ -399,8 +415,8 @@ namespace opendarts
       //    [0] [0]   [0] [0]    [0] [0]   | <-- Row 1 is empty
       //    [0] [0]   [0] [0]    5.0 7.0 |
       //    [0] [0]   [0] [0]    6.0 8.0 |  <-- Block on row 2 and column 2
-      //                         -------  
-      
+      //                         -------
+
       // // N_ROWS	N_COLS	N_NON_ZEROS	N_BLOCK_SIZE
       // 3	3	3	2
       // // Rows indexes[1..n_rows] (with out 0)
@@ -423,46 +439,46 @@ namespace opendarts
       std::ifstream csr_file;
       std::string dummy_line;
       std::string dummy_string;
-      
+
       // Open the file for writting
       csr_file.open(filename);
-      
+
       // Read header line (ignore the contents)
       // // N_ROWS	N_COLS	N_NON_ZEROS	N_BLOCK_SIZE
       std::getline(csr_file, dummy_line);
-      
+
       // Read matrix structure information
       opendarts::config::index_t n_rows_input, n_cols_input, n_non_zeros_input, n_block_size_input;
       csr_file >> n_rows_input >> n_cols_input >> n_non_zeros_input >> n_block_size_input;
-      
+
       // Check if block size is compatible with matrix definition
       if(n_block_size_input != this->n_block_size_)
       {
         error_output = 100;
         return error_output;  // exit immediately
       }
-      
+
       // Initialize the matrix with the file structure information
       this->init(n_rows_input, n_cols_input, n_non_zeros_input);
-      
+
       // Read empty line and rows header line (ignore the contents)
-      // 
+      //
       // // N_ROWS	N_COLS	N_NON_ZEROS	N_BLOCK_SIZE
-      std::getline(csr_file, dummy_line);  // finish previous line 
+      std::getline(csr_file, dummy_line);  // finish previous line
       std::getline(csr_file, dummy_line);  // empty line
-      std::getline(csr_file, dummy_line);  // rows header 
-      
-      // Read rows_ptr data 
+      std::getline(csr_file, dummy_line);  // rows header
+
+      // Read rows_ptr data
       for(opendarts::config::index_t rows_ptr_idx=0; rows_ptr_idx < (n_rows_input + 1); rows_ptr_idx++)
       {
         csr_file >> this->rows_ptr[rows_ptr_idx];
       }
-      
-      // Read end of rows header 
+
+      // Read end of rows header
       // // END Rows points indices
       std::getline(csr_file, dummy_line);  // finish previous line
       std::getline(csr_file, dummy_line);
-      
+
       // Read cols_ind header
       // [empty line]
       // // Values of n_non_zero_elements
@@ -470,25 +486,25 @@ namespace opendarts
       std::getline(csr_file, dummy_line);  // empty line
       std::getline(csr_file, dummy_line);
       std::getline(csr_file, dummy_line);
-      
+
       // Read data per row and per column
       for(opendarts::config::index_t row_idx=0; row_idx < n_rows_input; row_idx++)
       {
         // Read row header
         std::getline(csr_file, dummy_line);  // ROW [row_idx] (ignore)
-        
+
         // Check the start memory index of columns and how many nonzero columns exist in this row
         opendarts::config::index_t col_idx;  // the column memory index in cols_ind
         opendarts::config::index_t start_col_idx = this->rows_ptr[row_idx];  // the start memory index of column and data
-        opendarts::config::index_t this_row_nnz_cols = this->rows_ptr[row_idx + 1] - this->rows_ptr[row_idx];  // check how many columns in this row  
-        
-        // Read all non-zero (nnz) columns in this row 
+        opendarts::config::index_t this_row_nnz_cols = this->rows_ptr[row_idx + 1] - this->rows_ptr[row_idx];  // check how many columns in this row
+
+        // Read all non-zero (nnz) columns in this row
         for(opendarts::config::index_t col_nnz_idx = 0; col_nnz_idx < this_row_nnz_cols; col_nnz_idx++)
         {
           // csr_file >> dummy_string;  // read //, will be removed
           col_idx = start_col_idx + col_nnz_idx;  // compute the column memory index to know where to place
-          csr_file >> this->cols_ind[col_idx];  // read the column index value for this block of values 
-          
+          csr_file >> this->cols_ind[col_idx];  // read the column index value for this block of values
+
           // Read data for the whole block
           opendarts::config::index_t block_data_mem_idx;  // the memory index of the data in the block
           for(opendarts::config::index_t block_data_idx = 0; block_data_idx < (n_block_size_input * n_block_size_input); block_data_idx++)
@@ -499,10 +515,10 @@ namespace opendarts
           std::getline(csr_file, dummy_line);  // end line
         }
       }
-      
-      // Close the file 
+
+      // Close the file
       csr_file.close();
-      
+
       // Return the error value capture during execution
       return error_output;
     }
@@ -594,8 +610,8 @@ namespace opendarts
     {
       // Initialize the output transpose matrix
       csr_matrix_transpose.init(this->n_cols, this->n_rows, this->n_non_zeros);
-      
-      // For the algorithm we need to have csr_matrix_transpose.row_ptr with one extra element 
+
+      // For the algorithm we need to have csr_matrix_transpose.row_ptr with one extra element
       csr_matrix_transpose.rows_ptr.push_back(0);
 
       // Count number of nonzero values per column
@@ -663,11 +679,11 @@ namespace opendarts
                                inner_block_col_idx];
         }
       }
-      
+
       // We need to remove the extra element at the end since it is not needed
       csr_matrix_transpose.rows_ptr.pop_back();
     }
-    
+
     template <uint8_t N_BLOCK_SIZE>
     int csr_matrix<N_BLOCK_SIZE>::matrix_vector_product_t(opendarts::config::mat_float *v, opendarts::config::mat_float *r)
     {
@@ -675,35 +691,35 @@ namespace opendarts
       if(N_BLOCK_SIZE > 1)
         return -1;
 
-      // Here we loop over the rows or matrix, which means 
-      // looping over the columns of the transpose 
+      // Here we loop over the rows or matrix, which means
+      // looping over the columns of the transpose
       for (i = 0; i < n_rows; ++i)
       {
         j1 = rows_ptr[i];
         j2 = rows_ptr[i + 1];
 
-        // Here we loop over the columns of the matrix, which means 
-        // looping over the rows of the transpose 
+        // Here we loop over the columns of the matrix, which means
+        // looping over the rows of the transpose
         for (j = j1; j < j2; ++j)
         {
           cl = cols_ind[j];
           r[cl] += v[i] * values[j];
         }
       }
-        
+
       return 0;
     }
-    
-    
+
+
     // TODO: Kept for backwards compatibility, need to check if this is to be kept or not or restructured
-    
+
     template <uint8_t N_BLOCK_SIZE> int csr_matrix<N_BLOCK_SIZE>::init(opendarts::linear_solvers::csr_matrix<N_BLOCK_SIZE> *csr_matrix_in)
     {
       // Initialize the matrix with the values of the input matrix
       return this->init(csr_matrix_in->n_rows, csr_matrix_in->n_cols, csr_matrix_in->n_non_zeros, csr_matrix_in->values,
           csr_matrix_in->rows_ptr, csr_matrix_in->cols_ind);
     }
-    
+
     template <uint8_t N_BLOCK_SIZE> int csr_matrix<N_BLOCK_SIZE>::init(opendarts::config::index_t n_rows_input,
         opendarts::config::index_t n_cols_input,
         opendarts::config::index_t n_block_size_input,
@@ -712,51 +728,51 @@ namespace opendarts
     {
       if(n_block_size_input != this->n_block_size_)
         std::cout << "csr_matrix::init: You cannot initialize a sparse matrix with a different block size." << std::endl;
-        
+
       (void) row_thread_starts_input;
-      
+
       return this->init(n_rows_input, n_cols_input, n_non_zeros_input);
     }
-    
-    template <uint8_t N_BLOCK_SIZE> int csr_matrix<N_BLOCK_SIZE>::init_struct(opendarts::config::index_t n_rows_input, 
-        opendarts::config::index_t n_cols_input, 
+
+    template <uint8_t N_BLOCK_SIZE> int csr_matrix<N_BLOCK_SIZE>::init_struct(opendarts::config::index_t n_rows_input,
+        opendarts::config::index_t n_cols_input,
         opendarts::config::index_t n_non_zeros_input)
     {
       return this->init(n_rows_input, n_cols_input, n_non_zeros_input);
     }
-    
+
     template <uint8_t N_BLOCK_SIZE> opendarts::config::index_t *csr_matrix<N_BLOCK_SIZE>::get_row_thread_starts()
     {
       return this->row_thread_starts.data();
     }
-    
+
     template <uint8_t N_BLOCK_SIZE> int csr_matrix<N_BLOCK_SIZE>::build_transpose(
         opendarts::linear_solvers::csr_matrix<N_BLOCK_SIZE> *csr_matrix_in)
     {
-      csr_matrix_in->transpose(*this); 
-      
+      csr_matrix_in->transpose(*this);
+
       return 0;
     }
-    
+
     template <uint8_t N_BLOCK_SIZE> int csr_matrix<N_BLOCK_SIZE>::build_transpose_struct(
         opendarts::linear_solvers::csr_matrix<N_BLOCK_SIZE> *csr_matrix_in)
     {
-      csr_matrix_in->transpose(*this); 
-      // Reset the data to zero 
+      csr_matrix_in->transpose(*this);
+      // Reset the data to zero
       this->values.assign(this->n_total_non_zeros, 0.0);
-      
+
       return 0;
     }
-    
+
     template <uint8_t N_BLOCK_SIZE>
-    template <uint8_t M_BLOCK_SIZE> 
+    template <uint8_t M_BLOCK_SIZE>
     int csr_matrix<N_BLOCK_SIZE>::to_nb_1(const opendarts::linear_solvers::csr_matrix<M_BLOCK_SIZE> *csr_matrix_in)
     {
-      csr_matrix_in->as_nb_1(*this); 
+      csr_matrix_in->as_nb_1(*this);
       return 0;
     }
-      
-      
+
+
     // Initialize available templates
     template class csr_matrix<1>;
     template class csr_matrix<2>;
@@ -771,7 +787,7 @@ namespace opendarts
     template class csr_matrix<11>;
     template class csr_matrix<12>;
     template class csr_matrix<13>;
-    
+
     template int csr_matrix<1>::to_nb_1<1>(const csr_matrix<1>*);
     template int csr_matrix<1>::to_nb_1<2>(const csr_matrix<2>*);
     template int csr_matrix<1>::to_nb_1<3>(const csr_matrix<3>*);

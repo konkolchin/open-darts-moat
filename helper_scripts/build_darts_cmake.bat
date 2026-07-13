@@ -9,7 +9,8 @@ set wheel=false
 set bos_solvers_artifact=false
 set bos_solvers_dir=""
 set iter_solvers=false
-set MT=true
+REM MT (OpenMP) build: enabled with -m, or automatically with bos_solvers
+set MT=false
 set GPU=%false
 set skip_req=false
 set config=Release
@@ -50,16 +51,14 @@ if not %config%==Release if not %config%==Debug if not %config%==RelWithDebInfo 
   exit /b 1
 )
 
-REM ODLS version does not support OpenMP yet
 if %iter_solvers%==false (
   if %GPU%==true (
     echo Error: GPU build requires GPU bos solvers. Specify the path with -b.
     exit 1
   )
-  if %MT%==true (
-    echo Warning: ODLS version does not support OpenMP yet. Switched to the sequentional build.
-    set MT=false
-  )
+) else (
+  REM bos_solvers builds are always multi-threaded (previous default behaviour)
+  set MT=true
 )
 
 echo - Report configuration of this script: START

@@ -1297,8 +1297,12 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::eval_stresses_and_velocities()
   const index_t n_wells = n_blocks - n_res_blocks;
   constexpr uint8_t n_sym = (ND + 1) * ND / 2;
 
+  // cells are independent: iteration i writes only its own slices of
+  // total_stresses / effective_stresses / darcy_velocities
+#pragma omp parallel
+  {
   linalg::Vector3 t_face, n;
-  index_t counter, conn_id = 0, j, tmp, tmp1;
+  index_t counter, conn_id, j, tmp, tmp1;
   value_t p_grad_vals[ND], p_face;
   value_t cur_total_tractions[ND * mesh::MAX_CONNS_PER_ELEM_GMSH];
   value_t cur_effective_tractions[ND * mesh::MAX_CONNS_PER_ELEM_GMSH];
@@ -1306,8 +1310,12 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::eval_stresses_and_velocities()
   value_t Ndelta[ND][n_sym] = {0.0};
   value_t w[n_sym];
 
+#pragma omp for schedule(dynamic, 64)
   for (index_t i = 0; i < n_matrix; i++)
   {
+	// first connection of cell i (connections are sorted by block_m)
+	conn_id = static_cast<index_t>(std::lower_bound(mesh->block_m.begin(), mesh->block_m.end(), i) - mesh->block_m.begin());
+
 	// evaluate pressure gradient
 	const auto& p_grad = discr->p_grads[i];
 
@@ -1408,6 +1416,7 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::eval_stresses_and_velocities()
 	  }
 	}
   }
+  } // end of omp parallel
 
   return 0;
 }
