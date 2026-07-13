@@ -204,6 +204,11 @@ if [[ "$skip_req" == false ]]; then
 
     mkdir -p build
     echo -e "\n-- Install Hypre: START\n"
+    # for MT builds hypre itself is built with OpenMP as well
+    HYPRE_OMP=OFF
+    if [ "$MT" == true ]; then
+      HYPRE_OMP=ON
+    fi
     cd hypre/src/cmbuild
     # Setup hypre build with no MPI support (we only use single processor)
     # Request build of tests and examples just to be sure everything is fine in the build
@@ -211,6 +216,7 @@ if [[ "$skip_req" == false ]]; then
     cmake -D HYPRE_BUILD_TESTS=ON \
           -D HYPRE_BUILD_EXAMPLES=ON \
           -D HYPRE_WITH_MPI=OFF \
+          -D HYPRE_WITH_OPENMP=$HYPRE_OMP \
           -D CMAKE_INSTALL_PREFIX=../../../install \
           .. &> ../../../../make_hypre.log
     make install -j $NT &>> ../../../../make_hypre.log

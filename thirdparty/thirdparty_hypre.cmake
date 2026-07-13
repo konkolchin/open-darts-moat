@@ -22,6 +22,14 @@ message(STATUS "         Input path: ${HYPRE_DIR}")
 file(REAL_PATH "${HYPRE_DIR}" HYPRE_DIR BASE_DIRECTORY "${CMAKE_BINARY_DIR}")
 message(STATUS "         Absolute path: ${HYPRE_DIR}")
 
+# If hypre was built with OpenMP, its exported config references the
+# OpenMP::OpenMP_C target, so make it available before importing HYPRE
+# (the C language must be enabled for FindOpenMP to provide the C component)
+if(NOT TARGET OpenMP::OpenMP_C)
+  enable_language(C)
+  find_package(OpenMP QUIET COMPONENTS C)
+endif()
+
 # Find Hypre
 find_package(HYPRE 2.29.0 REQUIRED CONFIG)
 if (TARGET HYPRE::HYPRE)

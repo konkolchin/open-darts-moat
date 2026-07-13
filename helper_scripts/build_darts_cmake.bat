@@ -102,11 +102,15 @@ if %skip_req%==false (
   mkdir build
 
   rem -- Install Hypre
+  rem for MT builds hypre itself is built with OpenMP as well
+  set HYPRE_OMP=OFF
+  if %MT%==true set HYPRE_OMP=ON
   cd hypre\src\cmbuild
   rem For debugging: -DHYPRE_ENABLE_PRINT
   cmake -D HYPRE_BUILD_TESTS=ON ^
         -D HYPRE_BUILD_EXAMPLES=ON ^
         -D HYPRE_WITH_MPI=OFF ^
+        -D HYPRE_WITH_OPENMP=!HYPRE_OMP! ^
         -D CMAKE_INSTALL_PREFIX=..\..\..\install .. > ..\..\..\..\make_hypre.log || goto :error
   msbuild INSTALL.vcxproj /p:Configuration=Release /p:Platform=x64 -maxCpuCount:8 >> ..\..\..\..\make_hypre.log || goto :error
   cd ..\..\..\

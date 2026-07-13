@@ -241,8 +241,10 @@ class Model(THMCModel):
         #self.idata.sim.DataTS.linear_type = linear_solver_types.CPU_PETSC_FS
         #self.idata.sim.DataTS.linear_print_level = 0
 
-        # use PARDISO linear solver (direct solver, multithreaded via MKL)
-        self.idata.sim.DataTS.linear_type = linear_solver_types.CPU_PARDISO
+        # use PARDISO linear solver (direct solver, multithreaded via MKL) by default;
+        # with ODLS='-a' the engine-side iterative FS-CPR solver is used instead (see set_solver_params)
+        if os.getenv('ODLS') != '-a':
+            self.idata.sim.DataTS.linear_type = linear_solver_types.CPU_PARDISO
 
         self.idata.obl.zero = 1e-9
         self.idata.obl.epsilon_z = 1e-10
