@@ -21,18 +21,6 @@ from darts.reservoirs.unstruct_reservoir_mech import UnstructReservoirMech
 
 class THMCModel(DartsModel):
     def __init__(self):
-        try:
-            from darts.engines import get_num_threads
-
-            nt = get_num_threads()
-        except:
-            nt = 1
-        if nt != 1:
-            print(
-                'Geomechanical model does not support OpenMP yet. Please run with OMP_NUM_THREADS=1 or use darts.engines.set_num_threads(1).'
-            )
-            exit()
-
         super().__init__()
         self.timer.node["initialization"].start()
         self.set_input_data()

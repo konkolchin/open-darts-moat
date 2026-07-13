@@ -46,6 +46,7 @@ int engine_pm_cpu::init(conn_mesh *mesh_, std::vector<ms_well *> &well_list_,
 	active_linear_solver_id = 0;
 
 	init_base(mesh_, well_list_, acc_flux_op_set_list_, thermal_var_etor_, params_, timer_);
+	this->expose_jacobian();
 	return 0;
 }
 
@@ -407,13 +408,19 @@ int engine_pm_cpu::assemble_jacobian_array_time_dependent_discr(value_t _dt, std
 	index_t end = n_blocks;
 #endif //_OPENMP
 
-	std::fill_n(Jac, N_VARS * N_VARS * mesh->n_links, 0.0);
-	std::fill(RHS.begin(), RHS.end(), 0.0);
-	std::fill(fluxes.begin(), fluxes.end(), 0.0);
-	std::fill(fluxes_biot.begin(), fluxes_biot.end(), 0.0);
+	// connections are sorted by block_m, so every thread processes the contiguous
+	// connection range [conn_start, conn_end) that belongs to its rows [start, end)
+	const index_t conn_start = static_cast<index_t>(std::lower_bound(mesh->block_m.begin(), mesh->block_m.end(), start) - mesh->block_m.begin());
+	const index_t conn_end = static_cast<index_t>(std::lower_bound(mesh->block_m.begin(), mesh->block_m.end(), end) - mesh->block_m.begin());
+
+	// zero only the thread-owned ranges to avoid data races
+	std::fill(Jac + rows[start] * N_VARS_SQ, Jac + rows[end] * N_VARS_SQ, 0.0);
+	std::fill(RHS.begin() + start * N_VARS, RHS.begin() + end * N_VARS, 0.0);
+	std::fill(fluxes.begin() + conn_start * N_VARS, fluxes.begin() + conn_end * N_VARS, 0.0);
+	std::fill(fluxes_biot.begin() + conn_start * N_VARS, fluxes_biot.begin() + conn_end * N_VARS, 0.0);
 
 	int connected_with_well;
-	index_t i, j, upwd_jac_idx, upwd_idx, diag_idx, jac_idx = 0, conn_id = 0, st_id = 0, conn_st_id = 0, idx, csr_idx_start, csr_idx_end;
+	index_t i, j, upwd_jac_idx, upwd_idx, diag_idx, jac_idx = 0, conn_id = conn_start, st_id = 0, conn_st_id = 0, idx, csr_idx_start, csr_idx_end;
 	value_t CFL_mech[ND_];
 	value_t CFL_max_global = 0, CFL_max_local;
 	const value_t *cur_bc, *cur_bc_n, *ref_bc, *buf, *buf_n;
@@ -435,7 +442,7 @@ int engine_pm_cpu::assemble_jacobian_array_time_dependent_discr(value_t _dt, std
 
 		//jac_idx = N_VARS_SQ * csr_idx_start;
 		CFL_mech[0] = CFL_mech[1] = CFL_mech[2] = biot_mult = 0.0;
-		for (; block_m[conn_id] == i && conn_id < n_conns; conn_id++)
+		for (; conn_id < n_conns && block_m[conn_id] == i; conn_id++)
 		{
 			j = block_p[conn_id];
 			if (j >= n_res_blocks && j < n_blocks)
@@ -747,13 +754,19 @@ int engine_pm_cpu::assemble_jacobian_array(value_t _dt, std::vector<value_t> &X,
 	index_t end = n_blocks;
 #endif //_OPENMP
 
-	std::fill_n(Jac, N_VARS * N_VARS * mesh->n_links, 0.0);
-	std::fill(RHS.begin(), RHS.end(), 0.0);
-	std::fill(fluxes.begin(), fluxes.end(), 0.0);
-	std::fill(fluxes_biot.begin(), fluxes_biot.end(), 0.0);
+	// connections are sorted by block_m, so every thread processes the contiguous
+	// connection range [conn_start, conn_end) that belongs to its rows [start, end)
+	const index_t conn_start = static_cast<index_t>(std::lower_bound(mesh->block_m.begin(), mesh->block_m.end(), start) - mesh->block_m.begin());
+	const index_t conn_end = static_cast<index_t>(std::lower_bound(mesh->block_m.begin(), mesh->block_m.end(), end) - mesh->block_m.begin());
+
+	// zero only the thread-owned ranges to avoid data races
+	std::fill(Jac + rows[start] * N_VARS_SQ, Jac + rows[end] * N_VARS_SQ, 0.0);
+	std::fill(RHS.begin() + start * N_VARS, RHS.begin() + end * N_VARS, 0.0);
+	std::fill(fluxes.begin() + conn_start * N_VARS, fluxes.begin() + conn_end * N_VARS, 0.0);
+	std::fill(fluxes_biot.begin() + conn_start * N_VARS, fluxes_biot.begin() + conn_end * N_VARS, 0.0);
 
 	int connected_with_well;
-	index_t i, j, upwd_jac_idx, upwd_idx, diag_idx, jac_idx = 0, conn_id = 0, st_id = 0, conn_st_id = 0, idx, csr_idx_start, csr_idx_end, cur_conn_id;
+	index_t i, j, upwd_jac_idx, upwd_idx, diag_idx, jac_idx = 0, conn_id = conn_start, st_id = 0, conn_st_id = 0, idx, csr_idx_start, csr_idx_end, cur_conn_id;
 	value_t CFL_mech[ND_];
 	value_t CFL_max_global = 0, CFL_max_local = 0;
 	value_t p_diff, gamma, *cur_bc, *cur_bc_prev, *ref_bc, biot_mult, comp_mult, phi, phi_n, *buf, *buf_prev, p_ref_cur, *n;
@@ -774,7 +787,7 @@ int engine_pm_cpu::assemble_jacobian_array(value_t _dt, std::vector<value_t> &X,
 
 		//jac_idx = N_VARS_SQ * csr_idx_start;
 		CFL_mech[0] = CFL_mech[1] = CFL_mech[2] = biot_mult = 0.0;
-		for (; block_m[conn_id] == i && conn_id < n_conns; conn_id++)
+		for (; conn_id < n_conns && block_m[conn_id] == i; conn_id++)
 		{
 			j = block_p[conn_id];
 			if (j >= n_res_blocks && j < n_blocks)
@@ -1077,12 +1090,18 @@ int engine_pm_cpu::solve_explicit_scheme(value_t _dt)
 	index_t end = n_blocks;
 #endif //_OPENMP
 
-	std::fill(RHS.begin(), RHS.end(), 0.0);
-	std::fill(fluxes.begin(), fluxes.end(), 0.0);
-	std::fill(fluxes_biot.begin(), fluxes_biot.end(), 0.0);
+	// connections are sorted by block_m, so every thread processes the contiguous
+	// connection range [conn_start, conn_end) that belongs to its rows [start, end)
+	const index_t conn_start = static_cast<index_t>(std::lower_bound(mesh->block_m.begin(), mesh->block_m.end(), start) - mesh->block_m.begin());
+	const index_t conn_end = static_cast<index_t>(std::lower_bound(mesh->block_m.begin(), mesh->block_m.end(), end) - mesh->block_m.begin());
+
+	// zero only the thread-owned ranges to avoid data races
+	std::fill(RHS.begin() + start * N_VARS, RHS.begin() + end * N_VARS, 0.0);
+	std::fill(fluxes.begin() + conn_start * N_VARS, fluxes.begin() + conn_end * N_VARS, 0.0);
+	std::fill(fluxes_biot.begin() + conn_start * N_VARS, fluxes_biot.begin() + conn_end * N_VARS, 0.0);
 
 	int connected_with_well;
-	index_t i, j, upwd_jac_idx, upwd_idx, diag_idx, jac_idx = 0, conn_id = 0, st_id = 0, conn_st_id = 0, idx, csr_idx_start, csr_idx_end, cur_conn_id;
+	index_t i, j, upwd_jac_idx, upwd_idx, diag_idx, jac_idx = 0, conn_id = conn_start, st_id = 0, conn_st_id = 0, idx, csr_idx_start, csr_idx_end, cur_conn_id;
 	value_t CFL_mech[ND_];
 	value_t CFL_max_global = 0, CFL_max_local;
 	value_t p_diff, gamma, * cur_bc, * cur_bc_prev, * ref_bc, biot_mult, comp_mult, phi, phi_n, * buf, * buf_prev, p_ref_cur, * n;
@@ -1103,7 +1122,7 @@ int engine_pm_cpu::solve_explicit_scheme(value_t _dt)
 
 		//jac_idx = N_VARS_SQ * csr_idx_start;
 		CFL_mech[0] = CFL_mech[1] = CFL_mech[2] = biot_mult = 0.0;
-		for (; block_m[conn_id] == i && conn_id < n_conns; conn_id++)
+		for (; conn_id < n_conns && block_m[conn_id] == i; conn_id++)
 		{
 			j = block_p[conn_id];
 			if (j >= n_res_blocks && j < n_blocks)

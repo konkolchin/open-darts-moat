@@ -1764,3 +1764,6 @@ class DartsModel:
 
         mat, rhs, sol = self.get_linear_system()
         sol[:] = pypardiso.spsolve(mat, rhs)
+        # count the direct solve as one linear iteration (as the compile-time direct
+        # solvers do) so that performance statistics remain meaningful
+        self.physics.engine.n_linear_last_dt += 1

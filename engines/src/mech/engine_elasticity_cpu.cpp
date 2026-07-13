@@ -405,11 +405,17 @@ int engine_elasticity_cpu<ND>::assemble_jacobian_array(value_t dt, std::vector<v
 	index_t end = n_blocks;
 #endif //_OPENMP
 
-		std::fill_n(Jac, ND_ * N_VARS * mesh->n_links, 0.0);
-		std::fill(RHS.begin(), RHS.end(), 0.0);
-		std::fill(fluxes.begin(), fluxes.end(), 0.0);
+		// connections are sorted by block_m, so every thread processes the contiguous
+		// connection range [conn_start, conn_end) that belongs to its rows [start, end)
+		const index_t conn_start = static_cast<index_t>(std::lower_bound(mesh->block_m.begin(), mesh->block_m.end(), start) - mesh->block_m.begin());
+		const index_t conn_end = static_cast<index_t>(std::lower_bound(mesh->block_m.begin(), mesh->block_m.end(), end) - mesh->block_m.begin());
 
-		index_t j, diag_idx, jac_idx = 0, conn_id = 0, st_id = 0, conn_st_id = 0;
+		// zero only the thread-owned ranges to avoid data races
+		std::fill(Jac + rows[start] * N_VARS_SQ, Jac + rows[end] * N_VARS_SQ, 0.0);
+		std::fill(RHS.begin() + start * N_VARS, RHS.begin() + end * N_VARS, 0.0);
+		std::fill(fluxes.begin() + conn_start * N_VARS, fluxes.begin() + conn_end * N_VARS, 0.0);
+
+		index_t j, diag_idx, jac_idx = 0, conn_id = conn_start, st_id = 0, conn_st_id = 0;
 		bool isSet = false;
 		value_t p_diff;
 
@@ -425,7 +431,7 @@ int engine_elasticity_cpu<ND>::assemble_jacobian_array(value_t dt, std::vector<v
 			//index_t conn_idx = csr_idx_start - i;
 
 			//jac_idx = N_VARS_SQ * csr_idx_start;
-			for (; block_m[conn_id] == i && conn_id < n_conns; conn_id++)
+			for (; conn_id < n_conns && block_m[conn_id] == i; conn_id++)
 			{
 				// st_id -- index of cell in full (jacobian) stencil
 				// conn_st_id -- index of cell in this particular connection

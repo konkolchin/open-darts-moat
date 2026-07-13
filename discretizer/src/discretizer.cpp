@@ -299,6 +299,17 @@ void Discretizer::reconstruct_pressure_gradients_per_cell(const BoundaryConditio
 
 	// viscosity should be provided from outside
 	const value_t mu = 1.0;
+	const index_t n_matrix_cells = mesh->region_ranges.at(mesh::MATRIX).second;
+
+	// matrix cells are independent: iteration i writes only p_grads[i],
+	// so the loop runs in parallel with thread-private scratch matrices
+#pragma omp parallel
+	{
+	// thread-private copies of the pre-allocated working matrices
+	auto grad_A_work = pre_grad_A_p;
+	auto grad_R_work = pre_grad_R_p;
+	auto grad_rhs_work = pre_grad_rhs_p;
+
 	index_t el_id1, el_id2;
 	uint8_t conns_num, stencil_size;
 	value_t d2, lambda2, scale_boundary;
@@ -307,7 +318,8 @@ void Discretizer::reconstruct_pressure_gradients_per_cell(const BoundaryConditio
 	bool no_neumann_conns, res;
 
 	// loop through the adjacency matrix (matrix cells)
-	for (int i = 0; i < mesh->region_ranges.at(mesh::MATRIX).second; i++)
+#pragma omp for schedule(dynamic, 64)
+	for (int i = 0; i < n_matrix_cells; i++)
 	{
 		// Resize the dims of A and R that depend on the amount of connections
 		conns_num = 0;// mesh->adj_matrix_offset[i + 1] - mesh->adj_matrix_offset[i];
@@ -324,13 +336,13 @@ void Discretizer::reconstruct_pressure_gradients_per_cell(const BoundaryConditio
 		if (conns_num != 0)
 		{
 			// matrix of coefficients in front of gradients in equations
-			auto& A = pre_grad_A_p[conns_num];
+			auto& A = grad_A_work[conns_num];
 			A.values = 0.0;
 			// matrix of coefficients in front of pressures and boundary conditions in equations
-			auto& R = pre_grad_R_p[conns_num];
+			auto& R = grad_R_work[conns_num];
 			R.values = 0.0;
 			// free term (gravity) in equations
-			auto& rhs = pre_grad_rhs_p[conns_num];
+			auto& rhs = grad_rhs_work[conns_num];
 			rhs.values = 0.0;
 
 			const auto& el1 = mesh->elems[i];
@@ -471,8 +483,16 @@ void Discretizer::reconstruct_pressure_gradients_per_cell(const BoundaryConditio
 #endif /* DEBUG_TRANS */
 		}
 	}
+	} // end of omp parallel
 
 	// loop through the adjacency matrix (fracture cells)
+	// serial: fracture cells are typically few and share the pre-allocated SVD scratch matrices
+	{
+	index_t el_id1, el_id2;
+	uint8_t conns_num, stencil_size;
+	value_t d2, lambda2;
+	Vector3 n, x1, x2, temp;
+	bool no_neumann_conns, res;
 	for (int i = mesh->region_ranges.at(mesh::FRACTURE).first; i < mesh->region_ranges.at(mesh::FRACTURE).second; i++)
 	{
 		// Resize the dims of A and R that depend on the amount of connections
@@ -647,6 +667,7 @@ void Discretizer::reconstruct_pressure_gradients_per_cell(const BoundaryConditio
 #endif /* DEBUG_TRANS */
 		}
 	}
+	} // end of fracture cells scope
 
 	t2 = steady_clock::now();
 	cout << "Reconstruction of gradients:\t" << duration_cast<std::chrono::milliseconds>(t2 - t1).count() << "\t[ms]" << endl;
@@ -666,6 +687,19 @@ void Discretizer::reconstruct_pressure_temperature_gradients_per_cell(const Boun
 
   // viscosity should be provided from outside
   const value_t mu = 1.0;
+  const index_t n_matrix_cells = mesh->region_ranges.at(mesh::MATRIX).second;
+
+  // matrix cells are independent: iteration i writes only p_grads[i] / t_grads[i],
+  // so the loop runs in parallel with thread-private scratch matrices
+#pragma omp parallel
+  {
+  // thread-private copies of the pre-allocated working matrices
+  auto grad_A_p_work = pre_grad_A_p;
+  auto grad_R_p_work = pre_grad_R_p;
+  auto grad_rhs_p_work = pre_grad_rhs_p;
+  auto grad_A_th_work = pre_grad_A_th;
+  auto grad_R_th_work = pre_grad_R_th;
+
   index_t el_id1, el_id2;
   uint8_t conns_num, stencil_size;
   value_t d2, lambda2, kappa2, scale_boundary;
@@ -675,7 +709,8 @@ void Discretizer::reconstruct_pressure_temperature_gradients_per_cell(const Boun
   std::vector<std::pair<index_t, index_t>> sort_vec(MAX_STENCIL);
 
   // loop through the adjacency matrix (matrix cells)
-  for (int i = 0; i < mesh->region_ranges.at(mesh::MATRIX).second; i++)
+#pragma omp for schedule(dynamic, 64)
+  for (int i = 0; i < n_matrix_cells; i++)
   {
 	// Resize the dims of A and R that depend on the amount of connections
 	conns_num = 0;// mesh->adj_matrix_offset[i + 1] - mesh->adj_matrix_offset[i];
@@ -692,19 +727,19 @@ void Discretizer::reconstruct_pressure_temperature_gradients_per_cell(const Boun
 	if (conns_num != 0)
 	{
 	  // matrix of coefficients in front of pressure gradients in equations
-	  auto& A_p = pre_grad_A_p[conns_num];
+	  auto& A_p = grad_A_p_work[conns_num];
 	  A_p.values = 0.0;
 	  // matrix of coefficients in front of pressures and boundary conditions in equations
-	  auto& R_p = pre_grad_R_p[conns_num];
+	  auto& R_p = grad_R_p_work[conns_num];
 	  R_p.values = 0.0;
 	  // free term (gravity) in equations
-	  auto& rhs_p = pre_grad_rhs_p[conns_num];
+	  auto& rhs_p = grad_rhs_p_work[conns_num];
 	  rhs_p.values = 0.0;
 	  // matrix of coefficients in front of temperature gradients in equations
-	  auto& A_th = pre_grad_A_th[conns_num];
+	  auto& A_th = grad_A_th_work[conns_num];
 	  A_th.values = 0.0;
 	  // matrix of coefficients in front of temperature and boundary conditions in equations
-	  auto& R_th = pre_grad_R_th[conns_num];
+	  auto& R_th = grad_R_th_work[conns_num];
 	  R_th.values = 0.0;
 
 
@@ -920,8 +955,16 @@ void Discretizer::reconstruct_pressure_temperature_gradients_per_cell(const Boun
 #endif /* DEBUG_TRANS */
 	}
   }
+  } // end of omp parallel
 
   // loop through the adjacency matrix (fracture cells)
+  // serial: fracture cells are typically few and share the pre-allocated SVD scratch matrices
+  {
+  index_t el_id1, el_id2;
+  uint8_t conns_num, stencil_size;
+  value_t d2, lambda2;
+  Vector3 n, x1, x2, temp;
+  bool no_neumann_conns, res;
   for (int i = mesh->region_ranges.at(mesh::FRACTURE).first; i < mesh->region_ranges.at(mesh::FRACTURE).second; i++)
   {
 	// Resize the dims of A and R that depend on the amount of connections
@@ -1096,6 +1139,7 @@ void Discretizer::reconstruct_pressure_temperature_gradients_per_cell(const Boun
 #endif /* DEBUG_TRANS */
 	}
   }
+  } // end of fracture cells scope
 
   t2 = steady_clock::now();
   cout << "Reconstruction of gradients:\t" << duration_cast<std::chrono::milliseconds>(t2 - t1).count() << "\t[ms]" << endl;
