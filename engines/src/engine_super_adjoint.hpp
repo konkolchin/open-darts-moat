@@ -214,6 +214,10 @@ int super_engine_adjoint_assembly_host_loops(Engine &e, value_t dt, std::vector<
         double phase_gamma_p_diff = trans_mult * tran[conn_idx] * dt * phase_p_diff;
         (void)phase_gamma_p_diff;
 
+        // The upwind block, whose mobility and flux operators carry this phase. Recorded
+        // once so the dg/dLambda entries below cannot drift from the branch taken.
+        const index_t up = (phase_p_diff < 0) ? i : j;
+
         if (phase_p_diff < 0)
         {
           // mass and energy outflow with effect of gravity and capillarity
@@ -233,6 +237,22 @@ int super_engine_adjoint_assembly_host_loops(Engine &e, value_t dt, std::vector<
             idx = count + c * N_element + temp_num[k_count];
             value_dg_dT[idx] -= value_g_u;
           }
+        }
+
+        // dg/d(mobility), the same product with the mobility swapped for the
+        // transmissibility -- the convective term is T * Lambda * (rest), so the two are
+        // interchangeable factors and this needs no new derivative. Written as a product
+        // rather than as `value_g_u * tran / Lambda` on purpose: a phase that is absent has
+        // Lambda = 0, and the division would be 0/0 exactly where the entry still matters.
+        //
+        // The upwind switch itself is not differentiated, matching how dg/dT already treats
+        // it: `phase_p_diff` is held fixed and only the operator factors are varied.
+        for (uint8_t c = 0; c < NE; c++)
+        {
+          const value_t dg_dlambda = -phase_p_diff * trans_mult * dt * tran[conn_idx]
+                                     * op_vals_arr[up * N_OPS + FLUX_OP + p * NE + c];
+          if (dg_dlambda != 0.0)
+            e.op_grad_entries.emplace_back(i * N_VARS + c, up, LAMBDA_OP + p, dg_dlambda);
         }
 
       } // end of loop over number of phases for convective operator with gravity and capillarity

@@ -94,6 +94,18 @@ void engine_super_cpu<NC, NP, THERMAL>::enable_flux_output()
 template <uint8_t NC, uint8_t NP, bool THERMAL>
 int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::vector<value_t>& X, csr_matrix_base* jacobian, std::vector<value_t>& RHS)
 {
+    // Both operator-gradient lists are rebuilt from here: this call is the first of the
+    // pair that the backward sweep makes for a timestep (source wells here, reservoir
+    // fluxes in `adjoint_gradient_assembly`), so clearing anywhere later would discard the
+    // well terms that this call is about to record.
+    if (this->record_op_gradient)
+    {
+        this->op_grad_entries.clear();
+        this->inj_op_grad_entries.clear();
+        this->op_dj_entries.clear();
+        this->inj_op_dj_entries.clear();
+    }
+
     index_t n_blocks = mesh->n_blocks;
     index_t n_res_blocks = mesh->n_res_blocks;
     index_t n_conns = mesh->n_conns;
@@ -938,6 +950,8 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_source_wells(value_t dt, std::ve
     source_well_rate_ders.resize(source_wells.size());
     source_well_unit_residual.resize(source_wells.size());
     source_well_rate_wi_ders.resize(source_wells.size());
+    source_well_rate_lambda_ders.resize(source_wells.size());
+    this->lambda_op_index = LAMBDA_OP;   // see engine_base::lambda_op_index
 
     for (size_t w = 0; w < source_wells.size(); w++)
     {
@@ -946,6 +960,7 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_source_wells(value_t dt, std::ve
         source_well_rate_ders[w].assign(sw.blocks.size() * NP * N_VARS, 0.0);
         source_well_unit_residual[w].assign(sw.blocks.size() * N_VARS, 0.0);
         source_well_rate_wi_ders[w].assign(sw.blocks.size() * NP, 0.0);
+        source_well_rate_lambda_ders[w].assign(sw.blocks.size() * NP, 0.0);
 
         for (size_t k = 0; k < sw.blocks.size(); k++)
         {
@@ -985,12 +1000,20 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_source_wells(value_t dt, std::ve
 
                     // linear in WI, so d/dWI is the quantity itself over WI
                     source_well_rate_wi_ders[w][k * NP + p] = -lambda * dp;
+                    // and bilinear, so d/dLambda is the same swap
+                    source_well_rate_lambda_ders[w][k * NP + p] = -wi * dp;
 
                     for (uint8_t c = 0; c < NE; c++)
                     {
                         const value_t flux_op = op_vals_arr[i * N_OPS + FLUX_OP + p * NE + c];
                         RHS[i * N_VARS + c] += q_p * flux_op * dt;
                         source_well_unit_residual[w][k * N_VARS + c] += lambda * dp * flux_op * dt;
+
+                        // dg/d(mobility): the source term is bilinear in WI and Lambda, so
+                        // this is the line above with WI in place of Lambda
+                        const value_t dg_dlambda = wi * dp * flux_op * dt;
+                        if (this->record_op_gradient && dg_dlambda != 0.0)
+                            this->op_grad_entries.emplace_back(i * N_VARS + c, i, LAMBDA_OP + p, dg_dlambda);
 
                         for (uint8_t v = 0; v < N_VARS; v++)
                         {
@@ -1022,6 +1045,7 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_source_wells(value_t dt, std::ve
                     // block state is through dp
                     source_well_rate_ders[w][(k * NP + p) * N_VARS + P_VAR] = -wi * lambda;
                     source_well_rate_wi_ders[w][k * NP + p] = -lambda * dp;
+                    source_well_rate_lambda_ders[w][k * NP + p] = -wi * dp;
 
                     for (uint8_t c = 0; c < NE; c++)
                     {
@@ -1030,6 +1054,15 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_source_wells(value_t dt, std::ve
                         source_well_unit_residual[w][k * N_VARS + c] += lambda * dp * flux_op * dt;
                         // d(q_p)/dp_block = wi * lambda, the stream's operators being fixed
                         Jac[diag_idx + c * N_VARS + P_VAR] += wi * lambda * flux_op * dt;
+
+                        // dg/d(mobility of the injected stream). Recorded against the well
+                        // rather than the block: this operator was interpolated at
+                        // `inj_state`, so it belongs to that point of the table and not to
+                        // the perforated cell's.
+                        const value_t dg_dlambda = wi * dp * flux_op * dt;
+                        if (this->record_op_gradient && dg_dlambda != 0.0)
+                            this->inj_op_grad_entries.emplace_back(i * N_VARS + c, (index_t)w,
+                                                                   op_num[i], LAMBDA_OP + p, dg_dlambda);
                     }
                 }
             }
