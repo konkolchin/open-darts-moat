@@ -18,8 +18,11 @@
 #define OPENDARTS_LINEAR_SOLVERS_CSR_MATRIX_H
 //--------------------------------------------------------------------------
 #include <cstdint>
+#include <memory>
+#include <new>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "openDARTS/config/data_types.hpp"
@@ -29,6 +32,54 @@ namespace opendarts
 {
   namespace linear_solvers
   {
+    /** @brief Allocator that default-initializes elements instead of value-initializing them.
+
+        For trivially constructible types (double, int) "default-initialization"
+        leaves the storage untouched, so `std::vector::resize`/construction does
+        NOT write every element. This lets a subsequent parallel loop be the
+        *first touch* of the memory, so pages are placed on the NUMA node of the
+        thread that touches them (Linux first-touch policy) rather than all on the
+        thread that allocated. Behaviourally identical for correctness as long as
+        the elements are written before they are read.
+    */
+    template <class T, class BaseAlloc = std::allocator<T>>
+    struct default_init_allocator : public BaseAlloc
+    {
+      using base_traits = std::allocator_traits<BaseAlloc>;
+
+      template <class U>
+      struct rebind
+      {
+        using other = default_init_allocator<U, typename base_traits::template rebind_alloc<U>>;
+      };
+
+      default_init_allocator() = default;
+      using BaseAlloc::BaseAlloc;
+
+      template <class U, class B>
+      default_init_allocator(const default_init_allocator<U, B> &other) noexcept : BaseAlloc(other)
+      {
+      }
+
+      // default-initialize (note: no parentheses) -> no zeroing for trivial U
+      template <class U>
+      void construct(U *p) noexcept(std::is_nothrow_default_constructible<U>::value)
+      {
+        ::new (static_cast<void *>(p)) U;
+      }
+
+      // forward all other constructions (e.g. copy) to the base allocator
+      template <class U, class... Args>
+      void construct(U *p, Args &&...args)
+      {
+        base_traits::construct(static_cast<BaseAlloc &>(*this), p, std::forward<Args>(args)...);
+      }
+    };
+
+    // std::vector whose resize/allocation leaves trivial elements untouched, so that
+    // a parallel first-touch loop determines NUMA page placement.
+    template <class T>
+    using numa_vector = std::vector<T, default_init_allocator<T>>;
     /** @brief Matrix storage class in block CSR format.
 
         This class implements the storage format of block CSR sparse matrices.
@@ -50,10 +101,13 @@ namespace opendarts
                                                                             // n_non_zeros, since n_non_zeros refers to
                                                                             // nonzero blocks
 
-      std::vector<opendarts::config::mat_float> values;          // from original csr_matrix, but changed to std::vector
-      std::vector<opendarts::config::index_t> diag_ind;          // from original csr_matrix, but changed to std::vector
-      std::vector<opendarts::config::index_t> cols_ind;          // from original csr_matrix, but changed to std::vector
-      std::vector<opendarts::config::index_t> rows_ptr;          // from original csr_matrix, but changed to std::vector
+      // NUMA-aware storage: allocated without serial zeroing so that the parallel
+      // first-touch in init() (and the engines' structure/assembly passes) places
+      // pages on the accessing thread's node. See default_init_allocator above.
+      numa_vector<opendarts::config::mat_float> values;          // from original csr_matrix, but changed to std::vector
+      numa_vector<opendarts::config::index_t> diag_ind;          // from original csr_matrix, but changed to std::vector
+      numa_vector<opendarts::config::index_t> cols_ind;          // from original csr_matrix, but changed to std::vector
+      numa_vector<opendarts::config::index_t> rows_ptr;          // from original csr_matrix, but changed to std::vector
       std::vector<opendarts::config::index_t> row_thread_starts; // from original csr_matrix, but changed to std::vector
 
       // Member functions
@@ -64,7 +118,7 @@ namespace opendarts
           Initializes an empty block csr matrix with block size 0x0 and dimension 0x0.
       */
       csr_matrix();
-        
+
       /** Constructs an empty block csr matrix of specific dimension.
           Initializes an empty block csr matrix with of dimension \p n_rows x \p n_cols,
           \p n_non_zeros non zero elements, and block size of \p n_block_size x \p n_block_size
@@ -74,7 +128,7 @@ namespace opendarts
           @param n_non_zeros - The number of nonzero elements in the matrix. This must be set once, preferably with the
          constructor, or using csr_matrix::init
       */
-      csr_matrix(opendarts::config::index_t n_rows_input, 
+      csr_matrix(opendarts::config::index_t n_rows_input,
         opendarts::config::index_t n_cols_input,
         opendarts::config::index_t n_non_zeros_input);
 
@@ -119,7 +173,7 @@ namespace opendarts
          the non zero values of the row.
           @param cols_ind - The vector with the indices of the column of the block.
       */
-      int init(opendarts::config::index_t n_rows_input, opendarts::config::index_t n_cols_input, opendarts::config::index_t n_non_zeros_input, const std::vector<opendarts::config::mat_float> &values, const std::vector<opendarts::config::index_t> &rows_ptr, const std::vector<opendarts::config::index_t> &cols_ind);
+      int init(opendarts::config::index_t n_rows_input, opendarts::config::index_t n_cols_input, opendarts::config::index_t n_non_zeros_input, const numa_vector<opendarts::config::mat_float> &values, const numa_vector<opendarts::config::index_t> &rows_ptr, const numa_vector<opendarts::config::index_t> &cols_ind);
 
       /** Initializes the sparse block CSR matrix with another block csr matrix.
           Initializes the matrix as a copy of the input csr matrix \p csr_matrix.
@@ -246,7 +300,7 @@ namespace opendarts
           @param csr_matrix_transpose - The transpose matrix.
       */
       void transpose(opendarts::linear_solvers::csr_matrix<N_BLOCK_SIZE> &csr_matrix_transpose) const;
-      
+
       /** Computes the transpose matrix vector product.
           r = A^t v
 
@@ -327,10 +381,10 @@ namespace opendarts
              10 : invalid matrix export format
       */
       int export_matrix_to_file_csr(const std::string &filename);
-      
+
       /** Reads the matrix from file in csr format.
           The sparse matrix will be read from file in csr matrix format. For example
-          
+
           // N_ROWS	N_COLS	N_NON_ZEROS	N_BLOCK_SIZE
           3	3	3	2
           // Rows indexes[1..n_rows] (with out 0)
@@ -348,7 +402,7 @@ namespace opendarts
           2	 5.0  7.0  6.0  8.0
           // END OF VALUES
           // END OF FILE
-          
+
           Will results in a 3x3 matrix of block size 2x2:
 
           1.0   0.0     0     0  -1.0  -3.0
@@ -370,7 +424,7 @@ namespace opendarts
           @return the error code:
               0  : no error
              10  : invalid matrix import format
-            100  : incompatible block size 
+            100  : incompatible block size
       */
       int import_matrix_from_file_csr(const std::string &filename);
 

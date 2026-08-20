@@ -337,12 +337,47 @@ int engine_pm_cpu::init_jacobian_structure_pm(csr_matrix_base *jacobian)
 	std::vector<index_t> &block_m = mesh->block_m;
 	std::vector<index_t> &block_p = mesh->block_p;
 
+#ifdef _OPENMP
+	// 'first touch' rows_ptr and diag_ind so each thread's row range is placed on
+	// its own NUMA node (matches engine_base::init_jacobian_structure)
+#pragma omp parallel
+	{
+		int id = omp_get_thread_num();
+		int nt = omp_get_num_threads();
+		index_t start = row_thread_starts[id];
+		index_t end = row_thread_starts[id + 1];
+
+		numa_set(rows_ptr, 0, start, end);
+		// rows_ptr has n_blocks+1 entries; last thread owns the extra tail entry
+		if (id == nt - 1)
+			rows_ptr[n_blocks] = 0;
+		numa_set(diag_ind, -1, start, end);
+	}
+#else
 	rows_ptr[0] = 0;
 	memset(diag_ind, -1, n_blocks * sizeof(index_t)); // t_long <-----> index_t
+#endif
+
+	// compute rows_ptr as a prefix sum over per-cell stencil sizes (writes into the
+	// already-placed pages, so NUMA placement from the first-touch pass is preserved)
+	for (index_t i = 0; i < n_blocks; i++)
+		rows_ptr[i + 1] = rows_ptr[i] + index_t(mesh->cell_stencil[i].size());
+
+#ifdef _OPENMP
+	// now rows_ptr is known: 'first touch' cols_ind per thread
+#pragma omp parallel
+	{
+		int id = omp_get_thread_num();
+		index_t start = rows_ptr[row_thread_starts[id]];
+		index_t end = rows_ptr[row_thread_starts[id + 1]];
+		numa_set(cols_ind, 0, start, end);
+	}
+#endif
+
+	// fill cols_ind and diag_ind (each row is independent, writes into placed pages)
 	for (index_t i = 0; i < n_blocks; i++)
 	{
 		const auto &cur = mesh->cell_stencil[i];
-		rows_ptr[i + 1] = rows_ptr[i] + cur.size();
 		std::copy_n(cur.data(), cur.size(), cols_ind + rows_ptr[i]);
 		diag_ind[i] = rows_ptr[i] + index_t(find(cur.begin(), cur.end(), i) - cur.begin());
 	}

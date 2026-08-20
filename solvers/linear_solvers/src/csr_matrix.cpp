@@ -103,12 +103,57 @@ namespace opendarts
             (static_cast<long long>(this->n_rows) * thread_id) / n_threads);
       }
 
-      // Allocate memory for storage vectors containing block csr matrix representation
-      this->values.assign(this->n_total_non_zeros,
-          0.0); // values need to be initialized with the total number of elements and not block elements
-      this->cols_ind.assign(this->n_non_zeros, 0); // column indices point to blocks, so we use n_non_zeros
-      this->rows_ptr.assign(this->n_rows + 1, 0);
-      this->diag_ind.assign(this->n_rows, 0);  // diagonal indices point to blocks of the diagonal, so we use n_rows
+      // Allocate storage WITHOUT the serial zero-fill (numa_vector leaves trivial
+      // elements untouched on resize), then zero-initialize in parallel so that the
+      // *first touch* of each page happens on the thread that will later own it.
+      // This gives NUMA-local placement instead of putting every page on the master
+      // thread's node. Post-condition is identical to the previous assign(): all
+      // entries are zero.
+      this->values.resize(this->n_total_non_zeros);
+      this->cols_ind.resize(this->n_non_zeros); // column indices point to blocks, so we use n_non_zeros
+      this->rows_ptr.resize(this->n_rows + 1);
+      this->diag_ind.resize(this->n_rows); // diagonal indices point to blocks of the diagonal, so we use n_rows
+
+      {
+        opendarts::config::mat_float *vals = this->values.data();
+        opendarts::config::index_t *cols = this->cols_ind.data();
+        opendarts::config::index_t *rows = this->rows_ptr.data();
+        opendarts::config::index_t *diag = this->diag_ind.data();
+        const opendarts::config::index_t n_rows_local = this->n_rows;
+        const opendarts::config::index_t n_nnz = this->n_non_zeros;
+        const opendarts::config::index_t n_vals = this->n_total_non_zeros;
+        const opendarts::config::index_t *rts = this->row_thread_starts.data();
+#ifdef _OPENMP
+#pragma omp parallel num_threads(n_threads)
+        {
+          const int id = omp_get_thread_num();
+          // rows_ptr / diag_ind: placed to match the row partition the engines use
+          const opendarts::config::index_t r0 = rts[id];
+          const opendarts::config::index_t r1 = rts[id + 1];
+          std::fill(rows + r0, rows + r1, opendarts::config::index_t(0));
+          std::fill(diag + r0, diag + r1, opendarts::config::index_t(0));
+          // values / cols_ind: per-row extent is unknown until the structure is set
+          // (fixed-structure matrices), so distribute their pages by an even split.
+          const opendarts::config::index_t v0 =
+              static_cast<opendarts::config::index_t>((static_cast<long long>(n_vals) * id) / n_threads);
+          const opendarts::config::index_t v1 =
+              static_cast<opendarts::config::index_t>((static_cast<long long>(n_vals) * (id + 1)) / n_threads);
+          std::fill(vals + v0, vals + v1, opendarts::config::mat_float(0));
+          const opendarts::config::index_t c0 =
+              static_cast<opendarts::config::index_t>((static_cast<long long>(n_nnz) * id) / n_threads);
+          const opendarts::config::index_t c1 =
+              static_cast<opendarts::config::index_t>((static_cast<long long>(n_nnz) * (id + 1)) / n_threads);
+          std::fill(cols + c0, cols + c1, opendarts::config::index_t(0));
+        }
+        // the [n_rows] tail entry of rows_ptr is outside every thread's row range
+        rows[n_rows_local] = 0;
+#else
+        std::fill(vals, vals + n_vals, opendarts::config::mat_float(0));
+        std::fill(cols, cols + n_nnz, opendarts::config::index_t(0));
+        std::fill(rows, rows + n_rows_local + 1, opendarts::config::index_t(0));
+        std::fill(diag, diag + n_rows_local, opendarts::config::index_t(0));
+#endif
+      }
 
       return 0;
     }
@@ -123,9 +168,9 @@ namespace opendarts
     int csr_matrix<N_BLOCK_SIZE>::init(opendarts::config::index_t n_rows_input,
         opendarts::config::index_t n_cols_input,
         opendarts::config::index_t n_non_zeros_input,
-        const std::vector<opendarts::config::mat_float> &values_input,
-        const std::vector<opendarts::config::index_t> &rows_ptr_input,
-        const std::vector<opendarts::config::index_t> &cols_ind_input)
+        const numa_vector<opendarts::config::mat_float> &values_input,
+        const numa_vector<opendarts::config::index_t> &rows_ptr_input,
+        const numa_vector<opendarts::config::index_t> &cols_ind_input)
     {
       // First init the matrix to match the sizes of csr_matrix
       this->init(n_rows_input, n_cols_input, n_non_zeros_input);
