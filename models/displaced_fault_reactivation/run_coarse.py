@@ -7,7 +7,7 @@ if __name__ == '__main__':
               'timesteps': np.ones(25),
               'depletion': {'mode': 'uniform', 'value': -290.6 / 25},
               'friction_law': 'slip_weakening',
-              #'use_pardiso': True,
+              'use_pardiso': True,
               'mesh_file': 'meshes/new_setup_coarse.geo'}
     
     run_and_plot(config=case)
