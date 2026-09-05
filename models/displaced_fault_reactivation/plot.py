@@ -4,7 +4,7 @@ from main import read_vtk
 from scipy.spatial import cKDTree
 from matplotlib import pyplot as plt
 
-vtk_directory = 'sol_mixed_well_slip_weakening'
+vtk_directory = 'sol_mixed_well_slip_weakening_new_setup_coarse_longer.geo'
 prop_names = ['strain', 'strain_rate', 'v_y', 'u_y', 'v_x', 'u_x']
 
 # DAS gauge length (m): the kinematic strain eps_yy = d(u_y)/dy is evaluated as a centered
@@ -14,12 +14,14 @@ das_gauge_length = 10.0
 
 # Horizontal positions (x, m) of the vertical fibers to sample. Each is written into its own
 # subfolder plots/x<offset>/. x=0 is on the fault; larger offsets sit progressively further away.
-well_offsets = [0.0, 250.0, 500.0, 1000.0]
+
+well_offsets = [250.0, 500.0] # 2 vertical lines, X coordinates here
 
 # Depths (y, m) of the horizontal fibers to sample. Each is written into its own subfolder
 # plots/y<depth>/. The mesh top (surface) is at y=2250 m; 2240 m is 10 m below it.
 mesh_top = 2250.0
-horizontal_depths = [mesh_top - 10.0]
+horizontal_depths = [mesh_top - 10.0] # DAS on the surface (buried at 10 m depth)
+horizontal_depths = [] # don't plot horiz lines 
 
 output_directory = os.path.join(vtk_directory, 'plots')
 os.makedirs(output_directory, exist_ok=True)
@@ -53,7 +55,10 @@ tstep_plot_dict = dict()
 #add_tstep_range_plot(tstep_plot_dict, name='all_step10', timestep_start = 1, timestep_end = 1500, timestep_stride = 10)
 #add_tstep_range_plot(tstep_plot_dict, name='all_step1', timestep_start = 1, timestep_end = 1500, timestep_stride = 1)
 #add_tstep_range_plot(tstep_plot_dict, name='before_slip', timestep_start = 1,   timestep_end = 370,  timestep_stride = 1)
-add_tstep_range_plot(tstep_plot_dict, name='during_slip', timestep_start = 350, timestep_end = 1000,  timestep_stride = 1)
+# NB: stride>1 is required for wide windows. meshio.read leaks memory across repeated reads, so
+# reading more than ~300 VTU files in one run gets the process OS-killed (no Python traceback).
+# 650 steps over the ~0.3 s dynamic window is far more than a contour needs anyway.
+add_tstep_range_plot(tstep_plot_dict, name='during_slip', timestep_start = 350, timestep_end = 1000,  timestep_stride = 5)
 #add_tstep_range_plot(tstep_plot_dict, name='after_slip',  timestep_start = 700, timestep_end = 1500, timestep_stride = 1)
 #add_tstep_range_plot(tstep_plot_dict, name='after_slip2',  timestep_start = 1300, timestep_end = 1500, timestep_stride = 1)
 
@@ -68,12 +73,10 @@ def plot_contour(fname_prefix, array_dict, output_folder, points_x=None, points_
         if points_x is None or points_y is None:
             cs = plt.contourf(arr_layer, levels=10)
         else:
-            if False:
-                cs = plt.contourf(points_x, points_y, arr_layer, levels=10)
-            else:
-                point_size = 0.0001
-                x1, y1 = np.meshgrid(points_x, points_y)
-                cs = plt.scatter(x1, y1, c=arr_layer, s=point_size, cmap='plasma')
+            # Render the (time x coordinate) field as an image. The fiber samples lie on a regular
+            # grid, so pcolormesh is the correct primitive: it is orders of magnitude faster and far
+            # lighter on memory than scattering one marker per grid point (which OOM-killed the run).
+            cs = plt.pcolormesh(points_x, points_y, arr_layer, cmap='plasma', shading='auto')
         plt.colorbar(cs)
         #plt.gca().set_aspect('equal')
         #plt.tight_layout()
@@ -101,11 +104,15 @@ def plot_strain(tstep_plot_name, tstep_plot, well_offsets=(0.0,)):
         t_steps = np.asarray(times)[tstep_plot]
         t_plot_sec = (t_steps - t_steps[0]) * 86400.0  # days -> seconds, relative to window start
         print("Timesteps for plotting:", t_steps[:5], '...', t_steps[-5:])
+        print("Window absolute model time: start = %.6f d (%.3f s), end = %.6f d (%.3f s), span = %.6f s"
+              % (t_steps[0], t_steps[0] * 86400.0, t_steps[-1], t_steps[-1] * 86400.0, t_plot_sec[-1]))
 
     vtk_files = [os.path.join(vtk_directory, 'solution' + str(ti) + '.vtu') for ti in tstep_plot]
 
-    # vertical fiber(s): shared depth range and out-of-plane slice, one x per offset
-    y_range_well = np.arange(2000., -2000., -0.2)
+    # vertical fiber(s): shared depth range and out-of-plane slice, one x per offset.
+    # 1 m spacing is already finer than the mesh (nearest-neighbor sampling just repeats each cell's
+    # value), so a smaller step only inflates memory/time without adding resolution.
+    y_range_well = np.arange(2000., -2000., -1.0)
     n_points_well = y_range_well.size
     fiber_points = {}
     for xo in well_offsets:
@@ -156,8 +163,8 @@ def plot_strain(tstep_plot_name, tstep_plot, well_offsets=(0.0,)):
     for xo in well_offsets:
         out = os.path.join(vtk_directory, 'plots', 'x%d' % int(round(xo)))
         os.makedirs(out, exist_ok=True)
-        specs = [('Strain_YY_change_well_contour', acc[xo]['strain_yy']),
-                 ('Strain_rate_YY_change_well_contour', acc[xo]['strain_rate_yy']),
+        specs = [('Strain_YY_well_contour', acc[xo]['strain_yy']),
+                 ('Strain_rate_YY_well_contour', acc[xo]['strain_rate_yy']),
                  ('Strain_YY_kinematic_well_contour', acc[xo]['strain_yy_kin']),
                  ('Strain_rate_YY_kinematic_well_contour', acc[xo]['strain_rate_yy_kin'])]
         for name, lst in specs:
@@ -185,11 +192,14 @@ def plot_strain_horizontal(tstep_plot_name, tstep_plot, depths=(2240.0,)):
         t_steps = np.asarray(times)[tstep_plot]
         t_plot_sec = (t_steps - t_steps[0]) * 86400.0  # days -> seconds, relative to window start
         print("Timesteps for plotting:", t_steps[:5], '...', t_steps[-5:])
+        print("Window absolute model time: start = %.6f d (%.3f s), end = %.6f d (%.3f s), span = %.6f s"
+              % (t_steps[0], t_steps[0] * 86400.0, t_steps[-1], t_steps[-1] * 86400.0, t_plot_sec[-1]))
 
     vtk_files = [os.path.join(vtk_directory, 'solution' + str(ti) + '.vtu') for ti in tstep_plot]
 
-    # horizontal fiber(s): shared x-extent and out-of-plane slice, one y (depth) per fiber
-    x_range_line = np.arange(-2000., 2000., 0.2)
+    # horizontal fiber(s): shared x-extent and out-of-plane slice, one y (depth) per fiber.
+    # 1 m spacing is already finer than the mesh; see note on y_range_well in plot_strain.
+    x_range_line = np.arange(-2000., 2000., 1.0)
     n_points_line = x_range_line.size
     fiber_points = {}
     for yd in depths:
@@ -235,8 +245,8 @@ def plot_strain_horizontal(tstep_plot_name, tstep_plot, depths=(2240.0,)):
     for yd in depths:
         out = os.path.join(vtk_directory, 'plots', 'y%d' % int(round(yd)))
         os.makedirs(out, exist_ok=True)
-        specs = [('Strain_XX_change_line_contour', acc[yd]['strain_xx']),
-                 ('Strain_rate_XX_change_line_contour', acc[yd]['strain_rate_xx']),
+        specs = [('Strain_XX_line_contour', acc[yd]['strain_xx']),
+                 ('Strain_rate_XX_line_contour', acc[yd]['strain_rate_xx']),
                  ('Strain_XX_kinematic_line_contour', acc[yd]['strain_xx_kin']),
                  ('Strain_rate_XX_kinematic_line_contour', acc[yd]['strain_rate_xx_kin'])]
         for name, lst in specs:

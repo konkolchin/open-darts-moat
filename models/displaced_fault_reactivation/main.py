@@ -111,10 +111,12 @@ def run_python(m, days=0, restart_dt=0, max_time_steps_num=6000, log_3d_body_pat
 
             if dt < 1.e-2 / 86400.0 and m.physics.engine.momentum_inertia == 0.0 and m.enable_dynamic_mode: # less than smth -> go to fully dynamic (implicit) stepping
                 m.physics.engine.momentum_inertia = 2406.0
-                dt = 5.e-4 / 86400 # 500 microseconds
-                max_dt = 5.e-4 / 86400 # 500 microseconds
+                dt = 5.e-3 / 86400 # 5 microseconds
+                max_dt = 5.e-3 / 86400 # 5 microseconds
                 m.physics.engine.active_linear_solver_id = 1
                 print("Fully dynamic mode enabled!!!")
+            if m.slip_area[-1] > 0.999999: # if slip is finished make timestep larger (for monitoring the waves - DAS)
+                dt = max_dt = 0.01 / 86400 # 0.01 sec
 
             print("Cut timestep to %.5e" % dt)
 
@@ -182,7 +184,7 @@ def run_timestep_python(m, dt, t):
             print('Restart newton iterations due to exceed of contact residual cut-off exceeded!!!')
             break
 
-        if getattr(self, 'use_pardiso', False):
+        if self.enable_dynamic_mode and getattr(self, 'use_pardiso', False):
             # Solve J dX = RHS with pypardiso (direct sparse solver). Requires the pm engine to
             # expose its Jacobian to python (engine_pm_cpu::init -> expose_jacobian). get_linear_system
             # returns the assembled matrix, RHS and a view on engine.dX which apply_newton_update reads.
@@ -215,10 +217,7 @@ def run_timestep_python(m, dt, t):
 
     self.timer.node['simulation'].stop()
     return converged
-
-def get_output_folder(config={'mode': 'quasi_static', 'depletion': {'mode': 'uniform'}, 'friction_law': 'static'}):
-    return 'sol_' + config['mode'] + '_' + config['depletion']['mode'] + '_' + config['friction_law'] + '_' + os.path.basename(config['mesh_file'])
-    
+ 
 def run_and_plot(config: dict, plot_analytics: bool=False, compare_with_ref=False):
     t = config['timesteps']
 
@@ -227,7 +226,7 @@ def run_and_plot(config: dict, plot_analytics: bool=False, compare_with_ref=Fals
     m.init()
     # optionally use pypardiso (direct sparse solver) instead of the engine's built-in solver
     m.use_pardiso = config.get('use_pardiso', False)
-    m.output_directory = get_output_folder(config)
+    m.output_directory = config['output_folder']
     redirect_darts_output(os.path.join(m.output_directory, 'log.txt'))
     m.timer.node["update"] = timer_node()
     m.ith_step = 0  # Store initial conditions as ../solution0.vtk
