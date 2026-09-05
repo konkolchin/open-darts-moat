@@ -2,6 +2,7 @@ import numpy as np
 import os
 import pandas as pd
 import pickle
+import time
 #from math import inf, pi
 #from itertools import compress
 
@@ -30,7 +31,9 @@ class UnstructReservoir(UnstructReservoirMech):
         self.bc_type = bound_cond()  # get predefined constants for boundary conditions
 
         self.cache_discretizer = cache_discretizer
-        self.cache_filename = 'cached_preprocessing.pkl'
+        # per-mesh cache file so different meshes don't overwrite each other (and parallel runs on
+        # different meshes don't collide on a single shared cache).
+        self.cache_filename = 'cached_preprocessing_%s.pkl' % os.path.basename(mesh_file)
         cached_var_names = ['self.unstr_discr',
                             'self.pm',
                             'self.porosity',
@@ -66,6 +69,20 @@ class UnstructReservoir(UnstructReservoirMech):
         self.reservoir_depletion(idata=self.idata)
 
         if self.cache_discretizer:
+            lock_filename = self.cache_filename + '.lock'
+            # If another case is currently (re)writing this cache, its lock file is present; wait until
+            # it finishes (lock removed) so we don't use an absent/incomplete cache. A lock older than
+            # lock_stale_sec is assumed left by a crashed run and removed.
+            lock_stale_sec = 3600
+            while os.path.exists(lock_filename):
+                try:
+                    if time.time() - os.path.getmtime(lock_filename) > lock_stale_sec:
+                        os.remove(lock_filename)
+                        break
+                except OSError:
+                    break
+                time.sleep(1.0)
+
             # flag checking if update of saved cache needed
             save_cache_discretizer = False
             if os.path.exists(self.cache_filename):
@@ -89,24 +106,35 @@ class UnstructReservoir(UnstructReservoirMech):
 
             # update needed, re-do discretization
             if save_cache_discretizer:
-                self.pm.init(self.unstr_discr.mat_cells_tot, self.unstr_discr.frac_cells_tot,
-                             index_vector(self.ref_contact_cells))
-                dt = 0
-                self.pm.reconstruct_gradients_per_cell(dt)
-                self.pm.calc_all_fluxes_once(dt)
+                # create the lock while (re)computing and writing so other cases wait for us instead
+                # of using the incomplete cache; the lock is removed once the cache is fully written.
+                open(lock_filename, 'w').close()
+                try:
+                    self.pm.init(self.unstr_discr.mat_cells_tot, self.unstr_discr.frac_cells_tot,
+                                 index_vector(self.ref_contact_cells))
+                    dt = 0
+                    self.pm.reconstruct_gradients_per_cell(dt)
+                    self.pm.calc_all_fluxes_once(dt)
 
-                cached_data = {var_name: eval(var_name, {'self': self}) for var_name in cached_var_names}
+                    cached_data = {var_name: eval(var_name, {'self': self}) for var_name in cached_var_names}
 
-                cached_var_names_short = cached_var_names.copy()
-                for it in ['self.unstr_discr', 'self.pm']:
-                    cached_var_names_short.remove(it)
-                cached_data_short = {var_name: eval(var_name, {'self': self}) for var_name in cached_var_names_short}
-                hash = dict_hash(cached_data_short)
-                cached_data.update({'hash': hash})
-                print('saving cache, hash=', hash)
+                    cached_var_names_short = cached_var_names.copy()
+                    for it in ['self.unstr_discr', 'self.pm']:
+                        cached_var_names_short.remove(it)
+                    cached_data_short = {var_name: eval(var_name, {'self': self}) for var_name in cached_var_names_short}
+                    hash = dict_hash(cached_data_short)
+                    cached_data.update({'hash': hash})
+                    print('saving cache, hash=', hash)
 
-                with open(self.cache_filename, "wb") as fp:
-                    pickle.dump(cached_data, fp, 4)
+                    # atomic write (temp + replace) so two processes using the same mesh can't leave a
+                    # partially-written cache that the other reads.
+                    tmp_filename = '%s.tmp.%d' % (self.cache_filename, os.getpid())
+                    with open(tmp_filename, "wb") as fp:
+                        pickle.dump(cached_data, fp, 4)
+                    os.replace(tmp_filename, self.cache_filename)
+                finally:
+                    if os.path.exists(lock_filename):
+                        os.remove(lock_filename)
 
             # update not needed, just load and use
             else:

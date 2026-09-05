@@ -87,8 +87,7 @@ def run_python(m, days=0, restart_dt=0, max_time_steps_num=6000, log_3d_body_pat
             print("# %d\t%s\tDT = %2g\tNI = %d\tLI=%d"
                    % (ts, t_str, dt, m.e.n_newton_last_dt, m.e.n_linear_last_dt))
             if not init_step:
-                if m.ith_step > 1000 and m.ith_step % 10 == 0:
-                    m.reservoir.write_to_vtk(m.output_directory, m.ith_step + 1, m.physics.engine, dt)
+                m.reservoir.write_to_vtk(m.output_directory, m.ith_step + 1, m.physics.engine, dt)
                 m.ith_step += 1
                 if m.ith_step > max_time_steps_num:
                     print('Exit due to exceed of max_time_steps_num=', max_time_steps_num)
@@ -184,7 +183,11 @@ def run_timestep_python(m, dt, t):
             print('Restart newton iterations due to exceed of contact residual cut-off exceeded!!!')
             break
 
-        if self.enable_dynamic_mode and getattr(self, 'use_pardiso', False):
+        # Use PARDISO for the quasi-static phase (momentum_inertia == 0), and the engine's iterative
+        # solver once the run switches to the fully dynamic phase (momentum_inertia != 0), where
+        # run_python has set active_linear_solver_id = 1 -> GMRES+ILU0 (ls_params[1]).
+        in_dynamic_phase = self.physics.engine.momentum_inertia != 0.0
+        if getattr(self, 'use_pardiso', False) and not in_dynamic_phase:
             # Solve J dX = RHS with pypardiso (direct sparse solver). Requires the pm engine to
             # expose its Jacobian to python (engine_pm_cpu::init -> expose_jacobian). get_linear_system
             # returns the assembled matrix, RHS and a view on engine.dX which apply_newton_update reads.
@@ -193,6 +196,7 @@ def run_timestep_python(m, dt, t):
             sol[:] = pypardiso.spsolve(mat, rhs)
             r_code = 0
         else:
+            # dynamic phase (GMRES+ILU0 via active_linear_solver_id=1), or non-pardiso runs (SuperLU).
             r_code = self.e.solve_linear_equation()
         self.timer.node["newton update"].start()
         self.e.apply_newton_update(dt)
@@ -373,7 +377,12 @@ def read_vtk(filename, props):
             point_data[prop_name] = prop
 
     return centers, cell_data, points, point_data
-def plot_profiles(data_folder: str, labels: list, analytics=None, animate: bool=False):
+def plot_profiles(data_folder: str, labels: list, analytics=None, animate: bool=False,
+                  fault_steps=None, signed_slip: bool=False):
+    # fault_steps: list of fault-step indices to plot/overlay for the static figure (default:
+    #   [1], the original behavior). Use e.g. the last step for the post-slip profile.
+    # signed_slip: keep the sign of slip (as in the animate plots) instead of |slip| (the default,
+    #   which matches the positive analytics curves).
     from matplotlib import pyplot as plt
     ls = 13
     plt.rc('xtick', labelsize=15)
@@ -386,15 +395,24 @@ def plot_profiles(data_folder: str, labels: list, analytics=None, animate: bool=
     a2 = 2250 + 75
 
     marker = ['', '', '', '', '', '', '', '', '', '', '', '', '']
-    colors = ['b', 'r', 'g']
-    linestyles = ['-', '-', '-']
+    colors = ['b', 'r', 'g', 'm', 'c', 'k']
+    linestyles = ['-', '-', '-', '-', '-', '-']
     lw = 1
     msec0 = 0
 
     if animate:
         datafile = [os.path.join(data_folder, 'solution_fault0.vtu')]
+    elif fault_steps is not None:
+        datafile = [os.path.join(data_folder, 'solution_fault%d.vtu' % s) for s in fault_steps]
     else:
         datafile = [os.path.join(data_folder, 'solution_fault1.vtu')]
+
+    # when overlaying more curves than the default palette, sample a colormap so each is distinct
+    if len(datafile) > len(colors):
+        import matplotlib.cm as cm
+        colors = [cm.turbo(x) for x in np.linspace(0.0, 0.95, len(datafile))]
+        linestyles = ['-'] * len(datafile)
+        marker = [''] * len(datafile)
 
     n_plots = 6
     fig, stress = plt.subplots(nrows=1, ncols=n_plots, sharey=True, figsize=(18, 8))
@@ -423,7 +441,10 @@ def plot_profiles(data_folder: str, labels: list, analytics=None, animate: bool=
 
         ids = np.argsort(c[:,1])
         c[:, 1] = 2250 - c[:, 1]
-        l_slip, = stress[0].plot(np.abs(fault_data['g_local'][0][ids,1]) * 1e+3, c[ids,1], linewidth=lw, color=colors[k], linestyle=linestyles[k], marker=marker[k], markersize=1, label=label)
+        slip_mm = fault_data['g_local'][0][ids, 1] * 1e+3
+        if not signed_slip:
+            slip_mm = np.abs(slip_mm)
+        l_slip, = stress[0].plot(slip_mm, c[ids,1], linewidth=lw, color=colors[k], linestyle=linestyles[k], marker=marker[k], markersize=1, label=label)
         #stress[1].plot(fault_data['g_local'][0][:,0], c[ids,1], linewidth=1, color=colors[k], linestyle=linestyles[k], marker=marker[k], markersize=1, label=labels[k])
         l_shear, = stress[2].plot(fault_data['f_local'][0][ids,1] / 10, c[ids,1], linewidth=lw, color=colors[k], linestyle=linestyles[k], marker=marker[k], markersize=1)
         l_normal, = stress[3].plot(-fault_data['f_local'][0][ids,0] / 10, c[ids,1], linewidth=lw, color=colors[k], linestyle=linestyles[k], marker=marker[k], markersize=1)
@@ -670,6 +691,17 @@ def run_tests():
     else:
         print('All tests passed successfully!')
 
+def _run_case_worker(case, plot_analytics):
+    """Run one case in its own process. Redirect this process's console output to a per-case file so
+    the parallel runs don't interleave (DARTS engine output already goes to <folder>/log.txt)."""
+    import sys
+    os.makedirs(case['output_folder'], exist_ok=True)
+    with open(os.path.join(case['output_folder'], 'run_stdout.log'), 'w') as fp:
+        sys.stdout = fp
+        sys.stderr = fp
+        run_and_plot(config=case, plot_analytics=plot_analytics)
+
+
 def run_all():
     cases = []
 
@@ -687,17 +719,24 @@ def run_all():
               'depletion': {'mode': 'uniform', 'value': -290.6 / 25},
               'friction_law': 'slip_weakening',
               'use_pardiso': True,
-              'mesh_file': 'meshes/new_setup_fine.geo'}
-    # commented because it is very long
-    #cases += [config]
+              'mesh_file': 'meshes/new_setup_coarse.geo'}
+    cases += [config]
 
     config = {'mode': 'mixed',
-              'timesteps': 5 * np.ones(4),
+              'timesteps': np.ones(25),
               'depletion': {'mode': 'well', 'value': -250.0},
               'friction_law': 'slip_weakening',
               'use_pardiso': True,
               'mesh_file': 'meshes/new_setup_coarse.geo'}
-    #cases += [config]
+    cases += [config]
+
+    config = {'mode': 'mixed',
+              'timesteps': np.ones(25),
+              'depletion': {'mode': 'well', 'value': -250.0},
+              'friction_law': 'slip_weakening',
+              'use_pardiso': True,
+              'mesh_file': 'meshes/new_setup_coarse_longer.geo'}
+    cases += [config]
 
     config = {'mode': 'quasi_static',
               'timesteps': [1.0],
@@ -721,12 +760,29 @@ def run_all():
     # commented because it is very long
     # cases += [config]
 
+    # Run every case in its own process so they execute in parallel. The DARTS C++ engine keeps global
+    # state and run_python calls exit() on failure, so separate processes -- not threads -- are required.
+    import multiprocessing as mp
+
+    procs = []
     for case in cases:
-        if case['mode'] == 'quasi_static' and (case['friction_law'] == 'static' or case['friction_law'] == 'slip_weakening'):
-            plot_analytics = True
-        else:
-            plot_analytics = False
-        run_and_plot(config=case, plot_analytics=plot_analytics)
+        # each case needs a unique output folder (run_and_plot reads config['output_folder'])
+        case.setdefault('output_folder', 'sol_%s_%s_%s_%s' % (
+            case['mode'], case['depletion']['mode'], case['friction_law'],
+            os.path.basename(case['mesh_file'])))
+        # discretizer cache is now per-mesh (reservoir.cache_filename) and written atomically, so it is
+        # safe to leave enabled across parallel cases (cases on the same mesh share one cache file).
+        plot_analytics = case['mode'] == 'quasi_static' and case['friction_law'] in ('static', 'slip_weakening')
+        p = mp.Process(target=_run_case_worker, args=(case, plot_analytics), name=case['output_folder'])
+        p.start()
+        procs.append(p)
+        print('started case %s (pid %d)' % (p.name, p.pid))
+
+    for p in procs:
+        p.join()
+    print('\nAll cases finished:')
+    for p in procs:
+        print('  %-60s exitcode %s' % (p.name, p.exitcode))
 
     # labels = ['DARTS: slip_weakening']
     # output_directory = 'sol_mixed_uniform_slip_weakening'
