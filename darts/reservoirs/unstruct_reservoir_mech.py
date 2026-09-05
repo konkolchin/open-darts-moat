@@ -1460,7 +1460,7 @@ class UnstructReservoirMech:
                             self.displs_initial[self.cell_property[i]] = property_array[
                                 props_num * start_geom_cell_id + i : props_num
                                 * (cell_size + start_geom_cell_id) : props_num
-                            ]
+                            ].copy()
                         cell_data[cell_property[i]].append(
                             property_array[
                                 props_num * start_geom_cell_id + i : props_num
