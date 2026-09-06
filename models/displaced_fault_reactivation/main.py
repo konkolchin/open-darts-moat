@@ -114,8 +114,8 @@ def run_python(m, days=0, restart_dt=0, max_time_steps_num=6000, log_3d_body_pat
                 max_dt = 5.e-3 / 86400 # 5 microseconds
                 m.physics.engine.active_linear_solver_id = 1
                 print("Fully dynamic mode enabled!!!")
-            if m.slip_area[-1] > 0.999999: # if slip is finished make timestep larger (for monitoring the waves - DAS)
-                dt = max_dt = 0.01 / 86400 # 0.01 sec
+            if m.slip_area[-1] > 0.999999: # if slip is finished allow timestep to grow larger (for monitoring the waves - DAS)
+                max_dt = 0.01 / 86400 # 0.01 sec
 
             print("Cut timestep to %.5e" % dt)
 
@@ -692,14 +692,10 @@ def run_tests():
         print('All tests passed successfully!')
 
 def _run_case_worker(case, plot_analytics):
-    """Run one case in its own process. Redirect this process's console output to a per-case file so
-    the parallel runs don't interleave (DARTS engine output already goes to <folder>/log.txt)."""
-    import sys
+    """Run one case in its own process. Cases run one at a time, so console output does not need to be
+    redirected; the separate process only isolates the case (see run_all)."""
     os.makedirs(case['output_folder'], exist_ok=True)
-    with open(os.path.join(case['output_folder'], 'run_stdout.log'), 'w') as fp:
-        sys.stdout = fp
-        sys.stderr = fp
-        run_and_plot(config=case, plot_analytics=plot_analytics)
+    run_and_plot(config=case, plot_analytics=plot_analytics)
 
 
 def run_all():
@@ -711,8 +707,8 @@ def run_all():
               'friction_law': 'slip_weakening',
               'use_pardiso': True,
               'mesh_file': 'meshes/new_setup_coarse_longer.geo'}
-    # commented because it is very long
-    cases += [config]
+    # commented: running only mixed/well/coarse for now
+    #cases += [config]
 
     config = {'mode': 'mixed',
               'timesteps': np.ones(25),
@@ -720,7 +716,8 @@ def run_all():
               'friction_law': 'slip_weakening',
               'use_pardiso': True,
               'mesh_file': 'meshes/new_setup_coarse.geo'}
-    cases += [config]
+    # commented: running only mixed/well/coarse for now
+    #cases += [config]
 
     config = {'mode': 'mixed',
               'timesteps': np.ones(25),
@@ -736,7 +733,8 @@ def run_all():
               'friction_law': 'slip_weakening',
               'use_pardiso': True,
               'mesh_file': 'meshes/new_setup_coarse_longer.geo'}
-    cases += [config]
+    # commented: running only mixed/well/coarse for now
+    #cases += [config]
 
     config = {'mode': 'quasi_static',
               'timesteps': [1.0],
@@ -760,29 +758,29 @@ def run_all():
     # commented because it is very long
     # cases += [config]
 
-    # Run every case in its own process so they execute in parallel. The DARTS C++ engine keeps global
-    # state and run_python calls exit() on failure, so separate processes -- not threads -- are required.
+    # Run the cases ONE AT A TIME. Building the discretizer cache needs tens of GB resident for the
+    # larger meshes, so running the cases concurrently exhausts RAM. Each case still gets its own
+    # process: the DARTS C++ engine keeps global state between runs, and run_python calls exit() on
+    # failure, which in an in-process loop would abort the whole sweep on the first failing case.
     import multiprocessing as mp
 
-    procs = []
+    results = []
     for case in cases:
         # each case needs a unique output folder (run_and_plot reads config['output_folder'])
         case.setdefault('output_folder', 'sol_%s_%s_%s_%s' % (
             case['mode'], case['depletion']['mode'], case['friction_law'],
             os.path.basename(case['mesh_file'])))
-        # discretizer cache is now per-mesh (reservoir.cache_filename) and written atomically, so it is
-        # safe to leave enabled across parallel cases (cases on the same mesh share one cache file).
         plot_analytics = case['mode'] == 'quasi_static' and case['friction_law'] in ('static', 'slip_weakening')
         p = mp.Process(target=_run_case_worker, args=(case, plot_analytics), name=case['output_folder'])
+        print('\n=== running case %s ===' % p.name)
         p.start()
-        procs.append(p)
-        print('started case %s (pid %d)' % (p.name, p.pid))
-
-    for p in procs:
         p.join()
+        results.append((p.name, p.exitcode))
+        print('=== case %s finished, exitcode %s ===' % (p.name, p.exitcode))
+
     print('\nAll cases finished:')
-    for p in procs:
-        print('  %-60s exitcode %s' % (p.name, p.exitcode))
+    for name, code in results:
+        print('  %-60s exitcode %s' % (name, code))
 
     # labels = ['DARTS: slip_weakening']
     # output_directory = 'sol_mixed_uniform_slip_weakening'
