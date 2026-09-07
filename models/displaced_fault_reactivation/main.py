@@ -706,7 +706,7 @@ def run_all():
               'depletion': {'mode': 'uniform', 'value': -290.6 / 25},
               'friction_law': 'slip_weakening',
               'use_pardiso': True,
-              'mesh_file': 'meshes/new_setup_coarse_longer.geo'}
+              'mesh_file': 'meshes/new_setup_coarse_longerfault.geo'}
     # commented: running only mixed/well/coarse for now
     #cases += [config]
 
@@ -732,7 +732,7 @@ def run_all():
               'depletion': {'mode': 'well', 'value': -250.0},
               'friction_law': 'slip_weakening',
               'use_pardiso': True,
-              'mesh_file': 'meshes/new_setup_coarse_longer.geo'}
+              'mesh_file': 'meshes/new_setup_coarse_longerfault.geo'}
     # commented: running only mixed/well/coarse for now
     #cases += [config]
 

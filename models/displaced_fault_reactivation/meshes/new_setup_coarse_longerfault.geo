@@ -5,25 +5,10 @@
 // from the domain edges, which is what splits the domain into 4 mesh-graded plane
 // surfaces; and (2) the far tip extensions (toward y = +-Lplus) are separate
 // embedded lines used only to force mesh points at the tips.
-// This "coarse_longer" variant uses a coarse background mesh (lc) and extends the
+// This "coarse_longerfault" variant uses a coarse background mesh (lc) and extends the
 // fault tip lines further (larger Lplus) than the base "coarse" setup, to push
 // the tips further from the region of interest and reduce boundary effects.
-//
-// Schematic (NOT to scale -- x is hugely exaggerated; in reality points 15-20
-// sit within +-165 of x=0, versus domain edges at x=+-2250):
-//
-//   6 (-W/2,Y2) ------------------------------------------ 5 (W/2,Y2)
-//   |                                     19 (tip, +Lplus) /|
-//   |                     Surface 4 (OUTER)            .-'  |
-//   7 (-W/2,a) ---------------- 17 ==== 18 ------------ 4 (W/2,b)
-//   |     conn.12 \\           / 14 \\ 13 \\  conn.10 /     |
-//   |               \\        /       \\    \\       /      |
-//   |     Surface 3   \\    (origin)    \\    Surface 2      |
-//   |                   \\               \\                 |
-//   8 (-W/2,-b) --------- 15 ============ 16 --- conn.9 --- 3 (W/2,-a)
-//   |                 .-'  conn.11              Surface 1  |
-//   |               20 (tip, -Lplus)                        |
-//   1 (-W/2,Y1) ------------------------------------------ 2 (W/2,Y1)
+
 //
 //   Fault core  = Lines 13,14,15 (18-17-16-15), one straight line, dip phi
 //   Tip exts    = Lines 16,17 (15->20, 18->19), embedded, no surface role
