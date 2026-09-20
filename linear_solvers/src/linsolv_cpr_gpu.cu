@@ -17,6 +17,8 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <string>
 #include <cstring>
 #include <vector>
 
@@ -40,6 +42,17 @@ namespace opendarts
 
     // Linear-solve counter, kept for parity with the reference source.
     static int lin_it = 0;
+
+    // DARTS_CPR_DUMP_DIR=<dir> writes, once per setup, the coarse pressure
+    // system CPR actually hands AMG:
+    //   <dir>/cpr_Ap_<k>.csr   the scalar pressure matrix A_p
+    //   <dir>/cpr_w_<k>.vec    the True-IMPES weights D_ps * inv(D_ss), row major
+    //   <dir>/cpr_mults_<k>.vec the per-row multiplier applied to A_p and to the
+    //                           restricted residual
+    // The engine's own print_linear_system dumps the BLOCK Jacobian, which says
+    // nothing about the operator the preconditioner is built from -- and that
+    // operator is where CPR's behaviour is decided.
+    static const char *cpr_dump_dir = std::getenv("DARTS_CPR_DUMP_DIR");
 
     // In-place block inversion (ADGPRS routine): inverts the n_block_size x
     // n_block_size dense block D with full pivoting. Returns false on a
@@ -995,6 +1008,50 @@ namespace opendarts
       }
       int inverse_fail_counter_host;
       cudaMemcpy(&inverse_fail_counter_host, inverse_fail_counter, sizeof(index_t), cudaMemcpyDeviceToHost);
+
+      if (cpr_dump_dir)
+      {
+        static int dump_counter = 0;
+        const std::string stem =
+            std::string(cpr_dump_dir) + "/cpr_" + std::to_string(dump_counter++);
+        std::vector<value_t> host_vals(A_->n_non_zeros);
+        cudaMemcpy(host_vals.data(), p_vals, sizeof(value_t) * A_->n_non_zeros,
+            cudaMemcpyDeviceToHost);
+        std::vector<value_t> host_w((std::size_t)n_rows * (n_block_size - 1));
+        cudaMemcpy(host_w.data(), D_ps_ss, sizeof(value_t) * host_w.size(),
+            cudaMemcpyDeviceToHost);
+        std::vector<value_t> host_mults(n_rows);
+        cudaMemcpy(host_mults.data(), rhs_mults, sizeof(value_t) * n_rows,
+            cudaMemcpyDeviceToHost);
+        const index_t *rp = A_->get_rows_ptr();
+        const index_t *ci = A_->get_cols_ind();
+        FILE *fm = fopen((stem + "_Ap.csr").c_str(), "w");
+        if (fm)
+        {
+          fprintf(fm, "%d %d\n", (int)n_rows, (int)A_->n_non_zeros);
+          for (index_t r = 0; r <= n_rows; ++r)
+            fprintf(fm, "%d\n", (int)rp[r]);
+          for (index_t j = 0; j < A_->n_non_zeros; ++j)
+            fprintf(fm, "%d %.17g\n", (int)ci[j], host_vals[j]);
+          fclose(fm);
+        }
+        FILE *fw = fopen((stem + "_w.vec").c_str(), "w");
+        if (fw)
+        {
+          for (std::size_t k = 0; k < host_w.size(); ++k)
+            fprintf(fw, "%.17g\n", host_w[k]);
+          fclose(fw);
+        }
+        FILE *fr = fopen((stem + "_mults.vec").c_str(), "w");
+        if (fr)
+        {
+          for (index_t r = 0; r < n_rows; ++r)
+            fprintf(fr, "%.17g\n", host_mults[r]);
+          fclose(fr);
+        }
+        printf("CPR: dumped %s_{Ap.csr,w.vec,mults.vec} (%d rows, %d nnz)\n",
+            stem.c_str(), (int)n_rows, (int)A_->n_non_zeros);
+      }
 
       if (inverse_fail_counter_host)
       {

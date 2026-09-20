@@ -377,7 +377,15 @@ namespace opendarts
           for (opendarts::config::index_t in_block_value_idx = 0; in_block_value_idx < this->b_sqr;
                in_block_value_idx++)
           {
-            output_file << "\t" << std::setprecision(16) << std::fixed << this->values[in_row_block_idx * this->b_sqr + in_block_value_idx];
+            // Round-trip precision, and SCIENTIFIC rather than fixed: with
+            // std::fixed and 16 decimals every entry below ~1e-16 was written
+            // as 0.0000000000000000. Reservoir Jacobians routinely carry rows
+            // that small (a mineral balance's pressure derivative runs to
+            // 1e-20 here), so the dump silently destroyed exactly the
+            // structure a conditioning analysis needs.
+            output_file << "\t" << std::scientific
+                        << std::setprecision(17)
+                        << this->values[in_row_block_idx * this->b_sqr + in_block_value_idx];
           }
         }
       }

@@ -14,6 +14,7 @@
 // *************************************************************************
 
 #include <fstream>
+#include <iomanip>
 
 #include "block_csr_io.hpp"
 
@@ -26,6 +27,13 @@ namespace opendarts
       std::ofstream out(filename);
       if (!out)
         return 1;
+
+      // Round-trip precision. The default ostream precision is 6 significant
+      // digits, which is not enough to read a Jacobian back and say anything
+      // quantitative about its conditioning -- and this is the writer the GPU
+      // engine's print_linear_system actually reaches, since the open-source
+      // Jacobian is a block_csr_matrix.
+      out << std::setprecision(17);
 
       const int nb = matrix.block_size();
       const block_csr_matrix::index_t n_block_rows = matrix.n_block_rows();
