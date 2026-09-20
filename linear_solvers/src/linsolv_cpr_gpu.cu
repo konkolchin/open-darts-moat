@@ -157,7 +157,8 @@ namespace opendarts
     template <uint8_t n_block_size>
     __global__ void cpr_setup_kernel(index_t n_rows, index_t *rows, index_t *diags, index_t *block_p_jac_idx,
       value_t *vals, value_t *p_vals,
-      value_t *D_ps_ss, value_t *rhs_mults, index_t *inverse_fail_counter, value_t *diag_acc = 0)
+      value_t *D_ps_ss, value_t *rhs_mults, index_t *inverse_fail_counter, int normalize_rows,
+      value_t *diag_acc = 0)
     {
       index_t i = threadIdx.x + blockIdx.x * blockDim.x;
 
@@ -334,23 +335,39 @@ namespace opendarts
 #endif
         }
       }
-      if (p_vals[j1] < 0)
+      // No dominance guard here: this diagonal-first kernel stores the row as
+      // {diagonal, off-diagonals} rather than in column order, and it is
+      // unreachable in the open-source build (init() forces
+      // p_solver_requires_diag_first = 0), so the guard would be untestable.
+      // See cpr_setup_kernel_no_first_diag for it.
+      //
+      // See linsolv_cpr_gpu.hpp (normalize_pressure_rows): sign only by
+      // default; full diagonal normalisation only where an upstream transform
+      // has given the rows an arbitrary scale to divide back out.
+      const value_t pressure_diagonal = p_vals[j1];
+      value_t row_scale = pressure_diagonal < 0 ? -1 : 1;
+      if (normalize_rows && pressure_diagonal != 0)
       {
-        rhs_mults[i] = -1;
-        for (index_t j = j1; j < j2; ++j)
-        {
-          p_vals[j] *= -1;
-        }
+        const value_t inv = 1 / pressure_diagonal;
+        // reject a scale that would overflow the row rather than the scale
+        // itself: |1/d| can be finite while |a_ij / d| is not.
+        value_t row_max = 0;
+        for (index_t entry = j1; entry < j2; ++entry)
+          row_max = fmax(row_max, fabs(p_vals[entry]));
+        if (isfinite(inv) && isfinite(row_max * inv))
+          row_scale = inv;
       }
-      else
-        rhs_mults[i] = 1;
+      rhs_mults[i] = row_scale;
+      for (index_t entry = j1; entry < j2; ++entry)
+        p_vals[entry] *= row_scale;
     }
 
     // CPR setup kernel variant that does not assume a diagonal-first layout.
     template <uint8_t n_block_size>
     __global__ void cpr_setup_kernel_no_first_diag(index_t n_rows, index_t *rows, index_t *diags,
       index_t *block_p_jac_idx, value_t *vals, value_t *p_vals,
-      value_t *D_ps_ss, value_t *rhs_mults, index_t *inverse_fail_counter, value_t *diag_acc = 0)
+      value_t *D_ps_ss, value_t *rhs_mults, index_t *inverse_fail_counter, int normalize_rows,
+      value_t *diag_acc = 0)
     {
       index_t i = threadIdx.x + blockIdx.x * blockDim.x;
 
@@ -517,16 +534,25 @@ namespace opendarts
 #endif
         }
       }
-      if (p_vals[jd] < 0)
+      // See linsolv_cpr_gpu.hpp (normalize_pressure_rows): sign only by
+      // default; full diagonal normalisation only where an upstream transform
+      // has given the rows an arbitrary scale to divide back out.
+      const value_t pressure_diagonal = p_vals[jd];
+      value_t row_scale = pressure_diagonal < 0 ? -1 : 1;
+      if (normalize_rows && pressure_diagonal != 0)
       {
-        rhs_mults[i] = -1;
-        for (index_t j = j1; j < j2; ++j)
-        {
-          p_vals[j] *= -1;
-        }
+        const value_t inv = 1 / pressure_diagonal;
+        // reject a scale that would overflow the row rather than the scale
+        // itself: |1/d| can be finite while |a_ij / d| is not.
+        value_t row_max = 0;
+        for (index_t entry = j1; entry < j2; ++entry)
+          row_max = fmax(row_max, fabs(p_vals[entry]));
+        if (isfinite(inv) && isfinite(row_max * inv))
+          row_scale = inv;
       }
-      else
-        rhs_mults[i] = 1;
+      rhs_mults[i] = row_scale;
+      for (index_t entry = j1; entry < j2; ++entry)
+        p_vals[entry] *= row_scale;
     }
 
     // Restrict the full RHS B to the pressure RHS P_B.
@@ -601,7 +627,7 @@ namespace opendarts
 
     // C^T restriction: the transpose of cpr_solve_prolongate_kernel's
     // pressure-slot injection is a plain pressure-slot extraction (no weights,
-    // no sign mults -- those belong to the transposed reduction, below).
+    // no row scales -- those belong to the transposed reduction, below).
     template <uint8_t n_block_size>
     __global__ void cpr_solve_restrict_t_kernel(index_t n_rows, value_t *B, value_t *P_B)
     {
@@ -614,8 +640,8 @@ namespace opendarts
     }
 
     // W^T D_m prolongation: the transpose of cpr_solve_reduce_kernel's
-    // weighted reduction R = D_m W. The stored P carries the row sign
-    // normalisation D_m (setup kernel flips whole rows), so the true
+    // weighted reduction R = D_m W. The stored P carries the row diagonal
+    // normalisation D_m, so the true
     // (P_orig^T)^{-1} solution is D_m y for the y computed on the stored P^T;
     // the mults therefore multiply on the prolongation side. Mirrors the
     // reduce kernel's slot/macro structure exactly.
@@ -958,12 +984,14 @@ namespace opendarts
       if (p_solver_requires_diag_first)
       {
         cpr_setup_kernel<n_block_size><<<grid_size, setup_block_size>>>(n_rows, rows, diags,
-          block_p_jac_idx, vals, p_vals, D_ps_ss, rhs_mults, inverse_fail_counter);
+          block_p_jac_idx, vals, p_vals, D_ps_ss, rhs_mults, inverse_fail_counter,
+          normalize_pressure_rows);
       }
       else
       {
         cpr_setup_kernel_no_first_diag<n_block_size><<<grid_size, setup_block_size>>>(n_rows, rows,
-          diags, block_p_jac_idx, vals, p_vals, D_ps_ss, rhs_mults, inverse_fail_counter, diag_acc);
+          diags, block_p_jac_idx, vals, p_vals, D_ps_ss, rhs_mults, inverse_fail_counter,
+          normalize_pressure_rows, diag_acc);
       }
       int inverse_fail_counter_host;
       cudaMemcpy(&inverse_fail_counter_host, inverse_fail_counter, sizeof(index_t), cudaMemcpyDeviceToHost);
@@ -1284,7 +1312,7 @@ namespace opendarts
         cudaDeviceSynchronize();
       }
 
-      // Step 5: X += W^T (D_m P_X) -- weights + sign mults on the
+      // Step 5: X += W^T (D_m P_X) -- weights + row scales on the
       // prolongation side (exact transpose of the forward weighted reduction).
       grid = (n_rows + solve_prolongate_block_size - 1) / solve_prolongate_block_size;
       cpr_solve_prolongate_t_kernel<n_block_size><<<grid, solve_prolongate_block_size>>>(n_rows, X, P_X,

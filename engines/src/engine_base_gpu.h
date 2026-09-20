@@ -50,13 +50,16 @@
 template <uint8_t NV>
 inline opendarts::linear_solvers::linsolv_iface *make_gpu_amgx_cpr_chain(
     int device_num, bool use_bicgstab, std::string &linear_solver_type_str,
-    int amgx_reuse_override = -1)
+    int amgx_reuse_override = -1, bool normalize_pressure_rows = false)
 {
   using namespace opendarts::linear_solvers;
   auto *cpr = new linsolv_cpr_gpu<NV>;
   cpr->p_solver_setup_gpu = 1;
   cpr->p_solver_solve_gpu = 1;
   cpr->p_solver_requires_diag_first = 0;
+  // Off for every ordinary chain: see linsolv_cpr_gpu.hpp. Only the local-
+  // elimination wrapper below asks for it.
+  cpr->normalize_pressure_rows = normalize_pressure_rows ? 1 : 0;
   cpr->set_p_system_prec(new linsolv_amgx<1>(device_num, 1, amgx_reuse_override));
   // Stage-2 experiment hook: DARTS_CPR_STAGE2=amgx swaps the exact
   // (latency-bound) block-ILU(0) for a second AMGX instance on the full
@@ -102,8 +105,14 @@ inline opendarts::linear_solvers::linsolv_iface *make_gpu_schur_elim_chain(
   // reused AMGX hierarchy (measured: setup failures, wasted Newtons). Disable
   // adaptive hierarchy reuse for THIS chain's AMGX instances only -- other
   // AMGX instances in the process keep the default behaviour.
+  // Condensing a cell-local equation changes the True-IMPES reference
+  // equation, which rescales every pressure row by an arbitrary per-cell
+  // factor (the reduced and full pressure operators are the same operator up
+  // to that factor). Normalising each row by its diagonal divides it back
+  // out; without it AMG saw 32-79% of the rows sign-flipped and the chain
+  // diverged. This is the ONLY chain that wants it.
   wrap->set_prec(make_gpu_amgx_cpr_chain<NV - KELIM>(device_num, use_bicgstab, tag,
-      /*amgx_reuse_override=*/0));
+      /*amgx_reuse_override=*/0, /*normalize_pressure_rows=*/true));
   wrap->set_inner_owned(true);  // engine deletes only the top-level solver
   tag += " + SCHUR_ELIM(K=" + std::to_string((int)KELIM) + ")";
   return wrap;
