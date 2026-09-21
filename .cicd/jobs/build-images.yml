@@ -103,6 +103,10 @@ docker-image-builder:
     IMAGE_PREFIX: "open-darts"
     MAX_IMAGE_NUM: "5"
     GITLAB_CI_TOOLS: "0"
+    # Passed to singularity.def as a build arg, so it has to take part in the
+    # content hash below -- otherwise changing it would silently reuse the
+    # image built against the previous toolkit.
+    BUILDER_CUDA_VERSION: "12.8.1"
   before_script:
     - set -euo pipefail
     - mkdir -p /data/gitlab-runner/apptainer-tmp /data/gitlab-runner/apptainer-cache /data/open-darts-apptainer-images
@@ -111,27 +115,38 @@ docker-image-builder:
     - DEF_SHA="$(sha256sum .cicd/build-linux/singularity.def | awk '{print $1}')"
     # hash other inputs that should trigger rebuild
     - BLD_FILES_SHA="$(sha256sum .cicd/jobs/build-images.yml .gitlab-ci.yml | awk '{print $1}' | sha256sum | awk '{print $1}')"
+    # hash the build args too -- they change the image as surely as the def does
+    - ARGS_SHA="$(printf '%s\n%s\n%s\n' "${BUILDER_CUDA_VERSION}" "${ENABLE_AGENT_TOOLS:-0}" "${PY_VER:-}" | sha256sum | awk '{print $1}')"
     # combine into BUILD_KEY
-    - BUILD_KEY="$(printf '%s\n%s\n' "$DEF_SHA" "$BLD_FILES_SHA" | sha256sum | awk '{print $1}')"
+    - BUILD_KEY="$(printf '%s\n%s\n%s\n' "$DEF_SHA" "$BLD_FILES_SHA" "$ARGS_SHA" | sha256sum | awk '{print $1}')"
     - echo "BUILD_KEY=$BUILD_KEY"
     - IMG="$IMG_DIR/${IMAGE_PREFIX}-${BUILD_KEY}.sif"
     - printf 'APPTAINER_IMAGE=%s\nAPPTAINER_BUILD_KEY=%s\n' "$IMG" "$BUILD_KEY" > apptainer_image.env
     # build only if not already present (cache/artifacts from previous runs)
     - |
-      if [ -f "$IMG" ]; then
+      # The def file's %test section compiles and links a small CUDA program;
+      # apptainer runs it as part of the build, so a broken image never reaches
+      # the downstream compile jobs.
+      build_image() {
+        apptainer build --fakeroot \
+          --build-arg CUDA_VERSION="${BUILDER_CUDA_VERSION}" \
+          --build-arg ENABLE_AGENT_TOOLS="${ENABLE_AGENT_TOOLS:-0}" \
+          "$IMG" .cicd/build-linux/singularity.def
+      }
+      if [ "${UPDATE_APPTAINER_IMAGE:-0}" = "1" ]; then
+        echo "UPDATE_APPTAINER_IMAGE=1 -- forcing rebuild of $IMG"
+        rm -f -- "$IMG"
+        build_image
+      elif [ -f "$IMG" ]; then
         if apptainer inspect "$IMG" >/dev/null 2>&1; then
           echo "Reusing cached image $IMG";
         else
           echo "Cached image is corrupted, rebuilding: $IMG"
           rm -f -- "$IMG"
-          apptainer build --fakeroot \
-            --build-arg ENABLE_AGENT_TOOLS="${ENABLE_AGENT_TOOLS:-0}" \
-            "$IMG" .cicd/build-linux/singularity.def;
+          build_image
         fi
       else
-        apptainer build --fakeroot \
-          --build-arg ENABLE_AGENT_TOOLS="${ENABLE_AGENT_TOOLS:-0}" \
-          "$IMG" .cicd/build-linux/singularity.def;
+        build_image
       fi
     - |
       if [ "${CI_COMMIT_BRANCH:-}" = "development" ]; then

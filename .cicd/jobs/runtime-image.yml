@@ -1,0 +1,241 @@
+# ---------------------------------------------------------------------------
+# Portable open-DARTS GPU runtime image: build, smoke-test, publish.
+#
+# Distinct from apptainer-image-builder / build-linux-tahiti-image-gpu, which
+# produce and exercise the *builder* image. This lane produces the artifact end
+# users pull: a slim SIF with open-DARTS already installed, compiled for several
+# GPU architectures rather than for the runner's own card.
+#
+# It is deliberately not wired into every merge request -- a multi-architecture
+# CUDA compile costs hours. It runs on release tags, and on demand with
+# RUN_RUNTIME_IMAGE=1. See .cicd/build-linux/README.md.
+# ---------------------------------------------------------------------------
+
+.runtime-image-base:
+    tags:
+        - linux_tahiti_gpu
+    variables:
+        # Heavy I/O on the large local mount. NOT on NFS: apptainer unpacks the
+        # base image with xattrs, which NFS rejects.
+        APPTAINER_TMPDIR: "/data/gitlab-runner/apptainer-tmp"
+        APPTAINER_CACHEDIR: "/data/gitlab-runner/apptainer-cache"
+        IMG_DIR: "/data/open-darts-apptainer-images"
+        # NOT "open-darts-gpu": apptainer-image-builder prunes
+        # "open-darts-*.sif" in this same directory and would eat these.
+        RUNTIME_PREFIX: "darts-gpu"
+        # Overridable so the image can be matched to a runner's driver. 12.8 is
+        # the only toolkit spanning sm_70 (Volta CI runner) to sm_120 (RTX 5090).
+        RUNTIME_CUDA_VERSION: "12.8.1"
+        RUNTIME_CUDA_ARCH: "70-real;80-real;90-real;120-real;120-virtual"
+        RUNTIME_CPU_ARCH: "x86-64-v3"
+        MAX_IMAGE_NUM: "3"
+    rules:
+        - if: $MCP_TRIGGER_TAHITI_GPU == "1"
+          when: never
+        - if: $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
+        - if: $RUN_RUNTIME_IMAGE == "1"
+        - if: $RUN_RUNTIME_IMAGE_DEPLOY == "1"
+        - if: $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "main"
+          when: manual
+          allow_failure: true
+        - when: never
+
+build-runtime-image-gpu:
+    stage: build
+    extends: .runtime-image-base
+    # A four-architecture CUDA compile plus thirdparty is hours, not minutes.
+    timeout: 8h
+    needs:
+        # Optional: apptainer-image-builder's rules are narrower than this
+        # lane's, so it is not always part of the pipeline. A hard need on a job
+        # that was never created makes the whole pipeline config invalid.
+        - job: apptainer-image-builder
+          artifacts: true
+          optional: true
+    before_script:
+        - set -euo pipefail
+        - mkdir -p "$APPTAINER_TMPDIR" "$APPTAINER_CACHEDIR" "$IMG_DIR"
+        - |
+          # Prefer the upstream dotenv, then the shared 'latest' symlink, then
+          # the newest builder image on the runner. If none exists,
+          # build_runtime_image.sh builds one itself (slow but correct), so this
+          # is a fallback chain rather than a failure.
+          if [ -z "${APPTAINER_IMAGE:-}" ] || [ ! -f "${APPTAINER_IMAGE:-}" ]; then
+            CAND="$(readlink -f "$IMG_DIR/open-darts-latest.sif" 2>/dev/null || true)"
+            if [ -z "$CAND" ] || [ ! -f "$CAND" ]; then
+              CAND="$(find "$IMG_DIR" -maxdepth 1 -type f -name 'open-darts-*.sif' \
+                        ! -name 'open-darts-latest.sif' -printf '%T@ %p\n' \
+                      | sort -nr | head -n1 | cut -d' ' -f2-)"
+            fi
+            APPTAINER_IMAGE="${CAND:-}"
+          fi
+          if [ -n "$APPTAINER_IMAGE" ] && [ -f "$APPTAINER_IMAGE" ]; then
+            echo "Builder image: $APPTAINER_IMAGE"
+            export APPTAINER_IMAGE
+          else
+            echo "No builder image on this runner; build_runtime_image.sh will make one."
+            unset APPTAINER_IMAGE || true
+          fi
+    script:
+        # The image content depends on both the recipe and the source it compiles,
+        # so the cache key is the recipe hash plus the commit. Re-running a
+        # pipeline on the same commit reuses the image; a new commit rebuilds.
+        - |
+          DEF_SHA="$(sha256sum .cicd/build-linux/runtime.def \
+                                .cicd/build-linux/build_runtime_image.sh \
+                                .cicd/jobs/runtime-image.yml \
+                     | sha256sum | awk '{print $1}')"
+          BUILD_KEY="$(printf '%.12s-%.12s' "$CI_COMMIT_SHA" "$DEF_SHA")"
+          IMG="$IMG_DIR/${RUNTIME_PREFIX}-${BUILD_KEY}.sif"
+          echo "BUILD_KEY=$BUILD_KEY"
+          printf 'RUNTIME_IMAGE=%s\nRUNTIME_BUILD_KEY=%s\n' "$IMG" "$BUILD_KEY" > runtime_image.env
+          if [ -f "$IMG" ] && [ "${UPDATE_RUNTIME_IMAGE:-0}" != "1" ] && apptainer inspect "$IMG" >/dev/null 2>&1; then
+            echo "Reusing cached runtime image $IMG"
+            exit 0
+          fi
+          rm -f -- "$IMG"
+          BUILDER_ARG=""
+          if [ -n "${APPTAINER_IMAGE:-}" ]; then
+            BUILDER_ARG="--builder-image $APPTAINER_IMAGE"
+          fi
+          # shellcheck disable=SC2086
+          ./.cicd/build-linux/build_runtime_image.sh \
+              $BUILDER_ARG \
+              --output "$IMG" \
+              --cuda-version "$RUNTIME_CUDA_VERSION" \
+              --cuda-arch "$RUNTIME_CUDA_ARCH" \
+              --cpu-arch "$RUNTIME_CPU_ARCH" \
+              -j 16
+          apptainer inspect "$IMG"
+          ls -lh "$IMG"
+    after_script:
+        # Keep the newest MAX_IMAGE_NUM runtime images; the builder job prunes
+        # its own prefix independently.
+        - |
+          set -euo pipefail
+          PREFIX="${RUNTIME_PREFIX:-darts-gpu}"
+          TMP_LIST="$(mktemp)"
+          find "$IMG_DIR" -maxdepth 1 -type f -name "${PREFIX}-*.sif" -printf '%T@ %p\n' \
+            | sort -n | awk '{ $1=""; sub(/^ /,""); print }' > "$TMP_LIST"
+          TOTAL="$(wc -l < "$TMP_LIST" | tr -d ' ')"
+          MAX="${MAX_IMAGE_NUM:-3}"
+          if [ "${TOTAL:-0}" -gt "$MAX" ]; then
+            echo "Pruning $(( TOTAL - MAX )) oldest ${PREFIX} image(s)"
+            head -n "$(( TOTAL - MAX ))" "$TMP_LIST" | while IFS= read -r p; do
+              echo "Removing $p"; rm -f -- "$p" || true
+            done
+          else
+            echo "No pruning needed: ${TOTAL:-0} image(s) (<= $MAX)"
+          fi
+          rm -f "$TMP_LIST" || true
+    artifacts:
+        reports:
+            dotenv: runtime_image.env
+        paths:
+            - runtime_image.env
+            - '*.log'
+        expire_in: 1 week
+        when: always
+
+test-runtime-image-gpu:
+    stage: test
+    extends: .runtime-image-base
+    # The shared GPUs are serialised so two pipelines cannot select the same device.
+    resource_group: tahiti-gpu-runtime
+    needs:
+        - job: build-runtime-image-gpu
+          artifacts: true
+    variables:
+        TEST_GPU: '1'
+        ODLS: ''
+    before_script:
+        - set -euo pipefail
+        - |
+          if [ -z "${RUNTIME_IMAGE:-}" ] || [ ! -f "$RUNTIME_IMAGE" ]; then
+            echo "runtime image unavailable: ${RUNTIME_IMAGE:-<unset>}" >&2
+            ls -la "$IMG_DIR" || true
+            exit 1
+          fi
+          echo "Testing $RUNTIME_IMAGE"
+        # Pick a GPU. The preflight runs *inside* the image, as it does for
+        # test-linux-tahiti-image-gpu: it needs a Python with dataclasses, and
+        # the runner's system python3 is 3.6. nvidia-smi, which is all the
+        # script shells out to, is injected by --nv. The env file is written to
+        # a project-local path so the outer shell can source what it exports.
+        - |
+          gpu_env_file="$(mktemp "${CI_PROJECT_DIR}/.gpu_ci_env.XXXXXX")"
+          apptainer exec --nv "$RUNTIME_IMAGE" \
+            python "${CI_PROJECT_DIR}/helper_scripts/gpu_ci_preflight.py" \
+                   --env-file "$gpu_env_file" || { rm -f "$gpu_env_file"; exit 1; }
+          source "$gpu_env_file"
+          rm -f "$gpu_env_file"
+          export APPTAINERENV_CUDA_VISIBLE_DEVICES="$CUDA_VISIBLE_DEVICES"
+          export APPTAINERENV_GPU_DEVICE="$GPU_DEVICE"
+          export APPTAINERENV_TEST_GPU=1
+          echo "Selected CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES GPU_DEVICE=$GPU_DEVICE"
+    script:
+        # 1. The image's own self-test: imports darts and runs a real CUDA kernel.
+        #    This is what catches a fatbinary with no code for this GPU.
+        - apptainer test --nv "$RUNTIME_IMAGE"
+        # 2. Provenance, so the job log records what was actually shipped.
+        - apptainer inspect "$RUNTIME_IMAGE"
+        # 3. The model suite, from the shipped image rather than a CI-built tree.
+        #    $PWD is bind-mounted read-write by default, so models can write output.
+        - |
+          apptainer exec --nv "$RUNTIME_IMAGE" bash -c "
+            set -euo pipefail
+            cd models
+            darts run_test_suite2.py LOG
+          "
+        # 4. The interpolator tests, run from outside the checkout so the image's
+        #    installed package is imported rather than the source tree.
+        - |
+          WORKDIR="$(mktemp -d)"
+          apptainer exec --nv -B "${CI_PROJECT_DIR}:${CI_PROJECT_DIR}" --pwd "$WORKDIR" \
+            "$RUNTIME_IMAGE" python -m pytest "${CI_PROJECT_DIR}/tests" -v
+          rm -rf "$WORKDIR"
+    after_script:
+        - cd models && ./archive_pkl.sh "$ODLS" "$TEST_GPU" && cd ..
+    artifacts:
+        paths:
+            - './models/_logs/*.log'
+            - './models/pkl_lin.tar.gz'
+        expire_in: 1 week
+        when: always
+
+deploy-runtime-image:
+    stage: deploy
+    extends: .runtime-image-base
+    needs:
+        - job: build-runtime-image-gpu
+          artifacts: true
+        - job: test-runtime-image-gpu
+    rules:
+        # Publishing is narrower than building: release tags, or an explicit ask.
+        - if: $MCP_TRIGGER_TAHITI_GPU == "1"
+          when: never
+        - if: $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
+        - if: $RUN_RUNTIME_IMAGE_DEPLOY == "1"
+        - when: never
+    script:
+        - set -euo pipefail
+        - |
+          if [ -z "${RUNTIME_IMAGE:-}" ] || [ ! -r "$RUNTIME_IMAGE" ]; then
+            echo "runtime image unavailable: ${RUNTIME_IMAGE:-<unset>}" >&2
+            exit 2
+          fi
+          apptainer inspect "$RUNTIME_IMAGE" >/dev/null || { echo "corrupted image" >&2; exit 2; }
+        - apptainer registry login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "oras://$CI_REGISTRY"
+        - |
+          REPO="$CI_REGISTRY_IMAGE/darts-gpu"
+          # Always publish an immutable, reproducible coordinate first.
+          TAGS="${CI_COMMIT_SHA:0:12}"
+          if [ -n "${CI_COMMIT_TAG:-}" ]; then
+            TAGS="$TAGS ${CI_COMMIT_TAG#v} latest"
+          fi
+          for t in $TAGS; do
+            echo "Pushing oras://$REPO:$t"
+            apptainer push "$RUNTIME_IMAGE" "oras://$REPO:$t"
+          done
+          echo
+          echo "Pull with:  apptainer pull oras://$REPO:${CI_COMMIT_TAG:-${CI_COMMIT_SHA:0:12}}"
