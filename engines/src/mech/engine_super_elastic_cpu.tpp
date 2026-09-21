@@ -566,20 +566,30 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
   memset(Jac, 0, rows[end] * N_VARS_SQ * sizeof(value_t));
 #endif //_OPENMP
 
-  fill_n(Jac, N_VARS * N_VARS * mesh->n_links, 0.0);
-  fill(RHS.begin(), RHS.end(), 0.0);
-  fill(darcy_fluxes.begin(), darcy_fluxes.end(), 0.0);
-  fill(structural_movement_fluxes.begin(), structural_movement_fluxes.end(), 0.0);
-  fill(fick_fluxes.begin(), fick_fluxes.end(), 0.0);
-  fill(hooke_forces.begin(), hooke_forces.end(), 0.0);
-  fill(biot_forces.begin(), biot_forces.end(), 0.0);
+  // connections are sorted by block_m, so every thread processes the contiguous
+  // connection range [conn_start, conn_end) that belongs to its rows [start, end).
+  // (Under OpenMP each thread must start its running conn_id at its own first
+  // connection; starting at 0 would make every thread but the first match no
+  // connections -> cells left without Hooke/Biot/flux coupling.)
+  const index_t conn_start = static_cast<index_t>(std::lower_bound(mesh->block_m.begin(), mesh->block_m.end(), start) - mesh->block_m.begin());
+  const index_t conn_end = static_cast<index_t>(std::lower_bound(mesh->block_m.begin(), mesh->block_m.end(), end) - mesh->block_m.begin());
+
+  // zero only the thread-owned ranges (the per-thread numa_set/memset above already
+  // cleared this thread's Jac rows); a full-array fill here would race with, and
+  // clobber, other threads' accumulation inside the same parallel region.
+  fill(RHS.begin() + start * N_VARS, RHS.begin() + end * N_VARS, 0.0);
+  fill(darcy_fluxes.begin() + conn_start, darcy_fluxes.begin() + conn_end, 0.0);
+  fill(structural_movement_fluxes.begin() + conn_start, structural_movement_fluxes.begin() + conn_end, 0.0);
+  fill(fick_fluxes.begin() + conn_start, fick_fluxes.begin() + conn_end, 0.0);
+  fill(hooke_forces.begin() + ND * conn_start, hooke_forces.begin() + ND * conn_end, 0.0);
+  fill(biot_forces.begin() + ND * conn_start, biot_forces.begin() + ND * conn_end, 0.0);
   if constexpr (THERMAL)
   {
-	fill(fourier_fluxes.begin(), fourier_fluxes.end(), 0.0);
-	fill(thermal_forces.begin(), thermal_forces.end(), 0.0);
+	fill(fourier_fluxes.begin() + conn_start, fourier_fluxes.begin() + conn_end, 0.0);
+	fill(thermal_forces.begin() + ND * conn_start, thermal_forces.begin() + ND * conn_end, 0.0);
   }
 
-  index_t j, upwd_jac_idx[NP], nebr_jac_idx, upwd_idx[NP], diag_idx, conn_id = 0, st_id = 0, conn_st_id = 0,
+  index_t j, upwd_jac_idx[NP], nebr_jac_idx, upwd_idx[NP], diag_idx, conn_id = conn_start, st_id = 0, conn_st_id = 0,
 	  csr_idx_start, csr_idx_end;
   index_t l_ind, r_ind, l_ind1, r_ind1, l_ind2, r_ind2, r_ind3, r_ind4, r_ind5, r_ind6, r_ind7;
   value_t *cur_bc, *cur_bc_prev, *ref_bc, biot_mult, biot_cur, comp_mult, phi, phi_n, *buf, *buf_prev, *n;
