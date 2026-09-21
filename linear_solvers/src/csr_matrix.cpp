@@ -383,8 +383,13 @@ namespace opendarts
             // that small (a mineral balance's pressure derivative runs to
             // 1e-20 here), so the dump silently destroyed exactly the
             // structure a conditioning analysis needs.
+            // NOTE: under std::scientific the precision counts digits AFTER the
+            // point, so round-tripping a mat_float needs max_digits10 - 1 (16
+            // for a double, i.e. 17 significant digits). Asking for
+            // max_digits10 here would emit one extra, meaningless digit.
             output_file << "\t" << std::scientific
-                        << std::setprecision(17)
+                        << std::setprecision(
+                             std::numeric_limits<opendarts::config::mat_float>::max_digits10 - 1)
                         << this->values[in_row_block_idx * this->b_sqr + in_block_value_idx];
           }
         }
