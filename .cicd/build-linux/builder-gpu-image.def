@@ -51,6 +51,17 @@ From:      nvidia/cuda:{{ CUDA_VERSION }}-devel-rockylinux8
     # `apptainer exec --cleanenv` avoids the whole class of problem, but only if
     # every call site remembers; this makes the image right by default. Set
     # DARTS_KEEP_HOST_TOOLCHAIN_ENV=1 to keep whatever the caller had.
+    # The caller's TMPDIR comes along with the environment, and on the CI
+    # runners it names a host path (/data/gitlab-runner/tmp) that is not bound
+    # inside the container. Anything writing there then fails in a way that
+    # looks nothing like the cause -- nvcc, for one, dies with
+    #     nvcc fatal : Could not open output file '/data/gitlab-runner/tmp/tmpxft_...'
+    # Only replace it when it is genuinely unusable: under `apptainer exec` on
+    # those runners it *is* usable and points at a large disk, and forcing
+    # compiles onto a small /tmp instead would trade this bug for a worse one.
+    if [ -n "${TMPDIR:-}" ] && { [ ! -d "$TMPDIR" ] || [ ! -w "$TMPDIR" ]; }; then
+        export TMPDIR=/tmp
+    fi
     if [ -z "${DARTS_KEEP_HOST_TOOLCHAIN_ENV:-}" ]; then
         export GCC_ROOT=/opt/rh/gcc-toolset-13/root
         export CC=/opt/rh/gcc-toolset-13/root/usr/bin/gcc
@@ -205,6 +216,9 @@ From:      nvidia/cuda:{{ CUDA_VERSION }}-devel-rockylinux8
     # -p /tmp on purpose: %test inherits the caller's TMPDIR, which routinely
     # names a host path that does not exist inside the container.
     tmp=$(mktemp -d -p /tmp darts-nvcc.XXXXXX)
+    # nvcc writes its intermediates to TMPDIR; keep them inside the directory
+    # this test owns rather than wherever the caller's environment points.
+    export TMPDIR="$tmp"
     printf '#include <cuda_runtime.h>\n#include <cstdio>\nint main(){int n=0;cudaGetDeviceCount(&n);printf("%%d\\n",n);return 0;}\n' > "$tmp/t.cu"
     nvcc -Wno-deprecated-gpu-targets -allow-unsupported-compiler -o "$tmp/t" "$tmp/t.cu"
     rm -rf "$tmp"

@@ -216,6 +216,18 @@ From: nvidia/cuda:{{ CUDA_VERSION }}-base-rockylinux8
 
 %environment
     export PATH=/opt/darts/bin:$PATH
+    # The caller's TMPDIR comes along with the environment, and on the CI
+    # runners it names a host path (/data/gitlab-runner/tmp) that is not bound
+    # inside the container. Anything writing there then fails in a way that
+    # looks nothing like the cause -- nvcc, for one, dies with
+    #     nvcc fatal : Could not open output file '/data/gitlab-runner/tmp/tmpxft_...'
+    # Only replace it when it is genuinely unusable: where the caller's TMPDIR
+    # does work it is usually a large scratch disk, and silently redirecting
+    # model output and numba's cache to a small /tmp would be the worse bug.
+    # NUMBA_CACHE_DIR and MPLCONFIGDIR below derive from the result.
+    if [ -n "${TMPDIR:-}" ] && { [ ! -d "$TMPDIR" ] || [ ! -w "$TMPDIR" ]; }; then
+        export TMPDIR=/tmp
+    fi
     # $HOME is bind-mounted by default, so without this the host's
     # ~/.local/lib/pythonX.Y/site-packages silently shadows the image's packages
     # -- the single most common way a "portable" Apptainer image stops being one.

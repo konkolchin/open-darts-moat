@@ -174,8 +174,12 @@ test-linux-tahiti-image-gpu:
         # 3. Interpolator tests, from outside the checkout so Python imports the
         #    package installed in the image rather than the source tree.
         - |
+          # mktemp honours the runner's TMPDIR, which is a host path that is not
+          # necessarily bound inside the container -- so bind it explicitly,
+          # otherwise --pwd cannot chdir into it.
           WORKDIR="$(mktemp -d)"
-          apptainer exec --nv -B "${CI_PROJECT_DIR}:${CI_PROJECT_DIR}" --pwd "$WORKDIR" \
+          apptainer exec --nv -B "${CI_PROJECT_DIR}:${CI_PROJECT_DIR}" -B "$WORKDIR" \
+            --pwd "$WORKDIR" \
             "$RUNTIME_IMAGE" python -m pytest "${CI_PROJECT_DIR}/tests" -v
           rm -rf "$WORKDIR"
         # 4. Discretizer comparison.
