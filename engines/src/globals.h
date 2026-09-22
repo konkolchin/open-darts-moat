@@ -127,6 +127,11 @@ public:
     finalize_mpi = 1;
 
     phase_existence_tolerance = 1.e-6;
+
+    // Water-phase film disconnection by precipitated solid (0 = disabled).
+    krw_salt_cut = 0.0;
+    krw_salt_water_phase = 1;
+    krw_salt_freeze_der = 0;
   }
 
   index_t max_i_linear;     // maximum number of linear iterations
@@ -155,6 +160,22 @@ public:
   index_t finalize_mpi;         // flag to run MPI_Finalize in relevant solvers (required for multiple model run)
 
   value_t phase_existence_tolerance;    // tolerance defining presence of phase in a cell
+
+  // Water-phase film disconnection. Relative permeability is UPSTREAM-weighted, so a
+  // plugged cell's own krw cannot gate flow INTO it. Film disconnection is a pore-network
+  // connectivity property, so it is applied on the CONNECTION (harmonic, like the
+  // PermMult trans_mult) and only to the water phase - gas still percolates through the
+  // loose salt cake. The gate value C_f itself is an OPERATOR (KW_MULT_OP), evaluated in
+  // Python, so its shape lives there; the engine only combines the two sides,
+  // factor = 2 C_f_i C_f_j / (C_f_i + C_f_j), and scales the water-phase rate by it.
+  value_t krw_salt_cut;                 // >0 enables the gate (the shape's cutoff lives in Python)
+  index_t krw_salt_water_phase;         // phase index of water in the SAT_OP block
+  // 1 = drop dC_f from the Jacobian, reproducing the pre-operator treatment where the
+  // gate was frozen. Diagnostic only: it makes the Jacobian inconsistent with the
+  // residual, which changes the Newton path and hence the timestep sequence. Exists
+  // because that difference was measured at 4.8% on SolidSat_max at 500 PV and has to
+  // be separable from the gate's own effect.
+  index_t krw_salt_freeze_der;
 };
 
 class linear_solver_params

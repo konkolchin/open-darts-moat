@@ -347,6 +347,51 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
 
                 phase_fluxes[p] = 0.0;
 
+                // --- Water-phase film disconnection (mechanism G) ---
+                // Relative permeability is UPSTREAM-weighted, so a salt-plugged cell's own
+                // krw cannot gate flow INTO it: brine keeps arriving from a cleaner upstream
+                // neighbour and the cell fills to near-total occlusion. Film disconnection is
+                // a pore-network CONNECTIVITY property, so it belongs on the connection --
+                // harmonic, exactly like the PermMult trans_mult above -- and only on water:
+                // gas still percolates through the loose salt cake.
+                // C_f itself is an operator (KW_MULT_OP) evaluated in Python by model.KwMult,
+                // so its shape is per-region and changeable without rebuilding the engine, and
+                // the OBL interpolator supplies dC_f/dstate. It scales the whole water-phase
+                // volumetric rate, viscous and capillary alike -- the phase potential is not
+                // split, so upwinding still sees a single physical potential.
+                value_t krw_salt_mult = 1.0;
+                value_t dCf_i[N_VARS] = {0.0};
+                value_t dCf_j[N_VARS] = {0.0};
+                if (params->krw_salt_cut > 0.0 && p == params->krw_salt_water_phase &&
+                    i < n_res_blocks && j < n_res_blocks)
+                {
+                    value_t f_i = op_vals_arr[i * N_OPS + KW_MULT_OP];
+                    value_t f_j = op_vals_arr[j * N_OPS + KW_MULT_OP];
+                    value_t fsum = f_i + f_j;
+                    if (fsum > 0.0)
+                    {
+                        krw_salt_mult = 2.0 * f_i * f_j / fsum;
+                        // Chain rule: OBL supplies df/dstate per cell; only the harmonic
+                        // combination is differentiated here, since it happens at the
+                        // connection and the interpolator knows nothing about it.
+                        // dH/df_i = 2 f_j^2 / (f_i + f_j)^2, the same form as the
+                        // trans_mult derivative above.
+                        if (!params->krw_salt_freeze_der)
+                        {
+                            value_t inv2 = 1.0 / (fsum * fsum);
+                            value_t w_i = 2.0 * f_j * f_j * inv2;
+                            value_t w_j = 2.0 * f_i * f_i * inv2;
+                            for (uint8_t v = 0; v < N_VARS; v++)
+                            {
+                                dCf_i[v] = w_i * op_ders_arr[(i * N_OPS + KW_MULT_OP) * N_VARS + v];
+                                dCf_j[v] = w_j * op_ders_arr[(j * N_OPS + KW_MULT_OP) * N_VARS + v];
+                            }
+                        }
+                    }
+                    else
+                        krw_salt_mult = 0.0;
+                }
+
                 if (phase_p_diff < 0)
                 {
                     // mass and energy outflow
@@ -388,6 +433,20 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                             phase_vol_rate_der_j[v] = wells[0]->well_transmissibility * op_vals_arr[i * N_OPS + SAT_OP + p] * phase_velocity_der_j;
                         }
                     }
+                    // Apply the film-disconnection gate to the whole phase rate.
+                    // Product rule: d(C_f * q) = C_f * dq + q * dC_f, so the rate
+                    // derivatives are scaled and the gate's own derivative is added.
+                    if (params->krw_salt_cut > 0.0 && p == params->krw_salt_water_phase &&
+                        i < n_res_blocks && j < n_res_blocks)
+                    {
+                        value_t ungated_rate = phase_volumetric_rate;
+                        phase_volumetric_rate *= krw_salt_mult;
+                        for (uint8_t v = 0; v < N_VARS; v++)
+                        {
+                            phase_vol_rate_der_i[v] = krw_salt_mult * phase_vol_rate_der_i[v] + ungated_rate * dCf_i[v];
+                            phase_vol_rate_der_j[v] = krw_salt_mult * phase_vol_rate_der_j[v] + ungated_rate * dCf_j[v];
+                        }
+                    }
                     // mass and energy outflow with effect of gravity and capillarity
                     for (uint8_t c = 0; c < NE; c++)
                     {
@@ -423,8 +482,8 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                             {
                                 if (v == 0)
                                 {
-                                    Jac[jac_idx + c * N_VARS + v] -= c_flux_coef * tran[conn_idx] * op_vals_arr[i * N_OPS + LAMBDA_OP + p];
-                                    Jac[diag_idx + c * N_VARS + v] += c_flux_coef * tran[conn_idx] * op_vals_arr[i * N_OPS + LAMBDA_OP + p];
+                                    Jac[jac_idx + c * N_VARS + v] -= krw_salt_mult * c_flux_coef * tran[conn_idx] * op_vals_arr[i * N_OPS + LAMBDA_OP + p];
+                                    Jac[diag_idx + c * N_VARS + v] += krw_salt_mult * c_flux_coef * tran[conn_idx] * op_vals_arr[i * N_OPS + LAMBDA_OP + p];
                                 }
                             }
 
@@ -438,15 +497,15 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                                 {
                                     if (v == 0)
                                     {
-                                        Jac[diag_idx + c * N_VARS + v] += dt * tran[conn_idx] * op_vals_arr[i * N_OPS + LAMBDA_OP + p] * op_vals_arr[i * N_OPS + GRAV_OP + p] * cell_spe[i];
-                                        Jac[jac_idx + c * N_VARS + v] -= dt * tran[conn_idx] * op_vals_arr[i * N_OPS + LAMBDA_OP + p] * op_vals_arr[i * N_OPS + GRAV_OP + p] * cell_spe[i];
+                                        Jac[diag_idx + c * N_VARS + v] += krw_salt_mult * dt * tran[conn_idx] * op_vals_arr[i * N_OPS + LAMBDA_OP + p] * op_vals_arr[i * N_OPS + GRAV_OP + p] * cell_spe[i];
+                                        Jac[jac_idx + c * N_VARS + v] -= krw_salt_mult * dt * tran[conn_idx] * op_vals_arr[i * N_OPS + LAMBDA_OP + p] * op_vals_arr[i * N_OPS + GRAV_OP + p] * cell_spe[i];
                                     }
                                 }
                             }
                         }
                     }
                     if (phase_fluxes[p] != 0.0)
-                        phase_fluxes[p] *= -trans_mult * tran[conn_idx] * phase_p_diff / op_vals_arr[i * N_OPS + GRAV_OP + p];
+                        phase_fluxes[p] *= -krw_salt_mult * trans_mult * tran[conn_idx] * phase_p_diff / op_vals_arr[i * N_OPS + GRAV_OP + p];
                 }
                 else
                 {
@@ -489,6 +548,20 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                             phase_vol_rate_der_j[v] = wells[0]->well_transmissibility * (op_ders_arr[(j * N_OPS + SAT_OP + p) * N_VARS + v] * phase_velocity + op_vals_arr[j * N_OPS + SAT_OP + p] * phase_velocity_der_j);
                         }
                     }
+                    // Apply the film-disconnection gate to the whole phase rate.
+                    // Product rule: d(C_f * q) = C_f * dq + q * dC_f, so the rate
+                    // derivatives are scaled and the gate's own derivative is added.
+                    if (params->krw_salt_cut > 0.0 && p == params->krw_salt_water_phase &&
+                        i < n_res_blocks && j < n_res_blocks)
+                    {
+                        value_t ungated_rate = phase_volumetric_rate;
+                        phase_volumetric_rate *= krw_salt_mult;
+                        for (uint8_t v = 0; v < N_VARS; v++)
+                        {
+                            phase_vol_rate_der_i[v] = krw_salt_mult * phase_vol_rate_der_i[v] + ungated_rate * dCf_i[v];
+                            phase_vol_rate_der_j[v] = krw_salt_mult * phase_vol_rate_der_j[v] + ungated_rate * dCf_j[v];
+                        }
+                    }
                     // mass and energy inflow with effect of gravity and capillarity
                     for (uint8_t c = 0; c < NE; c++)
                     {
@@ -524,8 +597,8 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                             {
                                 if (v == 0)
                                 {
-                                    Jac[diag_idx + c * N_VARS + v] += c_flux_coef * tran[conn_idx] * op_vals_arr[j * N_OPS + LAMBDA_OP + p];
-                                    Jac[jac_idx + c * N_VARS + v] -= c_flux_coef * tran[conn_idx] * op_vals_arr[j * N_OPS + LAMBDA_OP + p];
+                                    Jac[diag_idx + c * N_VARS + v] += krw_salt_mult * c_flux_coef * tran[conn_idx] * op_vals_arr[j * N_OPS + LAMBDA_OP + p];
+                                    Jac[jac_idx + c * N_VARS + v] -= krw_salt_mult * c_flux_coef * tran[conn_idx] * op_vals_arr[j * N_OPS + LAMBDA_OP + p];
                                 }
                             }
 
@@ -539,15 +612,15 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                                 {
                                     if (v == 0)
                                     {
-                                        Jac[diag_idx + c * N_VARS + v] += dt * tran[conn_idx] * op_vals_arr[j * N_OPS + LAMBDA_OP + p] * op_vals_arr[j * N_OPS + GRAV_OP + p] * cell_spe[j];
-                                        Jac[jac_idx + c * N_VARS + v] -= dt * tran[conn_idx] * op_vals_arr[j * N_OPS + LAMBDA_OP + p] * op_vals_arr[j * N_OPS + GRAV_OP + p] * cell_spe[j];
+                                        Jac[diag_idx + c * N_VARS + v] += krw_salt_mult * dt * tran[conn_idx] * op_vals_arr[j * N_OPS + LAMBDA_OP + p] * op_vals_arr[j * N_OPS + GRAV_OP + p] * cell_spe[j];
+                                        Jac[jac_idx + c * N_VARS + v] -= krw_salt_mult * dt * tran[conn_idx] * op_vals_arr[j * N_OPS + LAMBDA_OP + p] * op_vals_arr[j * N_OPS + GRAV_OP + p] * cell_spe[j];
                                     }
                                 }
                             }
                         }
                     }
                     if (phase_fluxes[p] != 0.0)
-                        phase_fluxes[p] *= -trans_mult * tran[conn_idx] * phase_p_diff / op_vals_arr[j * N_OPS + GRAV_OP + p];
+                        phase_fluxes[p] *= -krw_salt_mult * trans_mult * tran[conn_idx] * phase_p_diff / op_vals_arr[j * N_OPS + GRAV_OP + p];
                 }
             } // end of loop over number of phases for convective operator with gravity and capillarity
 

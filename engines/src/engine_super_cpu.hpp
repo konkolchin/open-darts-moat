@@ -48,7 +48,8 @@ public:
   //                      NP saturation, NP enthalpy, 2 temperature and pressure
   const static uint16_t N_OPS = NE /*acc*/ + NE * NP /*flux*/ + NP /*density*/ + NP /*UPSAT*/ + NE * NP /*gradient*/ +
                                 NE /*kinetic*/ + 2 * NP /*gravpc*/ + 1 /*multiplier*/ + NP /*phase mobility*/ +
-                                NP /*saturation*/ + NP /* enthalpy */ + 2 /*temperature and pressure*/;
+                                NP /*saturation*/ + NP /* enthalpy */ + 2 /*temperature and pressure*/ +
+                                1 /*Kw_mult: water-phase film connectivity gate*/;
 
 
   // order of operators:
@@ -69,6 +70,9 @@ public:
   const static uint16_t ENTH_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP + 1 + NP + NP;
   const static uint16_t TEMP_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP + 1 + NP + NP + NP;
   const static uint16_t PRES_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP + 1 + NP + NP + NP + 1;
+  // Water-phase film-connectivity gate C_f(Ss), evaluated in Python like MULT_OP.
+  // Appended last so every offset above is unchanged.
+  const static uint16_t KW_MULT_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP + 1 + NP + NP + NP + 2;
 
   // IMPORTANT: all constants above have to be in agreement with acc_flux_op_set
 

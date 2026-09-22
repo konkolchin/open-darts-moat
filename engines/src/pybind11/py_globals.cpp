@@ -119,6 +119,9 @@ void pybind_globals(py::module &m)
         "Eliminated unknown columns (length K) for GPU local Schur elimination")
     .def_readwrite("finalize_mpi", &sim_params::finalize_mpi)
     .def_readwrite("phase_existence_tolerance", &sim_params::phase_existence_tolerance)
+    .def_readwrite("krw_salt_cut", &sim_params::krw_salt_cut)
+    .def_readwrite("krw_salt_water_phase", &sim_params::krw_salt_water_phase)
+    .def_readwrite("krw_salt_freeze_der", &sim_params::krw_salt_freeze_der)
     .def_readwrite("linear_print_level", &sim_params::linear_print_level);
 
 
