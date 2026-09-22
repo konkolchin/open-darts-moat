@@ -4,10 +4,10 @@
 #
 # Two phases, because the toolchain has no business being in the shipped image:
 #
-#   1. compile a *portable* wheel inside the builder image (singularity.def):
+#   1. compile a *portable* wheel inside the builder image (builder-gpu-image.def):
 #      multi-architecture cubins plus a PTX fallback instead of CMake's
 #      `native`, and an explicit -march baseline instead of `-march=native`
-#   2. assemble the runtime image (runtime.def) around that wheel
+#   2. assemble the runtime image (runtime-gpu-image.def) around that wheel
 #
 # Phase 1 is skipped when --wheel is given, which is what CI does with the
 # artifact from build-linux-tahiti-image-gpu.
@@ -61,7 +61,7 @@ usage() {
 Usage: ${0##*/} [options]
 
   --wheel PATH           use this prebuilt wheel instead of compiling one
-  --builder-image PATH   builder SIF for phase 1 (built from singularity.def if absent)
+  --builder-image PATH   builder SIF for phase 1 (built from builder-gpu-image.def if absent)
   --output PATH          output SIF (default: open-darts-gpu-<version>.sif in the repo root)
   --cuda-version VER     CUDA toolkit/runtime version      (default: ${CUDA_VERSION_DEFAULT})
   --cuda-arch LIST       CMake CUDA architectures          (default: ${CUDA_ARCH_DEFAULT})
@@ -131,7 +131,7 @@ if [ -z "$WHEEL" ]; then
             echo "-- building the builder image (one-off, ~20 min) -> ${BUILDER_IMAGE}"
             ( cd "$REPO_ROOT" && apptainer build --fakeroot \
                 --build-arg CUDA_VERSION="$CUDA_VERSION" \
-                "$BUILDER_IMAGE" .cicd/build-linux/singularity.def )
+                "$BUILDER_IMAGE" .cicd/build-linux/builder-gpu-image.def )
         else
             echo "-- reusing builder image ${BUILDER_IMAGE}"
         fi
@@ -228,7 +228,7 @@ fi
     --build-arg CPU_ARCH="$CPU_ARCH" \
     --build-arg DARTS_VERSION="$DARTS_VERSION" \
     --build-arg VCS_REF="$VCS_REF" \
-    "$OUTPUT" .cicd/build-linux/runtime.def )
+    "$OUTPUT" .cicd/build-linux/runtime-gpu-image.def )
 
 echo
 echo "-- built ${OUTPUT} ($(du -h --apparent-size "$OUTPUT" | cut -f1))"

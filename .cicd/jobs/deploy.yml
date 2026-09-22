@@ -98,7 +98,7 @@ deploy-apptainer-image:
     variables:
         IMAGE_PREFIX: "open-darts"
     needs:
-        - job: apptainer-image-builder
+        - job: apptainer-builder-gpu-image
           artifacts: true
           optional: true
     dependencies: []
@@ -111,7 +111,7 @@ deploy-apptainer-image:
         - REPO="$CI_REGISTRY_IMAGE"
         - |
           IMG=""
-          # Prefer deterministic image path from apptainer-image-builder dotenv artifact.
+          # Prefer deterministic image path from apptainer-builder-gpu-image dotenv artifact.
           if [ -n "${APPTAINER_IMAGE:-}" ] && [ -r "${APPTAINER_IMAGE}" ]; then
             IMG="${APPTAINER_IMAGE}"
             echo "Using APPTAINER_IMAGE from upstream dotenv: $IMG"
@@ -158,7 +158,7 @@ deploy-apptainer-image:
           fi
 
 # ---------------------------------------------------------------------------
-# Publish the portable GPU runtime image built by build-runtime-image-gpu
+# Publish the portable GPU runtime image built by apptainer-runtime-gpu-image
 # (.cicd/jobs/build-images.yml) to the GitLab container registry over ORAS.
 # ---------------------------------------------------------------------------
 deploy-runtime-image:
@@ -172,7 +172,7 @@ deploy-runtime-image:
         APPTAINER_TMPDIR: "/data/gitlab-runner/apptainer-tmp"
         APPTAINER_CACHEDIR: "/data/gitlab-runner/apptainer-cache"
     needs:
-        - job: build-runtime-image-gpu
+        - job: apptainer-runtime-gpu-image
           artifacts: true
         - job: test-linux-tahiti-image-gpu
     rules:

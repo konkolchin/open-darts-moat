@@ -85,13 +85,13 @@ build-linux-tahiti-image-gpu:
         name: "apptainer"
         entrypoint: [""]
     needs:
-        - job: apptainer-image-builder
+        - job: apptainer-builder-gpu-image
           artifacts: true
     before_script:
         - |
           set -euo pipefail
           if [ -z "${APPTAINER_IMAGE:-}" ]; then
-            echo "APPTAINER_IMAGE is not set (expected from apptainer-image-builder dotenv artifact)"
+            echo "APPTAINER_IMAGE is not set (expected from apptainer-builder-gpu-image dotenv artifact)"
             exit 1
           fi
           if [ ! -f "$APPTAINER_IMAGE" ]; then

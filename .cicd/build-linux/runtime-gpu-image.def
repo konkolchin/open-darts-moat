@@ -2,9 +2,9 @@
 # open-DARTS GPU *runtime* image
 # =============================================================================
 # A slim, relocatable Apptainer image that runs open-DARTS models on NVIDIA GPUs.
-# It is deliberately NOT a build environment: see singularity.def for that.
+# It is deliberately NOT a build environment: see builder-gpu-image.def for that.
 #
-#   builder image (singularity.def)   ->  compiles the wheel   ->  ~7 GB, CI only
+#   builder image (builder-gpu-image.def)   ->  compiles the wheel   ->  ~7 GB, CI only
 #   runtime image (this file)         ->  runs the wheel       ->  ~1.5 GB, portable
 #
 # Build it with .cicd/build-linux/build_runtime_image.sh, which produces the

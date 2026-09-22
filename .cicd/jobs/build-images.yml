@@ -1,4 +1,4 @@
-docker-image-builder:
+docker-builder-image:
   stage: build_images
   tags:
     - linux
@@ -19,7 +19,7 @@ docker-image-builder:
     - mkdir -p /kaniko/.docker
     - printf '{"auths":{"%s":{"username":"%s","password":"%s"}}}' "$CI_REGISTRY" "$CI_REGISTRY_USER" "$CI_REGISTRY_PASSWORD" > /kaniko/.docker/config.json
   script:
-    # --- content-hash check (similar to apptainer-image-builder-base) ---
+    # --- content-hash check (similar to apptainer-builder-gpu-image-base) ---
     - echo "Files included in content hash:" ${DOCKER_HASH_FILES}
     - CONTEXT_SHA=$(cat ${DOCKER_HASH_FILES} | sha256sum | awk '{print $1}')
     - BUILD_KEY=$(printf '%.16s' "$CONTEXT_SHA")
@@ -89,7 +89,7 @@ docker-image-builder:
     - if: $TEST_ALL_PYTHONS == "1"
     - if: $UPDATE_DOCKER_IMAGE == "1"
 
-.apptainer-image-builder-base:
+.apptainer-builder-gpu-image-base:
   stage: build_images
   tags:
     - linux_tahiti_gpu
@@ -103,7 +103,7 @@ docker-image-builder:
     IMAGE_PREFIX: "open-darts"
     MAX_IMAGE_NUM: "5"
     GITLAB_CI_TOOLS: "0"
-    # Passed to singularity.def as a build arg, so it has to take part in the
+    # Passed to builder-gpu-image.def as a build arg, so it has to take part in the
     # content hash below -- otherwise changing it would silently reuse the
     # image built against the previous toolkit.
     BUILDER_CUDA_VERSION: "12.8.1"
@@ -112,9 +112,9 @@ docker-image-builder:
     - mkdir -p /data/gitlab-runner/apptainer-tmp /data/gitlab-runner/apptainer-cache /data/open-darts-apptainer-images
   script:
     # hash image config
-    - DEF_SHA="$(sha256sum .cicd/build-linux/singularity.def | awk '{print $1}')"
+    - DEF_SHA="$(sha256sum .cicd/build-linux/builder-gpu-image.def | awk '{print $1}')"
     # hash other inputs that should trigger rebuild. NB this covers the whole
-    # of build-images.yml, so editing build-runtime-image-gpu further down also
+    # of build-images.yml, so editing apptainer-runtime-gpu-image further down also
     # invalidates the *builder* image and costs one rebuild -- deliberate
     # (over-invalidating is the safe direction) but worth knowing.
     - BLD_FILES_SHA="$(sha256sum .cicd/jobs/build-images.yml .gitlab-ci.yml | awk '{print $1}' | sha256sum | awk '{print $1}')"
@@ -134,7 +134,7 @@ docker-image-builder:
         apptainer build --fakeroot \
           --build-arg CUDA_VERSION="${BUILDER_CUDA_VERSION}" \
           --build-arg ENABLE_AGENT_TOOLS="${ENABLE_AGENT_TOOLS:-0}" \
-          "$IMG" .cicd/build-linux/singularity.def
+          "$IMG" .cicd/build-linux/builder-gpu-image.def
       }
       if [ "${UPDATE_APPTAINER_IMAGE:-0}" = "1" ]; then
         echo "UPDATE_APPTAINER_IMAGE=1 -- forcing rebuild of $IMG"
@@ -205,8 +205,8 @@ docker-image-builder:
     paths:
       - apptainer_image.env
 
-apptainer-image-builder:
-  extends: .apptainer-image-builder-base
+apptainer-builder-gpu-image:
+  extends: .apptainer-builder-gpu-image-base
   variables:
     IMAGE_PREFIX: "open-darts"
     ENABLE_AGENT_TOOLS: "0"
@@ -220,8 +220,8 @@ apptainer-image-builder:
       - if: $TEST_ALL_PYTHONS == "1"
 
 
-# apptainer-image-builder-agents:
-#   extends: .apptainer-image-builder-base
+# apptainer-builder-gpu-image-agents:
+#   extends: .apptainer-builder-gpu-image-base
 #   variables:
 #     IMAGE_PREFIX: "open-darts-agents"
 #     ENABLE_AGENT_TOOLS: "1"
@@ -237,7 +237,7 @@ apptainer-image-builder:
 # ---------------------------------------------------------------------------
 # Portable open-DARTS GPU *runtime* image.
 #
-# Distinct from apptainer-image-builder above, which produces the *builder*
+# Distinct from apptainer-builder-gpu-image above, which produces the *builder*
 # image that compiles open-DARTS. This one produces the artifact end users
 # pull: a slim SIF with open-DARTS already installed. test-linux-tahiti-image-gpu
 # (.cicd/jobs/test-linux-gpu.yml) runs the suite inside it, and
@@ -261,7 +261,7 @@ apptainer-image-builder:
 # See .cicd/build-linux/README.md.
 # ---------------------------------------------------------------------------
 
-.runtime-image-base:
+.apptainer-runtime-gpu-image-base:
     tags:
         - linux_tahiti_gpu
     variables:
@@ -270,7 +270,7 @@ apptainer-image-builder:
         APPTAINER_TMPDIR: "/data/gitlab-runner/apptainer-tmp"
         APPTAINER_CACHEDIR: "/data/gitlab-runner/apptainer-cache"
         IMG_DIR: "/data/open-darts-apptainer-images"
-        # NOT "open-darts-gpu": apptainer-image-builder prunes
+        # NOT "open-darts-gpu": apptainer-builder-gpu-image prunes
         # "open-darts-*.sif" in this same directory and would eat these.
         RUNTIME_PREFIX: "darts-gpu"
         # Overridable so the image can be matched to a runner's driver. 12.8 is
@@ -302,9 +302,14 @@ apptainer-image-builder:
         - if: $TEST_CUSTOM_BRANCH == "1"
         - when: never
 
-build-runtime-image-gpu:
+apptainer-runtime-gpu-image:
+    # stage: build, not build_images, despite sitting with the image builders.
+    # In validation mode it needs the wheel from build-linux-tahiti-image-gpu,
+    # and `needs:` may only name jobs in the same or an earlier stage -- moving
+    # this to build_images makes the whole pipeline config invalid with
+    #   need build-linux-tahiti-image-gpu is not defined in current or prior stages
     stage: build
-    extends: .runtime-image-base
+    extends: .apptainer-runtime-gpu-image-base
     # A four-architecture CUDA compile plus thirdparty is hours, not minutes.
     timeout: 8h
     needs:
@@ -315,7 +320,7 @@ build-runtime-image-gpu:
         - job: build-linux-tahiti-image-gpu
           artifacts: true
           optional: true
-        - job: apptainer-image-builder
+        - job: apptainer-builder-gpu-image
           artifacts: true
           optional: true
     before_script:
@@ -347,7 +352,7 @@ build-runtime-image-gpu:
         # so the cache key is the recipe hash plus the commit. Re-running a
         # pipeline on the same commit reuses the image; a new commit rebuilds.
         - |
-          DEF_SHA="$(sha256sum .cicd/build-linux/runtime.def \
+          DEF_SHA="$(sha256sum .cicd/build-linux/runtime-gpu-image.def \
                                 .cicd/build-linux/build_runtime_image.sh \
                                 .cicd/jobs/build-images.yml \
                      | sha256sum | awk '{print $1}')"

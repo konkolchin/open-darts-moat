@@ -118,7 +118,7 @@ test-linux-tahiti-image-gpu:
     # Runs the suite inside the *runtime* image rather than the builder image,
     # so what CI exercises is the artifact users are given: the venv, the
     # trimmed CUDA set, the runscript and the GPU self-test, all of it. The
-    # image already contains this commit's wheel (build-runtime-image-gpu
+    # image already contains this commit's wheel (apptainer-runtime-gpu-image
     # assembled it around the wheel from build-linux-tahiti-image-gpu), so
     # there is no conda environment and no pip install here at all.
     tags:
@@ -134,7 +134,7 @@ test-linux-tahiti-image-gpu:
           set -euo pipefail
           if [ -z "${RUNTIME_IMAGE:-}" ] || [ ! -f "$RUNTIME_IMAGE" ]; then
             echo "RUNTIME_IMAGE unavailable: ${RUNTIME_IMAGE:-<unset>}" >&2
-            echo "(expected from the build-runtime-image-gpu dotenv artifact)" >&2
+            echo "(expected from the apptainer-runtime-gpu-image dotenv artifact)" >&2
             ls -la /data/open-darts-apptainer-images || true
             exit 1
           fi
@@ -190,5 +190,5 @@ test-linux-tahiti-image-gpu:
         # Runs on the host: archive_pkl.sh needs nothing but bash and tar.
         - *archive_logic
     needs:
-        - job: build-runtime-image-gpu
+        - job: apptainer-runtime-gpu-image
           artifacts: true

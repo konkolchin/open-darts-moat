@@ -1,12 +1,13 @@
 # =============================================================================
 # open-DARTS *builder* image (CI)
 # =============================================================================
-# The compile environment used by build-linux-tahiti-image-gpu and
-# test-linux-tahiti-image-gpu: CUDA devel toolkit, gcc-toolset-13, Miniconda.
-# It is not meant to be shipped to users -- see runtime.def for the slim,
-# relocatable image that runs open-DARTS models on GPUs.
+# The compile environment build-linux-tahiti-image-gpu uses to produce the
+# wheel: CUDA devel toolkit, gcc-toolset-13, Miniconda. It is not meant to be
+# shipped to users, and the test jobs no longer run in it either -- see
+# runtime-gpu-image.def for the slim, relocatable image that runs open-DARTS
+# models on GPUs, which is what test-linux-tahiti-image-gpu exercises.
 #
-#   apptainer build --fakeroot open-darts-builder.sif singularity.def
+#   apptainer build --fakeroot open-darts-builder.sif builder-gpu-image.def
 #   apptainer build --fakeroot --build-arg CUDA_VERSION=13.0.2 ... # match a runner
 #
 # Building on NFS fails with an xattr error while unpacking the base layer;

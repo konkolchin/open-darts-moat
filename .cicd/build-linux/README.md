@@ -5,9 +5,9 @@ source of confusion, so start with this table.
 
 | File | Role | Used by | Size |
 |---|---|---|---|
-| `runtime.def` | **Run** open-DARTS models on GPUs | users, HPC, `apptainer pull` | 1.5 GB (SIF) |
-| `singularity.def` | **Compile** open-DARTS with CUDA | `build-linux-tahiti-image-gpu`, `test-linux-tahiti-image-gpu` | 6.3 GB unpacked |
-| `Dockerfile` | **Compile** manylinux CPU wheels (GCC 13 on glibc 2.27) | `docker-image-builder` | — |
+| `runtime-gpu-image.def` | **Run** open-DARTS models on GPUs | users, HPC, `apptainer pull` | 1.5 GB (SIF) |
+| `builder-gpu-image.def` | **Compile** open-DARTS with CUDA | `apptainer-builder-gpu-image`, `build-linux-tahiti-image-gpu` | 6.3 GB unpacked |
+| `Dockerfile` | **Compile** manylinux CPU wheels (GCC 13 on glibc 2.27) | `docker-builder-image` | — |
 
 `Toolchain.cmake` belongs to the `Dockerfile` build.
 
@@ -192,7 +192,7 @@ runtime RPMs bring almost no dead weight of their own; the `*.a` sweep in
 the toolkit from 1103 MB to 1000 MB, essentially all of it `libcusolverMg`.
 
 The set of CUDA libraries is not guesswork — it is the `DT_NEEDED` closure of
-the built `engines`, `linear_solvers` and AMGX objects, and `runtime.def`
+the built `engines`, `linear_solvers` and AMGX objects, and `runtime-gpu-image.def`
 re-verifies that closure with `ldd` during `%post`. A future commit that starts
 using, say, cuFFT fails the image build instead of failing at a user's first run.
 
@@ -202,7 +202,7 @@ using, say, cuFFT fails the image build instead of failing at a user's first run
 
 ```bash
 APPTAINER_TMPDIR=/var/tmp/ap apptainer build --fakeroot \
-    open-darts-builder.sif .cicd/build-linux/singularity.def
+    open-darts-builder.sif .cicd/build-linux/builder-gpu-image.def
 ```
 
 `--build-arg CUDA_VERSION=13.0.2` matches it to a runner with a different
@@ -219,9 +219,9 @@ archives and open-DARTS links exactly two of them (`libcudart_static.a` and
 
 | Job | Stage | What it does |
 |---|---|---|
-| `apptainer-image-builder` | `build_images` | builder SIF, content-hash cached under `/data/open-darts-apptainer-images` |
+| `apptainer-builder-gpu-image` | `build_images` | builder SIF, content-hash cached under `/data/open-darts-apptainer-images` |
 | `build-linux-tahiti-image-gpu` | `build` | compiles open-DARTS **inside the builder SIF** → wheel |
-| `build-runtime-image-gpu` | `build` | assembles the runtime SIF (`darts-gpu-*.sif`) around that wheel |
+| `apptainer-runtime-gpu-image` | `build` | assembles the runtime SIF (`darts-gpu-*.sif`) around that wheel |
 | `test-linux-tahiti-image-gpu` | `test` | `apptainer test --nv`, then the whole suite **inside the runtime SIF** |
 | `deploy-runtime-image` | `deploy` | `apptainer push oras://$CI_REGISTRY_IMAGE/darts-gpu:<tag>` |
 
@@ -231,7 +231,7 @@ artifact users are handed — its venv, its trimmed CUDA set, its runscript and
 its GPU self-test — rather than the build environment. There is no conda and no
 `pip install` anywhere in the test path.
 
-`build-runtime-image-gpu` has two modes:
+`apptainer-runtime-gpu-image` has two modes:
 
 | Mode | When | What it does |
 |---|---|---|
@@ -242,7 +242,7 @@ its GPU self-test — rather than the build environment. There is no conda and n
 publish anything that was not built in portable mode, so a single-GPU
 validation image cannot reach the registry by accident.
 
-The builder image is keyed on a content hash of `singularity.def`, the job
+The builder image is keyed on a content hash of `builder-gpu-image.def`, the job
 definitions and the build args, so an unchanged recipe is never rebuilt; force
 it with `UPDATE_APPTAINER_IMAGE=1`. The runtime image also depends on the source
 it wraps, so its key is the mode plus `CI_COMMIT_SHA` plus the recipe hash —
@@ -271,7 +271,7 @@ builder image** — the host environment leaked in. Apptainer passes the caller'
 variables into the container, and with a spack/lmod gcc module loaded outside,
 `GCC_ROOT` points at a host prefix that the container's own gcc then uses to
 locate its internal headers. The headers are present; gcc is looking in the
-wrong place. `singularity.def`'s `%environment` overrides `GCC_ROOT`, `CC`,
+wrong place. `builder-gpu-image.def`'s `%environment` overrides `GCC_ROOT`, `CC`,
 `CXX` and `CMAKE_PREFIX_PATH` to the image's own toolchain, and its `%test`
 asserts the override held. `apptainer exec --cleanenv` is the general remedy,
 and `DARTS_KEEP_HOST_TOOLCHAIN_ENV=1` opts out of the override.
