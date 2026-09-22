@@ -414,6 +414,9 @@ class LinearSolver:
                     "or run on platform='cpu'.",
                     stacklevel=2,
                 )
+            # the engine falls back to its default GPU chain: it must not inherit
+            # factory inputs a previously applied GPUSolverSpec left in params
+            self._clear_gpu_factory_params()
             return
         enum_value = getattr(sim_params, linear_type_name, None)
         if enum_value is None:
@@ -424,6 +427,19 @@ class LinearSolver:
                 "available."
             )
         model.params.linear_type = enum_value
+        # Outer restarted-GMRES Krylov dimension. ALWAYS written (0 -> the engine
+        # default) so that re-selecting a solver cannot inherit the previous
+        # spec's restart length. See GPUSolverSpec.gmres_restart.
+        if hasattr(model.params, "gmres_restart"):
+            restart = int(getattr(spec, "gmres_restart", 0) or 0)
+            if restart < 0:
+                raise ValueError(
+                    f"{type(spec).__name__}: gmres_restart must be >= 0 "
+                    f"(0 = engine default), got {restart}."
+                )
+            # `or <default>` rather than a literal: the engine owns the default
+            # (sim_params' constructor) and this must not drift from it.
+            model.params.gmres_restart = restart or type(model.params)().gmres_restart
         # Local (block-Schur) elimination: the GPU engine factory wraps the
         # selected chain in linsolv_schur_elim<N,K> when this counter is set. The
         # explicit eliminated (row, column) pairs are passed through params.
@@ -455,6 +471,19 @@ class LinearSolver:
                 model.params.schur_elim_count = 0
                 model.params.schur_elim_rows = index_vector([])
                 model.params.schur_elim_cols = index_vector([])
+
+    def _clear_gpu_factory_params(self):
+        """Reset the GPU engine-factory inputs to their defaults (restart length,
+        local Schur elimination)."""
+        params = self.model.params
+        from darts.engines import index_vector
+
+        if hasattr(params, "gmres_restart"):
+            params.gmres_restart = type(params)().gmres_restart
+        if hasattr(params, "schur_elim_count"):
+            params.schur_elim_count = 0
+            params.schur_elim_rows = index_vector([])
+            params.schur_elim_cols = index_vector([])
 
     @staticmethod
     def open_source_solvers_available() -> bool:

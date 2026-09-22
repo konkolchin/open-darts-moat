@@ -50,7 +50,8 @@
 template <uint8_t NV>
 inline opendarts::linear_solvers::linsolv_iface *make_gpu_amgx_cpr_chain(
     int device_num, bool use_bicgstab, std::string &linear_solver_type_str,
-    int amgx_reuse_override = -1, bool normalize_pressure_rows = false)
+    int amgx_reuse_override = -1, bool normalize_pressure_rows = false,
+    int gmres_restart = 0)
 {
   using namespace opendarts::linear_solvers;
   auto *cpr = new linsolv_cpr_gpu<NV>;
@@ -86,6 +87,11 @@ inline opendarts::linear_solvers::linsolv_iface *make_gpu_amgx_cpr_chain(
   }
   auto *gmres = new linsolv_gmres_gpu<NV>();
   gmres->set_prec(cpr);
+  // Krylov dimension of the outer restart cycle. Zero keeps linsolv_gmres_gpu's
+  // own default (50); anything else comes from sim_params::gmres_restart, whose
+  // declaration records the measurements behind the setting.
+  if (gmres_restart > 0)
+    gmres->set_restart(gmres_restart);
   linear_solver_type_str = "GPU_GMRES_CPR_AMGX_ILU";
   return gmres;
 }
@@ -96,7 +102,7 @@ inline opendarts::linear_solvers::linsolv_iface *make_gpu_amgx_cpr_chain(
 template <uint8_t NV, uint8_t KELIM>
 inline opendarts::linear_solvers::linsolv_iface *make_gpu_schur_elim_chain(
     int device_num, bool use_bicgstab, const std::vector<int> &erows,
-    const std::vector<int> &ecols, std::string &tag)
+    const std::vector<int> &ecols, std::string &tag, int gmres_restart = 0)
 {
   auto *wrap = new opendarts::linear_solvers::linsolv_schur_elim<NV, KELIM>(
       /*on_device=*/true, erows, ecols, 0.0);
@@ -112,7 +118,7 @@ inline opendarts::linear_solvers::linsolv_iface *make_gpu_schur_elim_chain(
   // out; without it AMG saw 32-79% of the rows sign-flipped and the chain
   // diverged. This is the ONLY chain that wants it.
   wrap->set_prec(make_gpu_amgx_cpr_chain<NV - KELIM>(device_num, use_bicgstab, tag,
-      /*amgx_reuse_override=*/0, /*normalize_pressure_rows=*/true));
+      /*amgx_reuse_override=*/0, /*normalize_pressure_rows=*/true, gmres_restart));
   wrap->set_inner_owned(true);  // engine deletes only the top-level solver
   tag += " + SCHUR_ELIM(K=" + std::to_string((int)KELIM) + ")";
   return wrap;
@@ -475,10 +481,10 @@ int engine_base_gpu::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_li
           {
             switch (Kelim)
             {
-              case 1: if constexpr (N_VARS >= 3) linear_solver = make_gpu_schur_elim_chain<N_VARS, 1>(device_num, use_bicgstab, er, ec, linear_solver_type_str); break;
-              case 2: if constexpr (N_VARS >= 4) linear_solver = make_gpu_schur_elim_chain<N_VARS, 2>(device_num, use_bicgstab, er, ec, linear_solver_type_str); break;
-              case 3: if constexpr (N_VARS >= 5) linear_solver = make_gpu_schur_elim_chain<N_VARS, 3>(device_num, use_bicgstab, er, ec, linear_solver_type_str); break;
-              case 4: if constexpr (N_VARS >= 6) linear_solver = make_gpu_schur_elim_chain<N_VARS, 4>(device_num, use_bicgstab, er, ec, linear_solver_type_str); break;
+              case 1: if constexpr (N_VARS >= 3) linear_solver = make_gpu_schur_elim_chain<N_VARS, 1>(device_num, use_bicgstab, er, ec, linear_solver_type_str, params->gmres_restart); break;
+              case 2: if constexpr (N_VARS >= 4) linear_solver = make_gpu_schur_elim_chain<N_VARS, 2>(device_num, use_bicgstab, er, ec, linear_solver_type_str, params->gmres_restart); break;
+              case 3: if constexpr (N_VARS >= 5) linear_solver = make_gpu_schur_elim_chain<N_VARS, 3>(device_num, use_bicgstab, er, ec, linear_solver_type_str, params->gmres_restart); break;
+              case 4: if constexpr (N_VARS >= 6) linear_solver = make_gpu_schur_elim_chain<N_VARS, 4>(device_num, use_bicgstab, er, ec, linear_solver_type_str, params->gmres_restart); break;
               default: break;
             }
           }
@@ -493,7 +499,8 @@ int engine_base_gpu::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_li
         else
         {
           linear_solver = make_gpu_amgx_cpr_chain<N_VARS>(device_num, use_bicgstab,
-              linear_solver_type_str);
+              linear_solver_type_str, /*amgx_reuse_override=*/-1,
+              /*normalize_pressure_rows=*/false, params->gmres_restart);
         }
       }
       else

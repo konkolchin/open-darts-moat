@@ -901,6 +901,13 @@ class GPUSolverSpec(LinearSolverSpec):
     schur_elim_rows: list[int] | None = None
     schur_elim_cols: list[int] | None = None
 
+    #: Krylov subspace dimension of the outer restarted GMRES (the CPU-side
+    #: equivalent is :attr:`GMRESSolverSpec.restart`). ``0`` keeps the engine
+    #: default of 50. Only the open-source GMRES + AMGX-CPR chain reads it
+    #: (:class:`AMGXCPRSolverSpec`, with or without ``schur_elim_count``); the
+    #: other GPU chains ignore it.
+    gmres_restart: int = 0
+
     def build(self, block_size: int):
         raise NotImplementedError(
             f"{type(self).__name__} is a GPU spec; it is selected via "

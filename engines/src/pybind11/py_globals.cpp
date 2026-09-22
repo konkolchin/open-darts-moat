@@ -104,6 +104,7 @@ void pybind_globals(py::module &m)
     //properties
     .def_readwrite("max_i_linear", &sim_params::max_i_linear)
     .def_readwrite("tolerance_linear", &sim_params::tolerance_linear)
+    .def_readwrite("gmres_restart", &sim_params::gmres_restart)
     .def_readwrite("linear_type", &sim_params::linear_type)
     .def_readwrite("linear_params", &sim_params::linear_params)
     .def_readwrite("enable_permporo", &sim_params::enable_permporo)

@@ -1,4 +1,5 @@
 # #.#.# [Future]
+- **`gmres_restart`** (`sim_params` / `GPUSolverSpec`): the restart length of the GPU GMRES was hard-wired to 50 and unreachable from Python.
 
 # 2.0.0 [10-09-2026]
 - Bumped `open-darts-flash` dependency to 0.14.0 (from 0.13.0). The new darts-flash release adds kinetic (solid) phases (`DARTSFlash.set_kinetic_phase()`, `kinetic=True` in `Mixture.set_ice_eos()`/`set_salt_eos()`/`set_h_eos()`), the `lnK_theta` split variable set and the `component_specific_reference_phase` `FlashParams` option; see the [darts-flash changelog](https://gitlab.com/open-darts/darts-flash/-/blob/main/CHANGELOG.md).

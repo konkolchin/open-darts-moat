@@ -109,6 +109,7 @@ public:
     // set default params
     max_i_linear = 50;
     tolerance_linear = 1e-5;
+    gmres_restart = 50;
 
 #ifdef OPENDARTS_LINEAR_SOLVERS
     linear_type = CPU_SUPERLU;
@@ -131,6 +132,22 @@ public:
 
   index_t max_i_linear;     // maximum number of linear iterations
   value_t tolerance_linear; // tolerance for linear solver
+  int gmres_restart;        // Krylov subspace dimension of the outer restarted GMRES.
+                            // Consumed by the GPU engine solver factory; CPU chains take it
+                            // from GMRESSolverSpec.restart instead.
+                            //
+                            // Restarting discards the accumulated Krylov basis, so GMRES(m)
+                            // only converges once m exceeds the number of outlier eigenvalues
+                            // of the preconditioned operator. Measured on a calcite
+                            // dissolution model (237145 cells, NV=5) at a late, mineral-
+                            // depleted state where CPR stagnates: m=50 and m=75 never reach
+                            // 1e-5 (1000 iterations, residual 5.7e-2 and 8.8e-4), m=100 needs
+                            // 584 iterations / 2.14 s, m=150 needs 144 iterations / 0.70 s.
+                            // 144 < 150, i.e. that run never restarted; m=160 reproduces it
+                            // exactly. Early in the same run 40 iterations suffice and m=50
+                            // and m=150 are indistinguishable (0.2356 s both), so a larger
+                            // value costs GPU memory -- one basis vector is n_cells * NV *
+                            // sizeof(value_t), here 9.49 MB -- but no time when unused.
 
   bool enable_permporo;        // flag enabling transmissibility multiplier in assembly
   value_t sim_eps;             // offset from axes that solution should remain inside
