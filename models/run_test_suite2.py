@@ -6,6 +6,7 @@ from contextlib import redirect_stdout
 
 from darts.engines import sim_params
 from darts.engines import print_build_info as engines_pbi
+from darts.tools.cicd_tools import check_performance as cicd_check_performance
 from compare_well_time_series import (
     compare_generated_well_time_series,
     create_well_time_series_snapshot,
@@ -115,7 +116,7 @@ def run_testing(platform, overwrite, heavy_models, test_all_models):
     test_dirs_mech += ['1ph_1comp_poroelastic_convergence']  # NE = 2
     test_args_mech = [test_args_mech, [['']]]  # no args for the convergence test
 
-    if heavy_models:
+    if platform == 'cpu':
         test_dirs_mech += ['SPE10_mech']
         physics_list = ['single_phase', 'single_phase_thermal', 'dead_oil', 'dead_oil_thermal']
         meshes_list = ['data_10_10_10']
@@ -125,6 +126,7 @@ def run_testing(platform, overwrite, heavy_models, test_all_models):
                 test_args_mech_spe10.append([mesh, physics])
         test_args_mech += [test_args_mech_spe10]
 
+    if heavy_models:
         test_dirs_mech += ['displaced_fault_reactivation']
         test_args_fault = []
         config = {'mode': 'quasi_static',
@@ -378,7 +380,7 @@ def check_performance(mod, formulation=None):
     overwrite = 0
     if os.getenv('UPLOAD_PKL') != None and os.getenv('UPLOAD_PKL') == '1':
         overwrite = 1
-    failed = m.check_performance(overwrite=overwrite, pkl_suffix=pkl_suffix + tag)
+    failed = cicd_check_performance(m, overwrite=overwrite, pkl_suffix=pkl_suffix + tag)
     if formulation is not None:
         failed_well_time_series, _, _ = compare_generated_well_time_series(
             model_path,
@@ -432,10 +434,17 @@ if __name__ == '__main__':
     if os.getenv('UPLOAD_PKL') != None and os.getenv('UPLOAD_PKL') == '1':
         overwrite = '1'
 
-    # run larger set of models (takes longer)
-    test_all_models = False
-    if os.getenv('TEST_ALL_MODELS') != None and os.getenv('TEST_ALL_MODELS') == '1':
-        test_all_models = True
+    # run the extended case selection (adds fracture_network case_4/case_5 below;
+    # the expensive solver-specific cases are gated by `heavy_models`, not this flag):
+    # on request (TEST_ALL_MODELS=1), when regenerating reference .pkl files
+    # (UPLOAD_PKL=1) so those cases get references too, or in the final check of a
+    # non-draft merge request (MR_NON_DRAFT=1, set by workflow:rules in .gitlab-ci.yml)
+    test_all_models = (
+        os.getenv('TEST_ALL_MODELS') == '1'
+        or os.getenv('UPLOAD_PKL') == '1'
+        or os.getenv('MR_NON_DRAFT') == '1'
+    )
+    print('test_all_models=', test_all_models)
 
     # Keep the ODLS env normalization for its side effect (reference-pkl
     # suffix selection via get_pkl_suffix), but no longer use it to gate the
@@ -445,15 +454,14 @@ if __name__ == '__main__':
     # displaced_fault_reactivation, the extra CPG geometries, SPE11b). GPU
     # suite runs keep the lighter set (they already brush the job time limit).
     _normalize_odls_env()
-    # Heavy mechanics cases (SPE10_mech, displaced_fault_reactivation) run on the
-    # iterative/BOS lane only, as before !280. _normalize_odls_env() already
-    # returns False under TEST_GPU=1, so this keeps the GPU-suite skip too.
-    # Rationale: SPE10_mech's dead_oil / dead_oil_thermal physics are not
-    # solvable by the in-tree FS-CPR -- GMRES makes no progress at all on them
-    # (relative residual pinned at 1.0 for the full 5000-iteration budget) --
-    # while the proprietary FS-CPR handles them. That lane split is what
-    # development had; running them open-source is new scope, not a regression.
+    # displaced_fault_reactivation, the extra CPG geometries and SPE11b still run on
+    # the iterative/BOS lane only. _normalize_odls_env() already returns False under
+    # TEST_GPU=1, so this keeps the GPU-suite skip too.
+    # SPE10_mech is no longer part of this set: it is gated on `platform == 'cpu'` in
+    # run_testing() and runs on the open-source lane as well, now that the in-tree
+    # FS-CPR solves all four of its physics variants (see the note there).
     heavy_models = _normalize_odls_env()
+    print('heavy_models=', heavy_models)
 
     rcode = run_testing(platform, overwrite, heavy_models, test_all_models)
     exit(rcode)
