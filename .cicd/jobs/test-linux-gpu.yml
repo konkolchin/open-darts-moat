@@ -114,7 +114,7 @@ test-linux-oahu-gpu:
     needs:
         - build-linux-tahiti-gpu
 
-test-linux-tahiti-image-gpu:
+test-apptainer-runtime-gpu:
     # Runs the suite inside the *runtime* image rather than the builder image,
     # so what CI exercises is the artifact users are given: the venv, the
     # trimmed CUDA set, the runscript and the GPU self-test, all of it. The

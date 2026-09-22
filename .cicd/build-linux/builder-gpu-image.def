@@ -5,7 +5,7 @@
 # wheel: CUDA devel toolkit, gcc-toolset-13, Miniconda. It is not meant to be
 # shipped to users, and the test jobs no longer run in it either -- see
 # runtime-gpu-image.def for the slim, relocatable image that runs open-DARTS
-# models on GPUs, which is what test-linux-tahiti-image-gpu exercises.
+# models on GPUs, which is what test-apptainer-runtime-gpu exercises.
 #
 #   apptainer build --fakeroot open-darts-builder.sif builder-gpu-image.def
 #   apptainer build --fakeroot --build-arg CUDA_VERSION=13.0.2 ... # match a runner

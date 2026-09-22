@@ -89,19 +89,71 @@ docker-builder-image:
     - if: $TEST_ALL_PYTHONS == "1"
     - if: $UPDATE_DOCKER_IMAGE == "1"
 
-.apptainer-builder-gpu-image-base:
-  stage: build_images
+# ---------------------------------------------------------------------------
+# Shared storage policy for every Apptainer image this pipeline keeps on the
+# tahiti runner. Both image lanes write SIFs into one directory, so the
+# retention rule and the directories live here once instead of being copied
+# (and drifting) per lane. A lane only picks its IMAGE_PREFIX; the prune keys
+# off that, so the lanes never touch each other's files.
+# ---------------------------------------------------------------------------
+.apptainer-image-store:
   tags:
     - linux_tahiti_gpu
-  needs: []
   variables:
-    # Put all heavy I/O on the large /data mount
+    # Heavy I/O on the large /data mount, NOT on NFS: apptainer unpacks base
+    # images with xattrs, which NFS rejects.
     APPTAINER_TMPDIR: "/data/gitlab-runner/apptainer-tmp"
     APPTAINER_CACHEDIR: "/data/gitlab-runner/apptainer-cache"
     IMG_DIR: "/data/open-darts-apptainer-images"
-    # defaults; override in derived jobs
-    IMAGE_PREFIX: "open-darts"
+    # How many images of one prefix to keep. One number for every lane -- if a
+    # lane ever needs its own, override MAX_IMAGE_NUM there and say why.
     MAX_IMAGE_NUM: "5"
+  after_script:
+    # Retention, shared by every lane. Deletes oldest-first down to
+    # MAX_IMAGE_NUM, skips the '<prefix>-latest.sif' symlink and refuses to
+    # delete whatever it points at (a lane without such a symlink is
+    # unaffected). after_script never fails the job, so a full disk shows up as
+    # a build failure rather than a silently skipped clean-up.
+    - |
+      set -euo pipefail
+      PREFIX="${IMAGE_PREFIX:?IMAGE_PREFIX must be set by the lane}"
+      echo "Retention for ${PREFIX}-*.sif in ${IMG_DIR} (keep ${MAX_IMAGE_NUM})"
+      LATEST_LINK="$IMG_DIR/${PREFIX}-latest.sif"
+      LATEST_TARGET=""
+      if [ -L "$LATEST_LINK" ]; then
+        LATEST_TARGET="$(readlink -f "$LATEST_LINK" || true)"
+        [ -n "$LATEST_TARGET" ] && echo "Will keep latest symlink target: $LATEST_TARGET"
+      fi
+      TMP_LIST="$(mktemp)"
+      find "$IMG_DIR" -maxdepth 1 -type f -name "${PREFIX}-*.sif" ! -name "${PREFIX}-latest.sif" \
+           -printf '%T@ %p\n' | sort -n | awk '{ $1=""; sub(/^ /,""); print }' > "$TMP_LIST"
+      TOTAL="$(wc -l < "$TMP_LIST" | tr -d ' ')"
+      MAX="${MAX_IMAGE_NUM:-5}"
+      if [ "${TOTAL:-0}" -le "$MAX" ]; then
+        echo "No pruning needed: ${TOTAL:-0} image(s) present (<= $MAX)."
+      else
+        TO_DELETE="$(( TOTAL - MAX ))"
+        echo "Pruning $TO_DELETE oldest image(s) with prefix ${PREFIX}"
+        DELETED=0
+        while IFS= read -r IMG_PATH; do
+          [ "$DELETED" -ge "$TO_DELETE" ] && break
+          if [ -n "$LATEST_TARGET" ] && [ "$IMG_PATH" = "$LATEST_TARGET" ]; then
+            echo "Keeping latest target $IMG_PATH"
+            continue
+          fi
+          echo "Removing $IMG_PATH"
+          rm -f -- "$IMG_PATH" || true
+          DELETED=$(( DELETED + 1 ))
+        done < "$TMP_LIST"
+      fi
+      rm -f "$TMP_LIST" || true
+
+.apptainer-builder-gpu-image-base:
+  extends: .apptainer-image-store      # storage dirs + retention
+  stage: build_images
+  needs: []
+  variables:
+    IMAGE_PREFIX: "open-darts"
     GITLAB_CI_TOOLS: "0"
     # Passed to builder-gpu-image.def as a build arg, so it has to take part in the
     # content hash below -- otherwise changing it would silently reuse the
@@ -109,7 +161,7 @@ docker-builder-image:
     BUILDER_CUDA_VERSION: "12.8.1"
   before_script:
     - set -euo pipefail
-    - mkdir -p /data/gitlab-runner/apptainer-tmp /data/gitlab-runner/apptainer-cache /data/open-darts-apptainer-images
+    - mkdir -p "$APPTAINER_TMPDIR" "$APPTAINER_CACHEDIR" "$IMG_DIR"
   script:
     # hash image config
     - DEF_SHA="$(sha256sum .cicd/build-linux/builder-gpu-image.def | awk '{print $1}')"
@@ -157,44 +209,6 @@ docker-builder-image:
       else
         echo "Skipping latest symlink (branch: ${CI_COMMIT_BRANCH:-})"
       fi
-  after_script:
-    - |
-      set -euo pipefail
-      PREFIX="${IMAGE_PREFIX:-open-darts}"
-      echo "Checking for old ${PREFIX} images in ${IMG_DIR}..."
-      LATEST_LINK="$IMG_DIR/${PREFIX}-latest.sif"
-      LATEST_TARGET=""
-      if [ -L "$LATEST_LINK" ]; then
-        LATEST_TARGET="$(readlink -f "$LATEST_LINK" || true)"
-        if [ -n "$LATEST_TARGET" ]; then
-          echo "Will keep latest symlink target: $LATEST_TARGET"
-        fi
-      fi
-      # Build a list of matching regular files (excluding the 'latest' symlink), oldest first
-      TMP_LIST="$(mktemp)"
-      find "$IMG_DIR" -maxdepth 1 -type f -name "${PREFIX}-*.sif" ! -name "${PREFIX}-latest.sif" -printf '%T@ %p\n' | sort -n | awk '{ $1=""; sub(/^ /,""); print }' > "$TMP_LIST"
-      TOTAL="$(wc -l < "$TMP_LIST" | tr -d ' ')"
-      MAX="${MAX_IMAGE_NUM:-5}"
-      if [ "${TOTAL:-0}" -le "$MAX" ]; then
-        echo "No pruning needed: $TOTAL image(s) present (<= $MAX)."
-      else
-        TO_DELETE="$(( TOTAL - MAX ))"
-        echo "Pruning $TO_DELETE oldest image(s) with prefix ${PREFIX}"
-        DELETED=0
-        while IFS= read -r IMG_PATH; do
-          if [ "$DELETED" -ge "$TO_DELETE" ]; then
-            break
-          fi
-          if [ -n "$LATEST_TARGET" ] && [ "$IMG_PATH" = "$LATEST_TARGET" ]; then
-            echo "Keeping latest target $IMG_PATH"
-            continue
-          fi
-          echo "Removing $IMG_PATH"
-          rm -f -- "$IMG_PATH" || true
-          DELETED=$(( DELETED + 1 ))
-        done < "$TMP_LIST"
-      fi
-      rm -f "$TMP_LIST" || true
   cache:
     key: "$BUILD_KEY"
     paths:
@@ -239,9 +253,9 @@ apptainer-builder-gpu-image:
 #
 # Distinct from apptainer-builder-gpu-image above, which produces the *builder*
 # image that compiles open-DARTS. This one produces the artifact end users
-# pull: a slim SIF with open-DARTS already installed. test-linux-tahiti-image-gpu
+# pull: a slim SIF with open-DARTS already installed. test-apptainer-runtime-gpu
 # (.cicd/jobs/test-linux-gpu.yml) runs the suite inside it, and
-# deploy-runtime-image (.cicd/jobs/deploy.yml) publishes it.
+# deploy-apptainer-runtime-gpu-image (.cicd/jobs/deploy.yml) publishes it.
 #
 # Two modes:
 #
@@ -256,29 +270,25 @@ apptainer-builder-gpu-image:
 #   portable (release tags, or RUNTIME_IMAGE_MODE=portable)
 #       Compile the multi-architecture wheel first, so the image runs on every
 #       GPU generation the project supports. This is the artifact that gets
-#       published, and deploy-runtime-image refuses anything else.
+#       published, and deploy-apptainer-runtime-gpu-image refuses anything else.
 #
 # See .cicd/build-linux/README.md.
 # ---------------------------------------------------------------------------
 
 .apptainer-runtime-gpu-image-base:
-    tags:
-        - linux_tahiti_gpu
+    extends: .apptainer-image-store      # storage dirs + retention
     variables:
-        # Heavy I/O on the large local mount. NOT on NFS: apptainer unpacks the
-        # base image with xattrs, which NFS rejects.
-        APPTAINER_TMPDIR: "/data/gitlab-runner/apptainer-tmp"
-        APPTAINER_CACHEDIR: "/data/gitlab-runner/apptainer-cache"
-        IMG_DIR: "/data/open-darts-apptainer-images"
-        # NOT "open-darts-gpu": apptainer-builder-gpu-image prunes
-        # "open-darts-*.sif" in this same directory and would eat these.
-        RUNTIME_PREFIX: "darts-gpu"
+        # NOT "open-darts-gpu": the builder lane prunes "open-darts-*.sif" in
+        # this same directory and would eat these.
+        IMAGE_PREFIX: "darts-gpu"
+        # The builder lane's prefix, used only to find a builder image to
+        # compile in (see before_script) -- not this lane's own retention key.
+        BUILDER_IMAGE_PREFIX: "open-darts"
         # Overridable so the image can be matched to a runner's driver. 12.8 is
         # the only toolkit spanning sm_70 (Volta CI runner) to sm_120 (RTX 5090).
         RUNTIME_CUDA_VERSION: "12.8.1"
         RUNTIME_CUDA_ARCH: "70-real;80-real;90-real;100-real;120-real;120-virtual"
         RUNTIME_CPU_ARCH: "x86-64-v3"
-        MAX_IMAGE_NUM: "3"
         # "validation" reuses the upstream wheel; "portable" compiles a
         # multi-architecture one. Release tags force portable (see below).
         RUNTIME_IMAGE_MODE: "validation"
@@ -295,7 +305,7 @@ apptainer-builder-gpu-image:
           variables:
             RUNTIME_IMAGE_MODE: "portable"
         # The MR lane: the test job runs inside this image, so it has to exist
-        # wherever test-linux-tahiti-image-gpu does.
+        # wherever test-apptainer-runtime-gpu does.
         - if: $CI_COMMIT_REF_PROTECTED == "true"
         - if: $CI_PIPELINE_SOURCE == "merge_request_event"
         - if: $CI_COMMIT_BRANCH == "main"
@@ -332,10 +342,10 @@ apptainer-runtime-gpu-image:
           # build_runtime_image.sh builds one itself (slow but correct), so this
           # is a fallback chain rather than a failure.
           if [ -z "${APPTAINER_IMAGE:-}" ] || [ ! -f "${APPTAINER_IMAGE:-}" ]; then
-            CAND="$(readlink -f "$IMG_DIR/open-darts-latest.sif" 2>/dev/null || true)"
+            CAND="$(readlink -f "$IMG_DIR/${BUILDER_IMAGE_PREFIX}-latest.sif" 2>/dev/null || true)"
             if [ -z "$CAND" ] || [ ! -f "$CAND" ]; then
-              CAND="$(find "$IMG_DIR" -maxdepth 1 -type f -name 'open-darts-*.sif' \
-                        ! -name 'open-darts-latest.sif' -printf '%T@ %p\n' \
+              CAND="$(find "$IMG_DIR" -maxdepth 1 -type f -name "${BUILDER_IMAGE_PREFIX}-*.sif" \
+                        ! -name "${BUILDER_IMAGE_PREFIX}-latest.sif" -printf '%T@ %p\n' \
                       | sort -nr | head -n1 | cut -d' ' -f2-)"
             fi
             APPTAINER_IMAGE="${CAND:-}"
@@ -357,7 +367,7 @@ apptainer-runtime-gpu-image:
                                 .cicd/jobs/build-images.yml \
                      | sha256sum | awk '{print $1}')"
           BUILD_KEY="$(printf '%s-%.12s-%.12s' "${RUNTIME_IMAGE_MODE}" "$CI_COMMIT_SHA" "$DEF_SHA")"
-          IMG="$IMG_DIR/${RUNTIME_PREFIX}-${BUILD_KEY}.sif"
+          IMG="$IMG_DIR/${IMAGE_PREFIX}-${BUILD_KEY}.sif"
           echo "BUILD_KEY=$BUILD_KEY"
           printf 'RUNTIME_IMAGE=%s\nRUNTIME_BUILD_KEY=%s\n' "$IMG" "$BUILD_KEY" > runtime_image.env
           if [ -f "$IMG" ] && [ "${UPDATE_RUNTIME_IMAGE:-0}" != "1" ] && apptainer inspect "$IMG" >/dev/null 2>&1; then
@@ -375,7 +385,7 @@ apptainer-runtime-gpu-image:
           else
             # Reuse the wheel build-linux-tahiti-image-gpu produced. It is a
             # `native` build for this runner's GPU, so label it honestly --
-            # deploy-runtime-image checks this label and refuses to publish it.
+            # deploy-apptainer-runtime-gpu-image checks this label and refuses to publish it.
             WHEEL="$(ls -t ./dist/*.whl 2>/dev/null | head -n1 || true)"
             if [ -z "$WHEEL" ]; then
               echo "validation mode needs the wheel artifact from build-linux-tahiti-image-gpu" >&2
@@ -392,26 +402,6 @@ apptainer-runtime-gpu-image:
               --cuda-version "$RUNTIME_CUDA_VERSION"
           apptainer inspect "$IMG"
           ls -lh "$IMG"
-    after_script:
-        # Keep the newest MAX_IMAGE_NUM runtime images; the builder job prunes
-        # its own prefix independently.
-        - |
-          set -euo pipefail
-          PREFIX="${RUNTIME_PREFIX:-darts-gpu}"
-          TMP_LIST="$(mktemp)"
-          find "$IMG_DIR" -maxdepth 1 -type f -name "${PREFIX}-*.sif" -printf '%T@ %p\n' \
-            | sort -n | awk '{ $1=""; sub(/^ /,""); print }' > "$TMP_LIST"
-          TOTAL="$(wc -l < "$TMP_LIST" | tr -d ' ')"
-          MAX="${MAX_IMAGE_NUM:-3}"
-          if [ "${TOTAL:-0}" -gt "$MAX" ]; then
-            echo "Pruning $(( TOTAL - MAX )) oldest ${PREFIX} image(s)"
-            head -n "$(( TOTAL - MAX ))" "$TMP_LIST" | while IFS= read -r p; do
-              echo "Removing $p"; rm -f -- "$p" || true
-            done
-          else
-            echo "No pruning needed: ${TOTAL:-0} image(s) (<= $MAX)"
-          fi
-          rm -f "$TMP_LIST" || true
     artifacts:
         reports:
             dotenv: runtime_image.env

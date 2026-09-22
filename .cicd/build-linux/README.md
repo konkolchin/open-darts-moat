@@ -222,8 +222,8 @@ archives and open-DARTS links exactly two of them (`libcudart_static.a` and
 | `apptainer-builder-gpu-image` | `build_images` | builder SIF, content-hash cached under `/data/open-darts-apptainer-images` |
 | `build-linux-tahiti-image-gpu` | `build` | compiles open-DARTS **inside the builder SIF** → wheel |
 | `apptainer-runtime-gpu-image` | `build` | assembles the runtime SIF (`darts-gpu-*.sif`) around that wheel |
-| `test-linux-tahiti-image-gpu` | `test` | `apptainer test --nv`, then the whole suite **inside the runtime SIF** |
-| `deploy-runtime-image` | `deploy` | `apptainer push oras://$CI_REGISTRY_IMAGE/darts-gpu:<tag>` |
+| `test-apptainer-runtime-gpu` | `test` | `apptainer test --nv`, then the whole suite **inside the runtime SIF** |
+| `deploy-apptainer-runtime-gpu-image` | `deploy` | `apptainer push oras://$CI_REGISTRY_IMAGE/darts-gpu:<tag>` |
 
 The builder image compiles; the runtime image runs. The test job deliberately
 uses the runtime image, so what CI exercises on every merge request is the
@@ -238,7 +238,7 @@ its GPU self-test — rather than the build environment. There is no conda and n
 | `validation` (default) | merge requests, protected branches | reuses the wheel from `build-linux-tahiti-image-gpu`. That wheel is a `native` build for the runner's own GPU, so the image is labelled `CUDA_ARCH: ci-validation-native` and takes ~8 minutes instead of a multi-architecture compile. |
 | `portable` | release tags, `RUN_RUNTIME_IMAGE=1` | compiles the multi-architecture wheel first. This is the artifact that gets published. |
 
-`deploy-runtime-image` reads the `CUDA_ARCH` label off the image and refuses to
+`deploy-apptainer-runtime-gpu-image` reads the `CUDA_ARCH` label off the image and refuses to
 publish anything that was not built in portable mode, so a single-GPU
 validation image cannot reach the registry by accident.
 
@@ -249,9 +249,13 @@ it wraps, so its key is the mode plus `CI_COMMIT_SHA` plus the recipe hash —
 re-running a pipeline on the same commit reuses the image, a new commit
 rebuilds. Force it with `UPDATE_RUNTIME_IMAGE=1`.
 
-The two lanes write to the same directory but use different prefixes
-(`open-darts-*.sif` and `darts-gpu-*.sif`) so that neither one's pruning
-deletes the other's images.
+Both lanes write into the same directory on the runner
+(`/data/open-darts-apptainer-images`) but use different prefixes,
+`open-darts-*.sif` and `darts-gpu-*.sif`. Retention is one shared rule in
+`.apptainer-image-store`, which both extend: keep the newest `MAX_IMAGE_NUM`
+(5) images of the lane's own `IMAGE_PREFIX`, never touch the
+`<prefix>-latest.sif` symlink or whatever it points at. Because the rule keys
+off the prefix, neither lane can delete the other's images.
 
 
 ---
