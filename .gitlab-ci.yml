@@ -33,8 +33,9 @@ variables:
   RUN_BOS_JOBS: "0"
   # build-linux-tsan / tsan-check now run under the same conditions as
   # build-linux-valgrind / valgrind-check (protected branch, non-draft MR,
-  # main/tag, TEST_CUSTOM_BRANCH, TEST_ALL_PYTHONS). CHECK_DATA_RACES is left as an
-  # extra manual override to force them on for a pipeline that wouldn't
+  # main/tag, TEST_CUSTOM_BRANCH, TEST_ALL_PYTHONS), including the same
+  # draft-MR manual/blocking job. CHECK_DATA_RACES is left as an extra
+  # manual override to force them on for a pipeline that wouldn't
   # otherwise match those rules (e.g. a plain feature-branch push).
   # Set CHECK_DATA_RACES=1 on a manual/scheduled pipeline to force-enable them.
   # Set by workflow:rules above: "1" only for merge-request pipelines whose MR is NOT a draft.

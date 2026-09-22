@@ -11,11 +11,17 @@ build-linux-tsan:
         - if: $UPLOAD_PKL == "1"
           when: never
         # Same default triggers as build-linux-valgrind, so a data race is
-        # caught on the same pipelines a memory error would be. Unlike
-        # build-linux-valgrind, a draft MR does not get a manual override
-        # here -- TSan just doesn't run until the MR is marked ready.
+        # caught on the same pipelines a memory error would be, including
+        # the draft-MR manual override: the job is created (visible, greyed
+        # out) but must be played by hand, which blocks the pipeline from
+        # completing until it is -- same trade-off as build-linux-valgrind,
+        # except this blocks the (earlier) build stage rather than
+        # final_validation, so a draft MR's test stage also waits on it.
+        - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $MR_NON_DRAFT != "1"
+          when: manual
+          allow_failure: false
         - if: $CI_COMMIT_REF_PROTECTED == "true"
-        - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $MR_NON_DRAFT == "1"
+        - if: $CI_PIPELINE_SOURCE == "merge_request_event"
         - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
         - if: $TEST_CUSTOM_BRANCH == "1"
         - if: $TEST_ALL_PYTHONS == "1"
