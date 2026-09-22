@@ -74,6 +74,22 @@ From: nvidia/cuda:{{ CUDA_VERSION }}-base-rockylinux8
     CUDA_MAJOR="${CUDA_VERSION%%.*}"
     echo "Assembling open-DARTS runtime on CUDA ${CUDA_VERSION} (package suffix ${CUDA_PKG})"
 
+    # -- the wheel decides which Python this image needs ----------------------
+    WHEEL="$(find /opt/wheelhouse -name '*.whl' 2>/dev/null | head -n 1 || true)"
+    if [ -z "$WHEEL" ]; then
+        echo "FATAL: no wheel in /opt/wheelhouse. Stage one under" >&2
+        echo "       .cicd/build-linux/.context/wheelhouse/ , or use build_runtime_image.sh." >&2
+        exit 1
+    fi
+    WHEEL_PY="$(basename "$WHEEL" | sed -n 's/.*-cp\([0-9]\)\([0-9][0-9]*\)-cp[0-9][0-9]*-.*/\1.\2/p')"
+    if [ -n "$WHEEL_PY" ] && [ "$WHEEL_PY" != "$PY_VER" ]; then
+        echo "FATAL: $(basename "$WHEEL") is built for Python ${WHEEL_PY}, but this image" >&2
+        echo "       installs python${PY_VER}. Rebuild with --py-ver ${WHEEL_PY}" >&2
+        echo "       (build_runtime_image.sh derives this from the wheel automatically)." >&2
+        exit 1
+    fi
+    echo "Wheel $(basename "$WHEEL") targets Python ${WHEEL_PY:-unknown}; image venv is python${PY_VER}"
+
     # -- refresh the distro layer ---------------------------------------------
     # Two reasons. The obvious one: this image is shipped, so it should not
     # carry the base layer's unpatched packages. The non-obvious one: the
@@ -151,14 +167,6 @@ From: nvidia/cuda:{{ CUDA_VERSION }}-base-rockylinux8
     # everything else in this image put together, and nothing here needs it.
     "python${PY_VER}" -m venv /opt/darts
     /opt/darts/bin/pip install --no-cache-dir --upgrade pip
-    # find, not a glob: whether %files lands the directory at /opt/wheelhouse or
-    # nested one level deeper depends on whether the destination already exists.
-    WHEEL="$(find /opt/wheelhouse -name '*.whl' 2>/dev/null | head -n 1 || true)"
-    if [ -z "$WHEEL" ]; then
-        echo "FATAL: no wheel in /opt/wheelhouse. Stage one under" >&2
-        echo "       .cicd/build-linux/.context/wheelhouse/ , or use build_runtime_image.sh." >&2
-        exit 1
-    fi
     echo "Installing $(basename "$WHEEL") with extras [${EXTRAS:-none}]"
     if [ -n "$EXTRAS" ]; then
         /opt/darts/bin/pip install --no-cache-dir "${WHEEL}[${EXTRAS}]"

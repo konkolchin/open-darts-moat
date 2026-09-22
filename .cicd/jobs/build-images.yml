@@ -375,6 +375,16 @@ apptainer-runtime-gpu-image:
             exit 0
           fi
           rm -f -- "$IMG"
+          # The venv in the image must match the Python the wheel was compiled
+          # with, which for every CI lane is DEFAULT_PY_VER. If it is somehow
+          # unset, say nothing and let build_runtime_image.sh read the wheel's
+          # own ABI tag rather than pass an empty --py-ver.
+          PY_ARG=""
+          if [ -n "${DEFAULT_PY_VER:-}" ]; then
+            PY_ARG="--py-ver ${DEFAULT_PY_VER}"
+          else
+            echo "DEFAULT_PY_VER is unset; deriving the image's Python from the wheel"
+          fi
           MODE_ARGS=""
           if [ "${RUNTIME_IMAGE_MODE}" = "portable" ]; then
             # Compile the multi-architecture wheel in the builder image.
@@ -399,6 +409,7 @@ apptainer-runtime-gpu-image:
           ./.cicd/build-linux/build_runtime_image.sh \
               $MODE_ARGS \
               --output "$IMG" \
+              $PY_ARG \
               --cuda-version "$RUNTIME_CUDA_VERSION"
           apptainer inspect "$IMG"
           ls -lh "$IMG"

@@ -46,6 +46,10 @@ JOBS_DEFAULT="$(OMP_NUM_THREADS= nproc 2>/dev/null || echo 8)"
 CUDA_ARCH="${CUDA_ARCH:-$CUDA_ARCH_DEFAULT}"
 CPU_ARCH="${CPU_ARCH:-$CPU_ARCH_DEFAULT}"
 CUDA_VERSION="${CUDA_VERSION:-$CUDA_VERSION_DEFAULT}"
+# Remember whether the caller chose one: when they did not, and a prebuilt
+# wheel is supplied, the wheel's own ABI tag decides (see below).
+PY_VER_EXPLICIT=0
+[ -n "${PY_VER:-}" ] && PY_VER_EXPLICIT=1
 PY_VER="${PY_VER:-$PY_VER_DEFAULT}"
 EXTRAS="${EXTRAS:-$EXTRAS_DEFAULT}"
 JOBS="${JOBS:-$JOBS_DEFAULT}"
@@ -86,7 +90,7 @@ while [ "$#" -gt 0 ]; do
         --cuda-version)   CUDA_VERSION="$2"; shift 2 ;;
         --cuda-arch)      CUDA_ARCH="$2"; shift 2 ;;
         --cpu-arch)       CPU_ARCH="$2"; shift 2 ;;
-        --py-ver)         PY_VER="$2"; shift 2 ;;
+        --py-ver)         PY_VER="$2"; PY_VER_EXPLICIT=1; shift 2 ;;
         --extras)         EXTRAS="$2"; shift 2 ;;
         --with-cudss)     WITH_CUDSS=1; shift ;;
         --no-cuda-compat) KEEP_CUDA_COMPAT=0; shift ;;
@@ -179,6 +183,24 @@ fi
 
 [ -f "$WHEEL" ] || { echo "wheel not found: $WHEEL" >&2; exit 1; }
 echo "-- wheel: $WHEEL ($(du -h --apparent-size "$WHEEL" | cut -f1))"
+
+# The venv inside the image has to match the wheel's ABI tag. A cp311 wheel in a
+# cp312 venv is rejected by pip with the distinctly unhelpful
+#   ERROR: ...whl is not a supported wheel on this platform.
+# CI hits this because the wheel comes from build-linux-tahiti-image-gpu, which
+# builds with the project's DEFAULT_PY_VER, while this script defaults to 3.12.
+WHEEL_PY="$(basename "$WHEEL" | sed -n 's/.*-cp\([0-9]\)\([0-9][0-9]*\)-cp[0-9][0-9]*-.*/\1.\2/p')"
+if [ -n "$WHEEL_PY" ]; then
+    if [ "$PY_VER_EXPLICIT" -eq 1 ] && [ "$PY_VER" != "$WHEEL_PY" ]; then
+        echo "FATAL: --py-ver ${PY_VER} was requested, but $(basename "$WHEEL") is built" >&2
+        echo "       for Python ${WHEEL_PY}. pip would reject it inside the image." >&2
+        exit 1
+    fi
+    if [ "$PY_VER" != "$WHEEL_PY" ]; then
+        echo "-- wheel is cp${WHEEL_PY/./}; using Python ${WHEEL_PY} for the image venv"
+        PY_VER="$WHEEL_PY"
+    fi
+fi
 
 # ---------------------------------------------------------------------------
 # Phase 2 -- assemble the runtime image
