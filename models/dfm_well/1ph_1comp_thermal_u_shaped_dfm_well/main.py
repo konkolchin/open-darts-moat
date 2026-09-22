@@ -12,6 +12,7 @@ model.set_output()
 
 output_properties = model.physics.vars + model.output.properties
 model.output.well_output_to_vtp(ith_step=0, output_properties=output_properties)
+model.output.output_to_vtk(ith_step=0, output_properties=output_properties, engine=True)
 
 # Report-step lengths in seconds. Their cumulative times are
 # 1, 2, 5, 10, 20, 30, 60, 120, 300, 600, 900, and 1200 seconds.
@@ -28,6 +29,7 @@ for report_index, report_step_seconds in enumerate(report_steps_seconds, start=1
     model.run(report_step_seconds / (24 * 60 * 60))
     elapsed_seconds += report_step_seconds
     model.output.well_output_to_vtp(ith_step=report_index, output_properties=output_properties)
+    model.output.output_to_vtk(ith_step=report_index, output_properties=output_properties, engine=True)
 
 save_dfm_well_props(
     model.well_name,
