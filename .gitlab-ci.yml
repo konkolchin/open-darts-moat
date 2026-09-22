@@ -49,9 +49,9 @@ stages:
     - build_images
     - build
     - test
-    # Valgrind: present in EVERY merge-request pipeline. In a draft pipeline
-    # build-linux-valgrind is a blocking manual job, so the pipeline stays
-    # "blocked" (not green) until it is played.
+    # Valgrind and TSan: present in EVERY merge-request pipeline. In a draft
+    # pipeline build-linux-valgrind / build-linux-tsan are blocking manual
+    # jobs, so the pipeline stays "blocked" (not green) until played.
     - final_validation
     - deploy
     - ingest

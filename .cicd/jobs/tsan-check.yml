@@ -10,7 +10,8 @@ tsan-check:
           when: never
         # Same default triggers as valgrind-check: no manual gate of its own
         # -- for a draft MR it just stays pending on `needs: build-linux-tsan`,
-        # which is the job carrying the manual/blocking rule.
+        # which is the job carrying the manual/blocking rule. Same stage as
+        # build-linux-tsan (final_validation): same-stage `needs` is allowed.
         - if: $CI_COMMIT_REF_PROTECTED == "true"
         - if: $CI_PIPELINE_SOURCE == "merge_request_event"
         - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/

@@ -2,7 +2,10 @@ include:
   - local: '.cicd/jobs/build-linux-base.yml'
 
 build-linux-tsan:
-    stage: build
+    # final_validation, matching build-linux-valgrind: keeps the manual
+    # draft-MR gate below from blocking the test stage, same as valgrind.
+    stage: final_validation
+    interruptible: true
     tags:
         - linux
     rules:
@@ -14,9 +17,7 @@ build-linux-tsan:
         # caught on the same pipelines a memory error would be, including
         # the draft-MR manual override: the job is created (visible, greyed
         # out) but must be played by hand, which blocks the pipeline from
-        # completing until it is -- same trade-off as build-linux-valgrind,
-        # except this blocks the (earlier) build stage rather than
-        # final_validation, so a draft MR's test stage also waits on it.
+        # completing until it is.
         - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $MR_NON_DRAFT != "1"
           when: manual
           allow_failure: false
