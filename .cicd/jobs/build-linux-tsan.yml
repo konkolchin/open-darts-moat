@@ -10,10 +10,16 @@ build-linux-tsan:
         # TSan instrumentation is irrelevant there.
         - if: $UPLOAD_PKL == "1"
           when: never
-        # Opt-in only: ThreadSanitizer is much slower than Valgrind (roughly
-        # 5-15x native, worse for HYPRE's AMG setup), so unlike
-        # build-linux-valgrind this does not run on every protected-branch
-        # push / MR by default -- only when explicitly requested.
+        # Same default triggers as build-linux-valgrind, so a data race is
+        # caught on the same pipelines a memory error would be.
+        - if: $CI_COMMIT_REF_PROTECTED == "true"
+        - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+        - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
+        - if: $TEST_CUSTOM_BRANCH == "1"
+        - if: $TEST_ALL_PYTHONS == "1"
+        # Extra manual override to force this on for a pipeline that
+        # wouldn't otherwise match the rules above (e.g. a plain
+        # feature-branch push).
         - if: $CHECK_DATA_RACES == "1"
     extends: .build-linux
     variables:
