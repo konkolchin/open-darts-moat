@@ -48,23 +48,42 @@ The default image is built against **CUDA 12.8**, the only toolkit that covers
 every GPU the project runs on: CUDA 13 dropped Volta, and CUDA 12.7 and earlier
 predate Blackwell.
 
+**Nothing about the host has to match the image except the driver and the CPU.**
+The image carries its own CUDA runtime and its own Python, and `--nv` injects
+only the host *driver*, so the host's CUDA toolkit, distro and glibc are all
+irrelevant. There is no per-machine rebuild.
+
+The image ships SASS for one compute-capability major each, which by NVIDIA's
+binary-compatibility rule (*a cubin for X.y runs on X.z when z ≥ y*) covers the
+minor revisions above it:
+
+| Shipped | Covers | Examples |
+|---|---|---|
+| `sm_70` cubin | 7.0, 7.2, 7.5 | V100, Xavier, T4, RTX 20xx |
+| `sm_80` cubin | 8.0, 8.6, 8.7, 8.9 | A100, A10, A40, RTX 30xx, Orin, L4, L40S, RTX 40xx |
+| `sm_90` cubin | 9.0 | H100, H200, GH200 |
+| `sm_100` cubin | 10.x | B200, GB200 |
+| `sm_120` cubin | 12.0 | RTX 50xx, RTX PRO Blackwell |
+| `compute_120` PTX | newer than 12.0 | JIT on first run, cached in `~/.nv/ComputeCache` |
+
+Not covered: compute capability **below 7.0** (P100, Maxwell). Note the PTX
+fallback only works *upward* — it cannot be JIT'd down to an older
+architecture, which is why 10.x needs its own cubin rather than relying on it.
+
 | | |
 |---|---|
-| GPU architectures | `sm_70` `sm_80` `sm_90` `sm_120`, plus `compute_120` PTX |
-| Anything newer | runs via PTX JIT; the first run pays for it, then it is cached in `~/.nv` |
-| Anything older than `sm_70` | not supported |
-| Minimum driver | **r525** (CUDA 12 minor-version compatibility) |
-| CPU baseline | `x86-64-v3` — AVX2/FMA, i.e. Haswell (2013) and later |
-| Python | 3.12 |
+| Minimum driver | **r525** (CUDA 12 minor-version compatibility). Older still works on datacenter GPUs via the bundled forward-compat `libcuda`, which the runscript engages by itself. |
+| Host CUDA toolkit | irrelevant — the image brings its own |
+| Host distro / glibc | irrelevant — the image brings its own userspace |
+| CPU baseline | `x86-64-v3` — AVX2/FMA, i.e. Intel Haswell (2013) / AMD Zen and later |
+| Python | 3.12, inside the image |
 
 A `CUDA_VERSION=13.0.2` image is about 500 MB smaller (its CUDA libraries are
 1000 MB against 1518 MB), but needs an **r580** driver and drops `sm_70`.
 
-The toolkit installed on the host does not have to match: the image brings its
-own CUDA runtime and `--nv` injects only the host *driver*. So this CUDA 12.8
-image runs unchanged on the tahiti runner (CUDA 12.6) and on the oahu/samoa
-machines (CUDA 13.3) — all that matters is the driver floor above. That is the
-main reason to prefer CUDA 12 here even though the newer CI runners have 13.
+Concretely: this one CUDA 12.8 image runs unchanged on the tahiti runner
+(CUDA 12.6) and on the oahu/samoa machines (CUDA 13.3). Preferring CUDA 12 here
+despite the newer runners is what buys the wider driver floor and Volta.
 
 If the host driver is older than the container's CUDA needs, the runscript falls
 back to NVIDIA's bundled forward-compatibility `libcuda` (datacenter GPUs only)
@@ -201,26 +220,39 @@ archives and open-DARTS links exactly two of them (`libcudart_static.a` and
 | Job | Stage | What it does |
 |---|---|---|
 | `apptainer-image-builder` | `build_images` | builder SIF, content-hash cached under `/data/open-darts-apptainer-images` |
-| `build-linux-tahiti-image-gpu` | `build` | compiles open-DARTS inside the builder SIF |
-| `build-runtime-image-gpu` | `build` | portable wheel + runtime SIF (`darts-gpu-*.sif`) |
-| `test-linux-tahiti-image-gpu` | `test` | runs the model suite inside the builder SIF |
-| `test-runtime-image-gpu` | `test` | `apptainer test --nv`, then the model suite from the shipped image |
+| `build-linux-tahiti-image-gpu` | `build` | compiles open-DARTS **inside the builder SIF** → wheel |
+| `build-runtime-image-gpu` | `build` | assembles the runtime SIF (`darts-gpu-*.sif`) around that wheel |
+| `test-linux-tahiti-image-gpu` | `test` | `apptainer test --nv`, then the whole suite **inside the runtime SIF** |
 | `deploy-runtime-image` | `deploy` | `apptainer push oras://$CI_REGISTRY_IMAGE/darts-gpu:<tag>` |
+
+The builder image compiles; the runtime image runs. The test job deliberately
+uses the runtime image, so what CI exercises on every merge request is the
+artifact users are handed — its venv, its trimmed CUDA set, its runscript and
+its GPU self-test — rather than the build environment. There is no conda and no
+`pip install` anywhere in the test path.
+
+`build-runtime-image-gpu` has two modes:
+
+| Mode | When | What it does |
+|---|---|---|
+| `validation` (default) | merge requests, protected branches | reuses the wheel from `build-linux-tahiti-image-gpu`. That wheel is a `native` build for the runner's own GPU, so the image is labelled `CUDA_ARCH: ci-validation-native` and takes ~8 minutes instead of a multi-architecture compile. |
+| `portable` | release tags, `RUN_RUNTIME_IMAGE=1` | compiles the multi-architecture wheel first. This is the artifact that gets published. |
+
+`deploy-runtime-image` reads the `CUDA_ARCH` label off the image and refuses to
+publish anything that was not built in portable mode, so a single-GPU
+validation image cannot reach the registry by accident.
 
 The builder image is keyed on a content hash of `singularity.def`, the job
 definitions and the build args, so an unchanged recipe is never rebuilt; force
 it with `UPDATE_APPTAINER_IMAGE=1`. The runtime image also depends on the source
-it compiles, so its key is the recipe hash plus `CI_COMMIT_SHA` — re-running a
-pipeline on the same commit reuses the image, a new commit rebuilds. Force it
-with `UPDATE_RUNTIME_IMAGE=1`.
+it wraps, so its key is the mode plus `CI_COMMIT_SHA` plus the recipe hash —
+re-running a pipeline on the same commit reuses the image, a new commit
+rebuilds. Force it with `UPDATE_RUNTIME_IMAGE=1`.
 
 The two lanes write to the same directory but use different prefixes
 (`open-darts-*.sif` and `darts-gpu-*.sif`) so that neither one's pruning
 deletes the other's images.
 
-The runtime image is not rebuilt on every merge request — a multi-architecture
-compile is expensive. It runs on protected branches, on tags, and in manual
-pipelines with `RUN_RUNTIME_IMAGE=1`.
 
 ---
 

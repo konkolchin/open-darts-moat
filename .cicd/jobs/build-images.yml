@@ -113,7 +113,10 @@ docker-image-builder:
   script:
     # hash image config
     - DEF_SHA="$(sha256sum .cicd/build-linux/singularity.def | awk '{print $1}')"
-    # hash other inputs that should trigger rebuild
+    # hash other inputs that should trigger rebuild. NB this covers the whole
+    # of build-images.yml, so editing build-runtime-image-gpu further down also
+    # invalidates the *builder* image and costs one rebuild -- deliberate
+    # (over-invalidating is the safe direction) but worth knowing.
     - BLD_FILES_SHA="$(sha256sum .cicd/jobs/build-images.yml .gitlab-ci.yml | awk '{print $1}' | sha256sum | awk '{print $1}')"
     # hash the build args too -- they change the image as surely as the def does
     - ARGS_SHA="$(printf '%s\n%s\n%s\n' "${BUILDER_CUDA_VERSION}" "${ENABLE_AGENT_TOOLS:-0}" "${PY_VER:-}" | sha256sum | awk '{print $1}')"
@@ -230,3 +233,185 @@ apptainer-image-builder:
 #     - if: $CI_PIPELINE_SOURCE == "api"
 #       when: manual
 #     - when: never
+
+# ---------------------------------------------------------------------------
+# Portable open-DARTS GPU *runtime* image.
+#
+# Distinct from apptainer-image-builder above, which produces the *builder*
+# image that compiles open-DARTS. This one produces the artifact end users
+# pull: a slim SIF with open-DARTS already installed. test-linux-tahiti-image-gpu
+# (.cicd/jobs/test-linux-gpu.yml) runs the suite inside it, and
+# deploy-runtime-image (.cicd/jobs/deploy.yml) publishes it.
+#
+# Two modes:
+#
+#   validation (default, every MR and protected branch)
+#       Assemble the image around the wheel build-linux-tahiti-image-gpu just
+#       produced. That wheel is compiled for the runner's own GPU, so the image
+#       is for testing, not for shipping -- but it costs ~8 minutes instead of a
+#       multi-architecture compile, and it means every MR exercises the real
+#       image: the venv, the CUDA closure check, the runscript and the GPU
+#       self-test.
+#
+#   portable (release tags, or RUNTIME_IMAGE_MODE=portable)
+#       Compile the multi-architecture wheel first, so the image runs on every
+#       GPU generation the project supports. This is the artifact that gets
+#       published, and deploy-runtime-image refuses anything else.
+#
+# See .cicd/build-linux/README.md.
+# ---------------------------------------------------------------------------
+
+.runtime-image-base:
+    tags:
+        - linux_tahiti_gpu
+    variables:
+        # Heavy I/O on the large local mount. NOT on NFS: apptainer unpacks the
+        # base image with xattrs, which NFS rejects.
+        APPTAINER_TMPDIR: "/data/gitlab-runner/apptainer-tmp"
+        APPTAINER_CACHEDIR: "/data/gitlab-runner/apptainer-cache"
+        IMG_DIR: "/data/open-darts-apptainer-images"
+        # NOT "open-darts-gpu": apptainer-image-builder prunes
+        # "open-darts-*.sif" in this same directory and would eat these.
+        RUNTIME_PREFIX: "darts-gpu"
+        # Overridable so the image can be matched to a runner's driver. 12.8 is
+        # the only toolkit spanning sm_70 (Volta CI runner) to sm_120 (RTX 5090).
+        RUNTIME_CUDA_VERSION: "12.8.1"
+        RUNTIME_CUDA_ARCH: "70-real;80-real;90-real;100-real;120-real;120-virtual"
+        RUNTIME_CPU_ARCH: "x86-64-v3"
+        MAX_IMAGE_NUM: "3"
+        # "validation" reuses the upstream wheel; "portable" compiles a
+        # multi-architecture one. Release tags force portable (see below).
+        RUNTIME_IMAGE_MODE: "validation"
+    rules:
+        - if: $MCP_TRIGGER_TAHITI_GPU == "1"
+          when: never
+        - if: $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
+          variables:
+            RUNTIME_IMAGE_MODE: "portable"
+        - if: $RUN_RUNTIME_IMAGE == "1"
+          variables:
+            RUNTIME_IMAGE_MODE: "portable"
+        - if: $RUN_RUNTIME_IMAGE_DEPLOY == "1"
+          variables:
+            RUNTIME_IMAGE_MODE: "portable"
+        # The MR lane: the test job runs inside this image, so it has to exist
+        # wherever test-linux-tahiti-image-gpu does.
+        - if: $CI_COMMIT_REF_PROTECTED == "true"
+        - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+        - if: $CI_COMMIT_BRANCH == "main"
+        - if: $TEST_CUSTOM_BRANCH == "1"
+        - when: never
+
+build-runtime-image-gpu:
+    stage: build
+    extends: .runtime-image-base
+    # A four-architecture CUDA compile plus thirdparty is hours, not minutes.
+    timeout: 8h
+    needs:
+        # Both optional: their rules are narrower than this lane's, and a hard
+        # need on a job that was never created makes the whole pipeline config
+        # invalid. Validation mode wants the wheel; portable mode wants the
+        # builder image. Whichever is missing is handled below.
+        - job: build-linux-tahiti-image-gpu
+          artifacts: true
+          optional: true
+        - job: apptainer-image-builder
+          artifacts: true
+          optional: true
+    before_script:
+        - set -euo pipefail
+        - mkdir -p "$APPTAINER_TMPDIR" "$APPTAINER_CACHEDIR" "$IMG_DIR"
+        - |
+          # Prefer the upstream dotenv, then the shared 'latest' symlink, then
+          # the newest builder image on the runner. If none exists,
+          # build_runtime_image.sh builds one itself (slow but correct), so this
+          # is a fallback chain rather than a failure.
+          if [ -z "${APPTAINER_IMAGE:-}" ] || [ ! -f "${APPTAINER_IMAGE:-}" ]; then
+            CAND="$(readlink -f "$IMG_DIR/open-darts-latest.sif" 2>/dev/null || true)"
+            if [ -z "$CAND" ] || [ ! -f "$CAND" ]; then
+              CAND="$(find "$IMG_DIR" -maxdepth 1 -type f -name 'open-darts-*.sif' \
+                        ! -name 'open-darts-latest.sif' -printf '%T@ %p\n' \
+                      | sort -nr | head -n1 | cut -d' ' -f2-)"
+            fi
+            APPTAINER_IMAGE="${CAND:-}"
+          fi
+          if [ -n "$APPTAINER_IMAGE" ] && [ -f "$APPTAINER_IMAGE" ]; then
+            echo "Builder image: $APPTAINER_IMAGE"
+            export APPTAINER_IMAGE
+          else
+            echo "No builder image on this runner; build_runtime_image.sh will make one."
+            unset APPTAINER_IMAGE || true
+          fi
+    script:
+        # The image content depends on both the recipe and the source it compiles,
+        # so the cache key is the recipe hash plus the commit. Re-running a
+        # pipeline on the same commit reuses the image; a new commit rebuilds.
+        - |
+          DEF_SHA="$(sha256sum .cicd/build-linux/runtime.def \
+                                .cicd/build-linux/build_runtime_image.sh \
+                                .cicd/jobs/build-images.yml \
+                     | sha256sum | awk '{print $1}')"
+          BUILD_KEY="$(printf '%s-%.12s-%.12s' "${RUNTIME_IMAGE_MODE}" "$CI_COMMIT_SHA" "$DEF_SHA")"
+          IMG="$IMG_DIR/${RUNTIME_PREFIX}-${BUILD_KEY}.sif"
+          echo "BUILD_KEY=$BUILD_KEY"
+          printf 'RUNTIME_IMAGE=%s\nRUNTIME_BUILD_KEY=%s\n' "$IMG" "$BUILD_KEY" > runtime_image.env
+          if [ -f "$IMG" ] && [ "${UPDATE_RUNTIME_IMAGE:-0}" != "1" ] && apptainer inspect "$IMG" >/dev/null 2>&1; then
+            echo "Reusing cached runtime image $IMG"
+            exit 0
+          fi
+          rm -f -- "$IMG"
+          MODE_ARGS=""
+          if [ "${RUNTIME_IMAGE_MODE}" = "portable" ]; then
+            # Compile the multi-architecture wheel in the builder image.
+            if [ -n "${APPTAINER_IMAGE:-}" ]; then
+              MODE_ARGS="--builder-image $APPTAINER_IMAGE"
+            fi
+            MODE_ARGS="$MODE_ARGS --cuda-arch ${RUNTIME_CUDA_ARCH} --cpu-arch ${RUNTIME_CPU_ARCH} -j 16"
+          else
+            # Reuse the wheel build-linux-tahiti-image-gpu produced. It is a
+            # `native` build for this runner's GPU, so label it honestly --
+            # deploy-runtime-image checks this label and refuses to publish it.
+            WHEEL="$(ls -t ./dist/*.whl 2>/dev/null | head -n1 || true)"
+            if [ -z "$WHEEL" ]; then
+              echo "validation mode needs the wheel artifact from build-linux-tahiti-image-gpu" >&2
+              ls -la ./dist 2>/dev/null || true
+              exit 1
+            fi
+            echo "Validation image from $WHEEL (single-architecture, not for release)"
+            MODE_ARGS="--wheel $WHEEL --cuda-arch ci-validation-native --cpu-arch native"
+          fi
+          # shellcheck disable=SC2086
+          ./.cicd/build-linux/build_runtime_image.sh \
+              $MODE_ARGS \
+              --output "$IMG" \
+              --cuda-version "$RUNTIME_CUDA_VERSION"
+          apptainer inspect "$IMG"
+          ls -lh "$IMG"
+    after_script:
+        # Keep the newest MAX_IMAGE_NUM runtime images; the builder job prunes
+        # its own prefix independently.
+        - |
+          set -euo pipefail
+          PREFIX="${RUNTIME_PREFIX:-darts-gpu}"
+          TMP_LIST="$(mktemp)"
+          find "$IMG_DIR" -maxdepth 1 -type f -name "${PREFIX}-*.sif" -printf '%T@ %p\n' \
+            | sort -n | awk '{ $1=""; sub(/^ /,""); print }' > "$TMP_LIST"
+          TOTAL="$(wc -l < "$TMP_LIST" | tr -d ' ')"
+          MAX="${MAX_IMAGE_NUM:-3}"
+          if [ "${TOTAL:-0}" -gt "$MAX" ]; then
+            echo "Pruning $(( TOTAL - MAX )) oldest ${PREFIX} image(s)"
+            head -n "$(( TOTAL - MAX ))" "$TMP_LIST" | while IFS= read -r p; do
+              echo "Removing $p"; rm -f -- "$p" || true
+            done
+          else
+            echo "No pruning needed: ${TOTAL:-0} image(s) (<= $MAX)"
+          fi
+          rm -f "$TMP_LIST" || true
+    artifacts:
+        reports:
+            dotenv: runtime_image.env
+        paths:
+            - runtime_image.env
+            - '*.log'
+        expire_in: 1 week
+        when: always

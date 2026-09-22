@@ -156,3 +156,71 @@ deploy-apptainer-image:
           else
             echo "Push failed"; exit 1;
           fi
+
+# ---------------------------------------------------------------------------
+# Publish the portable GPU runtime image built by build-runtime-image-gpu
+# (.cicd/jobs/build-images.yml) to the GitLab container registry over ORAS.
+# ---------------------------------------------------------------------------
+deploy-runtime-image:
+    stage: deploy
+    tags:
+        - linux_tahiti_gpu
+    variables:
+        # Pushing a 1.5 GB SIF stages through the temp dir; /tmp on the runner is
+        # not sized for that. (It no longer inherits this from the build lane's
+        # template, so it is stated here.)
+        APPTAINER_TMPDIR: "/data/gitlab-runner/apptainer-tmp"
+        APPTAINER_CACHEDIR: "/data/gitlab-runner/apptainer-cache"
+    needs:
+        - job: build-runtime-image-gpu
+          artifacts: true
+        - job: test-linux-tahiti-image-gpu
+    rules:
+        # Publishing is narrower than building: release tags, or an explicit ask.
+        - if: $MCP_TRIGGER_TAHITI_GPU == "1"
+          when: never
+        - if: $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
+        # Protected only: this job hard-needs test-linux-tahiti-image-gpu, which
+        # exists only on protected refs, tags and MRs -- and publishing from an
+        # arbitrary branch is not something to make easy anyway.
+        - if: $RUN_RUNTIME_IMAGE_DEPLOY == "1" && $CI_COMMIT_REF_PROTECTED == "true"
+        - when: never
+    script:
+        - set -euo pipefail
+        - |
+          if [ -z "${RUNTIME_IMAGE:-}" ] || [ ! -r "$RUNTIME_IMAGE" ]; then
+            echo "runtime image unavailable: ${RUNTIME_IMAGE:-<unset>}" >&2
+            exit 2
+          fi
+          apptainer inspect "$RUNTIME_IMAGE" >/dev/null || { echo "corrupted image" >&2; exit 2; }
+        # Never publish a validation image: it is compiled for whichever GPU the
+        # runner happened to have and would strand everyone else. The check is
+        # on the exact marker validation mode writes, so a deliberate
+        # single-architecture release (--cuda-arch 90, say) is still allowed --
+        # it only gets a warning.
+        - |
+          ARCH_LABEL="$(apptainer inspect "$RUNTIME_IMAGE" 2>/dev/null | sed -n 's/^CUDA_ARCH: *//p')"
+          echo "image CUDA_ARCH label: ${ARCH_LABEL:-<none>}"
+          if [ "$ARCH_LABEL" = "ci-validation-native" ]; then
+            echo "FATAL: this is a CI validation image (single GPU architecture)." >&2
+            echo "       Rebuild with RUNTIME_IMAGE_MODE=portable before publishing." >&2
+            exit 1
+          fi
+          case "$ARCH_LABEL" in
+            *\;*) : ;;
+            *) echo "WARNING: publishing an image with a single GPU target (${ARCH_LABEL:-<none>})" >&2 ;;
+          esac
+        - apptainer registry login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "oras://$CI_REGISTRY"
+        - |
+          REPO="$CI_REGISTRY_IMAGE/darts-gpu"
+          # Always publish an immutable, reproducible coordinate first.
+          TAGS="${CI_COMMIT_SHA:0:12}"
+          if [ -n "${CI_COMMIT_TAG:-}" ]; then
+            TAGS="$TAGS ${CI_COMMIT_TAG#v} latest"
+          fi
+          for t in $TAGS; do
+            echo "Pushing oras://$REPO:$t"
+            apptainer push "$RUNTIME_IMAGE" "oras://$REPO:$t"
+          done
+          echo
+          echo "Pull with:  apptainer pull oras://$REPO:${CI_COMMIT_TAG:-${CI_COMMIT_SHA:0:12}}"

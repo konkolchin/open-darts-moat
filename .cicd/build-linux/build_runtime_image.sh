@@ -26,10 +26,13 @@ REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd)"
 # ---------------------------------------------------------------------------
 # Defaults
 # ---------------------------------------------------------------------------
-# sm_70 Volta (older CI runner), sm_80 Ampere/A100, sm_90 Hopper, sm_120
-# Blackwell/RTX 5090, plus compute_120 PTX so a GPU newer than any of these
-# still runs (the driver JITs it on first use and caches it under ~/.nv).
-CUDA_ARCH_DEFAULT='70-real;80-real;90-real;120-real;120-virtual'
+# One cubin per compute-capability *major*, because a cubin for X.y also runs
+# on X.z when z >= y -- so sm_70 covers Turing, sm_80 covers A10/L40/RTX 40xx,
+# and so on. sm_100 (B200/GB200) needs its own entry: compute capability 10.x
+# is not binary compatible with 9.x below it, and the compute_120 PTX cannot
+# be JIT'd *down* to it either. compute_120 PTX is the fallback for GPUs newer
+# than sm_120 (JIT'd on first use, cached under ~/.nv).
+CUDA_ARCH_DEFAULT='70-real;80-real;90-real;100-real;120-real;120-virtual'
 # x86-64-v3 is AVX2 + FMA + BMI: every server CPU since Haswell (2013). Drop to
 # x86-64-v2 for pre-2013 hosts, or `native` when the image never leaves one machine.
 CPU_ARCH_DEFAULT='x86-64-v3'

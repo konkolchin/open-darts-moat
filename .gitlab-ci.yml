@@ -33,11 +33,6 @@ include:
     rules:
       - if: $MCP_TRIGGER_TAHITI_GPU != "1"
   - local: '.cicd/jobs/build-images.yml'
-  # Portable GPU runtime image (build / smoke-test / ORAS publish). Gated on
-  # release tags and RUN_RUNTIME_IMAGE=1 inside the file, not here.
-  - local: '.cicd/jobs/runtime-image.yml'
-    rules:
-      - if: $MCP_TRIGGER_TAHITI_GPU != "1"
   - local: '.cicd/jobs/build-linux.yml'
     rules:
       - if: $MCP_TRIGGER_TAHITI_GPU != "1"

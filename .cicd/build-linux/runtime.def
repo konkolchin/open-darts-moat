@@ -47,7 +47,7 @@ From: nvidia/cuda:{{ CUDA_VERSION }}-base-rockylinux8
     EXTRAS=test
     # Informational only -- the wheel is compiled by build_runtime_image.sh.
     # Recorded as labels so `apptainer inspect` reports what the image supports.
-    CUDA_ARCH=70-real;80-real;90-real;120-real;120-virtual
+    CUDA_ARCH=70-real;80-real;90-real;100-real;120-real;120-virtual
     CPU_ARCH=x86-64-v3
     DARTS_VERSION=unknown
     VCS_REF=unknown
