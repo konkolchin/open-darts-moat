@@ -285,10 +285,23 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
 
                 // Take average interface porosity:
                 trans_mult = 2 * mult_i * mult_j / (mult_i + mult_j);
-                for (uint8_t v = 0; v < N_VARS; v++)
+                // d/dm_i of 2*m_i*m_j/(m_i+m_j) is 2*m_j^2/(m_i+m_j)^2. The previous
+                // form, mult_j * trans_mult / (mult_i + mult_j), evaluates to
+                // 2*m_i*m_j^2/(m_i+m_j)^2 -- an extra factor of m_i, so it is correct
+                // only where PermMult == 1. Under salt clogging PermMult reaches its
+                // 1e-3 residual floor and the term was understated ~1000x, precisely
+                // in the stiffest part of the dry-out. Verified against a central
+                // finite difference of the harmonic mean. The same expression appears
+                // in engine_super_mp_cpu.tpp and is left unchanged there.
                 {
-                    trans_mult_der_i[v] = mult_j * trans_mult / (mult_i + mult_j) * op_ders_arr[(i * N_OPS + MULT_OP) * N_VARS + v];
-                    trans_mult_der_j[v] = mult_i * trans_mult / (mult_i + mult_j) * op_ders_arr[(j * N_OPS + MULT_OP) * N_VARS + v];
+                    value_t inv_sum2 = 1.0 / ((mult_i + mult_j) * (mult_i + mult_j));
+                    value_t w_i = 2.0 * mult_j * mult_j * inv_sum2;
+                    value_t w_j = 2.0 * mult_i * mult_i * inv_sum2;
+                    for (uint8_t v = 0; v < N_VARS; v++)
+                    {
+                        trans_mult_der_i[v] = w_i * op_ders_arr[(i * N_OPS + MULT_OP) * N_VARS + v];
+                        trans_mult_der_j[v] = w_j * op_ders_arr[(j * N_OPS + MULT_OP) * N_VARS + v];
+                    }
                 }
             }
             else
@@ -402,6 +415,7 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                         {
                             Jac[diag_idx + c * N_VARS + v] -= (phase_volumetric_rate * trans_mult * op_ders_arr[(i * N_OPS + FLUX_OP + p * NE + c) * N_VARS + v] * dt +
                                 phase_volumetric_rate * trans_mult_der_i[v] * op_vals_arr[i * N_OPS + FLUX_OP + p * NE + c] * dt);
+                            Jac[jac_idx + c * N_VARS + v] -= phase_volumetric_rate * trans_mult_der_j[v] * op_vals_arr[i * N_OPS + FLUX_OP + p * NE + c] * dt;
                             Jac[diag_idx + c * N_VARS + v] -= phase_vol_rate_der_i[v] * trans_mult * op_vals_arr[i * N_OPS + FLUX_OP + p * NE + c] * dt;
                             Jac[jac_idx + c * N_VARS + v] -= phase_vol_rate_der_j[v] * trans_mult * op_vals_arr[i * N_OPS + FLUX_OP + p * NE + c] * dt;
 
@@ -502,6 +516,7 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                         {
                             Jac[jac_idx + c * N_VARS + v] -= (phase_volumetric_rate * trans_mult * op_ders_arr[(j * N_OPS + FLUX_OP + p * NE + c) * N_VARS + v] * dt +
                                 phase_volumetric_rate * trans_mult_der_j[v] * op_vals_arr[j * N_OPS + FLUX_OP + p * NE + c] * dt);
+                            Jac[diag_idx + c * N_VARS + v] -= phase_volumetric_rate * trans_mult_der_i[v] * op_vals_arr[j * N_OPS + FLUX_OP + p * NE + c] * dt;
                             Jac[diag_idx + c * N_VARS + v] -= phase_vol_rate_der_i[v] * trans_mult * op_vals_arr[j * N_OPS + FLUX_OP + p * NE + c] * dt;
                             Jac[jac_idx + c * N_VARS + v] -= phase_vol_rate_der_j[v] * trans_mult * op_vals_arr[j * N_OPS + FLUX_OP + p * NE + c] * dt;
 
