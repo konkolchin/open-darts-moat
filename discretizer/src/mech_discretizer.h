@@ -73,17 +73,6 @@ namespace dis
   };
 
   /**
-	* @brief Maps discretizer modes to the number of unknowns in each mode.
-	*
-	* This map associates each MechDiscretizerMode with the count of unknowns
-	* needed for that particular mode. ND represents the spatial dimensions.
-	*/
-  const std::unordered_map<MechDiscretizerMode, uint8_t> N_UNKNOWNS = {
-	  { POROELASTIC, ND + 1 },         ///< ND + 1 unknowns for poroelastic mode.
-	  { THERMOPOROELASTIC, ND + 2 }    ///< ND + 2 unknowns for thermoporoelastic mode.
-  };
-
-  /**
 	* @brief Template alias for defining approximation types based on the discretizer mode.
 	*
 	* For THERMOPOROELASTIC mode, it resolves to LinearApproximation with Uvar, Pvar, and Tvar variables.
