@@ -9,9 +9,11 @@ tsan-check:
         - if: $UPLOAD_PKL == "1"
           when: never
         # Same default triggers as valgrind-check (via build-linux-tsan's
-        # matching rules), plus the same manual override.
+        # matching rules), plus the same manual override. MR eligibility
+        # must mirror build-linux-tsan.yml (this job `needs` it): non-draft
+        # MRs only, no manual gate for drafts.
         - if: $CI_COMMIT_REF_PROTECTED == "true"
-        - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+        - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $MR_NON_DRAFT == "1"
         - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
         - if: $TEST_CUSTOM_BRANCH == "1"
         - if: $TEST_ALL_PYTHONS == "1"
