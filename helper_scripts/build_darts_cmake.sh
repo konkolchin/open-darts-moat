@@ -463,7 +463,7 @@ cmake --build . --target install --parallel "$NT" 2>&1 | tee -a ../make_darts.lo
 
 # Test
 if [[ "$testing" == true ]]; then
-    ctest
+    ctest --output-on-failure
 fi
 
 cd ../

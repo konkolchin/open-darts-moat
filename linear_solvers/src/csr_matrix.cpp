@@ -397,8 +397,13 @@ namespace opendarts
 
       output_file << "\n"
                   << "// END of Values\n";
+      // Terminate the file with a newline, like every other writer here does.
+      // Without it the dump is the only file in tests/cpp/data that does not end
+      // in one, so pre-commit's end-of-file-fixer rewrites the checked-in
+      // reference and the byte comparison then fails with nothing but
+      // "Different number of lines in files!".
       output_file << "\n"
-                  << "// END of File";
+                  << "// END of File\n";
 
       // Close the file
       output_file.close();
