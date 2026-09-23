@@ -75,7 +75,12 @@ From: nvidia/cuda:{{ CUDA_VERSION }}-base-rockylinux8
     echo "Assembling open-DARTS runtime on CUDA ${CUDA_VERSION} (package suffix ${CUDA_PKG})"
 
     # -- the wheel decides which Python this image needs ----------------------
-    WHEEL="$(find /opt/wheelhouse -name '*.whl' 2>/dev/null | head -n 1 || true)"
+    WHEEL=""
+    for w in /opt/wheelhouse/*.whl /opt/wheelhouse/*/*.whl; do
+        [ -f "$w" ] || continue
+        WHEEL="$w"
+        break
+    done
     if [ -z "$WHEEL" ]; then
         echo "FATAL: no wheel in /opt/wheelhouse. Stage one under" >&2
         echo "       .cicd/build-linux/.context/wheelhouse/ , or use build_runtime_image.sh." >&2
@@ -327,7 +332,18 @@ EOF
     # an import-only check passes happily on a GPU that has neither.
     set -e
     echo "== open-DARTS runtime image self-test =="
-    python - <<'PYEOF'
+    # -I (isolated): `python -` puts the *caller's* working directory first on
+    # sys.path, and Apptainer bind-mounts that directory. Every open-DARTS
+    # checkout has a `darts/` package at its root, so running this test from a
+    # clone -- which is exactly what build_runtime_image.sh and the CI job do --
+    # imports the repository's `darts` instead of the image's and fails with
+    #   ModuleNotFoundError: No module named 'darts.interpolators'
+    # (or a GLIBCXX error, when the checkout also holds locally built .so files).
+    # -I also drops PYTHONPATH and the user site-packages, so the test can only
+    # pass on what the image itself installed -- the whole point of it.
+    # %runscript deliberately does NOT do this: a model script legitimately
+    # imports its own modules from the working directory.
+    python -I - <<'PYEOF'
 import sys
 from importlib.metadata import version
 
