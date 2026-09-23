@@ -20,6 +20,8 @@
 
 #ifdef WITH_GPU
 
+#include <limits>
+
 #include <cusparse.h>
 #include <cublas_v2.h>
 
@@ -179,8 +181,14 @@ namespace opendarts
       // 2e-10). Only a genuine zero -- what cusparse actually reports -- may be
       // touched, so the tolerance sits ~4 orders BELOW the smallest legitimate
       // pivot and the boost lands near the median, where its inverse is benign.
+      // The tolerance is therefore ABSOLUTE -- only an exact zero (or a
+      // denormal) may be touched, which is exactly what cusparse reports as a
+      // zero pivot. A tolerance relative to max|a_ij| does not express "genuine
+      // zero" at all: it is scale-invariant only in appearance, because the
+      // anchor is the largest entry of the WHOLE matrix, not the local pivot
+      // scale.
       int numeric_boost_enabled = 1;
-      double numeric_boost_rel_tol = 1e-30;   // tol       = this * max|a_ij|
+      double numeric_boost_abs_tol = std::numeric_limits<double>::min();
       double numeric_boost_rel_val = 1e-7;    // boost_val = this * max|a_ij|
       bool numeric_boost_reported_ = false;
       // Members, not locals: cusparseXbsrilu02_numericBoost takes HOST

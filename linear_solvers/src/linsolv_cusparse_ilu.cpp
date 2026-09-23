@@ -521,7 +521,10 @@ namespace opendarts
         scale = std::fabs(scale);
         if (scale > 0.0)
         {
-          numeric_boost_tol_ = numeric_boost_rel_tol * scale;
+          // ABSOLUTE tolerance: only an exact zero may be boosted. Scaling it
+          // by max|a_ij| would catch ordinary pivots whenever the matrix has a
+          // wide dynamic range -- see the header.
+          numeric_boost_tol_ = numeric_boost_abs_tol;
           numeric_boost_val_ = numeric_boost_rel_val * scale;
           cusparseDbsrilu02_numericBoost(handle, info_M, 1, &numeric_boost_tol_,
                                          &numeric_boost_val_);
