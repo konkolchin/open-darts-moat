@@ -1,5 +1,6 @@
 # #.#.# [Future]
 - **`gmres_restart`** (`sim_params` / `GPUSolverSpec`): the restart length of the GPU GMRES was hard-wired to 50 and unreachable from Python.
+- **`block_row_perm`** (`sim_params` / `GPUSolverSpec`): block-local equation reordering for the GPU chain (`linsolv_block_row_perm`). DARTS places local equation 0 on the pressure diagonal; when that equation is a non-flowing mineral balance its `d/dp` vanishes as the mineral is exhausted and the unpivoted cuSPARSE block-ILU(0) divides by it -- GMRES then reported 1e-5 while the TRUE residual was O(1)..1e5. The permutation `[n_vars-1, 0, .., n_vars-2]` re-pairs every balance with the unknown it controls (mutually exclusive with `schur_elim_count`, which removes that equation exactly).
 
 # 2.0.0 [10-09-2026]
 - Bumped `open-darts-flash` dependency to 0.14.0 (from 0.13.0). The new darts-flash release adds kinetic (solid) phases (`DARTSFlash.set_kinetic_phase()`, `kinetic=True` in `Mixture.set_ice_eos()`/`set_salt_eos()`/`set_h_eos()`), the `lnK_theta` split variable set and the `component_specific_reference_phase` `FlashParams` option; see the [darts-flash changelog](https://gitlab.com/open-darts/darts-flash/-/blob/main/CHANGELOG.md).

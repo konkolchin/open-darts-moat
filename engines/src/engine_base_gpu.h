@@ -31,6 +31,7 @@
 #endif
 #include "linsolv_mcsgs.hpp"
 #include "linsolv_schur_elim.hpp"
+#include "linsolv_block_row_perm.hpp"
 #ifdef OPENDARTS_GPU_HAS_AMGX
 #include "linsolv_amgx.hpp"
 #include "linsolv_cpr_gpu.hpp"
@@ -429,6 +430,24 @@ int engine_base_gpu::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_li
   {
     // Factory-allocated solvers are engine-owned and deleted in ~engine_base.
     linear_solver_owned = true;
+    // An EXPLICIT request must fail rather than run something else, and it must
+    // fail BEFORE a chain exists: a throw from here leaves linear_solver null, so
+    // a corrected re-init builds the chain the user asked for.
+    if (!params->block_row_perm.empty())
+    {
+#ifdef OPENDARTS_LINEAR_SOLVERS
+      if ((int)params->block_row_perm.size() != (int)N_VARS)
+        throw std::runtime_error("block_row_perm must have n_vars = " + std::to_string((int)N_VARS) +
+            " entries, got " + std::to_string(params->block_row_perm.size()));
+      if (params->schur_elim_count > 0)
+        // the Schur pairs are given in the ORIGINAL equation numbering
+        throw std::runtime_error("block_row_perm and schur_elim_count are mutually exclusive: "
+            "the Schur elimination already removes the badly paired equation exactly");
+#else
+      throw std::runtime_error("block_row_perm needs the open-source linear solvers "
+          "(OPENDARTS_LINEAR_SOLVERS); this build cannot honour it");
+#endif
+    }
 #ifdef OPENDARTS_LINEAR_SOLVERS
     // Open-source GPU build: the proprietary bos GMRES/CPR/AMG solvers are
     // stubbed out, so the full linear_type-driven factory below cannot run.
@@ -518,6 +537,23 @@ int engine_base_gpu::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_li
       bicgstab->set_prec(new linsolv_cusparse_ilu<N_VARS>());
       linear_solver = bicgstab;
       linear_solver_type_str = "GPU_BICGSTAB_CUSPARSE_ILU";
+    }
+    // Block-local equation reordering: the chain then solves P A x = P b (same
+    // x). See linsolv_block_row_perm.hpp for why an unpivoted block ILU needs it
+    // when the first local equation is a mineral balance. Applied to WHICHEVER
+    // chain was built -- the BiCGStab + ILU(0) fallback is the one most exposed.
+    // Leading n_res_blocks block rows only: well-HEAD rows hold control
+    // equations. Known limitation for models with wells: well-BODY blocks carry
+    // the same component balances and are left unpermuted, and the True-IMPES
+    // column sums of CPR mix the two numberings at perforated cells.
+    if (!params->block_row_perm.empty() && N_VARS > 1)
+    {
+      auto *wrap = new opendarts::linear_solvers::linsolv_block_row_perm<N_VARS>(
+          /*on_device=*/true, params->block_row_perm, mesh_->n_res_blocks);
+      wrap->set_prec(linear_solver);
+      wrap->set_inner_owned(true);  // engine deletes only the top-level solver
+      linear_solver = wrap;
+      linear_solver_type_str += " + BLOCK_ROW_PERM";
     }
 #else
     switch (params->linear_type)

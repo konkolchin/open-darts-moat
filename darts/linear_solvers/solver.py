@@ -440,6 +440,37 @@ class LinearSolver:
             # `or <default>` rather than a literal: the engine owns the default
             # (sim_params' constructor) and this must not drift from it.
             model.params.gmres_restart = restart or type(model.params)().gmres_restart
+        # Block-local equation order. ALWAYS written (empty = off) so a solver
+        # re-selection cannot inherit it. See GPUSolverSpec.block_row_perm.
+        if getattr(spec, "block_row_perm", None) and not hasattr(
+            model.params, "block_row_perm"
+        ):
+            # an explicit request must not be dropped silently
+            raise ValueError(
+                f"{type(spec).__name__}: block_row_perm was requested but this "
+                "darts.engines build has no sim_params.block_row_perm -- rebuild "
+                "open-darts."
+            )
+        if hasattr(model.params, "block_row_perm"):
+            from darts.engines import index_vector
+
+            row_perm = getattr(spec, "block_row_perm", None)
+            if row_perm:
+                row_perm = [int(r) for r in row_perm]
+                n_vars = self._block_size()
+                # length too: the C++ wrapper would only reject it after the whole
+                # chain has been built
+                if sorted(row_perm) != list(range(n_vars)):
+                    raise ValueError(
+                        f"{type(spec).__name__}: block_row_perm must be a permutation "
+                        f"of 0..{n_vars - 1} (block size {n_vars}), got {row_perm}."
+                    )
+                if int(getattr(spec, "schur_elim_count", 0) or 0):
+                    raise ValueError(
+                        f"{type(spec).__name__}: block_row_perm and schur_elim_count are "
+                        "mutually exclusive (the Schur pairs use the original numbering)."
+                    )
+            model.params.block_row_perm = index_vector(row_perm or [])
         # Local (block-Schur) elimination: the GPU engine factory wraps the
         # selected chain in linsolv_schur_elim<N,K> when this counter is set. The
         # explicit eliminated (row, column) pairs are passed through params.
@@ -474,12 +505,14 @@ class LinearSolver:
 
     def _clear_gpu_factory_params(self):
         """Reset the GPU engine-factory inputs to their defaults (restart length,
-        local Schur elimination)."""
+        block-local equation order, local Schur elimination)."""
         params = self.model.params
         from darts.engines import index_vector
 
         if hasattr(params, "gmres_restart"):
             params.gmres_restart = type(params)().gmres_restart
+        if hasattr(params, "block_row_perm"):
+            params.block_row_perm = index_vector([])
         if hasattr(params, "schur_elim_count"):
             params.schur_elim_count = 0
             params.schur_elim_rows = index_vector([])

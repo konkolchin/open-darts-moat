@@ -124,6 +124,7 @@ public:
     schur_elim_count = 0;
     schur_elim_rows.clear();
     schur_elim_cols.clear();
+    block_row_perm.clear();
 
     finalize_mpi = 1;
 
@@ -162,6 +163,16 @@ public:
                                // balances, but the transform is physics-agnostic.)
   std::vector<int> schur_elim_rows;  // preferred eliminated equation rows (length K)
   std::vector<int> schur_elim_cols;  // eliminated unknown columns (length K)
+  std::vector<int> block_row_perm;   // block-local EQUATION order handed to the GPU linear solver
+                               // (empty = off): entry r = original local equation placed in
+                               // local row r, length n_vars. The solver then works on P A x = P b
+                               // (same x). Needed when the first local equation does not couple
+                               // to pressure -- a non-flowing mineral balance: unpivoted block
+                               // ILU(0) then divides by d(mineral)/dp -> 0 and returns updates
+                               // whose TRUE residual is O(1) while GMRES reports 1e-5. The natural
+                               // order is the cyclic shift {n_vars-1, 0, .., n_vars-2}. Measurements
+                               // in linear_solvers/include/linsolv_block_row_perm.hpp. Reservoir
+                               // block rows only; mutually exclusive with schur_elim_count.
 
   linear_solver_t linear_type;          // Linear solver type
   int linear_print_level;               // Linear solver verbosity (HYPRE print level)
