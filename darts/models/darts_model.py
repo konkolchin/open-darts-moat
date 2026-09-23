@@ -883,12 +883,15 @@ class DartsModel:
         stop_time = t + days
 
         # same logic as in engine.run
+        clipped = False  # the attempt's dt was shortened to end exactly at stop_time
         if fabs(t) < 1e-15 or not hasattr(self, "prev_dt"):
             dt = min(ts_control.dt_first, days)
         elif restart_dt > 0.0:
             dt = restart_dt
         else:
-            dt = min(self.prev_dt * ts_control.dt_mult, days, ts_control.dt_max)
+            dt = min(self.prev_dt * ts_control.dt_mult, ts_control.effective_dt_max())
+            clipped = dt > days
+            dt = min(dt, days)
 
         self.prev_dt = dt
 
@@ -914,6 +917,7 @@ class DartsModel:
             xn = np.array(self.physics.engine.Xn, copy=True)[: nb * nc]
             overhead.stop()
             converged = self.run_timestep(dt, t, verbose)
+            ts_control.notify_result(dt, converged, clipped=clipped)
             self.linear_solver._maybe_switch_linear_solver(converged, dt=dt)
 
             overhead.start()
@@ -939,12 +943,13 @@ class DartsModel:
                         f"#{ts_counter:d}\tT={t:3g}\tDT={dt:2g}\tNI={self.nonlinear_solver.status.n_newton:d}\tLI={self.nonlinear_solver.status.n_linear:d}\tDT_MULT={dt_mult_new:3.3g}\tdX={max_dx_str}"
                     )
 
-                dt = min(dt * dt_mult_new, ts_control.dt_max)
+                dt = min(dt * dt_mult_new, ts_control.effective_dt_max())
 
                 if np.fabs(t + dt - stop_time) < ts_control.dt_min:
                     dt = stop_time - t
 
-                if t + dt > stop_time:
+                clipped = t + dt > stop_time
+                if clipped:
                     dt = stop_time - t
                 else:
                     self.prev_dt = dt
@@ -971,8 +976,14 @@ class DartsModel:
 
             else:
                 dt /= ts_control.dt_mult
+                clipped = False
                 if verbose:
                     print(f"Cut timestep to {dt:2.10f}")
+                    if ts_control.regrowth_hold_steps > 0:
+                        print(
+                            f"dt regrowth limited: <= {ts_control.effective_dt_max():.4g} "
+                            f"for the next {ts_control.regrowth_hold_steps} accepted steps"
+                        )
                 if dt <= ts_control.dt_min:
                     overhead.stop()  # keep the bracket balanced before the assert aborts
                 assert dt > ts_control.dt_min, (

@@ -164,6 +164,16 @@ the values above stem from a calcite-dissolution wellbore case where the guard r
 failed attempt from minutes (and millions of supporting points) to 0.3 s.
 `MechanicsNewtonSolver` runs its own loop and ignores these fields.
 
+**Timestep regrowth after a failure.** The plain controller retries at `dt / dt_mult` and,
+once that is accepted, regrows by `dt_mult` straight back into the size that just failed —
+a fail/accept alternation. `ts_control.regrowth_hold_steps = N` (default 0 = off) keeps the
+next `N` accepted steps below `ts_control.regrowth_cap × dt_failed` (default 0.75) and lets
+them grow by at most `ts_control.regrowth_factor` (default 1.25) per accepted step, i.e.
+relative to the step just accepted (a controller-driven decrease lowers the reference too;
+the last step of a `run()` interval, clipped to the stop time, does not). `dt_max` itself is
+never modified — `run()` applies the bound through `ts_control.effective_dt_max()` — so a
+model may change `ts_control.dt_max` at any time.
+
 ## Solvers and preconditioners
 
 Every spec plays one of three roles, given in the `Role` column of the tables below:
