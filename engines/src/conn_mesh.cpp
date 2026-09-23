@@ -2114,7 +2114,7 @@ void conn_mesh::store_wellhead_conn_idx(index_t n_res_conns, std::vector<ms_well
 			if (w->with_lateral_heat_transfer)
 			{
 				// Connections of lateral heat transfer
-				num_conns += w->num_segments - w->perforations.size();
+				num_conns += w->connections_for_lateral_heat_transfer.size();
 			}
 		}
 	}

@@ -275,14 +275,46 @@ class SemiAnalyticalWellLateralHeatTransferHook:
 
         lateral_heat_ev = SemiAnalyticalWellLateralHeatTransfer(...)
         self.rhs_flux_hooks.append(
-            SemiAnalyticalWellLateralHeatTransferHook(self, self.reservoir.get_well(well_name), lateral_heat_ev)
+            SemiAnalyticalWellLateralHeatTransferHook(
+                self, self.reservoir.get_well(well_name), lateral_heat_ev
+            )
         )
     """
 
-    def __init__(self, model, well, lateral_heat_ev):
+    def __init__(
+        self,
+        model,
+        well,
+        lateral_heat_ev,
+        well_segments_idx: np.ndarray | None = None,
+    ):
+        """
+        :param well_segments_idx: Optional well-segment indices on which lateral heat is evaluated and applied.
+                                  By default, all segments receive lateral heat.
+        """
         self.model = model
         self.well = well
         self.lateral_heat_ev = lateral_heat_ev
+
+        if well_segments_idx is None:
+            well_segments_idx = np.arange(well.num_segments)
+        else:
+            well_segments_idx = np.asarray(well_segments_idx)
+            if well_segments_idx.ndim != 1 or not np.issubdtype(
+                well_segments_idx.dtype, np.integer
+            ):
+                raise ValueError(
+                    "well_segments_idx must be a one-dimensional integer array"
+                )
+            if len(np.unique(well_segments_idx)) != len(well_segments_idx):
+                raise ValueError("well_segments_idx must not contain duplicate indices")
+            if np.any(
+                (well_segments_idx < 0) | (well_segments_idx >= well.num_segments)
+            ):
+                raise ValueError(
+                    "well_segments_idx contains an invalid well-segment index"
+                )
+        self.well_segments_idx = well_segments_idx
 
     def apply(self, dt: float, t: float):
         physics = self.model.physics
@@ -294,11 +326,13 @@ class SemiAnalyticalWellLateralHeatTransferHook:
             * n_vars
         ].reshape(well.num_segments, n_vars)
 
+        # Excluded segments retain T_earth and therefore evaluate to zero lateral heat;
+        # selected segments are replaced below.
+        T_segments = np.asarray(self.lateral_heat_ev.T_earth, dtype=float).copy()
         if physics.state_spec == physics.StateSpecification.PT:
-            T_segments = X_well[:, -1]
+            T_segments[self.well_segments_idx] = X_well[self.well_segments_idx, -1]
         elif physics.state_spec == physics.StateSpecification.PH:
-            T_segments = np.zeros(well.num_segments)
-            for i in range(well.num_segments):
+            for i in self.well_segments_idx:
                 physics.property_containers[0].evaluate(X_well[i])
                 T_segments[i] = physics.property_containers[0].temperature
         else:
@@ -312,7 +346,9 @@ class SemiAnalyticalWellLateralHeatTransferHook:
             well.well_head_idx * n_vars : (well.well_head_idx + well.num_segments)
             * n_vars
         ].reshape(well.num_segments, n_vars)
-        rhs_well[:, -1] -= lateral_heat_rate * dt
+        rhs_well[self.well_segments_idx, -1] -= (
+            lateral_heat_rate[self.well_segments_idx] * dt
+        )
 
 
 def add_numerical_well_lateral_heat_transfer(
@@ -323,6 +359,7 @@ def add_numerical_well_lateral_heat_transfer(
     well_wall_thickness: float,
     geometry_approximation: str = "linear",
     verbose: bool = False,
+    well_segments_idx: np.ndarray | None = None,
 ):
     """
     This function adds lateral heat transfer between the wellbore the geometry of which is entered as the second
@@ -345,6 +382,7 @@ def add_numerical_well_lateral_heat_transfer(
     :type geometry_approximation: str
     :param verbose: Whether to display extra info about the function
     :type verbose: boolean
+    :param well_segments_idx: Optional well-segment indices to connect. By default, all segments are connected.
     """
     assert well_geometry.pipe_name == well_name, (
         "The names of the wells in PipeGeometry and add_numerical_lateral_heat_transfer are not identical!"
@@ -369,6 +407,23 @@ def add_numerical_well_lateral_heat_transfer(
         "geometry_approximation must be either 'linear' or 'radial'!"
     )
 
+    if well_segments_idx is None:
+        well_segments_idx = np.arange(well_geometry.num_segments)
+    else:
+        well_segments_idx = np.asarray(well_segments_idx)
+        if well_segments_idx.ndim != 1 or not np.issubdtype(
+            well_segments_idx.dtype, np.integer
+        ):
+            raise ValueError(
+                "well_segments_idx must be a one-dimensional integer array"
+            )
+        if len(np.unique(well_segments_idx)) != len(well_segments_idx):
+            raise ValueError("well_segments_idx must not contain duplicate indices")
+        if np.any(
+            (well_segments_idx < 0) | (well_segments_idx >= well_geometry.num_segments)
+        ):
+            raise ValueError("well_segments_idx contains an invalid well-segment index")
+
     if geometry_approximation == "linear":
         # Thermal transmissibility simply equals geom_coef = A / L
         well_perimeter = 2 * np.pi * well_geometry.pipe_IR
@@ -390,15 +445,14 @@ def add_numerical_well_lateral_heat_transfer(
 
     cpp_well.with_lateral_heat_transfer = True
 
-    well_segments_idx = np.arange(0, cpp_well.num_segments)
-
-    lateral_heat_connections = []
-    for idx, segment_idx in enumerate(well_segments_idx):
-        lateral_heat_connections = lateral_heat_connections + [
-            (segment_idx, well_wall_cells_idx[idx], well_indexD[idx])
-        ]
-
-    cpp_well.connections_for_lateral_heat_transfer = lateral_heat_connections
+    cpp_well.connections_for_lateral_heat_transfer = [
+        (
+            int(segment_idx),
+            int(well_wall_cells_idx[segment_idx]),
+            float(well_indexD[segment_idx]),
+        )
+        for segment_idx in well_segments_idx
+    ]
 
     if verbose:
         print(
