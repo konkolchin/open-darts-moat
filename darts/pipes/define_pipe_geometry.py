@@ -236,9 +236,6 @@ class PETREL_PipeGeometry(PipeGeometry):
             inclination_angles_deg.append(theta_deg)
 
         inclination_angles_deg = np.array(inclination_angles_deg)
-        conn_inclination_angles_deg = (
-            inclination_angles_deg[:-1] + inclination_angles_deg[1:]
-        ) / 2
 
         # Segments vertical lengths
         vertical_lengths_segments = segments_length * np.cos(
@@ -253,6 +250,17 @@ class PETREL_PipeGeometry(PipeGeometry):
         self.TVD_interfaces = TVD_faces[1:-1]
 
         self.TVD_segments = 0.5 * (TVD_faces[:-1] + TVD_faces[1:])
+
+        # The momentum equation uses the measured-depth distance between segment
+        # centroids. Derive each connection inclination from the corresponding
+        # TVD change so that its gravity term is consistent with that distance.
+        # Averaging adjacent angles is incorrect at bends because, in general,
+        # cos((theta_1 + theta_2) / 2) != (cos(theta_1) + cos(theta_2)) / 2.
+        centroid_distances = 0.5 * (segment_lengths[:-1] + segment_lengths[1:])
+        connection_cosines = np.diff(self.TVD_segments) / centroid_distances
+        conn_inclination_angles_deg = np.degrees(
+            np.arccos(np.clip(connection_cosines, -1.0, 1.0))
+        )
 
         # Create the result DataFrame. This is not used in any part of the code.
         self.segments_info = pd.DataFrame(
