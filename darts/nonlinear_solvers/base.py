@@ -290,12 +290,30 @@ class SolverStats:
             if getattr(status, "divergence_reason", None):
                 self.n_divergence_aborts += 1
 
-    def print(self):
-        print(
+    def format(self) -> str:
+        """The one-line totals, as the C++ engine used to print them."""
+        return (
             f"----- TS = {self.n_timesteps_total:d}({self.n_timesteps_wasted:d}), "
             f"NI = {self.n_newton_total:d}({self.n_newton_wasted:d}), "
             f"LI = {self.n_linear_total:d}({self.n_linear_wasted:d}) -----"
         )
+
+    def print(self):
+        print(self.format())
+
+    def log(self):
+        """Write the totals to the darts output stream, at INFO level.
+
+        That is the stream ``redirect_darts_output()`` points at the run log and
+        the C++ engine prints its own lines on -- where :meth:`print` never
+        reached, writing to Python's stdout instead. ``DartsModel.run()`` calls
+        this one whatever ``verbose`` is, so a run log always carries the
+        totals, and :meth:`print` for the console copy. Silence it with
+        ``logging.set_logging_level(logging.LoggingLevel.WARNING)``.
+        """
+        from darts.engines import logging
+
+        logging.info(self.format())
 
 
 def write_to_log(message: str):

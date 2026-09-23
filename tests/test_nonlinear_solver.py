@@ -562,3 +562,23 @@ def test_mechanics_thermal_third_component(make_mechanics):
     # i=0: third=1.0 >= tol -> NOT converged (does an update); i=1: third tiny -> converge
     assert engine.n_apply_update == 1
     assert engine.dev_e == 1e-9  # thermal component recorded on the engine
+
+
+def test_stats_line_goes_to_the_darts_stream_and_to_stdout(capsys, monkeypatch):
+    """The totals of a run() invocation: print() reaches stdout only, so the log
+    of a redirected run needs the darts output stream as well."""
+    from darts.engines import logging
+    from darts.nonlinear_solvers.base import SolverStats
+
+    logged = []
+    monkeypatch.setattr(logging, "info", logged.append)
+    stats = SolverStats()
+    stats.n_timesteps_total, stats.n_newton_total, stats.n_linear_total = 21, 28, 332
+    line = "----- TS = 21(0), NI = 28(0), LI = 332(0) -----"
+
+    assert stats.format() == line
+    stats.log()
+    assert logged == [line]  # darts output stream -> run.log
+    assert capsys.readouterr().out == ""
+    stats.print()
+    assert capsys.readouterr().out == line + "\n"  # console
