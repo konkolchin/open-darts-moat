@@ -916,8 +916,11 @@ class GPUSolverSpec(LinearSolverSpec):
     #: unpivoted block ILU(0) then divides by d(mineral)/dp -> 0 and the chain
     #: returns updates whose TRUE residual is O(1)..1e5 while GMRES reports 1e-5
     #: (measured; see ``linear_solvers/include/linsolv_block_row_perm.hpp``). The
-    #: natural order is the cyclic shift ``[n_vars-1, 0, .., n_vars-2]``. Mutually
-    #: exclusive with :attr:`schur_elim_count`, which removes that equation exactly.
+    #: natural order is the cyclic shift ``[n_vars-1, 0, .., n_vars-2]``. Combines
+    #: with :attr:`schur_elim_count` (pairs in the original numbering): the
+    #: reduced system keeps the permuted order, its pressure reference equation
+    #: is the retained flowing balance, and the Schur chain then converges like
+    #: the full chain at less cost per solve.
     block_row_perm: list[int] | None = None
 
     def build(self, block_size: int):

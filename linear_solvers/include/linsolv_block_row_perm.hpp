@@ -43,31 +43,6 @@ namespace opendarts
         unpivoted block ILU) eliminates diagonal blocks WITHOUT pivoting, so it
         divides by that entry.
 
-        MEASURED on a calcite dissolution model (237145 cells, N = 5, local
-        equations [Solid, Ca, C, O, H], unknowns [p, zSolid, zCa, zC, zO]) with the
-        production chain GMRES + CPR(AMGX | block-ILU(0)), on Jacobians captured
-        from the run:
-          - unpivoted LU pivots of the diagonal blocks span 4e-21 .. 7e+13;
-          - the ILU stage stops being a LINEAR operator: for random u, v
-            |M^-1(u+v) - M^-1 u - M^-1 v| / |..| = 1.2e-02 (0.92 measured through
-            A M^-1), against 1e-15 for the AMG pressure stage -- pure rounding
-            amplification; after the permutation below it is 2e-12;
-          - non-flexible GMRES assumes a fixed linear preconditioner, so its
-            recurrence residual decouples from the true one. Reported vs TRUE
-            ||b - A x|| / ||b|| at 'convergence' (tol 1e-5): 8.3e-06 vs 4.6e-01,
-            8.2e-06 vs 1.6e+00, 9.9e-06 vs 1.2e+05 on three consecutive Newton
-            iterations; only the early, mineral-rich state is honest. The Newton
-            updates built from those solves are wrong, and the nonlinear iteration
-            diverges a few iterations later.
-        With the equations re-paired as [H, Solid, Ca, C, O] -- perm = {4,0,1,2,3},
-        i.e. the cyclic shift {nc-1, 0, .., nc-2}: every balance on the diagonal of
-        the unknown it controls, the remaining (last) balance on pressure -- the
-        same chain returns TRUE residual == reported residual (<= 1e-5) on all ten
-        captured systems at unchanged iteration counts (39..197 healthy, ~312
-        on already-diverged states). Exact per-cell Schur elimination of the
-        mineral pair avoids the problem too (it never divides by that entry) but
-        costs 1.4-2x the iterations on the same systems.
-
         The wrapper owns a device copy of the block values (same sparsity) and
         permutes the rows of every stored block at setup(); solve() permutes the
         right-hand side. Cost: one O(nnz N^2) copy kernel per setup.

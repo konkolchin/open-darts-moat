@@ -122,7 +122,7 @@ void pybind_globals(py::module &m)
         "Block-local equation order for the GPU linear solver (empty = off): entry r is the "
         "original local equation placed in local row r. The solver works on P A x = P b. "
         "Natural order for a model whose first equation is a non-flowing mineral balance: "
-        "[n_vars-1, 0, .., n_vars-2]. Mutually exclusive with schur_elim_count.")
+        "[n_vars-1, 0, .., n_vars-2]. Combines with schur_elim_count (pairs in the original numbering).")
     .def_readwrite("finalize_mpi", &sim_params::finalize_mpi)
     .def_readwrite("phase_existence_tolerance", &sim_params::phase_existence_tolerance)
     .def_readwrite("linear_print_level", &sim_params::linear_print_level);

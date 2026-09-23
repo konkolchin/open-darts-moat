@@ -172,7 +172,10 @@ public:
                                // whose TRUE residual is O(1) while GMRES reports 1e-5. The natural
                                // order is the cyclic shift {n_vars-1, 0, .., n_vars-2}. Measurements
                                // in linear_solvers/include/linsolv_block_row_perm.hpp. Reservoir
-                               // block rows only; mutually exclusive with schur_elim_count.
+                               // block rows only. Combines with schur_elim_count: the pairs stay in
+                               // the original numbering (translated here), the reduced system keeps
+                               // the permuted order and the Schur chain then uses the sign-only
+                               // pressure scaling of the default chain (see engine_base_gpu.h).
 
   linear_solver_t linear_type;          // Linear solver type
   int linear_print_level;               // Linear solver verbosity (HYPRE print level)

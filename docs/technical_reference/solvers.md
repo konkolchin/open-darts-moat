@@ -322,7 +322,12 @@ inherited three plus local Schur elimination.
 
 `schur_elim_count` (`0` = off) statically condenses that many cell-local equations before
 the solve; `schur_elim_rows` / `schur_elim_cols` name the eliminated equation rows and
-unknown columns and must have `schur_elim_count` entries.
+unknown columns and must have `schur_elim_count` entries. Combine it with `block_row_perm`
+(pairs in the original numbering): the reduced system then keeps the permuted order, its
+pressure reference equation is the retained flowing balance, and the chain uses the
+default sign-only pressure scaling. Without the permutation the reduced reference row has
+an arbitrary scale and the chain normalizes every pressure row by its diagonal, which costs
+AMG its effectiveness.
 
 
 `GMRESSolverSpec` is the only spec exposing a `prec` field, so it is the composition point

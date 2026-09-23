@@ -465,11 +465,6 @@ class LinearSolver:
                         f"{type(spec).__name__}: block_row_perm must be a permutation "
                         f"of 0..{n_vars - 1} (block size {n_vars}), got {row_perm}."
                     )
-                if int(getattr(spec, "schur_elim_count", 0) or 0):
-                    raise ValueError(
-                        f"{type(spec).__name__}: block_row_perm and schur_elim_count are "
-                        "mutually exclusive (the Schur pairs use the original numbering)."
-                    )
             model.params.block_row_perm = index_vector(row_perm or [])
         # Local (block-Schur) elimination: the GPU engine factory wraps the
         # selected chain in linsolv_schur_elim<N,K> when this counter is set. The
