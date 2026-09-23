@@ -256,6 +256,9 @@ class NonlinearStatus:
         self.linear_solver_rc = 0
         self.n_linear_nonconverged = 0
         self.residual_history = []
+        # set by the divergence guard of the Newton driver when it abandons the
+        # timestep (see NewtonSpec.max_residual & co.); None otherwise
+        self.divergence_reason = None
 
     def reset(self):
         self.__init__()
@@ -271,6 +274,9 @@ class SolverStats:
         self.n_newton_wasted = 0
         self.n_linear_total = 0
         self.n_linear_wasted = 0
+        # timestep attempts abandoned by the divergence guard (a subset of
+        # n_timesteps_wasted)
+        self.n_divergence_aborts = 0
 
     def update(self, converged: bool, status: NonlinearStatus):
         if converged:
@@ -281,6 +287,8 @@ class SolverStats:
             self.n_timesteps_wasted += 1
             self.n_newton_wasted += status.n_newton
             self.n_linear_wasted += status.n_linear
+            if getattr(status, "divergence_reason", None):
+                self.n_divergence_aborts += 1
 
     def print(self):
         print(
@@ -468,6 +476,8 @@ class NonlinearSolver:
             np.isfinite(status.newton_residual) and np.isfinite(status.well_residual)
         ):
             return False
+        if status.divergence_reason:
+            return False
         return not (
             status.linear_solver_rc != 0
             or status.newton_residual >= spec.tolerance
@@ -476,6 +486,11 @@ class NonlinearSolver:
 
     def _failure_message(self, dt: float) -> str:
         status = self.status
+        if status.divergence_reason:
+            return (
+                f"FAILED TO CONVERGE WITH DT = {dt:.3f} "
+                f"(divergence guard: {status.divergence_reason}) \n"
+            )
         if status.linear_solver_rc == 1:
             reason = "linear solver setup failed"
         elif status.linear_solver_rc == 2:

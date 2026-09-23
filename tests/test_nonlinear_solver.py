@@ -30,6 +30,177 @@ from darts.nonlinear_solvers import (  # noqa: E402
 )
 
 
+# ------------------------------------------------------ divergence guard
+def test_guard_off_by_default_runs_to_the_budget(make_newton):
+    # exploding residuals, no thresholds: the historical behaviour -- every
+    # iteration is solved and applied until max_iterations
+    spec = NewtonSpec(max_iterations=4)
+    solver, model, engine, log = make_newton(
+        spec=spec, res_seq=[1e-3, 1.0, 1e3, 1e6, 1e9]
+    )
+    assert solver.run_timestep(1.0, 0.0) is False
+    assert solver.status.divergence_reason is None
+    assert engine.n_apply_update == 4
+    assert solver.stats.n_divergence_aborts == 0
+
+
+def test_residual_growth_aborts_before_the_solve(make_newton):
+    spec = NewtonSpec(max_residual_growth=1e3, residual_growth_floor=1e-6)
+    solver, model, engine, log = make_newton(spec=spec, res_seq=[1e-3, 1e-1, 1e2])
+    assert solver.run_timestep(1.0, 0.0) is False
+    # iterates 1 and 2 were solved and applied (1e-1 is 100x, below 1e3);
+    # iterate 3 is 1e5x the smallest: rejected without a linear solve
+    assert log.count("solve_linear:0") == 2
+    assert engine.n_apply_update == 2
+    assert "smallest of this timestep" in solver.status.divergence_reason
+    assert solver.status.linear_solver_rc == 0  # not a linear failure
+    assert model._linear_solver_rc_last == 0
+    assert "divergence guard" in solver._failure_message(1.0)
+    assert solver.stats.n_timesteps_wasted == 1
+    assert solver.stats.n_divergence_aborts == 1
+    assert log[-1] == "post_newtonloop:0"  # the ordinary failed-step path
+
+
+def test_residual_growth_floor_defaults_to_100x_tolerance(make_newton):
+    # 5e-2 is 500x the first residual but below the floor 100 * 1e-3 = 0.1:
+    # not judged, and the step then converges
+    spec = NewtonSpec(tolerance=1e-3, max_residual_growth=1e2)
+    solver, model, engine, log = make_newton(spec=spec, res_seq=[1e-4, 5e-2, 1e-9])
+    assert solver.run_timestep(1.0, 0.0) is True
+    assert solver.status.divergence_reason is None
+
+
+def test_max_residual_is_absolute(make_newton):
+    spec = NewtonSpec(max_residual=10.0)
+    solver, model, engine, log = make_newton(spec=spec, res_seq=[1.0, 50.0])
+    assert solver.run_timestep(1.0, 0.0) is False
+    assert "max_residual" in solver.status.divergence_reason
+    assert log.count("solve_linear:0") == 1
+
+
+def test_converged_iterate_is_never_guarded(make_newton):
+    # the convergence test precedes the guard: a residual below tolerance is
+    # accepted even with an impossible growth bound
+    spec = NewtonSpec(
+        tolerance=1e-3, max_residual_growth=1.0, residual_growth_floor=0.0
+    )
+    solver, model, engine, log = make_newton(spec=spec, res_seq=[1e-3, 1e-9])
+    assert solver.run_timestep(1.0, 0.0) is True
+
+
+def test_update_ratio_rejects_the_update_before_it_is_applied(make_newton):
+    spec = NewtonSpec(max_update_ratio=4.0)
+    solver, model, engine, log = make_newton(spec=spec, res_seq=[1.0, 1.0], n_vars=2)
+    model.ts_control.eta = np.array([1.0, 0.1])
+    engine.X = np.array([[100.0, 0.5], [100.0, 0.5]]).ravel()
+    engine.dX = np.array([[0.0, 0.5], [0.0, 0.05]]).ravel()  # 5x eta[1] in block 0
+    assert solver.run_timestep(1.0, 0.0) is False
+    assert log.count("solve_linear:0") == 1  # the solve happened ...
+    assert engine.n_apply_update == 0  # ... the update was never applied
+    assert "variable 1" in solver.status.divergence_reason
+    assert "5x" in solver.status.divergence_reason
+    assert solver.stats.n_divergence_aborts == 1
+
+
+def test_update_ratio_per_variable_exempts_inf_and_none(make_newton):
+    spec = NewtonSpec(max_update_ratio=[None, 4.0])
+    solver, model, engine, log = make_newton(spec=spec, res_seq=[1.0, 1e-9], n_vars=2)
+    model.ts_control.eta = np.array([1.0, 0.1])
+    engine.X = np.array([100.0, 0.5])
+    engine.dX = np.array([1e6, 0.1])  # pressure exempt, z within 1x eta
+    assert solver.run_timestep(1.0, 0.0) is True
+    assert engine.n_apply_update == 1
+
+
+def test_hypercube_jump_judges_the_raw_direction_on_the_obl_grid(make_newton):
+    spec = NewtonSpec(max_hypercube_jump=[None, 10])
+    solver, model, engine, log = make_newton(spec=spec, res_seq=[1.0, 1e-9], n_vars=2)
+    model.physics.axes_origin = [0.0, 0.0]
+    model.physics.axes_step = [1.0, 0.01]
+    engine.X = np.array([5.0, 0.5])
+    engine.dX = np.array([0.0, -0.5])  # proposes z = 1.0: 50 cubes away
+    assert solver.run_timestep(1.0, 0.0) is False
+    assert "hop 50 OBL hypercubes along axis 1" in solver.status.divergence_reason
+    assert engine.n_apply_update == 0
+    # the obl_bounds box the engine clamps into does NOT hide the excursion: the
+    # raw direction is judged (parking the block on the box face would make the
+    # hop look like 10 cubes and let the diverging update through)
+    spec2 = NewtonSpec(
+        max_hypercube_jump=[None, 10],
+        obl_bounds=OBLBoundsSpec(mode="obl_axes", axis_min=None, axis_max=[None, 0.6]),
+    )
+    solver, model, engine, log = make_newton(spec=spec2, res_seq=[1.0, 1e-9], n_vars=2)
+    model.physics.axes_origin = [0.0, 0.0]
+    model.physics.axes_step = [1.0, 0.01]
+    engine.X = np.array([5.0, 0.5])
+    engine.dX = np.array([0.0, -0.5])
+    assert solver.run_timestep(1.0, 0.0) is False
+    assert "hop 50 OBL hypercubes along axis 1" in solver.status.divergence_reason
+    engine.dX = np.array([0.0, -0.1])  # 10 cubes: allowed (bound is inclusive)
+    assert solver.run_timestep(1.0, 0.0) is True
+
+
+def test_nonfinite_update_is_rejected(make_newton):
+    spec = NewtonSpec(max_update_ratio=4.0)
+    solver, model, engine, log = make_newton(spec=spec, res_seq=[1.0, 1.0], n_vars=2)
+    engine.X = np.array([1.0, 0.5])
+    engine.dX = np.array([np.nan, 0.0])
+    assert solver.run_timestep(1.0, 0.0) is False
+    assert "not finite" in solver.status.divergence_reason
+    assert engine.n_apply_update == 0
+
+
+def test_per_variable_bound_length_mismatch_raises(make_newton):
+    spec = NewtonSpec(max_update_ratio=[1.0, 2.0, 3.0])
+    solver, model, engine, log = make_newton(spec=spec, res_seq=[1.0, 1.0], n_vars=2)
+    engine.X = np.array([1.0, 0.5])
+    engine.dX = np.array([0.0, 0.0])
+    with pytest.raises(ValueError, match="expected n_vars = 2"):
+        solver.run_timestep(1.0, 0.0)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        dict(max_residual=0.0),
+        dict(max_residual_growth=-1.0),
+        dict(residual_growth_floor=float("nan")),
+        dict(max_update_ratio=[1.0, 0.0]),
+        dict(max_hypercube_jump=-5),
+    ],
+)
+def test_guard_spec_validation(kwargs):
+    with pytest.raises(ValueError):
+        NewtonSpec(**kwargs)
+
+
+def test_guard_fields_are_keyword_only():
+    with pytest.raises(TypeError):
+        NewtonSpec(
+            1e-3,
+            100.0,
+            20,
+            1e-3,
+            Norm.L2,
+            1,
+            [],
+            [],
+            [],
+            ChopSpec(),
+            OBLBoundsSpec(),
+            10.0,
+        )
+
+
+def test_guard_spec_serializes():
+    spec = NewtonSpec(max_residual_growth=1e3, max_update_ratio=[None, 4.0])
+    d = spec.to_dict()
+    assert d["max_residual_growth"] == 1e3
+    assert d["max_update_ratio"] == [None, 4.0]
+    assert spec.divergence_guard_active
+    assert not NewtonSpec().divergence_guard_active
+
+
 # ----------------------------------------------------------------- F3 hooks
 def test_on_iteration_called_once_per_iteration(make_newton):
     calls = []
