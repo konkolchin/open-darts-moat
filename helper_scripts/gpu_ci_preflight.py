@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import csv
 import os
+import pwd
 import shlex
 import socket
 import subprocess
@@ -168,21 +169,34 @@ def select_gpu(
 
 
 def query_process_owners(pids: set[int]) -> dict[int, str]:
-    if not pids:
-        return {}
-    command = [
-        "ps",
-        "-o",
-        "pid=,user=",
-        "-p",
-        ",".join(str(pid) for pid in sorted(pids)),
-    ]
-    result = subprocess.run(command, check=False, capture_output=True, text=True)
-    owners = {}
-    for line in result.stdout.splitlines():
-        fields = line.split()
-        if len(fields) == 2 and fields[0].isdigit():
-            owners[int(fields[0])] = fields[1]
+    """
+    Resolve the owning user of each of the given process ids.
+
+    Reads /proc rather than shelling out to `ps`: this script also runs inside
+    the slim open-DARTS runtime image, which ships no procps-ng, and Apptainer
+    gives the container no PID namespace of its own -- so /proc is the host's
+    and the pids nvidia-smi reports resolve there exactly as they do outside.
+
+    :param pids: process ids reported by nvidia-smi
+    :type pids: set[int]
+    :returns: the owner of each pid, or ``uid:<n>`` where the name cannot be
+        resolved. Read from inside the image this is a coarser answer than on
+        the host: a user namespace reports every uid it does not map as the
+        overflow user, so another account's job reads as ``nobody`` rather than
+        by name. Only the occupancy report uses this; device selection does
+        not. A pid that exited since the nvidia-smi query is omitted.
+    :rtype: dict[int, str]
+    """
+    owners: dict[int, str] = {}
+    for pid in pids:
+        try:
+            uid = os.stat(f"/proc/{pid}").st_uid
+        except OSError:
+            continue
+        try:
+            owners[pid] = pwd.getpwuid(uid).pw_name
+        except KeyError:
+            owners[pid] = f"uid:{uid}"
     return owners
 
 
