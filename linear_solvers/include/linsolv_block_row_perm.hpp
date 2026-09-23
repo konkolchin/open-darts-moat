@@ -59,15 +59,17 @@ namespace opendarts
           @param perm size N; perm[r] = ORIGINAL local equation that becomes local
               row r. Must be a permutation of 0..N-1.
           @param n_perm_rows number of LEADING block rows to permute; block rows
-              at or beyond it are copied unchanged. 0 = all block rows. The GPU
-              engine passes n_res_blocks because well-HEAD rows hold control
-              equations. Known limitation for models with wells: well-BODY blocks
-              carry the same component balances and would want the permutation
-              too, and the True-IMPES column sums of CPR mix the two numberings at
-              perforated cells -- a preconditioner-quality issue only (P is block
-              diagonal and orthogonal, x and the GMRES norm stay exact). */
+              at or beyond it are copied unchanged. 0 = all block rows.
+          @param skip_rows block rows (below n_perm_rows) copied unchanged as
+              well. The GPU engine permutes every block row except the well
+              HEADS, whose rows hold control and state-copy equations rather than
+              component balances; well BODY rows carry the same balances as the
+              reservoir cells and are permuted with them, so that a wrapped
+              Schur elimination finds its eliminated equation in the same local
+              row everywhere. */
       linsolv_block_row_perm(bool on_device, const std::vector<int> &perm,
-                             opendarts::config::index_t n_perm_rows = 0);
+                             opendarts::config::index_t n_perm_rows = 0,
+                             const std::vector<int> &skip_rows = {});
 
       ~linsolv_block_row_perm();
 
@@ -131,7 +133,10 @@ namespace opendarts
       bool on_device = false;
       std::vector<uint8_t> perm;               // size N
       opendarts::config::index_t n_perm_rows_requested = 0;
-      opendarts::config::index_t n_perm_rows = 0;
+      opendarts::config::index_t n_perm_rows = 0;      // block rows actually permuted
+      std::vector<int> skip_rows;                      // left unchanged below n_perm_rows_requested
+      std::vector<uint8_t> permute_mask;               // per block row, host copy
+      uint8_t *permute_mask_d = nullptr;
       opendarts::config::index_t n_rows = 0;
       opendarts::config::index_t n_nnz = 0;
 

@@ -567,14 +567,20 @@ int engine_base_gpu::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_li
     // x). See linsolv_block_row_perm.hpp for why an unpivoted block ILU needs it
     // when the first local equation is a mineral balance. Applied to WHICHEVER
     // chain was built -- the BiCGStab + ILU(0) fallback is the one most exposed.
-    // Leading n_res_blocks block rows only: well-HEAD rows hold control
-    // equations. Known limitation for models with wells: well-BODY blocks carry
-    // the same component balances and are left unpermuted, and the True-IMPES
-    // column sums of CPR mix the two numberings at perforated cells.
+    // Every block row except the well HEADS: their rows hold control and
+    // state-copy equations, not component balances. Well BODY rows carry the
+    // same balances as the reservoir cells and are permuted with them; a Schur
+    // elimination wrapped inside then finds its eliminated equation in the same
+    // local row everywhere (an unpermuted body row 1 is a flowing balance whose
+    // perforation fluxes reach the eliminated columns of neighbouring cells,
+    // which the wrapper rejects as a multi-level chain).
     if (!params->block_row_perm.empty() && N_VARS > 1)
     {
+      std::vector<int> well_heads;
+      for (ms_well *w : well_list_)
+        well_heads.push_back((int)w->well_head_idx);
       auto *wrap = new opendarts::linear_solvers::linsolv_block_row_perm<N_VARS>(
-          /*on_device=*/true, params->block_row_perm, mesh_->n_res_blocks);
+          /*on_device=*/true, params->block_row_perm, mesh_->n_blocks, well_heads);
       wrap->set_prec(linear_solver);
       wrap->set_inner_owned(true);  // engine deletes only the top-level solver
       linear_solver = wrap;

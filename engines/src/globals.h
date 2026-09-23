@@ -171,8 +171,9 @@ public:
                                // ILU(0) then divides by d(mineral)/dp -> 0 and returns updates
                                // whose TRUE residual is O(1) while GMRES reports 1e-5. The natural
                                // order is the cyclic shift {n_vars-1, 0, .., n_vars-2}. Measurements
-                               // in linear_solvers/include/linsolv_block_row_perm.hpp. Reservoir
-                               // block rows only. Combines with schur_elim_count: the pairs stay in
+                               // in linear_solvers/include/linsolv_block_row_perm.hpp. Every block
+                               // row except the well heads (control equations); well bodies carry
+                               // the same balances. Combines with schur_elim_count: the pairs stay in
                                // the original numbering (translated here), the reduced system keeps
                                // the permuted order and the Schur chain then uses the sign-only
                                // pressure scaling of the default chain (see engine_base_gpu.h).

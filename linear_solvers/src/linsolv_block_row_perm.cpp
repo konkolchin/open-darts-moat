@@ -38,16 +38,16 @@ namespace opendarts
 #if defined(WITH_GPU) && defined(__CUDACC__)
       constexpr int BRP_BLOCK = 256;
 
-      // dst block e, local row r  <-  src block e, local row perm[r]; block rows at
-      // or beyond n_perm_rows are copied unchanged.
+      // dst block e, local row r  <-  src block e, local row perm[r]; block rows
+      // with mask 0 are copied unchanged.
       template <uint8_t N>
-      __global__ void brp_values_kernel(index_t n_rows, index_t n_perm_rows, const index_t *rows_ptr,
+      __global__ void brp_values_kernel(index_t n_rows, const uint8_t *mask, const index_t *rows_ptr,
         const uint8_t *perm, const mat_float *src, mat_float *dst)
       {
         const index_t i = (index_t)(blockIdx.x * blockDim.x + threadIdx.x);
         if (i >= n_rows)
           return;
-        const bool permute = i < n_perm_rows;
+        const bool permute = mask[i];
         for (index_t e = rows_ptr[i]; e < rows_ptr[i + 1]; ++e)
         {
           const mat_float *s = src + (size_t)e * N * N;
@@ -62,13 +62,13 @@ namespace opendarts
       }
 
       template <uint8_t N>
-      __global__ void brp_rhs_kernel(index_t n_rows, index_t n_perm_rows, const uint8_t *perm,
+      __global__ void brp_rhs_kernel(index_t n_rows, const uint8_t *mask, const uint8_t *perm,
         const mat_float *src, mat_float *dst)
       {
         const index_t i = (index_t)(blockIdx.x * blockDim.x + threadIdx.x);
         if (i >= n_rows)
           return;
-        const bool permute = i < n_perm_rows;
+        const bool permute = mask[i];
         for (uint8_t r = 0; r < N; ++r)
           dst[(size_t)i * N + r] = src[(size_t)i * N + (permute ? perm[r] : r)];
       }
@@ -77,8 +77,8 @@ namespace opendarts
 
     template <uint8_t N_BLOCK_SIZE>
     linsolv_block_row_perm<N_BLOCK_SIZE>::linsolv_block_row_perm(bool on_device_,
-      const std::vector<int> &perm_, index_t n_perm_rows_)
-      : on_device(on_device_), n_perm_rows_requested(n_perm_rows_)
+      const std::vector<int> &perm_, index_t n_perm_rows_, const std::vector<int> &skip_rows_)
+      : on_device(on_device_), n_perm_rows_requested(n_perm_rows_), skip_rows(skip_rows_)
     {
       constexpr int N = N_BLOCK_SIZE;
       if ((int)perm_.size() != N)
@@ -114,6 +114,7 @@ namespace opendarts
     {
 #ifdef WITH_GPU
       if (perm_d) { cudaFree(perm_d); perm_d = nullptr; }
+      if (permute_mask_d) { cudaFree(permute_mask_d); permute_mask_d = nullptr; }
       if (b_perm_d) { cudaFree(b_perm_d); b_perm_d = nullptr; }
       // csr_matrix<N> has no destructor: its device arrays, work vectors and
       // cuSPARSE handle are only released by an explicit free_device().
@@ -149,8 +150,16 @@ namespace opendarts
 
       n_rows = A->n_rows;
       n_nnz = rows_ptr[n_rows];
-      n_perm_rows = (n_perm_rows_requested <= 0 || n_perm_rows_requested > n_rows)
+      // which block rows get the permutation: the leading n_perm_rows_requested
+      // (0 = all) minus the explicitly skipped ones
+      const index_t n_leading = (n_perm_rows_requested <= 0 || n_perm_rows_requested > n_rows)
           ? n_rows : n_perm_rows_requested;
+      permute_mask.assign((size_t)n_rows, 0);
+      std::fill(permute_mask.begin(), permute_mask.begin() + n_leading, 1);
+      for (int row : skip_rows)
+        if (row >= 0 && row < n_rows)
+          permute_mask[row] = 0;
+      n_perm_rows = (index_t)std::count(permute_mask.begin(), permute_mask.end(), (uint8_t)1);
 
       permuted = new opendarts::linear_solvers::csr_matrix<N>;
       permuted->init(n_rows, n_rows, n_nnz);
@@ -167,8 +176,10 @@ namespace opendarts
         // sticky CUDA error inside an unrelated call.
         if (permuted->init_device(n_rows, n_nnz) != 0 || permuted->copy_struct_to_device() != 0 ||
             cudaMalloc((void **)&perm_d, N) != cudaSuccess ||
+            cudaMalloc((void **)&permute_mask_d, (size_t)n_rows) != cudaSuccess ||
             cudaMalloc((void **)&b_perm_d, sizeof(mat_float) * (size_t)n_rows * N) != cudaSuccess ||
-            cudaMemcpy(perm_d, perm.data(), N, cudaMemcpyHostToDevice) != cudaSuccess)
+            cudaMemcpy(perm_d, perm.data(), N, cudaMemcpyHostToDevice) != cudaSuccess ||
+            cudaMemcpy(permute_mask_d, permute_mask.data(), (size_t)n_rows, cudaMemcpyHostToDevice) != cudaSuccess)
         {
           printf("linsolv_block_row_perm: device allocation failed (%.2f GB for the permuted values)\n",
               (double)n_nnz * N * N * sizeof(mat_float) / 1e9);
@@ -209,7 +220,7 @@ namespace opendarts
         const int grid = (int)((n_rows + BRP_BLOCK - 1) / BRP_BLOCK);
         if (t)
           t->start();
-        brp_values_kernel<N><<<grid, BRP_BLOCK>>>(n_rows, n_perm_rows, A->get_rows_ptr_d(), perm_d,
+        brp_values_kernel<N><<<grid, BRP_BLOCK>>>(n_rows, permute_mask_d, A->get_rows_ptr_d(), perm_d,
             A->get_values_d(), permuted->values_d);
         const cudaError_t launch = cudaGetLastError();
         if (t)
@@ -233,7 +244,7 @@ namespace opendarts
         t->start();
       for (index_t i = 0; i < n_rows; ++i)
       {
-        const bool permute = i < n_perm_rows;
+        const bool permute = permute_mask[(size_t)i];
         for (index_t e = rows_ptr[i]; e < rows_ptr[i + 1]; ++e)
           for (uint8_t r = 0; r < N; ++r)
             std::memcpy(dst + ((size_t)e * N + r) * N,
@@ -256,7 +267,7 @@ namespace opendarts
         const int grid = (int)((n_rows + BRP_BLOCK - 1) / BRP_BLOCK);
         if (t)
           t->start();
-        brp_rhs_kernel<N><<<grid, BRP_BLOCK>>>(n_rows, n_perm_rows, perm_d, B, b_perm_d);
+        brp_rhs_kernel<N><<<grid, BRP_BLOCK>>>(n_rows, permute_mask_d, perm_d, B, b_perm_d);
         const cudaError_t launch = cudaGetLastError();
         if (t)
           t->stop();
@@ -275,7 +286,7 @@ namespace opendarts
         t->start();
       for (index_t i = 0; i < n_rows; ++i)
       {
-        const bool permute = i < n_perm_rows;
+        const bool permute = permute_mask[(size_t)i];
         for (uint8_t r = 0; r < N; ++r)
           b_perm[(size_t)i * N + r] = B[(size_t)i * N + (permute ? perm[r] : r)];
       }
