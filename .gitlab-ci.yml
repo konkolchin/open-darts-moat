@@ -36,6 +36,13 @@ variables:
   # Marking an MR ready does not start a pipeline by itself: play the manual build-linux-valgrind job
   # in the existing pipeline, or push a commit / run a new pipeline to also get test_all_models.
   MR_NON_DRAFT: "0"
+  # Model testbench (https://gitlab.com/open-darts/testbench) in the GPU runtime image, see .cicd/jobs/testbench.yml.
+  #   "0" (default) -> not run
+  #   "1" -> trigger-testbench starts a testbench pipeline that runs TESTBENCH_MODELS / TESTBENCH_VARIANTS
+  #          (space-separated) on a tahiti GPU inside this pipeline's runtime image
+  RUN_TESTBENCH: "1"
+  TESTBENCH_MODELS: "spe10"
+  TESTBENCH_VARIANTS: "full"
 
 stages:
     - pre_commit
@@ -74,6 +81,9 @@ include:
     rules:
       - if: $MCP_TRIGGER_TAHITI_GPU != "1"
   - local: '.cicd/jobs/test-linux-gpu.yml'
+    rules:
+      - if: $MCP_TRIGGER_TAHITI_GPU != "1"
+  - local: '.cicd/jobs/testbench.yml'
     rules:
       - if: $MCP_TRIGGER_TAHITI_GPU != "1"
   - local: '.cicd/jobs/valgrind-check.yml'

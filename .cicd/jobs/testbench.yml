@@ -1,0 +1,39 @@
+# Model testbench runs (https://gitlab.com/open-darts/testbench) inside this pipeline's GPU runtime image.
+#
+# Opt-in: set RUN_TESTBENCH=1 for the pipeline (web form, API or schedule). The job starts a pipeline in
+# open-darts/testbench whose gpu job (testbench .cicd/jobs/gpu.yml) runs on the tahiti runner, inside the SIF that
+# apptainer-runtime-gpu-image built here, and runs TESTBENCH_MODELS / TESTBENCH_VARIANTS with --platform gpu.
+# strategy: depend makes this job, and so this pipeline, fail when the testbench run fails.
+#
+# The image is passed as RUNTIME_IMAGE (that job's dotenv). If the value does not arrive as a path, the testbench job
+# looks up the SIF of OPEN_DARTS_COMMIT_SHA in the runner's image directory instead.
+trigger-testbench:
+    stage: test
+    needs:
+        # optional: the image job exists only in the pipelines its rules allow (MRs, protected branches, ...)
+        - job: apptainer-runtime-gpu-image
+          artifacts: true
+          optional: true
+    # only these global defaults: the rules below read RUN_TESTBENCH, and inherit also limits what they can see;
+    # the rest of this project's pipeline switches are not forwarded
+    inherit:
+        variables: [RUN_TESTBENCH, TESTBENCH_MODELS, TESTBENCH_VARIANTS]
+    variables:
+        RUNTIME_IMAGE: $RUNTIME_IMAGE
+        OPEN_DARTS_PROJECT: $CI_PROJECT_PATH
+        OPEN_DARTS_COMMIT_SHA: $CI_COMMIT_SHA
+        OPEN_DARTS_REF: $CI_COMMIT_REF_NAME
+        OPEN_DARTS_PIPELINE_URL: $CI_PIPELINE_URL
+    trigger:
+        project: open-darts/testbench
+        branch: main
+        strategy: depend
+        forward:
+            yaml_variables: true
+            # so that TESTBENCH_MODELS / TESTBENCH_VARIANTS set for this pipeline override the defaults
+            pipeline_variables: true
+    rules:
+        - if: $MCP_TRIGGER_TAHITI_GPU == "1"
+          when: never
+        - if: $RUN_TESTBENCH == "1"
+        - when: never
