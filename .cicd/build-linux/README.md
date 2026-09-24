@@ -20,6 +20,35 @@ apptainer pull oras://registry.gitlab.com/open-darts/open-darts/darts-gpu:latest
 apptainer run --nv darts-gpu_latest.sif model.py
 ```
 
+**Which tags exist.** `deploy-apptainer-runtime-gpu-image` publishes:
+
+| Pipeline | Tags pushed |
+|---|---|
+| every `development` pipeline (push, web, schedule) | `latest`, `<sha12>` |
+| release tag `vX.Y.Z` | `X.Y.Z`, `<sha12>` |
+| other protected branch with `RUN_RUNTIME_IMAGE_DEPLOY=1` | `<sha12>` only |
+
+So `latest` is the newest `development` build, `X.Y.Z` pins a release, and
+`<sha12>` names an exact commit. `latest` only ever moves forward: a pipeline
+claims it only while its commit is still the tip of `development`, so a slow
+pipeline finishing late, or an old one being re-run, cannot roll it back.
+Merge-request pipelines never publish.
+
+Only this runtime image is published. The builder image is a CI tool and stays
+on the tahiti runner's disk.
+
+**Registry access.** The project is public, but its container registry is
+currently set to *Only project members*, so an anonymous pull is refused with
+`403 access forbidden`. Until a maintainer switches **Settings → General →
+Visibility → Container registry** to *Everyone With Access*, log in first with a
+personal access token that has the `read_registry` scope:
+
+```bash
+apptainer registry login -u <gitlab-username> -p <token> oras://registry.gitlab.com
+```
+
+That setting covers every image in this project's registry, not just this one.
+
 `--nv` is not optional: it is how Apptainer injects the host's NVIDIA driver.
 Without it the image refuses to start and tells you so.
 
@@ -223,7 +252,7 @@ archives and open-DARTS links exactly two of them (`libcudart_static.a` and
 | `build-linux-tahiti-image-gpu` | `build` | compiles open-DARTS **inside the builder SIF** → wheel |
 | `apptainer-runtime-gpu-image` | `build` | assembles the runtime SIF (`darts-gpu-*.sif`) around that wheel |
 | `test-apptainer-runtime-gpu` | `test` | `apptainer test --nv`, then the whole suite **inside the runtime SIF** |
-| `deploy-apptainer-runtime-gpu-image` | `deploy` | `apptainer push oras://$CI_REGISTRY_IMAGE/darts-gpu:<tag>` |
+| `deploy-apptainer-runtime-gpu-image` | `deploy` | publishes `oras://$CI_REGISTRY_IMAGE/darts-gpu` from every `development` pipeline and every release tag |
 
 The builder image compiles; the runtime image runs. The test job deliberately
 uses the runtime image, so what CI exercises on every merge request is the
@@ -235,8 +264,8 @@ its GPU self-test — rather than the build environment. There is no conda and n
 
 | Mode | When | What it does |
 |---|---|---|
-| `validation` (default) | merge requests, protected branches | reuses the wheel from `build-linux-tahiti-image-gpu`. That wheel is a `native` build for the runner's own GPU, so the image is labelled `CUDA_ARCH: ci-validation-native` and takes ~8 minutes instead of a multi-architecture compile. |
-| `portable` | release tags, `RUN_RUNTIME_IMAGE=1` | compiles the multi-architecture wheel first. This is the artifact that gets published. |
+| `validation` (default) | merge requests, protected branches other than `development` | reuses the wheel from `build-linux-tahiti-image-gpu`. That wheel is a `native` build for the runner's own GPU, so the image is labelled `CUDA_ARCH: ci-validation-native` and takes ~8 minutes instead of a multi-architecture compile. |
+| `portable` | `development` pipelines, release tags, `RUN_RUNTIME_IMAGE=1` | compiles the multi-architecture wheel first. This is the artifact that gets published. |
 
 `deploy-apptainer-runtime-gpu-image` reads the `CUDA_ARCH` label off the image and refuses to
 publish anything that was not built in portable mode, so a single-GPU

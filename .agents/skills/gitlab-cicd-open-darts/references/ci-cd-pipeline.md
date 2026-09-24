@@ -59,7 +59,9 @@ Jobs trigger based on these conditions:
 | `TEST_CUSTOM_BRANCH=1` | Python 3.11 build + test |
 | `UPLOAD_TEST_PYPI=1` | Upload to TestPyPI |
 | `DOCS_PAGES=1` | Build + deploy documentation |
-| `RUN_APPTAINER_DEPLOY=1` | Push Apptainer image to registry |
+| Push to `development` | Also builds the portable GPU runtime Apptainer image and publishes it (`darts-gpu:latest`, `:<sha12>`) |
+| `RUN_RUNTIME_IMAGE=1` | Build the GPU runtime image in portable (multi-architecture) mode without publishing |
+| `RUN_RUNTIME_IMAGE_DEPLOY=1` | On another protected branch: build and publish the runtime image as `darts-gpu:<sha12>` |
 
 ---
 
@@ -122,10 +124,18 @@ Triggered on `main` pushes or version tags:
 
 Triggered on version tags: archives source code and publishes DOI.
 
-### Apptainer Image
+### Apptainer Images
 
-Manual trigger with `RUN_APPTAINER_DEPLOY=1`: pushes Apptainer `.sif` image to
-GitLab Container Registry.
+Only the GPU **runtime** image is published, as `oras://$CI_REGISTRY_IMAGE/darts-gpu`
+(`deploy-apptainer-runtime-gpu-image`):
+
+- every `development` pipeline pushes `latest` and `<sha12>`. `latest` is only
+  moved while that commit is still the tip of `development`.
+- release tags push `X.Y.Z` and `<sha12>`.
+
+The **builder** image (`apptainer-builder-gpu-image`) is a CI tool and is never
+pushed to the registry. It stays on the tahiti runner's disk under
+`/data/open-darts-apptainer-images`. See `.cicd/build-linux/README.md`.
 
 ---
 
@@ -188,7 +198,9 @@ cd docs && sphinx-build -b html . public
 | `TEST_GPU` | Enable GPU tests |
 | `UPLOAD_TEST_PYPI` | Upload to TestPyPI |
 | `DOCS_PAGES` | Build and deploy documentation |
-| `RUN_APPTAINER_DEPLOY` | Deploy Apptainer image |
+| `RUN_RUNTIME_IMAGE` | Build the GPU runtime image in portable mode (no publish) |
+| `RUN_RUNTIME_IMAGE_DEPLOY` | Build and publish the GPU runtime image from a protected branch other than `development` |
+| `UPDATE_APPTAINER_IMAGE`, `UPDATE_RUNTIME_IMAGE` | Force a rebuild of the builder / runtime image despite a cache hit |
 | `APPEND_VTUNE_MODEL` | Additional models for VTune profiling |
 | `SMBNAME`, `SMBLOGIN`, `SMBPASS` | SMB credentials for bos_solvers |
 | `PYPIUSER`, `PYPIPWD` | PyPI upload credentials |

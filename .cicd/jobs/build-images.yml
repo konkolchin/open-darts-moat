@@ -259,7 +259,7 @@ apptainer-builder-gpu-image:
 #
 # Two modes:
 #
-#   validation (default, every MR and protected branch)
+#   validation (default: MRs, and protected branches other than development)
 #       Assemble the image around the wheel build-linux-tahiti-image-gpu just
 #       produced. That wheel is compiled for the runner's own GPU, so the image
 #       is for testing, not for shipping -- but it costs ~8 minutes instead of a
@@ -267,10 +267,12 @@ apptainer-builder-gpu-image:
 #       image: the venv, the CUDA closure check, the runscript and the GPU
 #       self-test.
 #
-#   portable (release tags, or RUNTIME_IMAGE_MODE=portable)
+#   portable (development push/web/schedule pipelines, release tags, or
+#             RUN_RUNTIME_IMAGE=1)
 #       Compile the multi-architecture wheel first, so the image runs on every
 #       GPU generation the project supports. This is the artifact that gets
-#       published, and deploy-apptainer-runtime-gpu-image refuses anything else.
+#       published -- from every development pipeline and every release tag --
+#       and deploy-apptainer-runtime-gpu-image refuses anything else.
 #
 # See .cicd/build-linux/README.md.
 # ---------------------------------------------------------------------------
@@ -295,6 +297,13 @@ apptainer-builder-gpu-image:
     rules:
         - if: $MCP_TRIGGER_TAHITI_GPU == "1"
           when: never
+        # development publishes every pipeline's image (see
+        # deploy-apptainer-runtime-gpu-image), and only a portable image may be
+        # published -- so build it portable. Same condition as the deploy job,
+        # so a pipeline that will not publish is not charged the long build.
+        - if: $CI_COMMIT_BRANCH == "development" && $CI_PIPELINE_SOURCE =~ /^(push|web|schedule)$/
+          variables:
+            RUNTIME_IMAGE_MODE: "portable"
         - if: $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
           variables:
             RUNTIME_IMAGE_MODE: "portable"
