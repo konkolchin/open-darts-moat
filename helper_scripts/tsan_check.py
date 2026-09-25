@@ -304,7 +304,9 @@ def main():
 
     archer_lib = None if TSAN_ARCHER == '0' else resolve_archer()
     if TSAN_ARCHER == '1' and not archer_lib:
-        print('Error: TSAN_ARCHER=1 but libarcher.so was not found (set TSAN_ARCHER_LIB)')
+        print(
+            'Error: TSAN_ARCHER=1 but libarcher.so was not found (set TSAN_ARCHER_LIB)'
+        )
         sys.exit(1)
     print(f'Archer: {archer_lib or "off (using tsan.supp for OpenMP false positives)"}')
 
