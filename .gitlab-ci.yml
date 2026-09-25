@@ -38,11 +38,14 @@ variables:
   MR_NON_DRAFT: "0"
   # Model testbench (https://gitlab.com/open-darts/testbench) in the GPU runtime image, see .cicd/jobs/testbench.yml.
   #   "0" (default) -> not run
-  #   "1" -> trigger-testbench starts a testbench pipeline that runs TESTBENCH_MODELS / TESTBENCH_VARIANTS
-  #          (space-separated) on a tahiti GPU inside this pipeline's runtime image
+  #   "1" -> trigger-testbench starts a testbench pipeline that runs the variants selected by TESTBENCH_MODELS
+  #          (empty: all models), TESTBENCH_VARIANTS and TESTBENCH_TIER (space-separated) on tahiti inside this
+  #          pipeline's runtime image: on the GPU where a variant supports it, else on the CPU
   RUN_TESTBENCH: "1"
-  TESTBENCH_MODELS: "spe10"
-  TESTBENCH_VARIANTS: "full"
+  TESTBENCH_MODELS: ""
+  TESTBENCH_VARIANTS: ""
+  # every variant except the heavy or unvalidated manual ones, licence-restricted ones included (about 1.5 h)
+  TESTBENCH_TIER: "mr nightly weekly"
 
 stages:
     - pre_commit
