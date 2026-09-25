@@ -38,6 +38,11 @@ option(ENABLE_VALGRIND "Enable Valgrind instrumentation (Debug build with symbol
 
 # Turn off ThreadSanitizer support by default
 option(ENABLE_TSAN "Enable ThreadSanitizer instrumentation (-fsanitize=thread)" OFF)
+# The compile-time ignorelist (helper_scripts/tsan-ignorelist.list, Clang only) leaves
+# the GMRES kernels uninstrumented. That hides real races in them (an injected shared
+# accumulator / missing barrier in GMRES dot() was invisible), so turn it OFF for builds
+# checked with Archer (LLVM libomp), which does not need it.
+option(TSAN_USE_IGNORELIST "Apply helper_scripts/tsan-ignorelist.list to Clang TSan builds" ON)
 
 # Set build type
 if(NOT CMAKE_BUILD_TYPE)
@@ -84,7 +89,7 @@ if(ENABLE_TSAN)
     # The CI build uses GCC, so this list is enforced there via the runtime
     # suppressions file (helper_scripts/tsan.supp) instead -- see that file
     # for the matching entries.
-    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND TSAN_USE_IGNORELIST)
         set(TSAN_IGNORELIST "${CMAKE_SOURCE_DIR}/helper_scripts/tsan-ignorelist.list")
         if(EXISTS "${TSAN_IGNORELIST}")
             set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsanitize-ignorelist=${TSAN_IGNORELIST}")

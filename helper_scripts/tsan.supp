@@ -23,7 +23,11 @@
 # lazy suspend-mutex init, __kmp_suspend_initialize_thread vs.
 # __kmp_lock_suspend_mx) is the runtime racing with itself, observed even in
 # a trivial "print my thread id" program with no application code at all.
-race:__kmp_*
+# NOT `race:__kmp_*`: `race:` matches any frame of either stack and every
+# worker stack under libomp passes through __kmp_invoke_microtask, so that
+# wildcard hid every race inside an OpenMP region (verified with injected
+# races). Exact function name instead.
+race:__kmp_lock_suspend_mx*
 race:GOMP_parallel
 race:GOMP_parallel_start
 

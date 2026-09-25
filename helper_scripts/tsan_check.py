@@ -81,6 +81,9 @@ OMP_NUM_THREADS = os.environ.get('TSAN_OMP_NUM_THREADS', '4')
 # reliably exercises HYPRE/CPR + GMRES + engine init in ~15-45s under TSan.
 RUN_DAYS = float(os.environ.get('TSAN_RUN_DAYS', '30'))
 
+# Per-model wall-clock limit in seconds.
+TSAN_TIMEOUT = int(os.environ.get('TSAN_TIMEOUT', '1800'))
+
 RACE_PATTERN = re.compile(r'^WARNING: ThreadSanitizer: data race', re.MULTILINE)
 
 
@@ -173,7 +176,7 @@ def analyze_log(log_path):
     return len(RACE_PATTERN.findall(content))
 
 
-def run_tsan_for_model(model, libtsan, archer_lib=None, timeout=1800):
+def run_tsan_for_model(model, libtsan, archer_lib=None, timeout=TSAN_TIMEOUT):
     model_path = os.path.join('models', model)
     if not os.path.isdir(model_path):
         print(f"[SKIP] Model directory not found: {model_path}")
@@ -216,14 +219,20 @@ def run_tsan_for_model(model, libtsan, archer_lib=None, timeout=1800):
         f'suppressions={abs_suppression_file}:log_path={log_path}'
     )
 
+    timed_out = False
+    proc = None
     with open(prog_out, 'w') as out_f:
         try:
             proc = subprocess.run(
                 cmd, stdout=out_f, stderr=subprocess.STDOUT, env=env, timeout=timeout
             )
         except subprocess.TimeoutExpired:
+            # A racy program can hang (e.g. a corrupted shared structure), so
+            # keep going: the per-PID logs written before the kill still have
+            # to be merged and counted, otherwise the races that caused the
+            # hang are lost from the artifacts.
             print(f'ERROR: timeout running TSan for model {model}')
-            return True  # failed
+            timed_out = True
 
     # TSAN_OPTIONS log_path=<path> writes one file per process, suffixed with
     # its PID (<path>.<pid>); merge them the same way valgrind_check.py merges
@@ -236,7 +245,7 @@ def run_tsan_for_model(model, libtsan, archer_lib=None, timeout=1800):
                     merged.write(pf.read())
                 os.remove(part)
 
-    if archer_lib:
+    if archer_lib and not timed_out:
         # A silent no-op Archer (e.g. build linked against libgomp, which
         # ignores OMP_TOOL_LIBRARIES) would leave every barrier false positive
         # unsuppressed, or worse, hide nothing and mislead: fail loudly.
@@ -259,6 +268,12 @@ def run_tsan_for_model(model, libtsan, archer_lib=None, timeout=1800):
 
     elapsed = time.time() - starting_time
 
+    if timed_out:
+        print(
+            f'[FAIL] {model} timed out after {elapsed:.2f} s; '
+            f'ThreadSanitizer reported {n_races} data race(s) before the timeout'
+        )
+        return True  # failed
     if proc.returncode != 0:
         print(
             f'[FAIL] {model} returned exit code {proc.returncode},\t\t{elapsed:.2f} s'

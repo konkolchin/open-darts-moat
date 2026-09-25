@@ -14,16 +14,27 @@
 # Do not add application-code rules here: with Archer, a report in
 # open-DARTS code is worth investigating, not suppressing.
 
+# --- Matching rules: `race:` vs `race_top:` --------------------------------
+# `race:<pattern>` matches ANY frame of EITHER stack in a report. Every OpenMP
+# worker stack passes through libomp's __kmp_invoke_microtask, so a wildcard
+# like `race:__kmp_*` silently hides every race that happens inside an OpenMP
+# region -- measured: with it, injected races (an `omp critical` removed from
+# engine_super_cpu.tpp's CFL_max update, a shared interpolation workspace, ...)
+# were not reported at all. Rules here are therefore either an exact libomp
+# function name, or `race_top:` (top frame of the stack only).
+
 # --- OpenMP runtime internals ------------------------------------------------
-# libomp racing with itself (lazy suspend-mutex init, __kmp_lock_suspend_mx),
+# libomp racing with itself (lazy suspend-mutex init in __kmp_lock_suspend_mx),
 # observed in a bare "print thread id" OpenMP program with no application code.
-race:__kmp_*
+# Exact function name on purpose, not __kmp_*.
+race:__kmp_lock_suspend_mx*
 
 # --- HYPRE PMIS coarsening ---------------------------------------------------
-# hypre_BoomerAMGCoarsenPMISHost (par_coarsen.c:2639, 2656, and its
+# hypre_BoomerAMGCoarsenPMISHost (par_coarsen.c:2639, 2654, 2656, and its
 # .omp_outlined.19/.21 regions) still reports with Archer active, identically
 # with and without the interpolator cache locks. Not verified as benign or as a
-# HYPRE bug; scoped to this one function on purpose so the rest of HYPRE stays
-# visible (tsan.supp's blanket race:hypre_* is exactly what Archer lets us drop).
-# If HYPRE is ever built with TSan instrumentation, re-check this entry first.
-race:hypre_BoomerAMGCoarsenPMISHost*
+# HYPRE bug; race_top so only accesses made directly in this function's own
+# outlined regions are hidden and the rest of HYPRE stays visible (tsan.supp's
+# blanket race:hypre_* is exactly what Archer lets us drop). If HYPRE is ever
+# built with TSan instrumentation, re-check this entry first.
+race_top:hypre_BoomerAMGCoarsenPMISHost*
