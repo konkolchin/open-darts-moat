@@ -1,8 +1,10 @@
 # Clang -fsanitize-ignorelist for ThreadSanitizer builds (ENABLE_TSAN, see
-# CMakeLists.txt). No effect under GCC, which has no equivalent flag -- the
-# CI build uses GCC, so the same functions are covered there via the runtime
-# suppressions file instead (helper_scripts/tsan.supp). Kept in sync with
-# that file's GMRES entries; see there for the justification.
+# CMakeLists.txt). No effect under GCC, which has no equivalent flag; a GCC
+# build covers the same functions via the runtime suppressions file
+# (helper_scripts/tsan.supp). Kept in sync with that file's GMRES entries.
+# NOT used by the CI build (build_darts_cmake.sh -A sets TSAN_USE_IGNORELIST=OFF):
+# with Archer these kernels need no ignoring, and ignoring them hid races
+# injected into GMRES dot().
 #
 # Format: https://clang.llvm.org/docs/SanitizerSpecialCaseList.html
 [thread]

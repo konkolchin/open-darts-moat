@@ -3,6 +3,18 @@ include:
 
 tsan-check:
     extends: .linux-profiler-base
+    # Not the python:$PY_VER image of the other profiler jobs: the wheel from
+    # build-linux-tsan is linked against LLVM libomp and needs the matching
+    # sanitizer runtime and libarcher.so, which come from conda-forge. The
+    # linux-builder image already carries conda (/opt/conda).
+    image: "${CI_REGISTRY_IMAGE}/linux-builder"
+    variables:
+        CONDA_ENV: "darts-tsan-${CI_JOB_ID}"
+        PY_VER: "$DEFAULT_PY_VER"
+        # Require Archer: tsan_check.py fails if libarcher.so is missing or did
+        # not attach, instead of silently falling back to plain TSan (whose
+        # OpenMP false positives are not suppressed in this mode).
+        TSAN_ARCHER: "1"
     rules:
         # Skip on .pkl reference-upload runs (build-linux-tsan is also
         # skipped there, and this job needs it): matches valgrind-check.
@@ -20,23 +32,34 @@ tsan-check:
         - if: $CHECK_DATA_RACES == "1"
     needs:
         - build-linux-tsan
+    before_script:
+        - source /opt/conda/bin/activate
+        # libomp, the TSan runtime and libarcher.so must be the same LLVM
+        # version as the clang that built the wheel (TSAN_LLVM_VERSION).
+        - conda create -y -n ${CONDA_ENV} -c conda-forge python=${PY_VER} "llvm-openmp=${TSAN_LLVM_VERSION}" "compiler-rt=${TSAN_LLVM_VERSION}"
+        - conda activate ${CONDA_ENV}
+        # for gmsh
+        - apt-get update -qq && apt-get install -y -qq libglu1-mesa-dev libxcursor1 libxinerama1
+        - export PYTHONUNBUFFERED=1
+        - python -m pip install --upgrade pip
+        # remove flash installed by its pipelines, and get one from pip
+        - pip uninstall -y open-darts-flash || true
+        - export WHEEL_PATH="$(ls ./dist/*.whl | head -n 1)"
+        - pip install --upgrade --upgrade-strategy eager "${WHEEL_PATH}[test]"
+        # The wheel's extension modules carry an RPATH into the (already
+        # removed) build job's conda env; libomp is found through this instead.
+        - export LD_LIBRARY_PATH="${CONDA_PREFIX}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+        # No compiler is installed here, so tell tsan_check.py where the
+        # runtime and Archer are instead of asking `clang -print-file-name`.
+        - export TSAN_LIB="$(find "${CONDA_PREFIX}/lib" -name 'libclang_rt.tsan-x86_64.so' | head -n 1)"
+        - export TSAN_ARCHER_LIB="${CONDA_PREFIX}/lib/libarcher.so"
+        - echo "TSAN_LIB=${TSAN_LIB} TSAN_ARCHER_LIB=${TSAN_ARCHER_LIB}"
     script:
-        # Package name isn't stable across Debian releases (libtsan0,
-        # libtsan2, ... track GCC's sanitizer-runtime SONAME bumps), so
-        # resolve it from apt-cache instead of hardcoding one -- matches
-        # tsan_check.py's resolve_libtsan(), which doesn't hardcode the .so
-        # path either.
-        - apt-get update -qq
-        - |
-          TSAN_PKG="$(apt-cache search --names-only '^libtsan[0-9]*$' | sort -V | tail -n1 | cut -d' ' -f1)"
-          if [ -z "$TSAN_PKG" ]; then
-            echo "ERROR: no libtsan* package found in apt repositories" >&2
-            exit 1
-          fi
-          echo "Installing TSan runtime package: $TSAN_PKG"
-          apt-get install -y -qq "$TSAN_PKG"
-        - echo ">>> Running ThreadSanitizer data-race check <<<"
+        - echo ">>> Running ThreadSanitizer data-race check (Archer) <<<"
         - python helper_scripts/tsan_check.py
+    after_script:
+        - source /opt/conda/bin/activate
+        - conda env remove -n ${CONDA_ENV} --yes || true
     artifacts:
       paths:
         - models/_tsan_logs/*.log

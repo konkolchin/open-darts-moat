@@ -39,12 +39,39 @@ build-linux-tsan:
         ODLS: ''
         PY_VER: "$DEFAULT_PY_VER"
     script:
-        - echo ">>> Starting ThreadSanitizer-instrumented build <<<"
+        - echo ">>> Starting Clang ThreadSanitizer (Archer-compatible) build <<<"
+        # Why Clang and not the image's GCC 13.3: plain TSan cannot see the
+        # ordering an OpenMP barrier/fork/join provides, so every
+        # main-thread-vs-worker pair across two parallel regions is reported
+        # and the GCC job could only be made quiet by suppressions that also
+        # hid real races. LLVM's libomp + its Archer tool (libarcher.so)
+        # tells TSan about that ordering; libgomp has no such tool.
+        # The LLVM toolchain comes from conda-forge into this job's env, so
+        # the docker image itself does not change.
+        - conda install -y -c conda-forge "clangxx=${TSAN_LLVM_VERSION}" "llvm-openmp=${TSAN_LLVM_VERSION}" "compiler-rt=${TSAN_LLVM_VERSION}"
+        # The image pins GCC 13.3 through CC/CXX and a CMAKE_TOOLCHAIN_FILE
+        # (which CMake reads from the environment), and puts GCC's lib64 first
+        # on LD_LIBRARY_PATH (its libstdc++ would shadow the one the conda
+        # LLVM libs need). Drop all three for this job.
+        - unset CMAKE_TOOLCHAIN_FILE CC CXX
+        - export LD_LIBRARY_PATH="${CONDA_PREFIX}/lib"
+        - export CC="${CONDA_PREFIX}/bin/clang"
+        - export CXX="${CONDA_PREFIX}/bin/clang++"
+        - "${CXX} --version"
+        # Fail here, not later in tsan-check, if this LLVM build ships no Archer.
+        - |
+          if [ ! -f "${CONDA_PREFIX}/lib/libarcher.so" ]; then
+            echo "ERROR: ${CONDA_PREFIX}/lib/libarcher.so not found in llvm-openmp=${TSAN_LLVM_VERSION}" >&2
+            ls "${CONDA_PREFIX}/lib" | grep -i -E "omp|archer" >&2 || true
+            exit 1
+          fi
         # -m: MT (OpenMP) build -- required for a data race to be reachable
-        # at all. No -p (IPhreeqc/Reaktoro): tsan_check.py's model list
-        # doesn't touch chemistry models, so skip that dependency for a
-        # leaner, faster build.
-        - ./helper_scripts/build_darts_cmake.sh -c -w -m -j 8 -T $ODLS
+        # at all. -A: ThreadSanitizer build for Archer (implies -T, and drops
+        # the compile-time ignorelist, which would leave the GMRES kernels
+        # uninstrumented). -g: Clang for the main build and for HYPRE/SuperLU,
+        # so HYPRE's OpenMP also runs on libomp. No -p (IPhreeqc/Reaktoro):
+        # tsan_check.py's model list doesn't touch chemistry models.
+        - ./helper_scripts/build_darts_cmake.sh -c -w -m -j 8 -A -g "${CXX}" $ODLS
     artifacts:
       paths:
         - './dist/*.whl'

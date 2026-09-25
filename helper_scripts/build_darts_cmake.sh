@@ -11,7 +11,7 @@ set -o pipefail
 ################################################################################
 Help_Info()
 {
-  echo "$(basename "$0") [-h] [-c] [-t] [-w] [-m] [-r] [-a] [-b BOS_SOLVER_DIRECTORY] [-d INSTALL CONFIGURATION] [-j NUM THREADS] [-g g++-13] [-p] [-v] [-T]"
+  echo "$(basename "$0") [-h] [-c] [-t] [-w] [-m] [-r] [-a] [-b BOS_SOLVER_DIRECTORY] [-d INSTALL CONFIGURATION] [-j NUM THREADS] [-g g++-13] [-p] [-v] [-T] [-A]"
   echo "   Script to install opendarts on unix (linux and macOS)."
   echo "USAGE: "
   echo "   -h               : displays this help menu."
@@ -29,6 +29,7 @@ Help_Info()
   echo "   -p               : Enable building & installing IPhreeqc and Reaktoro (OFF by default, requires active Conda env)"
   echo "   -v               : Enable build with valgrind support (OFF by default)"
   echo "   -T               : Enable build with ThreadSanitizer support (-fsanitize=thread, OFF by default). Forces -d RelWithDebInfo unless overridden."
+  echo "   -A               : Like -T, for a Clang + LLVM libomp build that is checked with Archer (OpenMP-aware TSan): also passes -D TSAN_USE_IGNORELIST=OFF so the GMRES kernels stay instrumented. Use with -g clang++ (or CC/CXX)."
   echo "   CUDA_ARCH env var: Specify CUDA architecture(s), e.g. \"70\" or \"70;80\""
   echo "   HYPRE_OPENMP env : Build HYPRE with OpenMP (parallel BoomerAMG/ILU in CPR/MGR). Default: true; set HYPRE_OPENMP=0 to build HYPRE sequentially. Slightly changes solver numerics. Requires -c to (re)build HYPRE."
 }
@@ -98,10 +99,11 @@ gpp_version=g++   # Version of g++
 special_gpp=false # Whether a special compiler version (g++) is specified.
 valgrind=false    # Whether support valgrind profiling or not
 tsan=false        # Whether to build with ThreadSanitizer support (-fsanitize=thread)
+tsan_archer=false # Archer-checked TSan build (Clang + LLVM libomp): no compile-time ignorelist
 CUDA_ARCH="${CUDA_ARCH:-}"
 HYPRE_OPENMP="${HYPRE_OPENMP:-true}" # Build HYPRE with its own OpenMP threading (on by default; HYPRE_OPENMP=0 opts out)
 
-while getopts ":chtwmrab:d:j:g:GpvT" option; do
+while getopts ":chtwmrab:d:j:g:GpvTA" option; do
     case "$option" in
         h) # Display help
            Help_Info
@@ -138,6 +140,9 @@ while getopts ":chtwmrab:d:j:g:GpvT" option; do
            valgrind=true;;
         T) # ThreadSanitizer build => RelWithDebInfo + -fsanitize=thread
            tsan=true;;
+        A) # ThreadSanitizer build for Archer (Clang + LLVM libomp), without the ignorelist
+           tsan=true
+           tsan_archer=true;;
     esac
 done
 
@@ -147,7 +152,13 @@ done
 # even when -g gcc/g++ was requested for the main build.
 thirdparty_compiler_flags=""
 if [[ "$special_gpp" == true ]]; then
-    gcc_version="${gpp_version/g++/gcc}"
+    # g++-14 -> gcc-14, clang++-20 -> clang-20. The g++ pattern must not be applied to
+    # "clang++" (it contains "g++" and would become "clangcc").
+    if [[ "$gpp_version" == *clang++* ]]; then
+        gcc_version="${gpp_version/clang++/clang}"
+    else
+        gcc_version="${gpp_version/g++/gcc}"
+    fi
     thirdparty_compiler_flags="-D CMAKE_C_COMPILER=${gcc_version} -D CMAKE_CXX_COMPILER=${gpp_version}"
 fi
 
@@ -411,6 +422,9 @@ if [[ "$valgrind" = true ]]; then
 fi
 if [[ "$tsan" = true ]]; then
     cmake_options+=" -D ENABLE_TSAN=ON"
+fi
+if [[ "$tsan_archer" = true ]]; then
+    cmake_options+=" -D TSAN_USE_IGNORELIST=OFF"
 fi
 if [[ "$testing" == true ]]; then
     cmake_options+=" -D ENABLE_TESTING=ON"

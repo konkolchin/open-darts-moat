@@ -38,6 +38,11 @@ variables:
   # manual override to force them on for a pipeline that wouldn't
   # otherwise match those rules (e.g. a plain feature-branch push).
   # Set CHECK_DATA_RACES=1 on a manual/scheduled pipeline to force-enable them.
+  # The TSan jobs build with Clang + LLVM libomp from conda-forge and are checked
+  # with Archer (OpenMP-aware TSan), not with GCC/libgomp. One version for
+  # clangxx, llvm-openmp and compiler-rt so the sanitizer runtime, libomp and
+  # libarcher.so match the compiler that built the code.
+  TSAN_LLVM_VERSION: "23"
   # Set by workflow:rules above: "1" only for merge-request pipelines whose MR is NOT a draft.
   # Enables the longer valgrind job in MR pipelines and the test_all_models selection in models/run_test_suite2.py.
   # Marking an MR ready does not start a pipeline by itself: play the manual build-linux-valgrind job

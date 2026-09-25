@@ -1,4 +1,6 @@
-# ThreadSanitizer suppressions for open-DARTS CI (helper_scripts/tsan_check.py).
+# ThreadSanitizer suppressions for GCC/libgomp (or any non-Archer) runs of
+# helper_scripts/tsan_check.py. CI runs with Archer and uses tsan_archer.supp
+# instead; these rules only hide what plain TSan cannot know about OpenMP.
 #
 # Every rule below suppresses a *proven* ThreadSanitizer+OpenMP runtime
 # limitation, not an application bug -- see each section's comment for the

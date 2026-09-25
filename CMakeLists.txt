@@ -85,10 +85,10 @@ if(ENABLE_TSAN)
     # known ThreadSanitizer+OpenMP false positive, never a real race. Skips
     # instrumentation entirely for these functions rather than just hiding the
     # report, so it costs nothing at runtime either.
-    # Clang-only: GCC has no file/function-pattern sanitizer ignorelist flag.
-    # The CI build uses GCC, so this list is enforced there via the runtime
-    # suppressions file (helper_scripts/tsan.supp) instead -- see that file
-    # for the matching entries.
+    # Clang-only: GCC has no file/function-pattern sanitizer ignorelist flag;
+    # a GCC build enforces the same list through the runtime suppressions file
+    # (helper_scripts/tsan.supp) instead. The CI builds with Clang and checks
+    # with Archer using -A (TSAN_USE_IGNORELIST=OFF), where neither is needed.
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND TSAN_USE_IGNORELIST)
         set(TSAN_IGNORELIST "${CMAKE_SOURCE_DIR}/helper_scripts/tsan-ignorelist.list")
         if(EXISTS "${TSAN_IGNORELIST}")

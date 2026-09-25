@@ -11,6 +11,8 @@ deliberately small and biased toward models that actually exercise the
 OpenMP/MT engine + wells path, not toward physics coverage.
 
 Requires a build with -T / ENABLE_TSAN=ON (helper_scripts/build_darts_cmake.sh).
+CI uses -A (Clang + LLVM libomp, no compile-time ignorelist) with TSAN_ARCHER=1;
+see the TSAN_ARCHER notes below. A GCC/libgomp build can only run without Archer.
 """
 
 import glob
@@ -59,6 +61,7 @@ archer_suppression_file = 'helper_scripts/tsan_archer.supp'
 #   TSAN_ARCHER=1:              require Archer, fail if it is missing or inactive
 #   TSAN_ARCHER=0:              never use Archer (GCC/libgomp mode, tsan.supp)
 #   TSAN_ARCHER_LIB=<path>:     explicit libarcher.so path
+#   TSAN_LIB=<path>:            explicit TSan runtime (libclang_rt.tsan-*.so / libtsan.so)
 TSAN_ARCHER = os.environ.get('TSAN_ARCHER', 'auto').lower()
 
 # Printed by libarcher when it attached to the process (needs verbose=1).
@@ -117,7 +120,12 @@ def resolve_libtsan(prefer_clang=False):
     own; a plain system gcc/clang also each carry one). Not hardcoded: the
     exact .so version differs across toolchains and images. GCC ships
     libtsan.so, Clang libclang_rt.tsan-<arch>.so. With Archer the build is
-    Clang's, so its runtime must be preferred over a system gcc's."""
+    Clang's, so its runtime must be preferred over a system gcc's.
+    TSAN_LIB=<path> overrides the search (used where no compiler is installed,
+    e.g. a conda env that only has compiler-rt)."""
+    explicit = os.environ.get('TSAN_LIB')
+    if explicit:
+        return explicit if os.path.exists(explicit) else None
     compilers = [os.environ.get('CC'), 'gcc', 'cc', 'clang']
     if prefer_clang:
         compilers = [os.environ.get('CC'), 'clang', 'gcc', 'cc']
