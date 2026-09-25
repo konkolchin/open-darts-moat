@@ -84,13 +84,6 @@ def run(model_folder, physics_type, uniform_props=False, wells_type=None,
     '''
     t_wall_start = time.time()
 
-    try:
-        # if compiled with OpenMP, set to run with 1 thread, as mech tests are not working in the multithread version yet
-        from darts.engines import set_num_threads
-        set_num_threads(1)
-    except:
-        pass
-
     m = Model(model_folder=model_folder, physics_type=physics_type, uniform_props=uniform_props, wells_type=wells_type,
               decouple_geomech=decouple_geomech, generate_mesh=generate_mesh)
 
@@ -189,13 +182,6 @@ def run(model_folder, physics_type, uniform_props=False, wells_type=None,
     return m, data
 
 if __name__ == '__main__':
-    try:
-        # if compiled with OpenMP, set to run with 1 thread, as mech tests are not working in the multithread version yet
-        from darts.engines import set_num_threads
-        set_num_threads(1)
-    except:
-        pass
-
     # turns off mechanical to flow(pressure in this case) impact which is generally is quite small for field-scale applications. It typically improves the convergence.
     decouple_geomech = True
     #decouple_geomech = False
