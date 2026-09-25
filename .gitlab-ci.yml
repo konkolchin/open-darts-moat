@@ -40,11 +40,11 @@ variables:
   #   "0" (default) -> not run
   #   "1" -> trigger-testbench starts a testbench pipeline that runs the variants selected by TESTBENCH_MODELS
   #          (empty: all models), TESTBENCH_VARIANTS and TESTBENCH_TIER (space-separated) on tahiti inside this
-  #          pipeline's runtime image: on the GPU where a variant supports it, else on the CPU
+  #          pipeline's runtime image, all on the GPU
   RUN_TESTBENCH: "1"
   TESTBENCH_MODELS: ""
   TESTBENCH_VARIANTS: ""
-  # every variant except the heavy or unvalidated manual ones, licence-restricted ones included (about 1.5 h)
+  # every variant except the heavy or unvalidated manual ones, licence-restricted ones included (about 1 h)
   TESTBENCH_TIER: "mr nightly weekly"
 
 stages:
