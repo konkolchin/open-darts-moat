@@ -165,9 +165,13 @@ def resolve_archer():
             )
             if omp != 'libomp.so':
                 candidates.append(os.path.join(os.path.dirname(omp), 'libarcher.so'))
+                candidates.append(
+                    os.path.join(os.path.dirname(omp), 'libarcher.so.bak')
+                )
         except subprocess.CalledProcessError:
             pass
     candidates.append(os.path.join(sys.prefix, 'lib', 'libarcher.so'))
+    candidates.append(os.path.join(sys.prefix, 'lib', 'libarcher.so.bak'))
     for c in candidates:
         if os.path.exists(c):
             return c

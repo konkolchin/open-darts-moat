@@ -52,7 +52,8 @@ tsan-check:
         # No compiler is installed here, so tell tsan_check.py where the
         # runtime and Archer are instead of asking `clang -print-file-name`.
         - export TSAN_LIB="$(find "${CONDA_PREFIX}/lib" -name 'libclang_rt.tsan-x86_64.so' | head -n 1)"
-        - export TSAN_ARCHER_LIB="${CONDA_PREFIX}/lib/libarcher.so"
+        # conda-forge ships Archer as libarcher.so.bak
+        - export TSAN_ARCHER_LIB="$(ls "${CONDA_PREFIX}/lib/libarcher.so" "${CONDA_PREFIX}/lib/libarcher.so.bak" 2>/dev/null | head -n 1)"
         - echo "TSAN_LIB=${TSAN_LIB} TSAN_ARCHER_LIB=${TSAN_ARCHER_LIB}"
     script:
         - echo ">>> Running ThreadSanitizer data-race check (Archer) <<<"

@@ -58,8 +58,14 @@ build-linux-tsan:
         - export CC="${CONDA_PREFIX}/bin/clang"
         - export CXX="${CONDA_PREFIX}/bin/clang++"
         - "${CXX} --version"
-        # Fail here, not later in tsan-check, if this LLVM build ships no Archer.
+        # conda-forge's llvm-openmp ships Archer renamed to libarcher.so.bak
+        # (it is a normal shared library, loaded by explicit path through
+        # OMP_TOOL_LIBRARIES). Only fail here, not later in tsan-check, if
+        # this LLVM build ships no Archer at all.
         - |
+          if [ ! -f "${CONDA_PREFIX}/lib/libarcher.so" ] && [ -f "${CONDA_PREFIX}/lib/libarcher.so.bak" ]; then
+            ln -s libarcher.so.bak "${CONDA_PREFIX}/lib/libarcher.so"
+          fi
           if [ ! -f "${CONDA_PREFIX}/lib/libarcher.so" ]; then
             echo "ERROR: ${CONDA_PREFIX}/lib/libarcher.so not found in llvm-openmp=${TSAN_LLVM_VERSION}" >&2
             ls "${CONDA_PREFIX}/lib" | grep -i -E "omp|archer" >&2 || true
