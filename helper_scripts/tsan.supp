@@ -79,21 +79,22 @@ race:HYPRE_*
 # this file, which covers it.
 race:engine_base::init_jacobian_structure*
 
-# --- Known gap, not yet covered ---------------------------------------------
-# engine_super_cpu.tpp's assemble_jacobian_array has shown two distinct race
-# patterns under investigation:
+# --- assemble_jacobian_array: resolved as the same artifact, still not suppressed
+# engine_super_cpu.tpp's assemble_jacobian_array showed two race patterns:
 #   1. A self-race at its very first line (int id = omp_get_thread_num();)
 #      under GCC+libgomp, from two *different* calls reusing the same stack
-#      slot -- did not reproduce under Clang+libomp, consistent with the same
-#      barrier-crossing artifact as everything else in this file.
-#   2. Reads of op_vals_arr/op_ders_arr for a neighboring block, racing
-#      against the interpolator writing those same entries -- traced several
-#      examples that also looked like the barrier-crossing shape (heap reuse
-#      across sequential, non-overlapping calls), but not exhaustively, so
-#      this one is not yet fully resolved either way.
-# Neither is suppressed here: assemble_jacobian_array is exactly where a real
-# regression of either the interpolator-cache bug or a genuinely new race
-# would also show up, so this function is deliberately left uncovered rather
-# than guessed at. If a CI run reproduces one of these, add a rule scoped as
-# narrowly as possible (e.g. by exact source line, not the whole function)
-# after re-verifying it's still the same artifact.
+#      slot.
+#   2. Reads of op_vals_arr/op_ders_arr for a neighboring block racing against
+#      the interpolator writing those same entries (interpolate_point_with_
+#      derivatives_ws, multilinear_interpolator_common.h:245).
+# Both are now confirmed barrier-crossing artifacts: with Archer active
+# (helper_scripts/tsan_archer.supp; Clang + LLVM libomp, geothermal
+# cpg_sloping_fault, 4 threads) neither reports, and neither does any
+# interpolator cache report (point_data/hypercube_data), with or without the
+# cache locks. Every plain-TSan report of that shape is a main-thread vs
+# worker-thread pair across an OpenMP fork/join.
+# They are still not suppressed here, deliberately: this file has no way to
+# tell such a pair from a real regression in the same function. Prefer running
+# with Archer (TSAN_ARCHER=1 in tsan_check.py) over adding rules for them; if
+# the GCC-mode CI job reports one, add a rule scoped as narrowly as possible
+# (exact source line, not the whole function).

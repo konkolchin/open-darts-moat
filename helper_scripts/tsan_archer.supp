@@ -1,0 +1,29 @@
+# ThreadSanitizer suppressions used by helper_scripts/tsan_check.py when Archer
+# (LLVM's OpenMP-aware TSan tool, libarcher.so) is active. Use with a Clang
+# build against LLVM libomp; GCC/libgomp has no Archer support, that build
+# keeps using helper_scripts/tsan.supp.
+#
+# Archer tells TSan about OpenMP fork/join/barrier ordering, so the
+# barrier-crossing false positives that tsan.supp has to hide (GMRES kernels,
+# HYPRE relaxation/matvec/prefix sums, init_jacobian_structure, interpolator
+# cache and Jacobian-assembly reads across OpenMP regions) do not occur.
+# Measured on models/cpg_sloping_fault (geothermal 51x51x1, OMP_NUM_THREADS=4,
+# Clang 23 + LLVM libomp, ~40 simulated Newton-step minutes):
+#   without Archer: 700-1000 reports, ~90% in HYPRE, rest GMRES/engine/interpolator
+#   with Archer:    14 reports, all in the two patterns below
+# Do not add application-code rules here: with Archer, a report in
+# open-DARTS code is worth investigating, not suppressing.
+
+# --- OpenMP runtime internals ------------------------------------------------
+# libomp racing with itself (lazy suspend-mutex init, __kmp_lock_suspend_mx),
+# observed in a bare "print thread id" OpenMP program with no application code.
+race:__kmp_*
+
+# --- HYPRE PMIS coarsening ---------------------------------------------------
+# hypre_BoomerAMGCoarsenPMISHost (par_coarsen.c:2639, 2656, and its
+# .omp_outlined.19/.21 regions) still reports with Archer active, identically
+# with and without the interpolator cache locks. Not verified as benign or as a
+# HYPRE bug; scoped to this one function on purpose so the rest of HYPRE stays
+# visible (tsan.supp's blanket race:hypre_* is exactly what Archer lets us drop).
+# If HYPRE is ever built with TSan instrumentation, re-check this entry first.
+race:hypre_BoomerAMGCoarsenPMISHost*

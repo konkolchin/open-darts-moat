@@ -47,6 +47,23 @@ log_folder = os.path.join('models', '_tsan_logs')
 # entry.
 suppression_file = 'helper_scripts/tsan.supp'
 
+# Suppressions used instead when Archer is active (see below): only the two
+# patterns that still report once OpenMP synchronization is visible to TSan.
+archer_suppression_file = 'helper_scripts/tsan_archer.supp'
+
+# Archer (LLVM's OpenMP-aware TSan tool, libarcher.so) makes TSan see OpenMP
+# fork/join/barrier ordering, which removes the barrier-crossing false
+# positives that tsan.supp otherwise has to hide. Needs a Clang build linked
+# against LLVM libomp (GCC's libgomp has no OMPT/Archer support).
+#   TSAN_ARCHER=auto (default): use Archer if libarcher.so is found
+#   TSAN_ARCHER=1:              require Archer, fail if it is missing or inactive
+#   TSAN_ARCHER=0:              never use Archer (GCC/libgomp mode, tsan.supp)
+#   TSAN_ARCHER_LIB=<path>:     explicit libarcher.so path
+TSAN_ARCHER = os.environ.get('TSAN_ARCHER', 'auto').lower()
+
+# Printed by libarcher when it attached to the process (needs verbose=1).
+ARCHER_BANNER = 'Archer detected OpenMP application with TSan'
+
 # how many threads to run each model with: >1 is required for the race to be
 # reachable at all (darts.engines defaults to half the machine's cores unless
 # OMP_NUM_THREADS is set, so this just pins it to something small and fixed
@@ -91,24 +108,58 @@ def run_model(model):
     return success
 
 
-def resolve_libtsan():
+def resolve_libtsan(prefer_clang=False):
     """Find the runtime TSan library to LD_PRELOAD, matching whichever
     compiler actually built it (the CI image's from-source GCC bundles its
     own; a plain system gcc/clang also each carry one). Not hardcoded: the
-    exact .so version differs across toolchains and images."""
-    for cc in (os.environ.get('CC'), 'gcc', 'cc', 'clang'):
+    exact .so version differs across toolchains and images. GCC ships
+    libtsan.so, Clang libclang_rt.tsan-<arch>.so. With Archer the build is
+    Clang's, so its runtime must be preferred over a system gcc's."""
+    compilers = [os.environ.get('CC'), 'gcc', 'cc', 'clang']
+    if prefer_clang:
+        compilers = [os.environ.get('CC'), 'clang', 'gcc', 'cc']
+    names = ['libtsan.so', 'libclang_rt.tsan-x86_64.so']
+    for cc in compilers:
         if not cc or not shutil.which(cc):
             continue
+        for name in names:
+            try:
+                path = (
+                    subprocess.check_output([cc, f'-print-file-name={name}'])
+                    .decode()
+                    .strip()
+                )
+            except subprocess.CalledProcessError:
+                continue
+            if path and path != name and os.path.exists(path):
+                return path
+    return None
+
+
+def resolve_archer():
+    """Locate libarcher.so, or None. Search order: TSAN_ARCHER_LIB, the
+    directory of the active Clang's libomp, then this Python's prefix (conda
+    envs put libomp/libarcher in <prefix>/lib)."""
+    explicit = os.environ.get('TSAN_ARCHER_LIB')
+    if explicit:
+        return explicit if os.path.exists(explicit) else None
+    candidates = []
+    clang = shutil.which(os.environ.get('CC', '')) or shutil.which('clang')
+    if clang:
         try:
-            path = (
-                subprocess.check_output([cc, '-print-file-name=libtsan.so'])
+            omp = (
+                subprocess.check_output([clang, '-print-file-name=libomp.so'])
                 .decode()
                 .strip()
             )
+            if omp != 'libomp.so':
+                candidates.append(os.path.join(os.path.dirname(omp), 'libarcher.so'))
         except subprocess.CalledProcessError:
-            continue
-        if path and path != 'libtsan.so' and os.path.exists(path):
-            return path
+            pass
+    candidates.append(os.path.join(sys.prefix, 'lib', 'libarcher.so'))
+    for c in candidates:
+        if os.path.exists(c):
+            return c
     return None
 
 
@@ -122,14 +173,16 @@ def analyze_log(log_path):
     return len(RACE_PATTERN.findall(content))
 
 
-def run_tsan_for_model(model, libtsan, timeout=1800):
+def run_tsan_for_model(model, libtsan, archer_lib=None, timeout=1800):
     model_path = os.path.join('models', model)
     if not os.path.isdir(model_path):
         print(f"[SKIP] Model directory not found: {model_path}")
         return True  # failed
 
     abs_log_folder = os.path.abspath(log_folder)
-    abs_suppression_file = os.path.abspath(suppression_file)
+    abs_suppression_file = os.path.abspath(
+        archer_suppression_file if archer_lib else suppression_file
+    )
     os.makedirs(abs_log_folder, exist_ok=True)
 
     log_path = os.path.join(abs_log_folder, f'{model}.tsan.log')
@@ -152,6 +205,9 @@ def run_tsan_for_model(model, libtsan, timeout=1800):
     env = os.environ.copy()
     env['LD_PRELOAD'] = libtsan
     env['OMP_NUM_THREADS'] = OMP_NUM_THREADS
+    if archer_lib:
+        env['OMP_TOOL_LIBRARIES'] = archer_lib
+        env['ARCHER_OPTIONS'] = 'verbose=1'
     # exitcode=0: don't let TSan's own exit-code-on-warning decide pass/fail --
     # this script derives that from the (suppression-aware) log content
     # instead, same reasoning as valgrind_check.py's --error-exitcode=0.
@@ -180,9 +236,25 @@ def run_tsan_for_model(model, libtsan, timeout=1800):
                     merged.write(pf.read())
                 os.remove(part)
 
+    if archer_lib:
+        # A silent no-op Archer (e.g. build linked against libgomp, which
+        # ignores OMP_TOOL_LIBRARIES) would leave every barrier false positive
+        # unsuppressed, or worse, hide nothing and mislead: fail loudly.
+        try:
+            banner_seen = ARCHER_BANNER in open(prog_out, errors='replace').read()
+        except FileNotFoundError:
+            banner_seen = False
+        if not banner_seen:
+            print(
+                f'[FAIL] Archer requested ({archer_lib}) but not active for model {model}: '
+                'is the build a Clang build linked against LLVM libomp?'
+            )
+            return True
+
     n_races = analyze_log(log_path)
     with open(summary_file, 'w') as sf:
         sf.write(f'ThreadSanitizer summary for model: {model}\n')
+        sf.write(f'Archer: {archer_lib or "off"}\n')
         sf.write(f'Data races (post-suppression): {n_races}\n')
 
     elapsed = time.time() - starting_time
@@ -203,23 +275,34 @@ def run_tsan_for_model(model, libtsan, timeout=1800):
 
 
 def main():
-    libtsan = resolve_libtsan()
+    if TSAN_ARCHER not in ('auto', '0', '1'):
+        print(f'Error: TSAN_ARCHER must be auto, 0 or 1, got {TSAN_ARCHER!r}')
+        sys.exit(1)
+
+    archer_lib = None if TSAN_ARCHER == '0' else resolve_archer()
+    if TSAN_ARCHER == '1' and not archer_lib:
+        print('Error: TSAN_ARCHER=1 but libarcher.so was not found (set TSAN_ARCHER_LIB)')
+        sys.exit(1)
+    print(f'Archer: {archer_lib or "off (using tsan.supp for OpenMP false positives)"}')
+
+    libtsan = resolve_libtsan(prefer_clang=bool(archer_lib))
     if not libtsan:
         print(
-            'Error: could not locate libtsan.so via any of gcc/cc/clang -print-file-name'
+            'Error: could not locate the TSan runtime via any of gcc/cc/clang -print-file-name'
         )
         sys.exit(1)
     print(f'Using TSan runtime: {libtsan}')
 
-    if not os.path.exists(suppression_file):
-        print(f'Error: suppression file not found: {suppression_file}')
+    supp = archer_suppression_file if archer_lib else suppression_file
+    if not os.path.exists(supp):
+        print(f'Error: suppression file not found: {supp}')
         sys.exit(1)
 
     os.makedirs(log_folder, exist_ok=True)
 
     all_ok = True
     for model in tsan_models:
-        result = run_tsan_for_model(model, libtsan)
+        result = run_tsan_for_model(model, libtsan, archer_lib)
         if result:
             all_ok = False
 
