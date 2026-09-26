@@ -256,7 +256,7 @@ platforms:
   classes change: the solver is injected through `engine.set_linear_solver` and can be
   switched mid-run with `model.linear_solver.update_solver(spec=...)` exactly like the
   CPU registry specs — so a run may use cuDSS for one stage and GMRES + FS-CPR for the
-  next (see `models/displaced_fault_reactivation`, `config['linear_solver']`).
+  next (see `models/mechanics/displaced_fault_reactivation`, `config['linear_solver']`).
   Requires a CUDA build of open-DARTS; `Spec.available()` tells whether this build
   carries the solver, and `build()` raises `NotImplementedError` otherwise.
 

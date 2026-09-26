@@ -101,7 +101,9 @@ def run_testing(platform, overwrite, heavy_models, test_all_models):
     # lane, including the multi-variable-flow ones (NE = N_VARS - 3 > 1: thermo
     # or multi-phase flow coupled to mechanics), whose flow stage is a nested
     # block CPR -- see fs_cpr_solver_config::p_stage_type.
-    test_dirs_mech = ['1ph_1comp_poroelastic_analytics']
+    # All mechanics models live under models/mechanics/.
+    mech_dir = 'mechanics'
+    test_dirs_mech = [os.path.join(mech_dir, '1ph_1comp_poroelastic_analytics')]
     test_args_mech = []
     mech_cases = ['terzaghi', 'mandel', 'terzaghi_two_layers', 'bai']  # bai -> NE = 2
     for case in mech_cases:
@@ -113,15 +115,15 @@ def run_testing(platform, overwrite, heavy_models, test_all_models):
                     continue
                 test_args_mech.append([case, discr_name, mesh])
 
-    test_dirs_mech += ['1ph_1comp_poroelastic_convergence']  # NE = 2
+    test_dirs_mech += [os.path.join(mech_dir, '1ph_1comp_poroelastic_convergence')]  # NE = 2
     test_args_mech = [test_args_mech, [['']]]  # no args for the convergence test
     # 1D elastic wave pulse (dynamic poromechanics, inertia time integration): backward Euler,
     # generalized-alpha and Bathe schemes compared against small npz references
-    test_dirs_mech += ['elastic_wave_1d']
+    test_dirs_mech += [os.path.join(mech_dir, 'elastic_wave_1d')]
     test_args_mech += [[[case] for case in ('backward_euler', 'generalized_alpha_0.5', 'bathe')]]
 
     if platform == 'cpu':
-        test_dirs_mech += ['SPE10_mech']
+        test_dirs_mech += [os.path.join(mech_dir, 'SPE10_mech')]
         physics_list = ['single_phase', 'single_phase_thermal', 'dead_oil', 'dead_oil_thermal']
         meshes_list = ['data_10_10_10']
         test_args_mech_spe10 = []
@@ -131,7 +133,7 @@ def run_testing(platform, overwrite, heavy_models, test_all_models):
         test_args_mech += [test_args_mech_spe10]
 
     if heavy_models:
-        test_dirs_mech += ['displaced_fault_reactivation']
+        test_dirs_mech += [os.path.join(mech_dir, 'displaced_fault_reactivation')]
         test_args_fault = []
         config = {'mode': 'quasi_static',
                   'timesteps': [1.0],

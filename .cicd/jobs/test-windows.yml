@@ -62,9 +62,8 @@
     artifacts:
       paths:
         - '.\models\_logs\*.log'
-        - '.\models\chemistry\_logs\chemistry\*.log'
         - '.\models\fracture_network\meshes*\*.log'
-        - '.\models\displaced_fault_reactivation\meshes\*.log'
+        - '.\models\mechanics\displaced_fault_reactivation\meshes\*.log'
         - '.\models\pkl_win.zip'
       when: always
       expire_in: 1 week

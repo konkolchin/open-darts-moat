@@ -33,8 +33,12 @@ repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
     hooks:
+      # SPE10 20x40x40 permeability table (~800 KB): whitespace-normalising it rewrites every line,
+      # so git sees a new large file instead of a rename and check-added-large-files rejects it.
       - id: end-of-file-fixer
+        exclude: ^models/mechanics/SPE10_mech/meshes/data_20_40_40/perm\.txt$
       - id: trailing-whitespace
+        exclude: ^models/mechanics/SPE10_mech/meshes/data_20_40_40/perm\.txt$
       - id: check-yaml
         files: ^((.cicd|helper_scripts)/.*\.ya?ml|\.gitlab-ci\.ya?ml)$
       - id: check-toml

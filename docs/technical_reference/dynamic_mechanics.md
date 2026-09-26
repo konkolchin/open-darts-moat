@@ -52,7 +52,7 @@ state untouched.
 
 ## Which scheme to use
 
-Benchmark `models/elastic_wave_1d` (thesis Sec. 6.4.1): a 10 m elastic column,
+Benchmark `models/mechanics/elastic_wave_1d` (thesis Sec. 6.4.1): a 10 m elastic column,
 $E = 1$ GPa, $\nu = 0.25$, $\rho = 2406$ kg/m$^3$, rollers, a rectangular
 compression pulse of −0.01 m lasting 1 ms prescribed at the top; d'Alembert
 solution for comparison. With 100 cells and CFL $= c_p\Delta t/\Delta z = 0.706$
@@ -75,7 +75,7 @@ solution for comparison. With 100 cells and CFL $= c_p\Delta t/\Delta z = 0.706$
 ![All methods against the propagating step wave](images/elastic_wave_1d_step_wave.png)
 
 *All schemes against the analytical step wave at t = 2 ms and 12 ms (`compare_schemes.py`,
-`models/elastic_wave_1d/figures/step_wave_comparison.png`).*
+`models/mechanics/elastic_wave_1d/figures/step_wave_comparison.png`).*
 
 The non-dissipative
 trapezoidal rule reproduces the "multiple spurious oscillations across the domain"
@@ -97,7 +97,7 @@ config = {'mode': 'mixed', 'depletion': {'mode': 'well', 'value': -250.0}, 'fric
           'time_integration': {'scheme': 'generalized_alpha', 'rho_inf': 0.5, 'kv_damping': 0.1}}
 ```
 
-and `models/displaced_fault_reactivation/dynamic_benchmark.py` runs the mixed
+and `models/mechanics/displaced_fault_reactivation/dynamic_benchmark.py` runs the mixed
 quasi-static/dynamic case for a chosen scheme with per-step diagnostics of the
 fault response (slip area, slip rate, seismic moment, traction roughness, Newton
 counts).
@@ -106,7 +106,7 @@ counts).
 
 ![Convergence of all schemes under joint space-time refinement](images/elastic_wave_1d_convergence.png)
 
-`models/elastic_wave_1d/convergence_study.py` produces the figure above and
+`models/mechanics/elastic_wave_1d/convergence_study.py` produces the figure above and
 `figures/convergence.md` (joint refinement nz = 50, 100, 200, 400 at CFL 0.706, L2
 error of u_z against the d'Alembert solution before the first reflection). On the
 rectangular pulse of the thesis every scheme is limited to observed orders of
@@ -225,7 +225,7 @@ practical points:
 
 ## Full quasi-static → dynamic → quasi-static run
 
-`models/displaced_fault_reactivation/run_full.py` runs the complete sequence of the
+`models/mechanics/displaced_fault_reactivation/run_full.py` runs the complete sequence of the
 well-depletion, slip-weakening case on one mesh: quasi-static production until the
 Newton loop fails at nucleation, the fully dynamic co-seismic stage, and — once the
 slipping area has dropped below 0.5 % of its peak after at least 100 dynamic steps —
@@ -400,7 +400,7 @@ at 162 k.
 - The Bathe second sub-step uses `Xn1`/`vel_n1` (level $n$) and `Xn`/`vel`
   (level $n+\gamma$); a failed second sub-step leaves the engine at
   $t^{n+\gamma}$ and the driver simply continues from there.
-- `models/elastic_wave_1d` uses a column two cells wide: on a one-cell-wide column
+- `models/mechanics/elastic_wave_1d` uses a column two cells wide: on a one-cell-wide column
   the roller side faces make the in-plane gradient reconstruction of
   `pm_discretizer` degenerate ($\sim 10^{30}$ entries in the $u_x, u_y$ rows).
 

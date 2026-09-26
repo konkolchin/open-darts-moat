@@ -61,8 +61,9 @@ The `LOG` argument enables verbose performance checking. Logs are written to
 | CPG | `cpg_sloping_fault` | Multiple sub-cases |
 | Fracture network | `fracture_network` | Cases 1, 4, 5 |
 | Chemistry (Phreeqc) | `chemistry/carbonated_water` | Requires IPhreeqc |
-| Poromechanics | `1ph_1comp_poroelastic_*`, `SPE10_mech` | Terzaghi, Mandel, Bai |
-| Fault reactivation | `displaced_fault_reactivation` | |
+| Poromechanics | `mechanics/1ph_1comp_poroelastic_*`, `mechanics/SPE10_mech` | Terzaghi, Mandel, Bai; SPE10 CPU only |
+| Elastodynamics | `mechanics/elastic_wave_1d` | Backward Euler, generalized-alpha, Bathe |
+| Fault reactivation | `mechanics/displaced_fault_reactivation` | |
 
 ---
 
@@ -103,8 +104,8 @@ ctest
 
 ## Test Results and Artifacts
 
-- **Logs**: `models/_logs/*.log`
-- **Chemistry logs**: `models/chemistry/_logs/chemistry/*.log`
+- **Logs**: `models/_logs/*.log` (nested model dirs are flattened, e.g.
+  `mechanics__elastic_wave_1d_bathe.log`)
 - **Reference data**: PKL files archived via `models/archive_pkl.sh`
 - **Performance comparison**: test runner compares simulation results against
   reference PKL files. Regressions are reported as failures.
@@ -137,7 +138,8 @@ GPU tests run separately (`.cicd/jobs/test-linux-gpu.yml`) and require the
 
 ## Writing New Tests
 
-1. Create a new model directory under `models/` with a `main.py` entry point.
+1. Create a new model directory under `models/` with a `main.py` entry point
+   (geomechanics models go under `models/mechanics/`).
 2. The script should be runnable via `darts <script_path_name>` (typically `darts main.py` from the model directory).
 3. Add the model name to the test list in `run_test_suite2.py`.
 4. Generate reference PKL files on a verified run.

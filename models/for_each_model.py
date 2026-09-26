@@ -23,6 +23,11 @@ def _ensure_parent_dir(path):
     if parent and not os.path.exists(parent):
         os.makedirs(parent, exist_ok=True)
 
+def _log_name(dir):
+    """Flatten a (possibly nested) model directory into a log-file stem, e.g. mechanics/SPE10_mech ->
+    mechanics__SPE10_mech, so every test log lands directly in models/_logs (same rule as check_performance)."""
+    return os.path.normpath(str(dir)).replace(os.sep, '__')
+
 def _sigterm_handler():
     print("received SIGABRT")
     sys.exit()
@@ -148,6 +153,8 @@ def for_each_model_adjoint(root_path, model_procedure, accepted_paths=[], exclud
     return failed
 
 def run_single_test(dir, module_name, args, ret_value, platform):
+    # the process starts in the models root (run_tests); keep the logs there for nested dirs too
+    logs_folder = os.path.join(os.path.abspath(os.curdir), '_logs')
 
     # step in target folder
     os.chdir(dir)
@@ -180,8 +187,7 @@ def run_single_test(dir, module_name, args, ret_value, platform):
         args_str = args_str.replace(os.sep, '_')
         # perform required procedures
         print("Running {:<30}".format(dir + ': ' + args_str), flush=True)
-        log_file = os.path.join(os.path.join(os.path.abspath(os.pardir), '_logs'),
-                                str(dir) + '_' + args_str + '.log')
+        log_file = os.path.join(logs_folder, _log_name(dir) + '_' + args_str + '.log')
         _ensure_parent_dir(log_file)
         f = open(log_file, 'w')
         f.close()
@@ -242,7 +248,7 @@ def run_tests(root_path, test_dirs=[], test_args=[], overwrite='0', platform='cp
                     arg_label = '_'.join(f'{k}-{v}' for k, v in arg.items())
             else:
                 arg_label = 'run'
-            log_file = os.path.join(logs_folder, str(dir) + '_' + arg_label + '.log')
+            log_file = os.path.join(logs_folder, _log_name(dir) + '_' + arg_label + '.log')
             _ensure_parent_dir(log_file)
             f = open(log_file, "w")
             f.close()
