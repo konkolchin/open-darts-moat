@@ -21,7 +21,7 @@ deploy-testpypi:
         REPOUSER: $TESTPYPIUSER
         REPOPWD: $TESTPYPIPWD
 
-# pick all whl ODLS-artifacts (windows/linux, different python versions) and upload to test pipy
+# pick all whl ODLS-artifacts (windows/linux/macos, different python versions) and upload to test pipy
 # TODO auto-increment package version (in pyproject.toml and .gitlab-ci.yml) and add git tag; now it is done manually
 .deploy-pypi:
     stage: deploy
@@ -43,6 +43,7 @@ deploy-testpypi:
         # get the wheels from the build stage
         - build-linux
         - build-windows
+        - build-macos
 
 deploy-zenodo:
     stage: deploy

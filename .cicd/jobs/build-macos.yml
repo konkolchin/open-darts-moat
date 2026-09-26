@@ -1,0 +1,75 @@
+# macOS (Apple Silicon) CPU build with the in-tree open-source solvers.
+# There is no -BOS twin: the proprietary bos_solvers artifacts are Linux/Windows only.
+#
+# Toolchain: Apple Clang does not accept -fopenmp, and the MT build (engines,
+# interpolators, HYPRE) requires OpenMP. The conda-forge clang (c-compiler /
+# cxx-compiler) plus llvm-openmp are installed into the job env instead; their
+# activation scripts export CC/CXX/CPPFLAGS/LDFLAGS, which both the thirdparty
+# cmake calls and the main build pick up without extra flags.
+
+.macos-runner:
+    # Will be executed on runner with macos tag - that assumed to run on macOS host with shell executor
+    tags:
+        - macos
+    variables:
+        CONDA_ENV: "darts-mac-${CI_JOB_ID}"
+        MACOSX_DEPLOYMENT_TARGET: "11.0"
+    rules:
+        - if: '$PY_VER == $DEFAULT_PY_VER && ($CI_COMMIT_REF_PROTECTED == "true" || $CI_PIPELINE_SOURCE == "merge_request_event" || $TEST_CUSTOM_BRANCH == "1")'
+        - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
+        - if: $TEST_ALL_PYTHONS == "1"
+
+.build-macos:
+    extends: .macos-runner
+    stage: build
+    needs: []
+    variables:
+        # Same reduced interpolator set as the Linux/Windows builds: keeps the
+        # heavy py_operator_set_interpolator_*_part*.cpp TUs within runner memory.
+        OD_CMAKE_ARGS: "-D OPENDARTS_INTERPOLATOR_PROFILE=MINIMAL"
+        BUILD_NT: "4"
+    before_script:
+        - echo 'before build-macos'
+        - source ./helper_scripts/ci_macos_conda.sh
+        - conda create -n ${CONDA_ENV} -c conda-forge --yes python=${PY_VER} c-compiler cxx-compiler llvm-openmp cmake make git
+        # activate after the install so the compiler activation scripts export CC/CXX
+        - conda activate ${CONDA_ENV}
+        - echo "CC=$CC CXX=$CXX"
+        - python -m pip install --upgrade pip setuptools wheel delocate
+    script:
+        - echo "build *.so on macOS started with ODLS=$ODLS"
+        - ./helper_scripts/build_darts_cmake.sh -c -w -t -m -j $BUILD_NT $ODLS -p
+        # Bundle the non-system dylibs (libomp, libc++ from the conda env) into
+        # the wheel so it installs into a plain Python env without conda.
+        - rm -rf wheelhouse
+        - delocate-listdeps --all dist/*.whl
+        - delocate-wheel -v -w wheelhouse dist/*.whl
+        - rm -f dist/*.whl
+        - mv wheelhouse/*.whl dist/
+        - ls -l dist
+        # The Clang branch of CMakeLists.txt has no warning-suppression list, so
+        # its warning count is not comparable to the GNU/MSVC builds: report it,
+        # but do not gate development/main on it as build-linux/build-windows do.
+        - |
+          WARN_COUNT=$(sed -n 's/.*OPENDARTS_WARNING_COUNT=\([0-9][0-9]*\).*/\1/p' make_darts.log 2>/dev/null | tail -1)
+          echo "open-DARTS compilation warnings on macOS: ${WARN_COUNT:-0}"
+    after_script:
+        - source ./helper_scripts/ci_macos_conda.sh
+        - conda env remove -n ${CONDA_ENV} --yes || true
+    artifacts:
+      paths:
+        - './dist/*.whl'
+        - '*.log'
+      expire_in: 1 week
+      when: always
+
+build-macos:
+    extends: .build-macos
+    variables:
+        ODLS: ''              # in-tree open-darts linear solvers (open-source)
+    parallel:
+        matrix:
+            - PY_VER: '3.10'
+            - PY_VER: '3.11'
+            - PY_VER: '3.12'
+            - PY_VER: '3.13'
