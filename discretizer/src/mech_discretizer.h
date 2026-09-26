@@ -131,7 +131,7 @@ namespace dis
 	{
 	protected:
 
-	static const uint8_t n_unknowns; ///< The number of variables per cell.
+	static constexpr uint8_t n_unknowns = (MODE == THERMOPOROELASTIC) ? (ND + 2) : (ND + 1); ///< The number of variables per cell.
 
 	/**
 	  * @brief Cached matrices structure holding terms for co-normal decomposition
@@ -144,7 +144,7 @@ namespace dis
 	  Matrix y1, y2;  ///< 3x1 vectors, tangential components of vectors between cell and interface centers.
 	  value_t r1, r2; ///< Distances from cell centers to the interface.
 	  };
-	  
+
 	std::vector<std::map<index_t, InnerMatrices>> inner; ///< Cached matrices for matrix-matrix connections.
 
 	std::unordered_map<index_t, Matrix> pre_grad_A_u; ///< Pre-allocated matrices for gradient reconstruction.
@@ -168,7 +168,7 @@ namespace dis
 	  * @return std::pair<bool, size_t> A pair where the first element is true if found,
 	  *         false otherwise, and the second element is the position in the vector.
 	  */
-	  inline std::pair<bool, size_t> findInVector(const std::vector<index_t>& vec, 
+	  inline std::pair<bool, size_t> findInVector(const std::vector<index_t>& vec,
 												  const index_t& element)
 	  {
 	  for (size_t i = 0; i < vec.size(); ++i)
@@ -189,9 +189,9 @@ namespace dis
 	  * @param cell_id The ID of the cell.
 	  * @param conn_id The ID of the connection.
 	  */
-	  void calc_matrix_matrix_mech(const mesh::Connection& conn, 
-									MechApproximation<MODE>& flux, 
-									index_t cell_id, 
+	  void calc_matrix_matrix_mech(const mesh::Connection& conn,
+									MechApproximation<MODE>& flux,
+									index_t cell_id,
 									index_t conn_id);
 
 	/**
@@ -201,8 +201,8 @@ namespace dis
 	  * @param flux The flux to store approximation.
 	  * @param conn_id The ID of the connection.
 	  */
-	  void calc_matrix_boundary_mech(const mesh::Connection& conn, 
-									  MechApproximation<MODE>& flux, 
+	  void calc_matrix_boundary_mech(const mesh::Connection& conn,
+									  MechApproximation<MODE>& flux,
 									  index_t conn_id);
 
 	/**
@@ -234,7 +234,7 @@ namespace dis
 		  // block_biot[abs(block_biot) < EQUALITY_TOLERANCE] = 0.0;
 		  // block_vol_strain[abs(block_vol_strain) < EQUALITY_TOLERANCE] = 0.0;
 		  // add transmissibilities
-		  if (abs(block_hooke).max() > EQUALITY_TOLERANCE || 
+		  if (abs(block_hooke).max() > EQUALITY_TOLERANCE ||
 			  abs(block_biot).max() > EQUALITY_TOLERANCE ||
 			  abs(block_vol_strain).max() > EQUALITY_TOLERANCE ||
 			  abs(coef_darcy) > EQUALITY_TOLERANCE)
