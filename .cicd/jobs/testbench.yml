@@ -3,7 +3,7 @@
 # Opt-in: set RUN_TESTBENCH=1 for the pipeline (web form, API or schedule). The job starts a pipeline in
 # open-darts/testbench whose gpu job (testbench .cicd/jobs/gpu.yml) runs on the tahiti runner, inside the SIF that
 # apptainer-runtime-gpu-image built here, and runs the variants selected by TESTBENCH_MODELS / TESTBENCH_VARIANTS /
-# TESTBENCH_TIER (defaults in .gitlab-ci.yml), all on the GPU.
+# TESTBENCH_TIER without TESTBENCH_EXCLUDE_VARIANTS (defaults in .gitlab-ci.yml: no smoke tests), all on the GPU.
 # strategy: depend makes this job, and so this pipeline, fail when the testbench run fails.
 #
 # The image is passed as RUNTIME_IMAGE (that job's dotenv): the SIF apptainer-runtime-gpu-image built for this commit,
@@ -19,7 +19,7 @@ trigger-testbench:
     # only these global defaults: the rules below read RUN_TESTBENCH, and inherit also limits what they can see;
     # the rest of this project's pipeline switches are not forwarded
     inherit:
-        variables: [RUN_TESTBENCH, TESTBENCH_MODELS, TESTBENCH_VARIANTS, TESTBENCH_TIER]
+        variables: [RUN_TESTBENCH, TESTBENCH_MODELS, TESTBENCH_VARIANTS, TESTBENCH_TIER, TESTBENCH_EXCLUDE_VARIANTS]
     variables:
         RUNTIME_IMAGE: $RUNTIME_IMAGE
         OPEN_DARTS_PROJECT: $CI_PROJECT_PATH
@@ -32,7 +32,7 @@ trigger-testbench:
         strategy: depend
         forward:
             yaml_variables: true
-            # so that TESTBENCH_MODELS / TESTBENCH_VARIANTS / TESTBENCH_TIER set for this pipeline override the defaults
+            # so that TESTBENCH_* set for this pipeline (web form, API, schedule) override the defaults
             pipeline_variables: true
     rules:
         - if: $RUN_TESTBENCH != "1"

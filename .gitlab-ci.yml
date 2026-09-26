@@ -39,13 +39,16 @@ variables:
   # Model testbench (https://gitlab.com/open-darts/testbench) in the GPU runtime image, see .cicd/jobs/testbench.yml.
   #   "0" (default) -> not run
   #   "1" -> trigger-testbench starts a testbench pipeline that runs the variants selected by TESTBENCH_MODELS
-  #          (empty: all models), TESTBENCH_VARIANTS and TESTBENCH_TIER (space-separated) on tahiti inside this
-  #          pipeline's runtime image, all on the GPU
+  #          (empty: all models), TESTBENCH_VARIANTS and TESTBENCH_TIER, without those whose name matches
+  #          TESTBENCH_EXCLUDE_VARIANTS (all space-separated), on tahiti inside this pipeline's runtime image, all on
+  #          the GPU
   RUN_TESTBENCH: "1"
   TESTBENCH_MODELS: ""
   TESTBENCH_VARIANTS: ""
   # every variant except the heavy or unvalidated manual ones, licence-restricted ones included (about 1 h)
   TESTBENCH_TIER: "mr nightly weekly"
+  # no smoke tests (the variants named smoke or smoke-*)
+  TESTBENCH_EXCLUDE_VARIANTS: "smoke*"
 
 stages:
     - pre_commit
