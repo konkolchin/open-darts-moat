@@ -19,7 +19,8 @@ trigger-testbench:
     # only these global defaults: the rules below read RUN_TESTBENCH, and inherit also limits what they can see;
     # the rest of this project's pipeline switches are not forwarded
     inherit:
-        variables: [RUN_TESTBENCH, TESTBENCH_MODELS, TESTBENCH_VARIANTS, TESTBENCH_TIER, TESTBENCH_EXCLUDE_VARIANTS]
+        variables: [RUN_TESTBENCH, TESTBENCH_MODELS, TESTBENCH_VARIANTS, TESTBENCH_TIER, TESTBENCH_EXCLUDE_VARIANTS,
+                    TESTBENCH_VTK]
     variables:
         RUNTIME_IMAGE: $RUNTIME_IMAGE
         OPEN_DARTS_PROJECT: $CI_PROJECT_PATH

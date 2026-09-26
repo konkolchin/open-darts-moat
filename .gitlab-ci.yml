@@ -49,6 +49,9 @@ variables:
   TESTBENCH_TIER: "mr nightly weekly"
   # no smoke tests (the variants named smoke or smoke-*)
   TESTBENCH_EXCLUDE_VARIANTS: "smoke*"
+  # "1": a VTK snapshot of every DartsModel.run() call and an animation (video) per variant, kept as testbench
+  # artefacts; the runs get slower, so the testbench then reports its performance references without testing them
+  TESTBENCH_VTK: "1"
 
 stages:
     - pre_commit
