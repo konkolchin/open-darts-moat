@@ -1,0 +1,4 @@
+# run outputs of main.py / convergence.py / run_test and generated meshes
+results/
+results_test/
+meshes/

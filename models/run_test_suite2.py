@@ -121,6 +121,10 @@ def run_testing(platform, overwrite, heavy_models, test_all_models):
     # generalized-alpha and Bathe schemes compared against small npz references
     test_dirs_mech += [os.path.join(mech_dir, 'elastic_wave_1d')]
     test_args_mech += [[[case] for case in ('backward_euler', 'generalized_alpha_0.5', 'bathe')]]
+    # 3D plane velocity impulses in homogeneous and two-layer anisotropic media (rectangular and smooth pulses, four
+    # time integration schemes) on 16^3 hex boxes
+    test_dirs_mech += [os.path.join(mech_dir, 'elastic_wave_3d')]
+    test_args_mech += [[['homogeneous'], ['two_layer']]]
 
     if platform == 'cpu':
         test_dirs_mech += [os.path.join(mech_dir, 'SPE10_mech')]

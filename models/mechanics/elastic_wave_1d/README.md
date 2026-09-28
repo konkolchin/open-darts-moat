@@ -55,6 +55,8 @@ python main.py --scheme generalized_alpha --params '{"rho_inf": 0.5}' --nz 100 -
 python compare_schemes.py --nz 100 --cfl 0.706     # sweep of 13 scheme/parameter cases (~2 min)
 python convergence_study.py                        # joint dz/dt refinement, step and smooth pulses (~15 min)
 python backward_euler_norms.py                     # backward Euler, step pulse, three error measures (~10 min)
+python pulse_study.py                              # 4 schemes, rect + sin^4 pulses: profiles, norms, spectra (~6 min)
+python pulse_study.py --kv                         # Kelvin-Voigt damping study (~15 min)
 python main.py --test all                          # regression cases (see below)
 ```
 
@@ -78,7 +80,26 @@ python main.py --test all                          # regression cases (see below
   Euclidean norm `|u_z - u_zh|_2 / N` of thesis Fig. 6.1b (order 3/4, which reads as "first order with
   respect to sqrt(dz dt)" there); see `docs/technical_reference/dynamic_mechanics.md`.
 
-The `figures/convergence_runs/` and `figures/backward_euler_runs/` directories with the individual runs are
+* `pulse_profiles.png`, `pulse_convergence.png`, `pulse_spectra.png` (from `pulse_study.py`, the figures of
+  `../elastic_wave_3d`): backward Euler, Newmark, generalized-alpha (rho_inf = 0.5) and Bathe for the rectangular
+  pulse and a 4 ms sin^4 pulse, nz = 50..800 at CFL 0.706, against the cell averages of the d'Alembert solution:
+  profiles at 3, 6, 9, 12 ms (nz = 100); relative L1, L2, Linf errors at 12 ms; spectra along the travel distance
+  (amplitude, error per grid, order per wavelength).
+* `pulse_kv_profiles.png`, `pulse_kv_convergence.png`, `pulse_kv_sweep.png` (from `pulse_study.py --kv`): Kelvin-Voigt
+  damping `q` of Newmark (q = 0.02..0.5), generalized-alpha and Bathe (q = 0.1) against the undamped schemes, the
+  exact solution and the damped exact one. `q` adds `q K (u^{n+1} - u^n)` per engine call, i.e. the viscosity
+  `eta = q dt` (Bathe: two calls over `dt / 2`, `eta = q dt / 2`); to leading order in `eta` the damped exact solution
+  is the exact one blurred in time by a Gaussian of variance `eta (H - z) / c_p`. Results (q = 0.1, nz = 800):
+  * smooth pulse: KV costs the second order, L2 0.0015 -> 0.0145 (Newmark, order 0.98), 0.0012 -> 0.0073 (Bathe,
+    half the viscosity); against the damped exact solution all damped schemes converge with order 1.94-1.97, and the
+    spectral damping |U_q| / |U_0| matches that of the damped exact solution;
+  * rectangular pulse: KV removes the ringing behind the pulse; L1 0.59 -> 0.20, L2 0.30 -> 0.24 (Newmark); the
+    best `q` falls with refinement (L2 minimum near q = 0.2 at nz = 50, 0.05 at nz = 800). Against the damped exact
+    solution the orders are 0.7-0.8: the jump is blurred over sqrt(eta t) ~ dz^{1/2}, so the O(dz^2) dispersion
+    error falls as dz^{3/4} (the reference itself is within 1e-3 of the full damped solution at nz = 800).
+  * The damped reference neglects O(eta^2) dispersion; at q = 0.5 this is as large as the scheme error.
+
+The `figures/convergence_runs/`, `figures/backward_euler_runs/` and `figures/pulse_runs/` directories with the individual runs are
 git-ignored.
 
 ## Regression test (`run_test`)
