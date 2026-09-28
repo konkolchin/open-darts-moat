@@ -27,7 +27,104 @@ from darts.nonlinear_solvers import (  # noqa: E402
     NewtonSpec,
     Norm,
     OBLBoundsSpec,
+    RecoverableEvaluationError,
 )
+
+
+# ------------------------------------------------------ recoverable evaluation errors
+def test_recoverable_error_in_assembly_fails_the_step(make_newton):
+    # e.g. a flash failure raised by a property evaluator during OBL point
+    # generation inside engine.assemble_linear_system of the 2nd iterate
+    solver, model, engine, log = make_newton(res_seq=[1.0, 1e-1, 1e-9])
+    assemble = engine.assemble_linear_system
+
+    def failing_assemble(dt):
+        if engine.n_apply_update == 1:
+            raise RecoverableEvaluationError("flash did not converge")
+        return assemble(dt)
+
+    engine.assemble_linear_system = failing_assemble
+    assert solver.run_timestep(1.0, 0.0) is False
+    assert "flash did not converge" in solver.status.divergence_reason
+    assert "recoverable evaluation error" in solver._failure_message(1.0)
+    assert engine.n_apply_update == 1
+    assert solver.stats.n_timesteps_wasted == 1
+    assert log[-1] == "post_newtonloop:0"  # the ordinary failed-step path
+
+
+def test_recoverable_error_in_newton_update_fails_the_step(make_newton):
+    # e.g. a flash failure in OBL point generation of engine.correct_thermal
+    # (thermal-variable correction of a PH/PS formulation) during the update
+    solver, model, engine, log = make_newton(res_seq=[1.0, 1e-1, 1e-9])
+    correct_thermal = engine.correct_thermal
+
+    def failing_correct_thermal():
+        raise RecoverableEvaluationError("thermal correction flash failure")
+
+    engine.correct_thermal = failing_correct_thermal
+    assert solver.run_timestep(1.0, 0.0) is False
+    assert "thermal correction flash failure" in solver.status.divergence_reason
+    assert engine.n_apply_update == 0
+    assert log[-1] == "post_newtonloop:0"
+    engine.correct_thermal = correct_thermal
+
+
+def test_recoverable_error_in_pre_routine_fails_the_step(make_newton):
+    spec = NewtonSpec()
+
+    def reject(solver, dt, t, iteration):
+        raise RecoverableEvaluationError("residual guard")
+
+    spec.pre_routines.append(reject)
+    solver, model, engine, log = make_newton(spec=spec, res_seq=[1.0, 1e-9])
+    assert solver.run_timestep(1.0, 0.0) is False
+    assert engine.n_apply_update == 0  # raised before the first update
+    assert "residual guard" in solver.status.divergence_reason
+    assert log[-1] == "post_newtonloop:0"
+
+
+def test_stop_dangling_timers_stops_only_running_timers():
+    # an exception unwinding through C++ assembly leaves its timers started;
+    # the Newton driver must stop exactly those (once or repeatedly started)
+    import time
+
+    from darts.engines import timer_node
+
+    from darts.nonlinear_solvers.newton import NewtonSolver
+
+    root = timer_node()
+    for name in ("idle", "once", "twice"):
+        root.node[name] = timer_node()
+    root.node["once"].node["child"] = timer_node()
+    root.node["idle"].start()
+    root.node["idle"].stop()
+    root.node["once"].start()
+    root.node["once"].node["child"].start()
+    root.node["twice"].start()
+    root.node["twice"].start()
+    idle_before = root.node["idle"].get_timer()
+
+    NewtonSolver._stop_dangling_timers(root)
+
+    frozen = {k: root.node[k].get_timer() for k in ("idle", "once", "twice")}
+    frozen["child"] = root.node["once"].node["child"].get_timer()
+    time.sleep(0.01)
+    assert root.node["idle"].get_timer() == idle_before
+    for k in ("idle", "once", "twice"):
+        assert root.node[k].get_timer() == frozen[k] >= 0.0
+    assert root.node["once"].node["child"].get_timer() == frozen["child"] >= 0.0
+
+
+def test_other_exceptions_still_propagate(make_newton):
+    spec = NewtonSpec()
+
+    def broken(solver, dt, t, iteration):
+        raise ValueError("model bug")
+
+    spec.pre_routines.append(broken)
+    solver, model, engine, log = make_newton(spec=spec, res_seq=[1.0, 1e-9])
+    with pytest.raises(ValueError, match="model bug"):
+        solver.run_timestep(1.0, 0.0)
 
 
 # ------------------------------------------------------ divergence guard

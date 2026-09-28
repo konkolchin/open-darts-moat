@@ -243,6 +243,21 @@ class NonlinearSolverSpec:
 # ------------------------------------------------------------------ runtime status
 
 
+class RecoverableEvaluationError(RuntimeError):
+    """The current Newton trial state cannot be evaluated; cut the timestep.
+
+    Raise it from a property/flash evaluator (it propagates through the OBL
+    supporting-point generation back to the Newton driver) or from a spec
+    pre/post routine, when a failure belongs to the trial state rather than to
+    the model -- e.g. a flash that does not converge at a state reached by an
+    overshooting Newton update. The Newton driver then ends the attempt through
+    the ordinary failed-step path (engine rollback to the last accepted state,
+    timestep cut) and reports the message as ``status.divergence_reason``.
+    The OBL batch that raised it is not stored, so no failed point is cached.
+    Any other exception still aborts the run.
+    """
+
+
 class NonlinearStatus:
     """Per-timestep nonlinear solve status, replacing the C++ engine's
     ``n_newton_last_dt``/``n_linear_last_dt``/``newton_residual_last_dt``/
