@@ -2,7 +2,8 @@ from scipy.interpolate import interp1d
 import numpy as np
 import os
 
-from darts.physics.super.property_container import PropertyContainer
+from darts.physics.base.property_container import PropertyContainer
+from darts.physics.dead_oil import DeadOilProperties
 from darts.physics.properties.flash import SinglePhase
 from darts.physics.properties.basic import ConstFunc, PhaseRelPerm
 from darts.physics.properties.density import DensityBasic
@@ -15,7 +16,7 @@ from darts.models.thmc_model import THMCModel
 from darts.physics.mech.poroelasticity import Poroelasticity
 from darts.engines import value_vector, sim_params
 from darts.tools.keyword_file_tools import load_single_keyword
-from darts.physics.super.initialize import Initialize
+from darts.physics.base.initialize import Initialize
 from darts.physics.properties.viscosity import MaoDuan2009
 
 from reservoir import UnstructReservoirCustom
@@ -84,26 +85,38 @@ class Model(THMCModel):
         super().__init__()
 
 
-    def set_solver_params(self):
-        super().set_solver_params()
-        if self.solver_type == 'superlu':
-            self.params.linear_type = sim_params.cpu_superlu
-        elif self.solver_type == 'fs_cpr':
-            self.params.linear_type = sim_params.cpu_gmres_fs_cpr
-        elif self.solver_type == 'by_env_var':
-            if os.getenv('ODLS') == '-a':
-                self.params.linear_type = sim_params.cpu_gmres_fs_cpr
-            else:
-                self.params.linear_type = sim_params.cpu_superlu
+    def set_solver(self):
+        # Open-source FS-CPR (or SuperLU) via the spec; in the proprietary build the spec is
+        # ignored and the engine factory uses params.linear_type (bos_fs_cpr).
+        from darts.linear_solvers.specs import FSCPRSolverSpec, GMRESSolverSpec, SuperLUSolverSpec
+        solver_type = self.solver_type
+        if solver_type == 'by_env_var':
+            solver_type = 'fs_cpr' if os.getenv('ODLS') == '-a' else 'superlu'
+        if solver_type == 'superlu':
+            self.linear_solver.spec = SuperLUSolverSpec()
+        elif solver_type == 'fs_cpr':
+            mesh = self.reservoir.mesh
+            n_res_blks = mesh.n_res_blocks
+            n_matrix = getattr(self.reservoir, 'n_matrix', n_res_blks)
+            n_fracs_mesh = getattr(self.reservoir, 'n_fracs', 0)
+            fs_cpr = FSCPRSolverSpec(
+                force_amg_asymmetric=True,
+                n_res=n_matrix + n_fracs_mesh,
+                n_fracs=0,
+                n_wells=mesh.n_blocks - n_res_blks,
+            )
+            self.linear_solver.spec = GMRESSolverSpec(prec=fs_cpr, tolerance=1e-8, max_iterations=5000, restart=50,
+                                                      proprietary_linear_type=sim_params.cpu_gmres_fs_cpr)
         else:
             raise ValueError(f"Unknown solver_type: {self.solver_type!r}, "
-                              f"expected 'superlu', 'fs_cpr' or 'by_env_var'")
-        self.params.first_ts = 0.0001
-        self.params.mult_ts = 2
-        self.params.max_ts = 5
-        self.params.tolerance_newton = 1e-6
+                             f"expected 'superlu', 'fs_cpr' or 'by_env_var'")
+        super().set_solver()
+        self.ts_control.dt_first = 0.0001
+        self.ts_control.dt_mult = 2
+        self.ts_control.dt_max = 5
+        self.nonlinear_solver.spec.tolerance = 1e-6
         self.params.tolerance_linear = 1e-8
-        self.params.max_i_newton = 20
+        self.nonlinear_solver.spec.max_iterations = 20
 
     def set_reservoir(self):
         mesh_folder = self.idata.other.mesh_dir if self.idata.other.mesh_dir is not None else self.model_folder
@@ -273,7 +286,7 @@ class Model(THMCModel):
             if self.thermal:
                 boundary_state['temperature'] = self.idata.initial.temperature_at_ref_depth
             boundary_state['pressure'] = self.idata.initial.pressure_at_ref_depth
-            init = Initialize(physics=self.physics, algorithm='multilinear', mode='adaptive',
+            init = Initialize(physics=self.physics, algorithm='multilinear',
                               is_barycentric=False)
 
             nb = 100
@@ -379,64 +392,7 @@ def set_initial_conditions_from_depth_table(self, mesh, input_distribution: dict
         np.asarray(mesh.displacement)[i::self.n_dim] = input_displacement[i]
 
 
-class ModelProperties(PropertyContainer):
-    def __init__(self, phases_name, components_name, min_z=1e-11):
-        # Call base class constructor
-        self.nph = len(phases_name)
-        Mw = np.ones(self.nph)
-        super().__init__(phases_name=phases_name, components_name=components_name, Mw=Mw, min_z=min_z, temperature=None)
-
+class ModelProperties(DeadOilProperties):
     def evaluate(self, state):
-        """
-        Class methods which evaluates the state operators for the element based physics
-        :param state: state variables [pres, comp_0, ..., comp_N-1]
-        :param values: values of the operators (used for storing the operator values)
-        :return: updated value for operators, stored in values
-        """
-        # Composition vector and pressure from state:
-        vec_state_as_np = np.asarray(state)
-        pressure = vec_state_as_np[0]
-        if self.thermal:
-            self.temperature = vec_state_as_np[-1]
-
-        zc = np.append(vec_state_as_np[1:self.nc], 1 - np.sum(vec_state_as_np[1:self.nc]))
-
-        self.clean_arrays()
-        # two-phase flash - assume water phase is always present and water component last
-        for i in range(self.nph):
-            self.x[i, i] = 1
-
-        self.ph = np.array([0, 1], dtype=np.intp)
-
-        for j in self.ph:
-            # molar weight of mixture
-            M = np.sum(self.x[j, :] * self.Mw)
-            self.dens[j] = self.density_ev[self.phases_name[j]].evaluate(pressure)  # output in [kg/m3]
-            self.dens_m[j] = self.dens[j] / M
-            self.mu[j] = self.viscosity_ev[self.phases_name[j]].evaluate()  # output in [cp]
-
-        self.nu = zc
-        self.compute_saturation(self.ph)
-
-        for j in self.ph:
-            self.kr[j] = self.rel_perm_ev[self.phases_name[j]].evaluate(self.sat[j])
-            self.pc[j] = 0
-
-        mass_source = np.zeros(self.nc)
-
-        return self.ph, self.sat, self.x, self.dens, self.dens_m, self.mu, self.kr, self.pc, mass_source
-
-    def evaluate_at_cond(self, pressure, zc):
-
-        self.sat[:] = 0
-
-        ph = [0, 1]
-        for j in ph:
-            self.dens_m[j] = self.density_ev[self.phases_name[j]].evaluate(1, 0)
-
-        self.dens_m = [1025, 0.77]  # to match DO based on PVT
-
-        self.nu = zc
-        self.compute_saturation(ph)
-
-        return self.sat, self.dens_m
+        super().evaluate(state)
+        return self.ph, self.sat, self.x, self.dens, self.dens_m, self.mu, self.kr, self.pc, self.mass_source

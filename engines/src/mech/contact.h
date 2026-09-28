@@ -6,7 +6,7 @@
 #include "conn_mesh.h"
 
 #ifdef OPENDARTS_LINEAR_SOLVERS
-#include "openDARTS/linear_solvers/linsolv_iface.hpp"
+#include "linsolv_iface.hpp"
 #else
 #include "linsolv_iface.h"
 #endif // OPENDARTS_LINEAR_SOLVERS
@@ -122,8 +122,12 @@ namespace pm
 		std::vector<value_t> getFrictionCoef(const index_t i, const value_t dt, Matrix slip_vel, const Matrix& slip);
 		std::vector<value_t> getStabilizedFrictionCoef(const index_t i, const value_t dt, Matrix slip_vel, const Matrix& slip);
 	public:
-		uint8_t N_VARS, U_VAR, P_VAR, N_VARS_SQ;
-		uint8_t NT, U_VAR_T, P_VAR_T, NT_SQ;
+		// N_VARS_SQ / NT_SQ widened to uint16_t: at NC=30 thermal + ND=3, N_VARS=34
+		// so N_VARS² = 1156 truncates mod 256 if stored in uint8_t.
+		uint8_t N_VARS, U_VAR, P_VAR;
+		uint16_t N_VARS_SQ;
+		uint8_t NT, U_VAR_T, P_VAR_T;
+		uint16_t NT_SQ;
 		// thermal coupling (mech scheme, THERMOPOROELASTIC): T_VAR = engine-order temperature unknown,
 		// T_VAR_T = temperature column in the U-first trans blocks (= P_VAR_T + 1). has_thermal gates the
 		// fault thermal-traction Jacobian so the poroelastic path (no T column) is untouched.
