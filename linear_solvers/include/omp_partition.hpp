@@ -30,6 +30,9 @@
 // omp_tools.h (which the original open-source matrix had stubbed out to a single
 // thread, disabling multi-threaded assembly).
 
+#include <algorithm>
+#include <cstddef>
+
 #include "data_types.hpp"
 
 #ifdef _OPENMP
@@ -69,6 +72,30 @@ namespace opendarts
       for (int t = 0; t <= n_threads; ++t)
         out[t] = static_cast<opendarts::config::index_t>(
           static_cast<long long>(n_block_rows) * t / n_threads);
+    }
+
+    /** Writes @p value to data[0, n) from the assembly thread team, thread t
+        filling the same even share [n * t / nt, n * (t + 1) / nt) that
+        fill_even_row_partition() gives it for rows. Called right after an
+        uninitialised allocation, it makes each page's first touch come from the
+        thread that works on that part of the array, so on a multi-socket
+        machine the page lands on that thread's NUMA node. For per-row arrays the
+        split coincides with the assembly partition; for per-entry arrays
+        (column indices, values) it is an even approximation, since the row
+        extents are not known yet. Without OpenMP it is a plain fill. */
+    template <class T>
+    inline void first_touch_fill(T *data, std::size_t n, T value)
+    {
+#ifdef _OPENMP
+#pragma omp parallel num_threads(omp_assembly_n_threads())
+      {
+        const std::size_t nt = static_cast<std::size_t>(omp_get_num_threads());
+        const std::size_t id = static_cast<std::size_t>(omp_get_thread_num());
+        std::fill(data + n * id / nt, data + n * (id + 1) / nt, value);
+      }
+#else
+      std::fill(data, data + n, value);
+#endif
     }
   } // namespace linear_solvers
 } // namespace opendarts
