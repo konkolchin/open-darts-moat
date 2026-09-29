@@ -53,14 +53,6 @@ def run_simulation(domain: str, max_ts: float, nx: int = 100, mesh_filename: str
     # Initialize model
     m.init(itor_type=interpolator, platform=platform, n_solid=len(minerals),
            parallel_evaluation=parallel_evaluation, n_workers=n_workers)
-
-    # Persistent OBL-axis box (MR327-equivalent correct_obl_axes): every Newton
-    # update is clamped into the parametrization region on CPU and GPU, which
-    # prevents excursions that trigger PHREEQC dilution fallbacks, wasted
-    # iterations and unbounded adaptive-cache growth.
-    from darts.engines import value_vector
-    m.physics.engine.correct_obl_axes(value_vector(list(map(float, m.axes_min))),
-                                      value_vector(list(map(float, m.axes_max))))
     m.set_output(output_folder=output_folder, sol_filename=f'nx{nx}.h5')
     if obl_axis_clamp:
         # clamp Newton updates to the OBL design box (see Model.enable_obl_axis_clamp)
@@ -302,10 +294,10 @@ def run_2d(output: bool=False, n_obl_mult: int=6, platform: str='cpu',
 
     if output_folder is None:
         output_folder = f'output_2D_{nx}_' + '_'.join(minerals) + f'_{inj_rate}_{n_obl_mult}_{co2_injection}_ts_{max_ts}'
-    run_simulation(domain='2D', nx=nx, output=True, max_ts=max_ts,
+    run_simulation(domain='2D', nx=nx, output=output, max_ts=max_ts,
                     n_obl_mult=n_obl_mult,
                     output_folder=output_folder,
-                    poro_filename='input/spherical_25_2.txt', #'input/wedge_0.009.txt',#'old_calculations/calcite_2D_50_100/spherical_50_5_1/porosity_8.txt',
+                    poro_filename=poro_filename, #'input/wedge_0.009.txt',#'old_calculations/calcite_2D_50_100/spherical_50_5_1/porosity_8.txt',
                     minerals=minerals,
                     h2o_injection=1.1,
                     co2_injection=co2_injection,
@@ -361,12 +353,12 @@ def run_3d(case: str='13k', output: bool=False, n_obl_mult: int=3, platform: str
         raise NotImplementedError(f"{case} is not supported")
 
     if output_folder is None:
-        of = f'output_3D_{case}_' + f'{platform}_' + '_'.join(minerals) + f'_{n_obl_mult}_{co2_injection}_ts_{max_ts}_{flash}_{database}'
+        output_folder = f'output_3D_{case}_' + f'{platform}_' + '_'.join(minerals) + f'_{n_obl_mult}_{co2_injection}_ts_{max_ts}_{flash}_{database}'
 
     run_simulation(domain='3D',
                     max_ts=max_ts,
                     output=output,
-                    output_folder=of,
+                    output_folder=output_folder,
                     n_obl_mult=n_obl_mult,
                     platform=platform,
                     mesh_filename=mesh_filename,
@@ -397,7 +389,7 @@ if __name__ == '__main__':
     #   n_obl_axis_mult=[1, 1, 1, 1, n_obl_mult, n_obl_mult, n_obl_mult, n_obl_mult],
     #   obl_axis_clamp=True,
     n_obl_mult = 9
-    run_2d(minerals=['calcite', 'dolomite', 'magnesite'], flash='reaktoro', database='supcrtbl',
-           n_obl_mult=n_obl_mult, inj_rate=1e-4, n_workers=64)
+    run_2d(output=True, minerals=['calcite', 'dolomite', 'magnesite'], flash='reaktoro',
+           database='supcrtbl', n_obl_mult=n_obl_mult, inj_rate=1e-4, n_workers=64)
     # 3D
     # run_3d()
