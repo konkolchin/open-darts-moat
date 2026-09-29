@@ -1,22 +1,21 @@
 from darts.engines import timer_node
-from darts.physics.base.operators_base import (
+from darts.physics.base.operator_evaluator import (
     PropertyOperators as BasePropertyOperators,
 )
-from darts.physics.base.operators_base import (
+from darts.physics.base.operator_evaluator import (
     ThermalVarOperator,
     WellCtrlOperators,
 )
-from darts.physics.base.physics_base import PhysicsBase
+from darts.physics.base.physics import PhysicsBase
 from darts.physics.chemistry.operator_evaluator import (
     AffinityFieldsReservoirOperators,
     ConversionOperators,
     ReservoirOperators,
 )
-from darts.physics.super.physics import Compositional
 
 
 # Define our own operator evaluator class
-class ElementBasedReactiveFlow(Compositional):
+class ElementBasedReactiveFlow(PhysicsBase):
     """
     This is the Physics class for element-based reactive flow.
     """
@@ -193,7 +192,6 @@ class ElementBasedReactiveFlow(Compositional):
         self,
         platform='cpu',
         itor_type='multilinear',
-        itor_mode='adaptive',
         itor_precision='d',
         is_barycentric: bool = False,
         parallel_evaluation: bool = False,
@@ -211,8 +209,6 @@ class ElementBasedReactiveFlow(Compositional):
         :type platform: str (cpu or gpu)
         :param itor_type: Interpolator type
         :type itor_type: str (multilinear or linear)
-        :param itor_mode: Interpolator mode
-        :type itor_mode: str (adaptive or static)
         :param itor_precision: Interpolator precision
         :type itor_precision: str
         :param is_barycentric: Flag which turn on barycentric interpolation on Delaunay simplices
@@ -235,6 +231,14 @@ class ElementBasedReactiveFlow(Compositional):
             )
 
         # Create actual accumulation and flux interpolator:
+        # NOTE: every create_interpolator call passes region=str(region), exactly as
+        # Compositional.set_interpolators does. The on-disk supporting-point cache
+        # name is built from the evaluator CLASS name plus the shape parameters and
+        # this tag, so without it the regions of a multi-region model -- whose
+        # evaluators are all ReservoirOperators/ConversionOperators/PropertyOperators
+        # of identical shape -- hash to ONE cache file and silently serve each other's
+        # points. Regions differ precisely in their property container (kinetics,
+        # rel perm, ...), so those points are not interchangeable.
         self.acc_flux_itor = {}
         self.acc_flux_itor_inner = {}
         self.comp_itor = {}
@@ -242,12 +246,12 @@ class ElementBasedReactiveFlow(Compositional):
         for region in self.regions:
             self.acc_flux_itor[region], _ = self.create_interpolator(
                 evaluator=self.reservoir_operators[region],
-                timer_name='reservoir interpolation',
+                timer_name=f'reservoir {region} interpolation',
                 n_ops=self.n_ops,
                 platform=platform,
                 algorithm=itor_type,
-                mode=itor_mode,
                 precision=itor_precision,
+                region=str(region),
                 is_barycentric=is_barycentric,
             )
             if getattr(self, 'nested_kinetics', False):
@@ -267,8 +271,8 @@ class ElementBasedReactiveFlow(Compositional):
                 n_ops=len(self.initial_operators[region].props_name),
                 platform=platform,
                 algorithm=itor_type,
-                mode=itor_mode,
                 precision=itor_precision,
+                region=str(region),
                 is_barycentric=is_barycentric,
             )
             self.n_comp_itor_ops = n_comp_ops
@@ -281,8 +285,8 @@ class ElementBasedReactiveFlow(Compositional):
                 n_ops=len(self.property_operators[region].props_name),
                 platform=platform,
                 algorithm=itor_type,
-                mode=itor_mode,
                 precision=itor_precision,
+                region=str(region),
                 is_barycentric=is_barycentric,
             )
             self.n_property_itor_ops = n_property_ops
@@ -294,7 +298,6 @@ class ElementBasedReactiveFlow(Compositional):
             timer_name='well controls interpolation',
             platform=platform,
             algorithm=itor_type,
-            mode=itor_mode,
             precision=itor_precision,
         )
         self.n_well_ctrl_itor_ops = n_well_ctrl_ops
@@ -304,7 +307,6 @@ class ElementBasedReactiveFlow(Compositional):
             timer_name='well initialization',
             platform=platform,
             algorithm=itor_type,
-            mode=itor_mode,
             precision=itor_precision,
         )
         self.n_thermal_var_ops = n_thermal_var_ops

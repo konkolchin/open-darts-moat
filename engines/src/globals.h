@@ -1,7 +1,11 @@
 #ifndef GLOBALS_H
 #define GLOBALS_H
 
+#ifdef OPENDARTS_LINEAR_SOLVERS
+#include "timer_node.hpp"
+#else
 #include "timer_node.h"
+#endif // OPENDARTS_LINEAR_SOLVERS
 
 #include <fstream>
 #include <vector>
@@ -65,8 +69,7 @@ public:
   {
     NEWTON_STD = 0,
     NEWTON_GLOBAL_CHOP,
-    NEWTON_LOCAL_CHOP,
-    NEWTON_INFLECTION_POINT
+    NEWTON_LOCAL_CHOP
   };
 
   enum linear_solver_t
@@ -77,6 +80,10 @@ public:
     CPU_SAMG,
     CPU_GMRES_ILU0,
     CPU_SUPERLU,
+    CPU_GMRES_MGR, // keep ALL CPU methods before the GPU block: several engines
+                   // classify a solver as GPU via `linear_type >= GPU_GMRES_CPR_AMG`
+                   // (device Jacobian copies etc.), so a CPU method placed after the
+                   // boundary would be silently mis-bucketed as GPU.
     GPU_GMRES_CPR_AMG, // <<<---- Should be the first GPU method for correct Jacobian treatment
     GPU_GMRES_ILU0,
     GPU_GMRES_CPR_AIPS,
@@ -85,9 +92,9 @@ public:
     GPU_GMRES_CPR_AMGX_AMGX,
     GPU_GMRES_AMGX,
     GPU_AMGX,
-    GPU_GMRES_CPR_NF,
     GPU_BICGSTAB_CPR_AMGX,
-    GPU_CUSOLVER
+    GPU_CUSOLVER,
+    GPU_CUDSS // cuDSS sparse direct solver (GPU build with WITH_CUDSS)
   };
 
   enum nonlinear_norm_t
@@ -100,78 +107,82 @@ public:
   sim_params()
   {
     // set default params
-    first_ts = 1;
-    max_ts = 10;
-    mult_ts = 2;
-    min_ts = 1e-12;
-
     max_i_linear = 50;
     tolerance_linear = 1e-5;
-    max_i_newton = 20;
-    min_i_newton = 0;
-    tolerance_newton = 1e-3;
-    well_tolerance_coefficient = 1e2;
-    stationary_point_tolerance = 1e-3;
-    newton_type = NEWTON_LOCAL_CHOP;
-    newton_params.push_back(0.1);
-    line_search = false;
+    gmres_restart = 50;
 
 #ifdef OPENDARTS_LINEAR_SOLVERS
     linear_type = CPU_SUPERLU;
 #else
     linear_type = CPU_GMRES_CPR_AMG;
 #endif
-    nonlinear_norm_type = L2;
+    linear_print_level = 0;
 
-    //Added for debugging purposes:
-    tot_newt_count = 0;
-    log_transform = 0;
-    interface_avg_tmult = 0;
     enable_permporo = false;
-    // obl_min_fac = 10;
     sim_eps = 1e-12;
     assembly_kernel = 0;
+    schur_elim_count = 0;
+    schur_elim_rows.clear();
+    schur_elim_cols.clear();
+    block_row_perm.clear();
 
     finalize_mpi = 1;
 
     phase_existence_tolerance = 1.e-6;
   }
 
-  value_t first_ts; // first time step length (days)
-  value_t max_ts;   // maximum time step length (days)
-  value_t mult_ts;  // multiplication ts factor
-  value_t min_ts;   // minimum time step length (days)
-
-  index_t max_i_newton;     // maximum number of newton iterations
-  index_t min_i_newton;     // minimum number of newton iterations
   index_t max_i_linear;     // maximum number of linear iterations
-  value_t tolerance_newton; // tolerance for newton solver
   value_t tolerance_linear; // tolerance for linear solver
-  value_t well_tolerance_coefficient; // tolerance multiplier for well newton tolerance
-  value_t stationary_point_tolerance; // stationary point tolerance
-  bool line_search;         // apply line search in newton iterations
+  int gmres_restart;        // Krylov subspace dimension of the outer restarted GMRES.
+                            // Consumed by the GPU engine solver factory; CPU chains take it
+                            // from GMRESSolverSpec.restart instead.
+                            //
+                            // Restarting discards the accumulated Krylov basis, so GMRES(m)
+                            // only converges once m exceeds the number of outlier eigenvalues
+                            // of the preconditioned operator. Measured on a calcite
+                            // dissolution model (237145 cells, NV=5) at a late, mineral-
+                            // depleted state where CPR stagnates: m=50 and m=75 never reach
+                            // 1e-5 (1000 iterations, residual 5.7e-2 and 8.8e-4), m=100 needs
+                            // 584 iterations / 2.14 s, m=150 needs 144 iterations / 0.70 s.
+                            // 144 < 150, i.e. that run never restarted; m=160 reproduces it
+                            // exactly. Early in the same run 40 iterations suffice and m=50
+                            // and m=150 are indistinguishable (0.2356 s both), so a larger
+                            // value costs GPU memory -- one basis vector is n_cells * NV *
+                            // sizeof(value_t), here 9.49 MB -- but no time when unused.
 
-  //Added for debugging purposes:
-  index_t tot_newt_count;      // total number of newton iterations (wasted + non-wasted)
-  index_t log_transform;       // 0 => normal comp (X=[P,Z1,...,Znc-1]), 1 => logtransform of comp (X=[P,log(Z1),...,log(Znc-1)])
-  index_t interface_avg_tmult; // 0 => normal trans-multiplier (in operator), 1 => interface weighted trans-multiplier (in engine)
   bool enable_permporo;        // flag enabling transmissibility multiplier in assembly
-  value_t obl_min_fac;         // factor used to determine z_min --> usually taken around 10, such that z_min = 10*z_OBL_min
   value_t sim_eps;             // offset from axes that solution should remain inside
   int assembly_kernel;         // select non-default assebly kernel (for GPU)
+  int schur_elim_count;     // K = number of cell-local (diagonal-block-only) equation/
+                               // unknown pairs to Schur-eliminate before preconditioning
+                               // (0 = off). Consumed by the GPU engine solver factory; CPU
+                               // chains use SchurEliminationSpec instead. The eliminated
+                               // (row, column) pairs are given explicitly by schur_elim_rows/
+                               // schur_elim_cols (each of length K); no built-in row/column
+                               // convention. (In a chemistry model these are the mineral
+                               // balances, but the transform is physics-agnostic.)
+  std::vector<int> schur_elim_rows;  // preferred eliminated equation rows (length K)
+  std::vector<int> schur_elim_cols;  // eliminated unknown columns (length K)
+  std::vector<int> block_row_perm;   // block-local EQUATION order handed to the GPU linear solver
+                               // (empty = off): entry r = original local equation placed in
+                               // local row r, length n_vars. The solver then works on P A x = P b
+                               // (same x). Needed when the first local equation does not couple
+                               // to pressure -- a non-flowing mineral balance: unpivoted block
+                               // ILU(0) then divides by d(mineral)/dp -> 0 and returns updates
+                               // whose TRUE residual is O(1) while GMRES reports 1e-5. The natural
+                               // order is the cyclic shift {n_vars-1, 0, .., n_vars-2}. Measurements
+                               // in linear_solvers/include/linsolv_block_row_perm.hpp. Every block
+                               // row except the well heads (control equations); well bodies carry
+                               // the same balances. Combines with schur_elim_count: the pairs stay in
+                               // the original numbering (translated here), the reduced system keeps
+                               // the permuted order and the Schur chain then uses the sign-only
+                               // pressure scaling of the default chain (see engine_base_gpu.h).
 
-  newton_solver_t newton_type;          // Newton solver type (more precisely, nonlinear update type - chopping strategies)
   linear_solver_t linear_type;          // Linear solver type
-  nonlinear_norm_t nonlinear_norm_type; // Nonlinear norm type, used to check for convergence
+  int linear_print_level;               // Linear solver verbosity (HYPRE print level)
 
-  std::vector<value_t> newton_params;
   std::vector<value_t> linear_params;
 
-  // for NF solver
-  std::vector<int> global_actnum;
-
-  // Global chop: 0 - solution increment/value (dX/X) ratio threshold (default 1)
-  // Local chop:  1 - composition increment is limited by max_dx (default 0.1)
 
   index_t finalize_mpi;         // flag to run MPI_Finalize in relevant solvers (required for multiple model run)
 
@@ -195,28 +206,6 @@ public:
     max_i_linear = 50;
     tolerance_linear = 1e-5;
   };
-};
-
-/// Main simulation statistics with active and wasted counts
-class sim_stat
-{
-public:
-  sim_stat()
-  {
-    n_newton_total = 0;     // total number of nonlinear iterations
-    n_linear_total = 0;     // total number of linear iterations
-    n_newton_wasted = 0;    // number of wasted nonlinear iterations
-    n_linear_wasted = 0;    // number of wasted linear iterations
-    n_timesteps_total = 0;  // total number of timetseps
-    n_timesteps_wasted = 0; // number of wasted timetseps
-  }
-
-  index_t n_newton_total;
-  index_t n_linear_total;
-  index_t n_newton_wasted;
-  index_t n_linear_wasted;
-  index_t n_timesteps_total;
-  index_t n_timesteps_wasted;
 };
 
 void write_vector_to_file(std::string file_name, std::vector<value_t> &v);

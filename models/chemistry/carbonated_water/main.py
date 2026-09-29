@@ -53,6 +53,14 @@ def run_simulation(domain: str, max_ts: float, nx: int = 100, mesh_filename: str
     # Initialize model
     m.init(itor_type=interpolator, platform=platform, n_solid=len(minerals),
            parallel_evaluation=parallel_evaluation, n_workers=n_workers)
+
+    # Persistent OBL-axis box (MR327-equivalent correct_obl_axes): every Newton
+    # update is clamped into the parametrization region on CPU and GPU, which
+    # prevents excursions that trigger PHREEQC dilution fallbacks, wasted
+    # iterations and unbounded adaptive-cache growth.
+    from darts.engines import value_vector
+    m.physics.engine.correct_obl_axes(value_vector(list(map(float, m.axes_min))),
+                                      value_vector(list(map(float, m.axes_max))))
     m.set_output(output_folder=output_folder, sol_filename=f'nx{nx}.h5')
     if obl_axis_clamp:
         # clamp Newton updates to the OBL design box (see Model.enable_obl_axis_clamp)
@@ -106,9 +114,10 @@ def run_simulation(domain: str, max_ts: float, nx: int = 100, mesh_filename: str
         m.inj_rate = 0.0
         # Impose dt_max = 5 days for the INITIALIZATION run only (the injection phase below
         # resets dt_max to max_ts). The adaptive controller otherwise grows dt_max past its
-        # set value once steps converge easily (model.py:917-918), so freeze that growth
-        # here (n_good_ts huge) to make 5 a hard ceiling; it is restored before injection.
-        m.data_ts.dt_max = 5.0
+        # set value once steps converge easily (the n_good_ts streak in Model.run), so freeze
+        # that growth here (n_good_ts huge) to make 5 a hard ceiling; it is restored before
+        # injection.
+        m.ts_control.dt_max = 5.0
         _n_good_ts_saved = m.n_good_ts
         m.n_good_ts = 10**18      # disable dt_max growth -> hard 5-day ceiling during init
         m.run(days=init_days)
@@ -118,10 +127,10 @@ def run_simulation(domain: str, max_ts: float, nx: int = 100, mesh_filename: str
         m.inj_rate = rate
         m.physics.engine.t = 0.0
         ith_step = 0
-        m.data_ts.dt_max = max_ts
+        m.ts_control.dt_max = max_ts
         if domain == '1D':
-            m.data_ts.dt_first = 1.e-6
-            m.data_ts.dt_mult = 1.5
+            m.ts_control.dt_first = 1.e-6
+            m.ts_control.dt_mult = 1.5
             fig_paths = []
             fig_paths.append(plot(m))
             m.run(days=0.002, restart_dt=max_ts)
@@ -132,21 +141,21 @@ def run_simulation(domain: str, max_ts: float, nx: int = 100, mesh_filename: str
             fig_paths.append(plot(m))
             m.run(days=0.02, restart_dt=max_ts)
             fig_paths.append(plot(m))
-            # m.data_ts.dt_max *= 3
-            m.data_ts.first_ts = m.data_ts.dt_max
+            # m.ts_control.dt_max *= 3
+            m.ts_control.first_ts = m.ts_control.dt_max
             m.run(days=0.1, restart_dt=max_ts)
-            # m.data_ts.dt_max *= 4
+            # m.ts_control.dt_max *= 4
             m.run(days=0.86)
             fig_paths.append(plot(m))
-            # m.data_ts.dt_max *= 5
-            m.data_ts.first_ts = m.data_ts.dt_max
+            # m.ts_control.dt_max *= 5
+            m.ts_control.first_ts = m.ts_control.dt_max
 
             for i in range(num_time_iterations):
                 dt = 2.0
                 m.run(days=dt)
                 if i < 1:
-                    # m.data_ts.dt_max *= 1.5
-                    m.data_ts.first_ts = m.data_ts.dt_max
+                    # m.ts_control.dt_max *= 1.5
+                    m.ts_control.first_ts = m.ts_control.dt_max
                 fig_paths.append(plot(m))
 
             # if output:
@@ -183,14 +192,14 @@ def run_simulation(domain: str, max_ts: float, nx: int = 100, mesh_filename: str
                 dt_max_bump = 1.0
                 default_run = False
 
-            m.data_ts.dt_first = m.prev_dt = min(1.e-6 * 1e-3 / m.inj_rate, m.data_ts.dt_max)
-            m.data_ts.dt_mult = 1.5
+            m.ts_control.dt_first = m.prev_dt = min(1.e-6 * 1e-3 / m.inj_rate, m.ts_control.dt_max)
+            m.ts_control.dt_mult = 1.5
             ts_after_bt = 0
             max_snapshots_after_bt = 5
             for i, rts in enumerate(report_timesteps):
                 if i == n_fine and dt_max_bump != 1.0:
-                    m.data_ts.dt_max *= dt_max_bump
-                    m.data_ts.first_ts = m.data_ts.dt_max
+                    m.ts_control.dt_max *= dt_max_bump
+                    m.ts_control.first_ts = m.ts_control.dt_max
                 m.run(days=rts, restart_dt=m.prev_dt)
                 plot(m=m, ith_step=ith_step)
                 ith_step += 1
@@ -240,119 +249,155 @@ def run_test(args: dict, platform='cpu'):
     run_simulation(platform=platform, **args)
     return 0, 0.0
 
-if __name__ == '__main__':
-    # 1D
-    minerals = ['calcite', 'dolomite', 'magnesite']
-    nx = 200
-    n_obl_mult = 9
-    co2_injection = 0.1
+
+def run_1d(output: bool=False, n_obl_mult: int=1, platform: str='cpu',
+            output_folder: str=None, database: str='phreeqc', flash: str='phreeqc',
+            minerals: list=['calcite'], nx: int=200, two_phase_flag: bool=False,
+            inj_rate: float=None):
+    # inj_rate default None -> Model.set_physics computes the current 1D rate
+    # self.volume * 24 == 0.1 * 0.007 * 0.008415 * 24 ~= 1.4137e-4 m3/day
+    # (see model.py:248). Pass a float to override.
+
     max_ts = 1.e-3
-    inj_rate = 1e-4
-    flash='reaktoro' # 'phreeqc' # 'reaktoro'
-    database = 'supcrtbl' # 'phreeqc' # 'pitzer' # 'supcrtbl'
-    of = f'output_1D_{nx}_' + '_'.join(minerals) + f'_{inj_rate}_{n_obl_mult}_{co2_injection}_{flash}_{database}'
-    per_op_fine = 'kinetics'
-    per_op_coarsen = 4
 
-    # phreeqc
-    # run_simulation(domain='1D', nx=nx, perm_poro='power_8', n_obl_mult=n_obl_mult, minerals=minerals,
-    #             co2_injection=co2_injection, max_ts=max_ts, output=True, flash=flash, database=database,
-    #             inj_rate=inj_rate,
-    #             output_folder=of,
-    #             parallel_evaluation=True,
-    #             ni_dt_increase_cutoff=4,
-    #             ni_dt_decrease_cutoff=9,
-    #             n_good_ts=10,
-    #             n_workers=32,
-    #             per_op_fine=per_op_fine,
-    #             per_op_coarsen=per_op_coarsen)
+    if two_phase_flag:
+        # increase CO2 content in injected water
+        co2_injection = 1.1
+    else:
+        co2_injection = 0.1
 
-    # reaktoro
-    # minerals = ['calcite'] # , 'dolomite', 'magnesite']
-    # flash='reaktoro'
-    # database='phreeqc'
-    # n_obl_mult = 1
-    # run_simulation(domain='2D', nx=10, perm_poro='power_8', n_obl_mult=n_obl_mult, minerals=minerals,
-    #             co2_injection=1.0, max_ts=max_ts, flash=flash, output=False, database=database)
+    # use supcrtbl/reaktoro database/solver for 3-mineral carbonate system.
+    if set(minerals) == {'calcite', 'dolomite', 'magnesite'}:
+        database = 'supcrtbl'
+        flash = 'reaktoro'
+        n_obl_mult = 9
 
-    # 2D
-    # run_simulation(domain='2D', nx=10, perm_poro='power_8', max_ts=1.5e-3)
-    n_obl_mult = 9
-    inj_rate = 1e-4
-    nx = 25
-    minerals = ['calcite', 'dolomite', 'magnesite']
+    if output_folder is None:
+        output_folder = f'output_1D_{nx}_' + '_'.join(minerals) + f'_{n_obl_mult}_{co2_injection}_ts_{max_ts}_{flash}_{database}'
+
+    run_simulation(domain='1D', nx=nx, perm_poro='power_8', n_obl_mult=n_obl_mult,
+                minerals=minerals, co2_injection=co2_injection, max_ts=max_ts,
+                output=output, output_folder=output_folder, flash=flash, database=database,
+                inj_rate=inj_rate,
+                parallel_evaluation=True, platform=platform, n_workers=32)
+
+def run_2d(output: bool=False, n_obl_mult: int=6, platform: str='cpu',
+            output_folder: str=None, database: str='phreeqc', flash: str='phreeqc',
+            minerals: list=['calcite'], two_phase_flag: bool=False,
+            inj_rate: float=None, nx: int=25, poro_filename: str='input/spherical_25_2.txt',
+            n_workers: int=32, nested_kinetics: bool=False, n_obl_axis_mult: list=None,
+            obl_axis_clamp: bool=False):
+
+    if inj_rate is None:
+        inj_rate = 1e-3
     max_ts = 6.e-5 * 1e-4 / inj_rate
     max_ts = 1.e-6
-    flash='reaktoro'
-    database='supcrtbl'
-    co2_injection = 0.1
-    # Per-operator-resolution composite OBL interpolator:
-    #   'kinetics' -> KIN kinetic-rate block stays on the fine n_obl_mult grid;
-    #   per_op_coarsen -> the other operators use a coarser grid. None disables (single grid).
-    of = f'output_2D_{nx}_' + '_'.join(minerals) + f'_{inj_rate}_{n_obl_mult}_{co2_injection}_ts_{max_ts}'
-    # Validated nested-kinetics configuration (100x100 to breakthrough in ~69 min vs
-    # ~25 h direct+isotropic-multires; 45x fewer flashes; point generation 38% of sim;
-    # caches ~21 GB): add to the call below
-    #   nested_kinetics=True,
-    #   n_obl_axis_mult=[1, 1, 1, 1, n_obl_mult, n_obl_mult, n_obl_mult, n_obl_mult],
-    #   obl_axis_clamp=True,
+
+    if two_phase_flag:
+        # increase CO2 content in injected water
+        co2_injection = 1.1
+        n_obl_mult = 6
+    else:
+        co2_injection = 0.1
+
+    if output_folder is None:
+        output_folder = f'output_2D_{nx}_' + '_'.join(minerals) + f'_{inj_rate}_{n_obl_mult}_{co2_injection}_ts_{max_ts}'
     run_simulation(domain='2D', nx=nx, output=True, max_ts=max_ts,
                     n_obl_mult=n_obl_mult,
-                    interpolator='multilinear',
-                    output_folder=of,
-                    #mesh_filename='input/wedge.msh',
+                    output_folder=output_folder,
                     poro_filename='input/spherical_25_2.txt', #'input/wedge_0.009.txt',#'old_calculations/calcite_2D_50_100/spherical_50_5_1/porosity_8.txt',
                     minerals=minerals,
                     h2o_injection=1.1,
                     co2_injection=co2_injection,
                     inj_rate=inj_rate,
                     perm_poro='power_8',
-                    platform='cpu',
+                    platform=platform,
                     flash=flash,
                     database=database,
                     ni_dt_increase_cutoff=4,
                     ni_dt_decrease_cutoff=9,
                     n_good_ts=10,
-                    n_workers=64)
+                    parallel_evaluation=True,
+                    n_workers=n_workers,
+                    nested_kinetics=nested_kinetics,
+                    n_obl_axis_mult=n_obl_axis_mult,
+                    obl_axis_clamp=obl_axis_clamp)
 
-    # 3D
-    case = '474k' # '13k' # '60k' # '195k' # '474k'
-    minerals = ['calcite']
+def run_3d(case: str='13k', output: bool=False, n_obl_mult: int=3, platform: str='cpu',
+            output_folder: str=None, database: str='phreeqc', flash: str='phreeqc',
+            minerals: list=['calcite'], two_phase_flag: bool=False, inj_rate: float=None):
+
+
+    if two_phase_flag:
+        # increase CO2 content in injected water
+        co2_injection = 1.1
+        n_obl_mult = 6
+    else:
+        co2_injection = 0.1
+
+    # use supcrtbl/reaktoro database/solver for 3-mineral carbonate system.
+    if set(minerals) == {'calcite', 'dolomite', 'magnesite'}:
+        database = 'supcrtbl'
+        flash = 'reaktoro'
+        n_obl_mult = 9
+
+    if case == '13k':
+        max_ts = 2.e-3
+        poro_filename = 'input/core_13k_0.02.txt'
+        mesh_filename = 'input/core_13k.msh'
+    elif case == '60k':
+        max_ts = 1.e-3
+        poro_filename = 'input/core_60k_0.01.txt'
+        mesh_filename = 'input/core_60k.msh'
+    elif case == '195k':
+        max_ts = 8.e-4
+        poro_filename = 'input/core_195k.txt'
+        mesh_filename = 'input/core_195k.msh'
+        pass
+    elif case == '474k':
+        max_ts = 5.e-4
+        pass
+    else:
+        raise NotImplementedError(f"{case} is not supported")
+
+    if output_folder is None:
+        of = f'output_3D_{case}_' + f'{platform}_' + '_'.join(minerals) + f'_{n_obl_mult}_{co2_injection}_ts_{max_ts}_{flash}_{database}'
+
+    run_simulation(domain='3D',
+                    max_ts=max_ts,
+                    output=output,
+                    output_folder=of,
+                    n_obl_mult=n_obl_mult,
+                    platform=platform,
+                    mesh_filename=mesh_filename,
+                    poro_filename=poro_filename,
+                    minerals=minerals,
+                    h2o_injection=1.1,
+                    co2_injection=co2_injection,
+                    # inj_rate=inj_rate,
+                    perm_poro='power_8',
+                    flash=flash,
+                    database=database,
+                    ni_dt_increase_cutoff=4,
+                    ni_dt_decrease_cutoff=9,
+                    n_good_ts=10,
+                    parallel_evaluation=True,
+                    n_workers=32)
+
+if __name__ == '__main__':
+    # 1D
+    # run_1d(two_phase_flag=False)
+    # 2D
+    # run_2d(platform='cpu')
+    # 2D, 3-mineral calcite-dolomite-magnesite system (reaktoro + supcrtbl).
+    # Validated nested-kinetics configuration (100x100 to breakthrough in ~69 min vs
+    # ~25 h direct+isotropic-multires; 45x fewer flashes; point generation 38% of sim;
+    # caches ~21 GB): add to the call below
+    #   nested_kinetics=True,
+    #   n_obl_axis_mult=[1, 1, 1, 1, n_obl_mult, n_obl_mult, n_obl_mult, n_obl_mult],
+    #   obl_axis_clamp=True,
     n_obl_mult = 9
-    co2_injection = 0.1
-    max_ts = 2.e-3
-    platform = 'cpu'
-    flash='phreeqc' # 'phreeqc' # 'reaktoro'
-    database = 'phreeqc' # 'phreeqc' # 'pitzer' # 'supcrtbl'
-    of = f'output_3D_{case}_' + f'{platform}_' + '_'.join(minerals) + f'_{n_obl_mult}_{co2_injection}_ts_{max_ts}_{flash}_{database}'
-    # run_simulation(domain='3D',
-    #                n_obl_mult=n_obl_mult,
-    #                max_ts=max_ts, output=True,
-    #                flash=flash, database=database,
-    #                output_folder=of,
-    #                platform=platform,
-    #                mesh_filename=f'input/core_{case}.msh',
-    #                poro_filename=f'input/core_{case}_0.01.txt',
-    #                parallel_evaluation=True, n_workers=16)
-    # run_simulation(domain='3D', max_ts=1.e-3, output=True,
-    #                mesh_filename='input/core_60k.msh', poro_filename='input/core_60k_0.01.txt')
-    # run_simulation(domain='3D', max_ts=8.e-4, output=True, perm_poro='power_8',
-    #                n_obl_mult=3, platform='cpu', minerals=['calcite'],
-    #                mesh_filename='input/core_195k.msh', poro_filename='input/core_195k.txt')
-
-
-    # paths = ['./100x100/data_ts3.vts',
-    #          './100x100/data_ts14.vts']
-    # write_2d_output_for_paper(paths=paths)
-    # paths = ['output_200/log.txt', 'output_2000_50000/log.txt',
-    #          'output_200_1000_5/log.txt', 'output_500/log.txt',
-    #          'output_200_1000_no_reaction/log.txt']
-    # labels = [r'$n_x=200,\, \Delta t_{max}=10^{-3}$ day, $n_{obl}=5001$',
-    #           r'$n_x=200,\, \Delta t_{max}=1\cdot 10^{-4}$ day, $n_{obl}=50001$',
-    #           r'$n_x=200,\, \Delta t_{max}=5\cdot 10^{-3}$ day, $n_{obl}=1001$',
-    #           r'$n_x=500,\, \Delta t_{max}=5\cdot 10^{-4}$ day \, $n_{obl}=5001$',
-    #           r'$n_x=200,\, \Delta t_{max}=8\cdot 10^{-6}$ day, $n_{obl}=5001$, no reaction']
-    # linestyle = ['-', '-.', ':', '-', '--']
-    # colors=['b', 'b', 'b', 'r', 'b']
-    # nx = [200, 200, 200, 500, 200]
-    # plot_max_cfl(paths=paths, labels=labels, nx=nx, linestyle=linestyle, colors=colors)
+    run_2d(minerals=['calcite', 'dolomite', 'magnesite'], flash='reaktoro', database='supcrtbl',
+           n_obl_mult=n_obl_mult, inj_rate=1e-4, n_workers=64)
+    # 3D
+    # run_3d()
