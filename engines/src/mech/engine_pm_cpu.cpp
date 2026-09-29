@@ -608,6 +608,7 @@ int engine_pm_cpu::assemble_jacobian_array_time_dependent_discr(value_t _dt, std
 	std::fill(RHS.begin(), RHS.end(), 0.0);
 	std::fill(fluxes.begin(), fluxes.end(), 0.0);
 	std::fill(fluxes_biot.begin(), fluxes_biot.end(), 0.0);
+	CFL_max = 0.0; // maximum over the cells of this assembly
 
 #ifdef _OPENMP
 	//#pragma omp parallel reduction (max: CFL_max)
@@ -861,36 +862,23 @@ int engine_pm_cpu::assemble_jacobian_array_time_dependent_discr(value_t _dt, std
 			}
 		}
 
-		// calc CFL for reservoir cells, not connected with wells
+		// calc CFL for dynamic reservoir cells: |F| dt^2 / (rho V |du|) ~ omega dt (relative velocity change per step)
+		// for every scheme; F / (rho V a^{n+1}) would be ~1 by the momentum balance itself
 		if (i < n_res_blocks)
 		{
-			if (dyn_i && time_integration != BACKWARD_EULER)
+			if (dyn_i)
 			{
 				CFL_max_local = 0.0;
-				bool moving = false;
 				for (uint8_t dd = 0; dd < ND_; dd++)
 				{
-					if (fabs(acc_cur[dd]) > 0.0)
+					const value_t du = X[i * N_VARS + U_VAR + dd] - Xn[i * N_VARS + U_VAR + dd];
+					if (fabs(du) > EQUALITY_TOLERANCE) // resting component: 0 / 0
 					{
-						tmp = engine_pm_cpu::BAR_DAY2_TO_PA_S2 * CFL_mech[dd] / momentum_inertia / mesh->volume[i] / acc_cur[dd];
+						tmp = engine_pm_cpu::BAR_DAY2_TO_PA_S2 * CFL_mech[dd] / momentum_inertia / mesh->volume[i] / (du / dt / dt);
 						CFL_max_local += tmp * tmp;
-						moving = true;
 					}
 				}
-				if (moving)
-					CFL_max_global = std::max(CFL_max_global, sqrt(CFL_max_local));
-			}
-			else if (fabs(momentum_inertia) > 0.0 && dt > 0.0)
-			{
-				CFL_max_local = 0.0;
-				for (uint8_t d = 0; d < ND_; d++)
-				{
-					tmp = engine_pm_cpu::BAR_DAY2_TO_PA_S2 * CFL_mech[d] / momentum_inertia / mesh->volume[i] /
-						((X[i * N_VARS + U_VAR + d] - Xn[i * N_VARS + U_VAR + d]) / dt / dt);
-					CFL_max_local += tmp * tmp;
-				}
-				if (fabs(X[i * N_VARS + U_VAR + d] - Xn[i * N_VARS + U_VAR + d]) > EQUALITY_TOLERANCE)
-					CFL_max_global = std::max(CFL_max_global, sqrt(CFL_max_local));
+				CFL_max_global = std::max(CFL_max_global, sqrt(CFL_max_local));
 			}
 
 			// volumetric forces and source/sink
@@ -904,10 +892,7 @@ int engine_pm_cpu::assemble_jacobian_array_time_dependent_discr(value_t _dt, std
 
 #ifdef _OPENMP
 #pragma omp critical
-		{
-			if (CFL_max < CFL_max_local)
-				CFL_max = CFL_max_local;
-		}
+		CFL_max = std::max(CFL_max, CFL_max_global); // thread maximum (CFL_max_local is per-cell scratch)
 	}
 #else
 	CFL_max = CFL_max_global;
@@ -981,6 +966,7 @@ int engine_pm_cpu::assemble_jacobian_array(value_t _dt, std::vector<value_t> &X,
 	std::fill(RHS.begin(), RHS.end(), 0.0);
 	std::fill(fluxes.begin(), fluxes.end(), 0.0);
 	std::fill(fluxes_biot.begin(), fluxes_biot.end(), 0.0);
+	CFL_max = 0.0; // maximum over the cells of this assembly
 
 #ifdef _OPENMP
 	//#pragma omp parallel reduction (max: CFL_max)
@@ -1222,36 +1208,23 @@ int engine_pm_cpu::assemble_jacobian_array(value_t _dt, std::vector<value_t> &X,
 			}
 		}
 
-		// calc CFL for reservoir cells, not connected with wells
+		// calc CFL for dynamic reservoir cells: |F| dt^2 / (rho V |du|) ~ omega dt (relative velocity change per step)
+		// for every scheme; F / (rho V a^{n+1}) would be ~1 by the momentum balance itself
 		if (i < n_res_blocks)
 		{
-			if (dyn_i && time_integration != BACKWARD_EULER)
+			if (dyn_i)
 			{
 				CFL_max_local = 0.0;
-				bool moving = false;
 				for (uint8_t dd = 0; dd < ND_; dd++)
 				{
-					if (fabs(acc_cur[dd]) > 0.0)
+					const value_t du = X[i * N_VARS + U_VAR + dd] - Xn[i * N_VARS + U_VAR + dd];
+					if (fabs(du) > EQUALITY_TOLERANCE) // resting component: 0 / 0
 					{
-						tmp = engine_pm_cpu::BAR_DAY2_TO_PA_S2 * CFL_mech[dd] / momentum_inertia / mesh->volume[i] / acc_cur[dd];
+						tmp = engine_pm_cpu::BAR_DAY2_TO_PA_S2 * CFL_mech[dd] / momentum_inertia / mesh->volume[i] / (du / dt / dt);
 						CFL_max_local += tmp * tmp;
-						moving = true;
 					}
 				}
-				if (moving)
-					CFL_max_global = std::max(CFL_max_global, sqrt(CFL_max_local));
-			}
-			else if (fabs(momentum_inertia) > 0.0 && dt > 0.0)
-			{
-				CFL_max_local = 0.0;
-				for (uint8_t d = 0; d < ND_; d++)
-				{
-					tmp = engine_pm_cpu::BAR_DAY2_TO_PA_S2 * CFL_mech[d] / momentum_inertia / mesh->volume[i] /
-						((X[i * N_VARS + U_VAR + d] - Xn[i * N_VARS + U_VAR + d]) / dt / dt);
-					CFL_max_local += tmp * tmp;
-				}
-				if (fabs(X[i * N_VARS + U_VAR + d] - Xn[i * N_VARS + U_VAR + d]) > EQUALITY_TOLERANCE)
-					CFL_max_global = std::max(CFL_max_global, sqrt(CFL_max_local));
+				CFL_max_global = std::max(CFL_max_global, sqrt(CFL_max_local));
 			}
 
 			// volumetric forces and source/sink
@@ -1265,10 +1238,7 @@ int engine_pm_cpu::assemble_jacobian_array(value_t _dt, std::vector<value_t> &X,
 
 #ifdef _OPENMP
 #pragma omp critical
-	{
-		if (CFL_max < CFL_max_local)
-			CFL_max = CFL_max_local;
-	}
+	CFL_max = std::max(CFL_max, CFL_max_global); // thread maximum (CFL_max_local is per-cell scratch)
 	}
 #else
 	CFL_max = CFL_max_global;
@@ -1339,6 +1309,7 @@ int engine_pm_cpu::solve_explicit_scheme(value_t _dt)
 	std::fill(RHS.begin(), RHS.end(), 0.0);
 	std::fill(fluxes.begin(), fluxes.end(), 0.0);
 	std::fill(fluxes_biot.begin(), fluxes_biot.end(), 0.0);
+	CFL_max = 0.0; // maximum over the cells of this assembly
 
 #ifdef _OPENMP
 	//#pragma omp parallel reduction (max: CFL_max)
@@ -1595,10 +1566,7 @@ int engine_pm_cpu::solve_explicit_scheme(value_t _dt)
 
 #ifdef _OPENMP
 #pragma omp critical
-	{
-		if (CFL_max < CFL_max_local)
-			CFL_max = CFL_max_local;
-	}
+	CFL_max = std::max(CFL_max, CFL_max_global); // thread maximum (CFL_max_local is per-cell scratch)
 	}
 #else
 	CFL_max = CFL_max_global;
