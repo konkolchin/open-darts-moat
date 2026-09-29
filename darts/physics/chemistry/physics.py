@@ -8,9 +8,9 @@ from darts.physics.base.operators_base import (
 )
 from darts.physics.base.physics_base import PhysicsBase
 from darts.physics.chemistry.operator_evaluator import (
+    AffinityFieldsReservoirOperators,
     ConversionOperators,
     ReservoirOperators,
-    SmoothFieldsReservoirOperators,
 )
 from darts.physics.super.physics import Compositional
 
@@ -69,11 +69,12 @@ class ElementBasedReactiveFlow(Compositional):
         :class:`WellOperators` for the well segments, :class:`WellCtrlOperators` for well controls
         and a :class:`PropertyOperator` for the evaluation of properties.
         """
-        # Nested kinetics: tabulate smooth fields (SRb, A, rho_t) in the KIN slots and
-        # compose the sharp rates analytically after interpolation (see
-        # kinetic_composition_cpu_interpolator). Opt-in via physics.nested_kinetics.
+        # Nested kinetics: tabulate smooth fields (affinity g, Arrhenius-activity sum A,
+        # rho_t) in the KIN slots and compose the sharp rates after interpolation via a
+        # Python-prescribed recipe (see _wrap_nested_kinetics). Opt-in via
+        # physics.nested_kinetics.
         reservoir_op_cls = (
-            SmoothFieldsReservoirOperators
+            AffinityFieldsReservoirOperators
             if getattr(self, 'nested_kinetics', False)
             else ReservoirOperators
         )
@@ -135,16 +136,24 @@ class ElementBasedReactiveFlow(Compositional):
 
     def _wrap_nested_kinetics(self, inner_itor, region):
         """
-        Build the C++ nested-kinetics composition wrapper around an inner field
-        interpolator (see :class:`SmoothFieldsReservoirOperators` for the field
-        layout and exactness argument).
+        Wrap an inner smooth-field interpolator with the GENERIC (physics-free)
+        ``operator_composition_cpu_interpolator``, prescribing the kinetic rate law
+        entirely from Python as a sum-of-products recipe over the tabulated fields
+        (see :class:`AffinityFieldsReservoirOperators` for the field layout and the
+        exactness argument):
+
+            KIN_i = sum_m (stoich[m, i] * c_m) * z_m * rho_t * A_m * g_m
+
+        with z_m read exactly from the query state (solid-composition axis of mineral
+        m). Changing the rate law means changing THIS recipe and the tabulated fields
+        — no C++ involved.
         """
         import numpy as np
 
         from darts import interpolators as _itors
 
         ops = self.reservoir_operators[region]  # attribute access delegates through
-        # ParallelEvaluator.__getattr__ to the underlying SmoothFields instance
+        # ParallelEvaluator.__getattr__ to the underlying AffinityFields instance
         prop = self.property_containers[region]
         n_min = len(ops.mineral_keys)
         # solid-composition state axes: [p, z_solid_1..n_min, fluids...] => 1..n_min;
@@ -160,17 +169,24 @@ class ElementBasedReactiveFlow(Compositional):
         assert stoich.shape == (n_min, ops.ne), (
             f"stoich matrix {stoich.shape} != ({n_min}, {ops.ne})"
         )
-        return _itors.kinetic_composition_cpu_interpolator(
+
+        g_slots, a_slots, rhot_slot = ops.kin_field_slots()
+        recipe = []
+        for i in range(ops.ne):
+            terms = []
+            for m in range(n_min):
+                coeff = float(stoich[m, i]) * float(ops.c_coeffs[m])
+                if coeff != 0.0:
+                    terms.append(
+                        (coeff, [mineral_axes[m]], [g_slots[m], a_slots[m], rhot_slot])
+                    )
+            recipe.append((int(ops.KIN_OP) + i, terms))
+
+        return _itors.operator_composition_cpu_interpolator(
             inner=inner_itor,
             n_dims=len(self.vars),
             n_ops=self.n_ops,
-            kin_op_start=int(ops.KIN_OP),
-            ne=int(ops.ne),
-            mineral_axes=mineral_axes,
-            c_coeffs=list(ops.c_coeffs),
-            p_aff=list(ops.p_aff),
-            q_aff=list(ops.q_aff),
-            stoich_flat=[float(v) for v in stoich.flatten()],
+            recipe=recipe,
         )
 
     def set_interpolators(

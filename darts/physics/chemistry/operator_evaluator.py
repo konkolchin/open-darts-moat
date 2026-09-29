@@ -263,18 +263,23 @@ class ConversionOperators(ReservoirOperators):
         return 0
 
 
-class SmoothFieldsReservoirOperators(ReservoirOperators):
+class AffinityFieldsReservoirOperators(ReservoirOperators):
     """
     Nested-kinetics variant of :class:`ReservoirOperators`: the KIN operator slots
     carry SMOOTH FIELDS instead of the sharp composed kinetic rates. The engine-facing
-    rates are reconstructed analytically (with exact chain-rule derivatives) by
-    ``kinetic_composition_cpu_interpolator`` after interpolation, so the sharp
-    ``(1 - SR^p)^q`` sign flip at SR = 1 never enters the interpolated set.
+    rates are reconstructed after interpolation by the generic (physics-free)
+    ``operator_composition_cpu_interpolator`` from a recipe prescribed in Python
+    (see :meth:`ElementBasedReactiveFlow._wrap_nested_kinetics`), so the sharp
+    kinetic behavior never enters the interpolated set.
 
     KIN block layout produced here (n_min = number of kinetic minerals, must satisfy
     2 * n_min + 1 <= ne):
 
-    - slot KIN_OP + m             : SRb_m = min(SR_m, SR_threshold)
+    - slot KIN_OP + m             : g_m = (1 - min(SR_m, SR_threshold)^p)^q — the FULL
+                                    chemical-affinity factor (for p = q = 1 this is
+                                    1 - SR, affinely equivalent to tabulating SR itself;
+                                    for q < 1 the singular d/dSR at SR = 1 is tabulated,
+                                    never evaluated as a chain factor)
     - slot KIN_OP + n_min + m     : A_m = sum_j k_arr_j(T) * act_j^{n_j}  (affinity-free
                                     activity-weighted Arrhenius sum over mechanisms)
     - slot KIN_OP + 2 * n_min     : rho_t = 1 / vol_sum  (total molar density, kmol/m3)
@@ -283,10 +288,11 @@ class SmoothFieldsReservoirOperators(ReservoirOperators):
     Exactness: kin_rate_m = -s_init * sat_m * (rho_s_m * 1000) * sum_j rate_j * 86.4 and
     sat_m * rho_s_m = z_m / vol_sum = z_m * rho_t (z_m is the mineral's solid state entry),
     so with mechanisms sharing (p, q) per mineral:
-    kin_rate_m == c_m * z_m * rho_t * A_m * (1 - SRb_m^p)^q with c_m = -s_init * 86400.
+    kin_rate_m == c_m * z_m * rho_t * A_m * g_m with c_m = -s_init * 86400.
 
-    NOTE: requires all mechanisms of a mineral to share (p, q) (true for the
-    PalandriKharaka carbonates: p = q = 1). Checked at construction.
+    NOTE: requires all mechanisms of a mineral to share (p, q) so the affinity factor
+    factors out of the mechanism sum (true for the PalandriKharaka carbonates:
+    p = q = 1). Checked at construction.
     """
 
     #: activity source per mechanism name (mirrors KineticRate.evaluate)
@@ -299,7 +305,7 @@ class SmoothFieldsReservoirOperators(ReservoirOperators):
         n_min = len(self.mineral_keys)
         if 2 * n_min + 1 > self.ne:
             raise ValueError(
-                f"SmoothFieldsReservoirOperators: {n_min} minerals need "
+                f"AffinityFieldsReservoirOperators: {n_min} minerals need "
                 f"{2 * n_min + 1} field slots > KIN block size ne={self.ne}"
             )
         # Per-mineral shared affinity exponents + composition constants; validate that
@@ -310,7 +316,7 @@ class SmoothFieldsReservoirOperators(ReservoirOperators):
             pq = {(mech.p, mech.q) for mech in kr.mechanisms}
             if len(pq) > 1:
                 raise ValueError(
-                    f"SmoothFieldsReservoirOperators: mineral '{k}' mechanisms have "
+                    f"AffinityFieldsReservoirOperators: mineral '{k}' mechanisms have "
                     f"mixed affinity exponents {pq}; shared-affinity nesting requires "
                     f"identical (p, q) per mineral"
                 )
@@ -321,7 +327,7 @@ class SmoothFieldsReservoirOperators(ReservoirOperators):
             self.c_coeffs.append(-kr.surface_area_ev.s_init * 1000.0 * 86400.0 / 1000.0)
 
     def kin_field_slots(self):
-        """(SRb slots, A slots, rho_t slot) — layout consumed by the C++ composition."""
+        """(g slots, A slots, rho_t slot) — layout consumed by the composition recipe."""
         n_min = len(self.mineral_keys)
         return (
             list(range(self.KIN_OP, self.KIN_OP + n_min)),
@@ -353,17 +359,22 @@ class SmoothFieldsReservoirOperators(ReservoirOperators):
         for m, k in enumerate(self.mineral_keys):
             kr = prop.kinetic_rate_ev[k]
             SR = kin_state['SR_' + kr.mineral]
-            SRb = SR
+            g = 1.0  # full affinity factor (shared p, q per mineral, see class docs)
             A = 0.0
             for mech in kr.mechanisms:
                 SRb = min(SR, mech.SR_threshold)
+                g = (
+                    (1.0 - SRb**mech.p) ** mech.q
+                    if SRb**mech.p <= 1.0
+                    else -((SRb**mech.p - 1.0) ** mech.q)
+                )
                 act_key = self._ACT_KEYS[mech.name]
                 act = 1.0 if act_key is None else kin_state[act_key]
                 k_arr = mech.k * np.exp(
                     (-mech.Ea / mech.R) * (1.0 / T - 1.0 / mech.temperature_ref)
                 )
                 A += k_arr * act**mech.n
-            values_np[self.KIN_OP + m] = SRb
+            values_np[self.KIN_OP + m] = g
             values_np[self.KIN_OP + n_min + m] = A
         values_np[self.KIN_OP + 2 * n_min] = 1.0 / vol_sum
         return 0
