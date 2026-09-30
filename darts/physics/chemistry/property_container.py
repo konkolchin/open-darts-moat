@@ -150,7 +150,7 @@ class PropertyContainer(BasePropertyContainer):
         self.nu_solid = state[self.s_mask_state]
         # convert to overall molar fraction
         self.nu[idx_g] = nu_v * (1 - self.nu_solid.sum())
-        self.nu[idx_a] = 1 - nu_v - self.nu_solid.sum()
+        self.nu[idx_a] = (1 - nu_v) * (1 - self.nu_solid.sum())
 
         pressure = state[0]
         # molar densities in kmol/m3
@@ -159,8 +159,9 @@ class PropertyContainer(BasePropertyContainer):
             [v.evaluate(pressure) / self.Mw[k] for k, v in self.rock_density_ev.items()]
         )
 
-        # Get saturations
-        if nu_v > 0:
+        # Get saturations (a gas phase reported with zero density -- the flash zeroes
+        # rho_g below its gas-moles threshold while nu_v may stay > 0 -- is absent)
+        if nu_v > 0 and self.dens_m[idx_g] > 0:
             vol_sum = (
                 self.nu[idx_g] / self.dens_m[idx_g]
                 + self.nu[idx_a] / self.dens_m[idx_a]

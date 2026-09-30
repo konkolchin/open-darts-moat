@@ -365,33 +365,34 @@ class KineticRate:
         if not self.mechanisms:
             return 0.0
 
-        # gather activities by mechanism
+        # calculate surface area [m2/mol]
+        surface_area = self.surface_area_ev.evaluate(solid_saturation)
+
+        # calculate kinetic rate [mol/s/m3]
+        kinetic_rate = (
+            -surface_area * (rho_s * 1000) * self.surface_rate(kin_state, temperature)
+        )
+
+        # convert to [kmol/d/m3]
+        kinetic_rate = kinetic_rate * 60 * 60 * 24 / 1000
+        return kinetic_rate
+
+    def surface_rate(self, kin_state, temperature):
+        """Rate per unit mineral surface [mol/s/m2]: the sum over mechanisms of
+        k_j(T) * activity_j^n_j * (1 - min(SR, cap)^p)^q, a function of the fluid
+        speciation only (``kin_state`` activities and 'SR_<mineral>')."""
         activity_by_mech = {
             'acidic': kin_state['Act(H+)'],
             'neutral': 1.0,
             'carbonate': kin_state['Act(CO2)'],
         }
-
-        # calculate rates by mechanism
-        sr_key = 'SR_' + self.mineral
-        rates = [
+        sr = kin_state['SR_' + self.mineral]
+        return sum(
             mech.evaluate(
-                temperature=temperature,
-                activity=activity_by_mech[mech.name],
-                SR=kin_state[sr_key],
+                temperature=temperature, activity=activity_by_mech[mech.name], SR=sr
             )
             for mech in self.mechanisms
-        ]
-
-        # calculate surface area [m2/mol]
-        surface_area = self.surface_area_ev.evaluate(solid_saturation)
-
-        # calculate kinetic rate [mol/s/m3]
-        kinetic_rate = -surface_area * (rho_s * 1000) * sum(rates)
-
-        # convert to [kmol/d/m3]
-        kinetic_rate = kinetic_rate * 60 * 60 * 24 / 1000
-        return kinetic_rate
+        )
 
     @staticmethod
     def _validate_mineral(mineral_name: str, registry: dict) -> str:

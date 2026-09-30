@@ -131,7 +131,7 @@ class Model(DartsModel):
                  n_obl_mult: int = 1, n_obl_axis_mult: list = None,
                  co2_injection: float = 0.1, h2o_injection: float = 1.1,
                  inj_rate: float = None, perm_poro: str = 'power_8', flash: str = 'phreeqc',
-                 database: str = 'phreeqc', nested_kinetics: bool = False):
+                 database: str = 'phreeqc', fields_mode: str = None):
         # Call base class constructor
         super().__init__()
 
@@ -141,11 +141,9 @@ class Model(DartsModel):
         self.kinetic_mechanisms = kinetic_mechanisms
         self.n_obl_mult = n_obl_mult
         # Optional per-axis OBL refinement multipliers (length n_vars). Overrides the
-        # scalar n_obl_mult per axis; None keeps the isotropic behavior. The validated
-        # nested-kinetics configuration refines only the fluid axes:
-        # n_obl_axis_mult=[1, 1, 1, 1, 9, 9, 9, 9] (p/solids at base, fluids x9) —
-        # KIN is exactly linear in the solid axes under nested_kinetics, so solid-axis
-        # refinement buys nothing there.
+        # scalar n_obl_mult per axis; None keeps the isotropic behavior. With
+        # fields_mode='table' only the fluid axes are tabulated, so the solid entries
+        # of this list are ignored.
         self.n_obl_axis_mult = n_obl_axis_mult
         self.n_solid = len(minerals)
         self.co2_injection = co2_injection
@@ -155,7 +153,10 @@ class Model(DartsModel):
         self.perm_poro = perm_poro
         self.flash = flash
         self.database = database
-        self.nested_kinetics = nested_kinetics
+        # reservoir operator evaluation: None (OBL table over the full state),
+        # 'table' (OBL table over the fluid sub-state + exact solid composition) or
+        # 'direct' (per-cell flash, no table); see darts.physics.chemistry.fluid_space
+        self.fields_mode = fields_mode
 
         self.set_reservoir(domain=domain, nx=nx, mesh_filename=mesh_filename, poro_filename=poro_filename)
         self.set_physics()
@@ -458,11 +459,7 @@ class Model(DartsModel):
         self.physics = ElementBasedReactiveFlow(timer=self.timer, elements=self.elements, phases=phase_name,
                                                 axes_step=axes_step, axes_origin=axes_origin,
                                                 epsilon_z=property_container.eps_z, extrapolation_flag=False,
-                                                cache=True)
-        # Nested kinetics (opt-in): tabulate smooth SR/activity/density fields instead of
-        # the sharp kinetic-rate operators and compose the rates analytically after
-        # interpolation (consumed by set_operators/set_interpolators at init time).
-        self.physics.nested_kinetics = self.nested_kinetics
+                                                cache=True, fields_mode=self.fields_mode)
         self.physics.add_property_region(property_container, output_property_container, 0)
 
         # Bound the in-memory derived hypercube cache so the adaptive 8-D OBL

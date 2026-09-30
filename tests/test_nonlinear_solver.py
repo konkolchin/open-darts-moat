@@ -582,3 +582,27 @@ def test_stats_line_goes_to_the_darts_stream_and_to_stdout(capsys, monkeypatch):
     assert capsys.readouterr().out == ""
     stats.print()
     assert capsys.readouterr().out == line + "\n"  # console
+
+
+# ------------------------------------------------ operator evaluation failure
+def test_assembly_failure_aborts_the_step(make_newton):
+    """A negative code from engine.assemble_linear_system (an operator set that
+    failed, e.g. a flash) abandons the timestep instead of iterating on a stale
+    Jacobian; a None-returning engine (the FakeEngine default) is unaffected."""
+    solver, model, engine, _ = make_newton(res_seq=[1.0, 1.0, 1.0], solve_rcs=[0])
+    calls = []
+
+    def assemble(dt):
+        calls.append(dt)
+        engine.log.append("assemble")
+        return -1 if len(calls) == 2 else None
+
+    engine.assemble_linear_system = assemble
+    converged = solver.run_timestep(1.0, 0.0)
+    assert converged is False
+    assert "operator evaluation failed (rc=-1)" in solver.status.divergence_reason
+    assert (
+        engine.n_apply_update == 1
+    )  # the first (healthy) iteration was applied, nothing after
+    assert solver.stats.n_timesteps_wasted == 1
+    assert solver.stats.n_divergence_aborts == 1

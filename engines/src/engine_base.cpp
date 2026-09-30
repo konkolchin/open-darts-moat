@@ -3189,7 +3189,12 @@ int engine_base::assemble_linear_system(value_t deltat)
 		{
 			int result = acc_flux_op_set_list[r]->evaluate_with_derivatives(Xop, block_idxs[r], op_vals_arr, op_ders_arr_ext);
 			if (result < 0)
-				return 0;
+			{
+				// evaluator failure: report it (the Python Newton loop abandons the step)
+				timer->node["jacobian assembly"].node["interpolation"].stop();
+				timer->node["jacobian assembly"].stop();
+				return result;
+			}
 		}
 		project_xop_ders();
 	}
@@ -3199,7 +3204,12 @@ int engine_base::assemble_linear_system(value_t deltat)
 		{
 			int result = acc_flux_op_set_list[r]->evaluate_with_derivatives(X, block_idxs[r], op_vals_arr, op_ders_arr);
 			if (result < 0)
-				return 0;
+			{
+				// evaluator failure: report it (the Python Newton loop abandons the step)
+				timer->node["jacobian assembly"].node["interpolation"].stop();
+				timer->node["jacobian assembly"].stop();
+				return result;
+			}
 		}
 	}
 

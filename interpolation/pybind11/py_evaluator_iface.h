@@ -93,4 +93,36 @@ public:
   }
 };
 
+/* Trampoline letting a Python class serve as the engine's operator set directly
+   (values AND gradients per block), i.e. without an interpolator in between.
+   Derives from the host (cpu) flavour so the GPU-build device entry points are the
+   existing host-mirror stubs. Vectors are passed as pointers: pybind11 then exposes
+   the engine's own std::vector (opaque value_vector/index_vector, buffer protocol)
+   instead of a copy, so Python writes straight into op_vals_arr / op_ders_arr. */
+class py_operator_set_gradient_evaluator_cpu : public operator_set_gradient_evaluator_cpu {
+public:
+  using operator_set_gradient_evaluator_cpu::operator_set_gradient_evaluator_cpu;
+
+  int evaluate(
+    const std::vector<value_t> &state,    // INPUT: one state [n_dims]
+    std::vector<value_t> &values          // OUTPUT: operator values [n_ops]
+  ) override
+  {
+    py::gil_scoped_acquire acquire;
+    PYBIND11_OVERRIDE_PURE(int, operator_set_gradient_evaluator_cpu, evaluate, &state, &values);
+  }
+
+  int evaluate_with_derivatives(
+    const std::vector<value_t> &states,   // INPUT: flat [n_blocks * n_dims] (engine X)
+    const std::vector<index_t> &states_idxs, // INPUT: blocks to evaluate
+    std::vector<value_t> &values,         // OUTPUT: flat [n_blocks * n_ops]
+    std::vector<value_t> &derivatives     // OUTPUT: flat [n_blocks * n_ops * n_dims]
+  ) override
+  {
+    py::gil_scoped_acquire acquire;
+    PYBIND11_OVERRIDE_PURE(int, operator_set_gradient_evaluator_cpu, evaluate_with_derivatives,
+                           &states, &states_idxs, &values, &derivatives);
+  }
+};
+
 #endif

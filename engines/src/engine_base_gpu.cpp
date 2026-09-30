@@ -234,8 +234,14 @@ int engine_base_gpu::assemble_linear_system(value_t deltat)
 	// evaluate all operators and their derivatives
 	timer->node["jacobian assembly"].node["interpolation"].start_gpu();
 
-	if (evaluate_operators_d() < 0)
-		return 0;
+	int rc = evaluate_operators_d();
+	if (rc < 0)
+	{
+		// evaluator failure: report it (the Python Newton loop abandons the step)
+		timer->node["jacobian assembly"].node["interpolation"].stop_gpu();
+		timer->node["jacobian assembly"].stop_gpu();
+		return rc;
+	}
 
 	timer->node["jacobian assembly"].node["interpolation"].stop_gpu();
 

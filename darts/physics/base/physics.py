@@ -1271,7 +1271,7 @@ class PhysicsBase:
             def cache_filename(itor_token: str, region_token: str = None) -> str:
                 """Cache file name for one spelling of the interpolator identity token."""
                 region_tag = region if region_token is None else region_token
-                itor_cache_signature = f"{type(signature_evaluator).__name__}{itor_token}{precision}_{n_dims:d}_{signature_n_ops:d}_{region_tag}"
+                itor_cache_signature = f"{type(signature_evaluator).__name__}{getattr(signature_evaluator, 'cache_version', '')}{itor_token}{precision}_{n_dims:d}_{signature_n_ops:d}_{region_tag}"
                 # geenral itor has a different point_data format
                 if general:
                     itor_cache_signature += "_general_"

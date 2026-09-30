@@ -7,8 +7,12 @@ from darts.physics.base.operator_evaluator import (
     WellCtrlOperators,
 )
 from darts.physics.base.physics import PhysicsBase
+from darts.physics.chemistry.fluid_space import (
+    DirectFields,
+    FluidFieldsEvaluator,
+    FluidSpaceOperators,
+)
 from darts.physics.chemistry.operator_evaluator import (
-    AffinityFieldsReservoirOperators,
     ConversionOperators,
     ReservoirOperators,
 )
@@ -31,6 +35,7 @@ class ElementBasedReactiveFlow(PhysicsBase):
         sim_eps_multiplier: float = 10,
         extrapolation_flag: bool = True,
         cache: bool = True,
+        fields_mode: str | None = None,
     ):
         """
         Constructor for ElementBasedReactiveFlow class.
@@ -44,10 +49,19 @@ class ElementBasedReactiveFlow(PhysicsBase):
         :param sim_eps_multiplier: Multiplier on epsilon_z to obtain sim_eps.
         :param extrapolation_flag: Enable extrapolation logic for z[last] < 0 (n_el >= 3).
         :param cache: Cache supporting points to disk between runs.
+        :param fields_mode: Reservoir operator evaluation. ``None``: OBL table of the
+            operators over the full state (default). ``'table'``: OBL table of the flash
+            fields over the fluid sub-state only (no mineral axes) with exact analytic
+            composition over the solid entries. ``'direct'``: per-cell flash with
+            finite-difference gradients, no table. See :mod:`darts.physics.chemistry.fluid_space`.
+            Pass it here (not as an attribute afterwards): parallel point-evaluation
+            workers rebuild the physics from the constructor arguments.
         """
         vars = ["p"] + elements[:-1]
         self.initial_operators = {}
         self.output_property_containers = {}
+        self.fields_mode = fields_mode
+        self.fluid_fields_evaluators = {}
 
         super().__init__(
             components=elements,
@@ -68,22 +82,19 @@ class ElementBasedReactiveFlow(PhysicsBase):
         :class:`WellOperators` for the well segments, :class:`WellCtrlOperators` for well controls
         and a :class:`PropertyOperator` for the evaluation of properties.
         """
-        # Nested kinetics: tabulate smooth fields (affinity g, Arrhenius-activity sum A,
-        # rho_t) in the KIN slots and compose the sharp rates after interpolation via a
-        # Python-prescribed recipe (see _wrap_nested_kinetics). Opt-in via
-        # physics.nested_kinetics.
-        reservoir_op_cls = (
-            AffinityFieldsReservoirOperators
-            if getattr(self, 'nested_kinetics', False)
-            else ReservoirOperators
-        )
         for region in self.regions:
-            self.reservoir_operators[region] = reservoir_op_cls(
+            self.reservoir_operators[region] = ReservoirOperators(
                 self.property_containers[region],
                 self.thermal,
                 extrapolation_flag=self.extrapolation_flag,
                 dz=self.dz,
             )
+            if self.fields_mode:
+                # fluid-space evaluation: the reservoir operators are composed from flash
+                # fields of the fluid sub-state (see _create_fluid_space_operators)
+                self.fluid_fields_evaluators[region] = FluidFieldsEvaluator(
+                    self.reservoir_operators[region]
+                )
             self.initial_operators[region] = ConversionOperators(
                 self.property_containers[region],
                 self.thermal,
@@ -126,67 +137,57 @@ class ElementBasedReactiveFlow(PhysicsBase):
         """
         targets = []
         for region in self.regions:
-            targets.append(('reservoir_operators', region))
+            if self.fields_mode:
+                targets.append(('fluid_fields_evaluators', region))
+            else:
+                targets.append(('reservoir_operators', region))
             targets.append(('initial_operators', region))
             targets.append(('property_operators', region))
         targets.append(('well_ctrl_operators', None))
         targets.append(('thermal_var_operator', None))
         return targets
 
-    def _wrap_nested_kinetics(self, inner_itor, region):
+    def _create_fluid_space_operators(
+        self, region, platform, itor_type, itor_precision, is_barycentric
+    ):
         """
-        Wrap an inner smooth-field interpolator with the GENERIC (physics-free)
-        ``operator_composition_cpu_interpolator``, prescribing the kinetic rate law
-        entirely from Python as a sum-of-products recipe over the tabulated fields
-        (see :class:`AffinityFieldsReservoirOperators` for the field layout and the
-        exactness argument):
-
-            KIN_i = sum_m (stoich[m, i] * c_m) * z_m * rho_t * A_m * g_m
-
-        with z_m read exactly from the query state (solid-composition axis of mineral
-        m). Changing the rate law means changing THIS recipe and the tabulated fields
-        — no C++ involved.
+        Reservoir operator set of ``region`` composed from fluid-space fields
+        (``self.fields_mode``). ``'table'`` interpolates the fields on an adaptive OBL
+        grid over the fluid axes only, built by :meth:`create_interpolator` so cache,
+        timers, hypercube cap and parallel point evaluation apply to it; ``'direct'``
+        flashes every cell at every evaluation with finite-difference gradients. The
+        engine operators and their exact gradients are composed per block by
+        :class:`FluidSpaceOperators` (see :mod:`darts.physics.chemistry.fluid_space`).
         """
-        import numpy as np
-
-        from darts import interpolators as _itors
-
-        ops = self.reservoir_operators[region]  # attribute access delegates through
-        # ParallelEvaluator.__getattr__ to the underlying AffinityFields instance
-        prop = self.property_containers[region]
-        n_min = len(ops.mineral_keys)
-        # solid-composition state axes: [p, z_solid_1..n_min, fluids...] => 1..n_min;
-        # derive from the property's solid state mask when available for robustness
-        mask = np.asarray(getattr(prop, 's_mask_state', []))
-        if mask.dtype == bool and mask.any():
-            mineral_axes = [int(i) for i in np.flatnonzero(mask)]
-        elif mask.size and mask.dtype != bool:
-            mineral_axes = [int(i) for i in mask]
+        if platform != 'cpu':
+            raise NotImplementedError(
+                "fields_mode composes the operators on the host: platform must be 'cpu'"
+            )
+        if self.history.n_fields:
+            raise NotImplementedError("fields_mode does not support history fields")
+        fields_ev = self.fluid_fields_evaluators[region]  # may be a ParallelEvaluator
+        if self.fields_mode == 'table':
+            provider, n_ops = self.create_interpolator(
+                evaluator=fields_ev,
+                timer_name=f'reservoir fields {region} interpolation',
+                n_ops=fields_ev.n_fields,
+                axes_step=[self.axes_step[a] for a in fields_ev.y_axes],
+                axes_origin=[self.axes_origin[a] for a in fields_ev.y_axes],
+                platform=platform,
+                algorithm=itor_type,
+                precision=itor_precision,
+                region=f'{region}_fields1',  # field layout version, keeps caches apart
+                is_barycentric=is_barycentric,
+                include_history=False,
+            )
+        elif self.fields_mode == 'direct':
+            provider, n_ops = DirectFields(fields_ev), fields_ev.n_fields
         else:
-            mineral_axes = list(range(1, 1 + n_min))
-        stoich = np.asarray(prop.stoich_matrix, dtype=float)
-        assert stoich.shape == (n_min, ops.ne), (
-            f"stoich matrix {stoich.shape} != ({n_min}, {ops.ne})"
-        )
-
-        g_slots, a_slots, rhot_slot = ops.kin_field_slots()
-        recipe = []
-        for i in range(ops.ne):
-            terms = []
-            for m in range(n_min):
-                coeff = float(stoich[m, i]) * float(ops.c_coeffs[m])
-                if coeff != 0.0:
-                    terms.append(
-                        (coeff, [mineral_axes[m]], [g_slots[m], a_slots[m], rhot_slot])
-                    )
-            recipe.append((int(ops.KIN_OP) + i, terms))
-
-        return _itors.operator_composition_cpu_interpolator(
-            inner=inner_itor,
-            n_dims=len(self.vars),
-            n_ops=self.n_ops,
-            recipe=recipe,
-        )
+            raise ValueError(
+                f"fields_mode must be 'table', 'direct' or None, got {self.fields_mode!r}"
+            )
+        self.fluid_fields_provider[region] = provider
+        return FluidSpaceOperators(provider, n_ops, fields_ev, self.n_vars)
 
     def set_interpolators(
         self,
@@ -240,27 +241,24 @@ class ElementBasedReactiveFlow(PhysicsBase):
         # points. Regions differ precisely in their property container (kinetics,
         # rel perm, ...), so those points are not interchangeable.
         self.acc_flux_itor = {}
-        self.acc_flux_itor_inner = {}
+        self.fluid_fields_provider = {}
         self.comp_itor = {}
         self.property_itor = {}
         for region in self.regions:
-            self.acc_flux_itor[region], _ = self.create_interpolator(
-                evaluator=self.reservoir_operators[region],
-                timer_name=f'reservoir {region} interpolation',
-                n_ops=self.n_ops,
-                platform=platform,
-                algorithm=itor_type,
-                precision=itor_precision,
-                region=str(region),
-                is_barycentric=is_barycentric,
-            )
-            if getattr(self, 'nested_kinetics', False):
-                # Wrap the field interpolator with the analytic kinetic composition.
-                # Cache registration, hypercube cap and timers stay on the inner itor
-                # (already set up by create_interpolator); the engine sees the wrapper.
-                self.acc_flux_itor_inner[region] = self.acc_flux_itor[region]
-                self.acc_flux_itor[region] = self._wrap_nested_kinetics(
-                    self.acc_flux_itor[region], region
+            if self.fields_mode:
+                self.acc_flux_itor[region] = self._create_fluid_space_operators(
+                    region, platform, itor_type, itor_precision, is_barycentric
+                )
+            else:
+                self.acc_flux_itor[region], _ = self.create_interpolator(
+                    evaluator=self.reservoir_operators[region],
+                    timer_name=f'reservoir {region} interpolation',
+                    n_ops=self.n_ops,
+                    platform=platform,
+                    algorithm=itor_type,
+                    precision=itor_precision,
+                    region=str(region),
+                    is_barycentric=is_barycentric,
                 )
 
             # ==============================================================================================================

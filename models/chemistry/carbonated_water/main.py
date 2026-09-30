@@ -30,7 +30,7 @@ def run_simulation(domain: str, max_ts: float, nx: int = 100, mesh_filename: str
                    ni_dt_increase_cutoff: int = 5, ni_dt_decrease_cutoff: int = 8, n_good_ts: int = 10, report_timesteps = None,
                    flash: str = 'phreeqc', database: str = 'phreeqc',
                    parallel_evaluation: bool = True, n_workers: int = 4,
-                   nested_kinetics: bool = False, n_obl_axis_mult: list = None,
+                   fields_mode: str = None, n_obl_axis_mult: list = None,
                    obl_axis_clamp: bool = False):
     # Make a folder
     if output_folder is None:
@@ -46,7 +46,7 @@ def run_simulation(domain: str, max_ts: float, nx: int = 100, mesh_filename: str
               minerals=minerals, kinetic_mechanisms=kinetic_mechanisms, n_obl_mult=n_obl_mult,
               co2_injection=co2_injection, h2o_injection=h2o_injection, inj_rate=inj_rate,
               perm_poro=perm_poro, flash=flash, database=database,
-              nested_kinetics=nested_kinetics, n_obl_axis_mult=n_obl_axis_mult)
+              fields_mode=fields_mode, n_obl_axis_mult=n_obl_axis_mult)
 
     m.verbose = m.VERBOSE_TIMERS
 
@@ -277,7 +277,7 @@ def run_2d(output: bool=False, n_obl_mult: int=6, platform: str='cpu',
             output_folder: str=None, database: str='phreeqc', flash: str='phreeqc',
             minerals: list=['calcite'], two_phase_flag: bool=False,
             inj_rate: float=None, nx: int=25, poro_filename: str='input/spherical_25_2.txt',
-            n_workers: int=32, nested_kinetics: bool=False, n_obl_axis_mult: list=None,
+            n_workers: int=32, fields_mode: str=None, n_obl_axis_mult: list=None,
             obl_axis_clamp: bool=False):
 
     if inj_rate is None:
@@ -311,7 +311,7 @@ def run_2d(output: bool=False, n_obl_mult: int=6, platform: str='cpu',
                     n_good_ts=10,
                     parallel_evaluation=True,
                     n_workers=n_workers,
-                    nested_kinetics=nested_kinetics,
+                    fields_mode=fields_mode,
                     n_obl_axis_mult=n_obl_axis_mult,
                     obl_axis_clamp=obl_axis_clamp)
 
@@ -382,12 +382,10 @@ if __name__ == '__main__':
     # 2D
     # run_2d(platform='cpu')
     # 2D, 3-mineral calcite-dolomite-magnesite system (reaktoro + supcrtbl).
-    # Validated nested-kinetics configuration (100x100 to breakthrough in ~69 min vs
-    # ~25 h direct+isotropic-multires; 45x fewer flashes; point generation 38% of sim;
-    # caches ~21 GB): add to the call below
-    #   nested_kinetics=True,
-    #   n_obl_axis_mult=[1, 1, 1, 1, n_obl_mult, n_obl_mult, n_obl_mult, n_obl_mult],
-    #   obl_axis_clamp=True,
+    # fields_mode='table' tabulates only the fluid sub-state (p, Ca, Mg, C, O: 5 axes
+    # instead of 8) and composes the mineral dependence exactly; 'direct' skips the
+    # table (per-cell flash + finite differences). Add to the call below, e.g.
+    #   fields_mode='table', obl_axis_clamp=True,
     n_obl_mult = 9
     run_2d(output=True, minerals=['calcite', 'dolomite', 'magnesite'], flash='reaktoro',
            database='supcrtbl', n_obl_mult=n_obl_mult, inj_rate=1e-4, n_workers=64)

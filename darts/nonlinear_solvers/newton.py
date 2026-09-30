@@ -290,8 +290,13 @@ class NewtonSolver(NonlinearSolver):
             if model.has_dfm_well:
                 model.update_dfm_well_vels_and_ders(dt, t, i)
 
-            # assemble Jacobian and residual of reservoir and well blocks
-            engine.assemble_linear_system(dt)
+            # assemble Jacobian and residual of reservoir and well blocks; an operator
+            # set that fails returns a negative code (the Jacobian is stale): abandon
+            # the timestep instead of iterating on it
+            rc = engine.assemble_linear_system(dt)
+            if rc is not None and rc < 0:
+                self._abort_diverged(f"operator evaluation failed (rc={rc})")
+                break
 
             # apply RHS flux
             model.apply_rhs_flux(dt, t)
