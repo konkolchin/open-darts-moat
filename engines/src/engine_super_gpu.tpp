@@ -394,8 +394,6 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
   // local value of jacobian offdiagonal block value at block_pos
   // is evaluated and written to global memory during each iteration of the loop over connections
   value_t jac_offd;
-  // local variable used to eliminate diffusion fluxes in case any of neighbours does not have a phase
-  value_t phase_presence_mult;
 
   index_t j;
   value_t p_diff, t_diff, gamma_t_i, gamma_t_j, mult_i, mult_j;
@@ -603,38 +601,37 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
       {
         value_t grad_con = op_vals_arr[j * N_OPS + GRAD_OP + p * NE + c] - op_vals_arr[i * N_OPS + GRAD_OP + p * NE + c];
 
-        if (op_vals_arr[i * N_OPS + UPSAT_OP + p] * op_vals_arr[j * N_OPS + UPSAT_OP + p] > phase_existence_tolerance)
-          phase_presence_mult = 1.0;
-        else
-          phase_presence_mult = 0.0;
+        // nothing diffuses through a phase that is absent on either side of the connection
+        if (!(op_vals_arr[i * N_OPS + UPSAT_OP + p] * op_vals_arr[j * N_OPS + UPSAT_OP + p] > phase_existence_tolerance))
+          continue;
 
         value_t diff_mob_ups_m = 0.0;
         if (c < NC)
         {
           //// molecular diffusion
-          diff_mob_ups_m = dt * phase_presence_mult * tranD[conn_idx] * (poro[i] * op_vals_arr[i * N_OPS + DENS_OP + p] * op_vals_arr[i * N_OPS + UPSAT_OP + p] +
-                                                                            poro[j] * op_vals_arr[j * N_OPS + DENS_OP + p] * op_vals_arr[j * N_OPS + UPSAT_OP + p]) / 2;
+          diff_mob_ups_m = dt * tranD[conn_idx] * (poro[i] * op_vals_arr[i * N_OPS + DENS_OP + p] * op_vals_arr[i * N_OPS + UPSAT_OP + p] +
+                                                   poro[j] * op_vals_arr[j * N_OPS + DENS_OP + p] * op_vals_arr[j * N_OPS + UPSAT_OP + p]) / 2;
           // w.r.t. mole fraction's gradient
           jac_diag += diff_mob_ups_m * op_ders_arr[(i * N_OPS + GRAD_OP + p * NE + c) * N_VARS + v];
           jac_offd -= diff_mob_ups_m * op_ders_arr[(j * N_OPS + GRAD_OP + p * NE + c) * N_VARS + v];
           // w.r.t. saturation & rock compressibility
-          jac_diag -= grad_con * dt * phase_presence_mult * tranD[conn_idx] * poro[i] * op_vals_arr[i * N_OPS + DENS_OP + p] * op_ders_arr[(i * N_OPS + UPSAT_OP + p) * N_VARS + v] / 2;
-          jac_offd -= grad_con * dt * phase_presence_mult * tranD[conn_idx] * poro[j] * op_vals_arr[j * N_OPS + DENS_OP + p] * op_ders_arr[(j * N_OPS + UPSAT_OP + p) * N_VARS + v] / 2;
+          jac_diag -= grad_con * dt * tranD[conn_idx] * poro[i] * op_vals_arr[i * N_OPS + DENS_OP + p] * op_ders_arr[(i * N_OPS + UPSAT_OP + p) * N_VARS + v] / 2;
+          jac_offd -= grad_con * dt * tranD[conn_idx] * poro[j] * op_vals_arr[j * N_OPS + DENS_OP + p] * op_ders_arr[(j * N_OPS + UPSAT_OP + p) * N_VARS + v] / 2;
           // w.r.t. density
-          jac_diag -= grad_con * dt * phase_presence_mult * tranD[conn_idx] * poro[i] * op_ders_arr[(i * N_OPS + DENS_OP + p) * N_VARS + v] * op_vals_arr[i * N_OPS + UPSAT_OP + p] / 2;
-          jac_offd -= grad_con * dt * phase_presence_mult * tranD[conn_idx] * poro[j] * op_ders_arr[(j * N_OPS + DENS_OP + p) * N_VARS + v] * op_vals_arr[j * N_OPS + UPSAT_OP + p] / 2;
+          jac_diag -= grad_con * dt * tranD[conn_idx] * poro[i] * op_ders_arr[(i * N_OPS + DENS_OP + p) * N_VARS + v] * op_vals_arr[i * N_OPS + UPSAT_OP + p] / 2;
+          jac_offd -= grad_con * dt * tranD[conn_idx] * poro[j] * op_ders_arr[(j * N_OPS + DENS_OP + p) * N_VARS + v] * op_vals_arr[j * N_OPS + UPSAT_OP + p] / 2;
         }
         else
         {
           //// heat conduction in fluid
-          diff_mob_ups_m = dt * phase_presence_mult * tranD[conn_idx] * (poro[i] * op_vals_arr[i * N_OPS + UPSAT_OP + p] +
-                                                                          poro[j] * op_vals_arr[j * N_OPS + UPSAT_OP + p]) / 2;
+          diff_mob_ups_m = dt * tranD[conn_idx] * (poro[i] * op_vals_arr[i * N_OPS + UPSAT_OP + p] +
+                                                   poro[j] * op_vals_arr[j * N_OPS + UPSAT_OP + p]) / 2;
           // w.r.t. mole fraction's gradient
           jac_diag += diff_mob_ups_m * op_ders_arr[(i * N_OPS + GRAD_OP + p * NE + c) * N_VARS + v];
           jac_offd -= diff_mob_ups_m * op_ders_arr[(j * N_OPS + GRAD_OP + p * NE + c) * N_VARS + v];
           // w.r.t. saturation & rock compressibility
-          jac_diag -= grad_con * dt * phase_presence_mult * tranD[conn_idx] * poro[i] * op_ders_arr[(i * N_OPS + UPSAT_OP + p) * N_VARS + v] * 0.5;
-          jac_offd -= grad_con * dt * phase_presence_mult * tranD[conn_idx] * poro[j] * op_ders_arr[(j * N_OPS + UPSAT_OP + p) * N_VARS + v] * 0.5;
+          jac_diag -= grad_con * dt * tranD[conn_idx] * poro[i] * op_ders_arr[(i * N_OPS + UPSAT_OP + p) * N_VARS + v] * 0.5;
+          jac_offd -= grad_con * dt * tranD[conn_idx] * poro[j] * op_ders_arr[(j * N_OPS + UPSAT_OP + p) * N_VARS + v] * 0.5;
         }
 
         if (v == 0)
@@ -645,37 +642,35 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
         // advection of energy together with fickian transport
         if constexpr (THERMAL)
         {
-          if (c < NC)
+          if (c == NE - 1)
           {
+            // only the gradient operator depends on the component: sum it (and its derivatives) over the components
+            value_t grad_con_sum = 0, grad_der_i = 0, grad_der_j = 0;
+            for (uint8_t k = 0; k < NC; k++)
+            {
+              grad_con_sum += op_vals_arr[j * N_OPS + GRAD_OP + p * NE + k] - op_vals_arr[i * N_OPS + GRAD_OP + p * NE + k];
+              grad_der_i += op_ders_arr[(i * N_OPS + GRAD_OP + p * NE + k) * N_VARS + v];
+              grad_der_j += op_ders_arr[(j * N_OPS + GRAD_OP + p * NE + k) * N_VARS + v];
+            }
             value_t avg_enthalpy = (op_vals_arr[i * N_OPS + ENTH_OP + p] + op_vals_arr[j * N_OPS + ENTH_OP + p]) * 0.5;
-
-            // use atomics below because threads for all components are writing into energy balance equation
+            // mobility of molecular diffusion (the one of the component rows) and its derivatives w.r.t. saturation,
+            // rock compressibility and density
+            value_t diff_coef = dt * tranD[conn_idx] * 0.5;
+            value_t diff_mob_c = diff_coef * (poro[i] * op_vals_arr[i * N_OPS + DENS_OP + p] * op_vals_arr[i * N_OPS + UPSAT_OP + p] +
+                                              poro[j] * op_vals_arr[j * N_OPS + DENS_OP + p] * op_vals_arr[j * N_OPS + UPSAT_OP + p]);
+            value_t diff_mob_der_i = diff_coef * poro[i] * (op_vals_arr[i * N_OPS + DENS_OP + p] * op_ders_arr[(i * N_OPS + UPSAT_OP + p) * N_VARS + v] +
+                                                            op_ders_arr[(i * N_OPS + DENS_OP + p) * N_VARS + v] * op_vals_arr[i * N_OPS + UPSAT_OP + p]);
+            value_t diff_mob_der_j = diff_coef * poro[j] * (op_vals_arr[j * N_OPS + DENS_OP + p] * op_ders_arr[(j * N_OPS + UPSAT_OP + p) * N_VARS + v] +
+                                                            op_ders_arr[(j * N_OPS + DENS_OP + p) * N_VARS + v] * op_vals_arr[j * N_OPS + UPSAT_OP + p]);
             if (v == 0)
             {
-              atomicAdd(&RHS[i * N_VARS + NC], -avg_enthalpy * diff_mob_ups_m * grad_con);
+              rhs -= avg_enthalpy * diff_mob_c * grad_con_sum;
             }
-
-            index_t diag_energy = diag_ind[i] * N_VARS_SQ + NC * N_VARS + v;
-            index_t jac_energy = csr_idx * N_VARS_SQ + NC * N_VARS + v;
-            // w.r.t. mole fraction's gradient
-            atomicAdd(&Jac[diag_energy], avg_enthalpy * diff_mob_ups_m * op_ders_arr[(i * N_OPS + GRAD_OP + p * NE + c) * N_VARS + v]);
-            atomicAdd(&Jac[jac_energy], -avg_enthalpy * diff_mob_ups_m * op_ders_arr[(j * N_OPS + GRAD_OP + p * NE + c) * N_VARS + v]);
-
-            // w.r.t. saturation & rock compressibility
-            atomicAdd(&Jac[diag_energy], -avg_enthalpy * grad_con * dt * phase_presence_mult * tranD[conn_idx] * poro[i] *
-                                      op_vals_arr[i * N_OPS + DENS_OP + p] * op_ders_arr[(i * N_OPS + UPSAT_OP + p) * N_VARS + v] * 0.5);
-            atomicAdd(&Jac[jac_energy], -avg_enthalpy * grad_con * dt * phase_presence_mult * tranD[conn_idx] * poro[j] *
-                                      op_vals_arr[j * N_OPS + DENS_OP + p] * op_ders_arr[(j * N_OPS + UPSAT_OP + p) * N_VARS + v] * 0.5);
-
-            // w.r.t. density
-            atomicAdd(&Jac[diag_energy], -avg_enthalpy * grad_con * dt * phase_presence_mult * tranD[conn_idx] * poro[i] *
-                                      op_ders_arr[(i * N_OPS + DENS_OP + p) * N_VARS + v] * op_vals_arr[i * N_OPS + UPSAT_OP + p] * 0.5);
-            atomicAdd(&Jac[jac_energy], -avg_enthalpy * grad_con * dt * phase_presence_mult * tranD[conn_idx] * poro[j] *
-                                      op_ders_arr[(j * N_OPS + DENS_OP + p) * N_VARS + v] * op_vals_arr[j * N_OPS + UPSAT_OP + p] * 0.5);
-
-            // w.r.t. enthalpy
-            atomicAdd(&Jac[diag_energy], -op_ders_arr[(i * N_OPS + ENTH_OP + p) * N_VARS + v] * diff_mob_ups_m * grad_con * 0.5);
-            atomicAdd(&Jac[jac_energy], -op_ders_arr[(j * N_OPS + ENTH_OP + p) * N_VARS + v] * diff_mob_ups_m * grad_con * 0.5);
+            // w.r.t. mole fraction's gradient, the mobility and enthalpy
+            jac_diag += avg_enthalpy * (diff_mob_c * grad_der_i - diff_mob_der_i * grad_con_sum) -
+                        op_ders_arr[(i * N_OPS + ENTH_OP + p) * N_VARS + v] * diff_mob_c * grad_con_sum * 0.5;
+            jac_offd -= avg_enthalpy * (diff_mob_c * grad_der_j + diff_mob_der_j * grad_con_sum) +
+                        op_ders_arr[(j * N_OPS + ENTH_OP + p) * N_VARS + v] * diff_mob_c * grad_con_sum * 0.5;
           }
         }
       }
@@ -691,11 +686,9 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
 
       // rock heat transfers flows from cell i to j
       rhs -= t_diff * (gamma_t_i + gamma_t_j) / 2;
-      for (uint8_t v = 0; v < N_VARS; v++)
-      {
-        jac_offd -= op_ders_arr[(j * N_OPS + TEMP_OP) * N_VARS + v] * (gamma_t_i + gamma_t_j) / 2;
-        jac_diag += op_ders_arr[(i * N_OPS + TEMP_OP) * N_VARS + v] * (gamma_t_i + gamma_t_j) / 2;
-      }
+      // rock heat transfers derivative w.r.t. thread-own column v of the block
+      jac_offd -= op_ders_arr[(j * N_OPS + TEMP_OP) * N_VARS + v] * (gamma_t_i + gamma_t_j) / 2;
+      jac_diag += op_ders_arr[(i * N_OPS + TEMP_OP) * N_VARS + v] * (gamma_t_i + gamma_t_j) / 2;
     }
     // write down offdiag value
     Jac[csr_idx * N_VARS_SQ + block_pos] = jac_offd;

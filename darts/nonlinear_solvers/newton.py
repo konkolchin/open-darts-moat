@@ -4,6 +4,7 @@ Holds :class:`NewtonSpec` and the :class:`NewtonSolver` that drives the C++
 per-iteration kernels (assembly, linear solve, dX corrections, residual norms).
 """
 
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -14,6 +15,7 @@ from darts.nonlinear_solvers.base import (
     NonlinearSolver,
     NonlinearSolverSpec,
     OBLBoundsSpec,
+    RecoverableEvaluationError,
     write_to_log,
 )
 
@@ -286,20 +288,26 @@ class NewtonSolver(NonlinearSolver):
 
         residual_history = self.status.residual_history
         for i in range(max_newt + 1):
-            # Update well phase velocities and derivatives if DFM wells are used
-            if model.has_dfm_well:
-                model.update_dfm_well_vels_and_ders(dt, t, i)
+            # A RecoverableEvaluationError raised by a property/flash evaluator (OBL
+            # supporting-point generation) fails this attempt like the divergence guard.
+            try:
+                # Update well phase velocities and derivatives if DFM wells are used
+                if model.has_dfm_well:
+                    model.update_dfm_well_vels_and_ders(dt, t, i)
 
-            # assemble Jacobian and residual of reservoir and well blocks; an operator
-            # set that fails returns a negative code (the Jacobian is stale): abandon
-            # the timestep instead of iterating on it
-            rc = engine.assemble_linear_system(dt)
-            if rc is not None and rc < 0:
-                self._abort_diverged(f"operator evaluation failed (rc={rc})")
+                # assemble Jacobian and residual of reservoir and well blocks; an operator
+                # set that fails returns a negative code (the Jacobian is stale): abandon
+                # the timestep instead of iterating on it
+                rc = engine.assemble_linear_system(dt)
+                if rc is not None and rc < 0:
+                    self._abort_diverged(f"operator evaluation failed (rc={rc})")
+                    break
+
+                # apply RHS flux
+                model.apply_rhs_flux(dt, t)
+            except RecoverableEvaluationError as err:
+                self._abort_recoverable(err)
                 break
-
-            # apply RHS flux
-            model.apply_rhs_flux(dt, t)
 
             # The device RHS is authoritative after assembly; re-upload only when a
             # host-side flux modification actually touched the host mirror (!280 --
@@ -372,9 +380,15 @@ class NewtonSolver(NonlinearSolver):
             if reason is not None:
                 self._abort_diverged(reason)
                 break
-            self.pre_iteration(dt, t, i)
-            self.update(dt)
-            self.post_iteration(dt, t, i)
+            # pre/post routines and the update (engine.correct_thermal generates OBL
+            # points too) may raise RecoverableEvaluationError as well
+            try:
+                self.pre_iteration(dt, t, i)
+                self.update(dt)
+                self.post_iteration(dt, t, i)
+            except RecoverableEvaluationError as err:
+                self._abort_recoverable(err)
+                break
 
         # End of newton loop: the convergence decision is made here and the
         # engine only commits (converged) or rolls back (failed) its state.
@@ -401,6 +415,56 @@ class NewtonSolver(NonlinearSolver):
         return converged
 
     # -------- divergence guard (NewtonSpec.max_residual & co.)
+
+    def _abort_recoverable(self, err: RecoverableEvaluationError):
+        """End the attempt on an evaluation failure of the trial state (e.g. a
+        flash that does not converge at an overshooting iterate): same failed-step
+        path as the divergence guard (engine rollback, timestep cut)."""
+        self._abort_diverged(f"recoverable evaluation error: {err}")
+        self._stop_timers_after_abort()
+
+    def _stop_timers_after_abort(self):
+        """Stop the timers an exception unwound past before their ``stop()``:
+        engine/interpolator nodes of an aborted assembly (below "simulation",
+        which itself keeps running until the end of ``run_timestep``) and the
+        "newton update" node, whose ``engine.correct_thermal`` step also
+        generates OBL supporting points (and can therefore raise)."""
+        timers = self.timer.node
+        if "simulation" in timers:
+            self._stop_dangling_timers(timers["simulation"])
+        if "newton update" in timers:
+            self._stop_if_running(timers["newton update"])
+            self._stop_dangling_timers(timers["newton update"])
+
+    @staticmethod
+    def _stop_if_running(timer, probe_seconds: float = 2e-5):
+        """Stop ``timer`` while it is running.
+
+        Left running, a timer accumulates wall time until its next ``stop()``
+        (inflating the report) and turns negative once it is started again. The
+        raw C++ value is not exposed and ``get_timer()`` of a timer started once
+        is positive, so a timer is recognised as running when its
+        ``get_timer()`` still advances over a short busy-wait; ``stop()`` is
+        repeated while it does. Idle timers and GPU event timers (whose value
+        changes only in ``stop_gpu()``) are left untouched."""
+        get_timer = getattr(timer, "get_timer", None)
+        if get_timer is None:
+            return
+        for _ in range(4):
+            before = get_timer()
+            deadline = time.perf_counter() + probe_seconds
+            while time.perf_counter() < deadline:
+                pass
+            if get_timer() == before:
+                return
+            timer.stop()
+
+    @staticmethod
+    def _stop_dangling_timers(node, probe_seconds: float = 2e-5):
+        """Stop every running descendant of ``node`` (not ``node`` itself)."""
+        for child in getattr(node, "node", {}).values():
+            NewtonSolver._stop_if_running(child, probe_seconds)
+            NewtonSolver._stop_dangling_timers(child, probe_seconds)
 
     def _abort_diverged(self, reason: str):
         self.status.divergence_reason = reason
