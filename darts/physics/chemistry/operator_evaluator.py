@@ -13,8 +13,8 @@ class ReservoirOperators(OperatorsSuper):
     values are the same as in OperatorsSuper
     """
 
-    #: folded into the OBL point-cache signature: bumped when evaluate() changes its
-    #: results (v2: mixture molar density in the mineral accumulation, nu_a = (1-nu_v)(1-S))
+    #: token in the OBL point-cache signature: caches written by an evaluate() that
+    #: returned different values must not be reused, so bump it with such a change
     cache_version = '_v2'
 
     def __init__(

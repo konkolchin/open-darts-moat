@@ -107,9 +107,9 @@ class DirectFields(operator_set_gradient_evaluator_cpu):
         h_min: float = 1e-9,
         z_floor: float = 1e-11,
     ):
-        """Step ``h = max(h_rel |y|, h_min)`` per axis: for speciation outputs with
-        ~1e-9 relative noise the central-difference error ``noise/h_rel + h_rel^2``
-        is balanced around ``h_rel ~ 1e-4`` (PHREEQC gas-phase outputs are non-smooth at the 1e-5 scale)."""
+        """Step ``h = max(h_rel |y|, h_min)`` per axis: large enough that the flash
+        solver's own convergence noise does not dominate the difference quotient,
+        small enough for the truncation error to stay below the Newton tolerance."""
         super().__init__()
         self.evaluator = fields_evaluator
         self.n_fields, self.ny = fields_evaluator.n_fields, len(fields_evaluator.y_axes)
