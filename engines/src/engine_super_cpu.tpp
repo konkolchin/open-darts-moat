@@ -148,6 +148,42 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
 
     CFL_max = 0;
 
+    // The diffusion/conduction block [3] is an exact zero when no reservoir block has a non-zero gradient (chi)
+    // operator or chi derivative: chi or its derivative multiplies every term. Track the mass rows (c < NC) and
+    // the energy row (c == NC) separately, so conduction without molecular diffusion still skips the mass rows.
+    if (!grad_mass_seen || (THERMAL && !grad_energy_seen))
+    {
+        const value_t* ov = op_vals_arr.data();
+        const value_t* od = op_ders_arr.data();
+        const bool scan_mass = !grad_mass_seen, scan_energy = THERMAL && !grad_energy_seen;
+        bool mass_act = false, energy_act = false;
+#ifdef _OPENMP
+#pragma omp parallel for reduction(||: mass_act, energy_act) schedule(static)
+#endif
+        for (index_t i = 0; i < n_res_blocks; i++)
+        {
+            for (uint8_t p = 0; p < NP; p++)
+            {
+                for (uint8_t c = 0; c < NE; c++)
+                {
+                    if (c < NC ? !scan_mass : !scan_energy)
+                        continue;
+                    const index_t op = i * N_OPS + GRAD_OP + p * NE + c;
+                    bool nz = ov[op] != 0.0;
+                    for (uint8_t v = 0; v < N_VARS; v++)
+                        nz |= od[op * N_VARS + v] != 0.0;
+                    if (c < NC)
+                        mass_act |= nz;
+                    else
+                        energy_act |= nz;
+                }
+            }
+        }
+        grad_mass_seen |= mass_act;
+        grad_energy_seen |= energy_act;
+    }
+    const bool grad_mass_active = grad_mass_seen, grad_energy_active = grad_energy_seen;
+
 #ifdef _OPENMP
     //#pragma omp parallel reduction (max: CFL_max)
 #pragma omp parallel
@@ -543,6 +579,25 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                 // Add diffusion term to the residual:
                 for (uint8_t c = 0; c < NE; c++)
                 {
+                    // no gradient operator anywhere in this row: every term below is an exact zero
+                    if (c < NC ? !grad_mass_active : !grad_energy_active)
+                    {
+                        if (enabled_flux_output)
+                        {
+                            for (uint8_t p = 0; p < NP; p++)
+                            {
+                                if (c < NC)
+                                {
+                                    cur_diffusion_fluxes[p * NC + c] = 0.0;
+                                    if (THERMAL && is_fickian_energy_transport_on)
+                                        cur_heat_diffusion_advection_fluxes[p * NC + c] = 0.0;
+                                }
+                                else
+                                    cur_fourier_fluxes[p] = 0.0;
+                            }
+                        }
+                        continue;
+                    }
                     for (uint8_t p = 0; p < NP; p++)
                     {
                         value_t grad_con = op_vals_arr[j * N_OPS + GRAD_OP + p * NE + c] - op_vals_arr[i * N_OPS + GRAD_OP + p * NE + c];

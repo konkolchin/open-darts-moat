@@ -352,6 +352,53 @@ assemble_dispersion(const unsigned int n_res_blocks, value_t *X, value_t *RHS, v
  * @param[in] grav_coef Array of gravity coefficients.
  * @param[in] kin_fac Kinetic factor array.
  */
+/**
+ * @brief Sets flags[0] (flags[1]) when any reservoir block has a non-zero gradient (chi) operator or chi derivative
+ *        in a mass row (in the energy row). The diffusion/conduction block of the assembly is an exact zero for the
+ *        rows whose flag stays clear, because chi or its derivative multiplies every term of it.
+ *        One thread per block, one atomic per warp; flags must be zeroed by the caller.
+ */
+template <uint8_t NC, uint8_t NP, uint8_t NE, uint8_t N_VARS, uint16_t N_OPS, uint16_t GRAD_OP>
+__global__ void
+grad_operators_active_kernel(const unsigned int n_res_blocks, const value_t *op_vals_arr, const value_t *op_ders_arr,
+                             int *flags)
+{
+  const unsigned int i = blockIdx.x * blockDim.x + threadIdx.x;
+  // sticky flags: a row found active once keeps the full assembly path and is not scanned again
+  const bool scan_mass = flags[0] == 0, scan_energy = (NE > NC) && flags[1] == 0;
+  if (!scan_mass && !scan_energy)
+    return;
+  int mass = 0, energy = 0;
+  if (i < n_res_blocks)
+  {
+    for (uint8_t p = 0; p < NP; p++)
+    {
+      for (uint8_t c = 0; c < NE; c++)
+      {
+        if (c < NC ? !scan_mass : !scan_energy)
+          continue;
+        const index_t op = i * N_OPS + GRAD_OP + p * NE + c;
+        int nz = op_vals_arr[op] != 0.0;
+        for (uint8_t v = 0; v < N_VARS; v++)
+          nz |= op_ders_arr[op * N_VARS + v] != 0.0;
+        if (c < NC)
+          mass |= nz;
+        else
+          energy |= nz;
+      }
+    }
+  }
+  mass = __any_sync(0xffffffffu, mass);
+  energy = __any_sync(0xffffffffu, energy);
+  if ((threadIdx.x & 31) == 0)
+  {
+    if (mass)
+      atomicOr(&flags[0], 1);
+    if (energy)
+      atomicOr(&flags[1], 1);
+  }
+}
+
 template <uint8_t NC, uint8_t NP, uint8_t NE, uint8_t N_VARS, uint8_t P_VAR, uint8_t T_VAR, uint16_t N_OPS,
           uint16_t ACC_OP, uint16_t FLUX_OP, uint16_t DENS_OP, uint16_t UPSAT_OP, uint16_t GRAD_OP, uint16_t KIN_OP, uint16_t GRAV_OP,
           uint16_t PC_OP, uint16_t MULT_OP, uint16_t LAMBDA_OP, uint16_t SAT_OP, uint16_t ENTH_OP, uint16_t TEMP_OP, uint16_t PRES_OP,
@@ -363,7 +410,8 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
                                index_t *rows, index_t *cols, value_t *Jac, index_t *diag_ind,
                                value_t *op_vals_arr, value_t *op_vals_arr_n, value_t *op_ders_arr,
                                value_t *tran, value_t *tranD, value_t *hcap, value_t *rock_cond, value_t *poro,
-                               value_t *PV, value_t *RV, value_t *grav_coef, value_t *kin_fac, value_t *cell_spe)
+                               value_t *PV, value_t *RV, value_t *grav_coef, value_t *kin_fac, value_t *cell_spe,
+                               const int *grad_active)
 {
   // Each matrix block row is processed by N_VARS * N_VARS threads
   // Memory access is coalesced for most data, while communications minimized
@@ -397,6 +445,11 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
 
   index_t j;
   value_t p_diff, t_diff, gamma_t_i, gamma_t_j, mult_i, mult_j;
+
+  // the diffusion/conduction block [3] of this row is an exact zero unless a gradient operator is present in the
+  // mass rows (mass rows, and the energy row through the fickian energy advection) or in the energy row
+  const bool grad_mass_active = grad_active[0] != 0;
+  const bool row_grad_active = (c < NC) ? grad_mass_active : (grad_mass_active || grad_active[1] != 0);
 
   // [1] fill diagonal part for both mass (and energy equations if needed, only fluid energy is involved here)
   if (v == 0)
@@ -594,7 +647,7 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
     // Every term below multiplies tranD[conn_idx], so a zero diffusive
     // transmissibility contributes exact zeros -- skip the ~40% of loop load
     // requests this block otherwise costs on diffusion-free models.
-    if (i < n_res_blocks && j < n_res_blocks && tranD[conn_idx] != 0)
+    if (i < n_res_blocks && j < n_res_blocks && tranD[conn_idx] != 0 && row_grad_active)
     {
       // Add diffusion term to the residual:
       for (uint8_t p = 0; p < NP; p++)
@@ -642,7 +695,7 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
         // advection of energy together with fickian transport
         if constexpr (THERMAL)
         {
-          if (c == NE - 1)
+          if (c == NE - 1 && grad_mass_active)
           {
             // only the gradient operator depends on the component: sum it (and its derivatives) over the components
             value_t grad_con_sum = 0, grad_der_i = 0, grad_der_j = 0;
@@ -894,6 +947,8 @@ int engine_super_gpu<NC, NP, THERMAL>::init(conn_mesh *mesh_, std::vector<ms_wel
   allocate_device_data(mesh->kin_factor, &mesh_kin_factor_d);
   allocate_device_data(mesh->grav_coef, &mesh_grav_coef_d);
   allocate_device_data(mesh->cell_spe, &mesh_cell_spe_d);
+  allocate_device_data(&grad_active_d, 2);
+  cudaMemset(grad_active_d, 0, 2 * sizeof(int));
 
   copy_data_to_device(RV, RV_d);
   copy_data_to_device(mesh->heat_capacity, mesh_hcap_d);
@@ -926,6 +981,10 @@ int engine_super_gpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
   timer->node["jacobian assembly"].node["kernel"].start_gpu();
   //cudaMemset(jac_values_d(), 0, jac_rows_ptr()[mesh->n_blocks] * N_VARS_SQ * sizeof(double));
 
+  // which rows have a gradient (diffusion / conduction) operator at all: lets the assembly skip the exact zeros
+  grad_operators_active_kernel<NC, NP, NE, N_VARS, N_OPS, GRAD_OP>
+      KERNEL_1D(mesh->n_res_blocks, 1, 256)(mesh->n_res_blocks, op_vals_arr_d, op_ders_arr_d, grad_active_d);
+
   assemble_jacobian_array_kernel<NC, NP, NE, N_VARS, P_VAR, T_VAR, N_OPS, ACC_OP, FLUX_OP, DENS_OP, UPSAT_OP, GRAD_OP, KIN_OP,
                                  GRAV_OP, PC_OP, MULT_OP, LAMBDA_OP, SAT_OP, ENTH_OP, TEMP_OP, PRES_OP, THERMAL>
       KERNEL_1D(mesh->n_blocks, N_VARS * N_VARS, 64)(mesh->n_blocks, mesh->n_res_blocks, params->enable_permporo,
@@ -934,7 +993,8 @@ int engine_super_gpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                                                      jac_rows_ptr_d(), jac_cols_ind_d(), jac_values_d(), jac_diag_ind_d(),
                                                      op_vals_arr_d, op_vals_arr_n_d, op_ders_arr_d,
                                                      mesh_tran_d, mesh_tranD_d, mesh_hcap_d, mesh_rcond_d, mesh_poro_d,
-                                                     PV_d, RV_d, mesh_grav_coef_d, mesh_kin_factor_d, mesh_cell_spe_d);
+                                                     PV_d, RV_d, mesh_grav_coef_d, mesh_kin_factor_d, mesh_cell_spe_d,
+                                                     grad_active_d);
 
   if (!mesh->velocity_appr.empty()) // reconstruction of phase velocities
   {
