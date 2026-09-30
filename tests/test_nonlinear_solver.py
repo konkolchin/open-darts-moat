@@ -89,7 +89,6 @@ def test_stop_dangling_timers_stops_only_running_timers():
     import time
 
     from darts.engines import timer_node
-
     from darts.nonlinear_solvers.newton import NewtonSolver
 
     root = timer_node()

@@ -691,11 +691,9 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
 
       // rock heat transfers flows from cell i to j
       rhs -= t_diff * (gamma_t_i + gamma_t_j) / 2;
-      for (uint8_t v = 0; v < N_VARS; v++)
-      {
-        jac_offd -= op_ders_arr[(j * N_OPS + TEMP_OP) * N_VARS + v] * (gamma_t_i + gamma_t_j) / 2;
-        jac_diag += op_ders_arr[(i * N_OPS + TEMP_OP) * N_VARS + v] * (gamma_t_i + gamma_t_j) / 2;
-      }
+      // rock heat transfers derivative w.r.t. thread-own column v of the block
+      jac_offd -= op_ders_arr[(j * N_OPS + TEMP_OP) * N_VARS + v] * (gamma_t_i + gamma_t_j) / 2;
+      jac_diag += op_ders_arr[(i * N_OPS + TEMP_OP) * N_VARS + v] * (gamma_t_i + gamma_t_j) / 2;
     }
     // write down offdiag value
     Jac[csr_idx * N_VARS_SQ + block_pos] = jac_offd;
