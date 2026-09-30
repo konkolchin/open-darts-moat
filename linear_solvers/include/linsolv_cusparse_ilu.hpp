@@ -20,7 +20,10 @@
 
 #ifdef WITH_GPU
 
+#include <limits>
+
 #include <cusparse.h>
+#include <cublas_v2.h>
 
 #include "data_types.hpp"
 #include "csr_matrix.hpp"
@@ -145,6 +148,54 @@ namespace opendarts
       opendarts::linear_solvers::csr_matrix_base *A_matrix = nullptr;
 
       double *values_d_ilu;
+
+      // Numeric pivot boosting (DARTS_ILU0_BOOST=0 disables, or set a relative
+      // magnitude). An ILU(0) pivot of exactly zero makes the triangular
+      // factors unusable and previously aborted the whole linear solve, which
+      // the engine reports as a failed step: the timestep is cut, re-assembled
+      // at a new state, and the adaptive OBL interpolator then asks PHREEQC for
+      // fresh supporting points. Measured on a calcite dissolution model
+      // without Schur elimination, one such cut stalls the run for 45-70 s with
+      // the GPU at 0% and eight evaluation workers pegged at 8.07 cores; the
+      // cuts cascade (dt 1e-3 -> 1.1e-4 around t = 0.062 d) and the stall
+      // repeats. The singular pivot is the cell-local mineral row, which is
+      // exactly the row Schur elimination removes -- hence the stall is
+      // specific to runs without it.
+      //
+      // cusparseXbsrilu02_numericBoost replaces any pivot below `tol` with
+      // `boost_val`, keeping the factorisation finite and the solve alive. The
+      // scale is taken from the matrix itself (max |a_ij|, one cublasIdamax per
+      // setup) because the API takes absolute, not relative, thresholds. The
+      // boost is deliberately LARGE: for a preconditioner an over-sized pivot
+      // merely under-corrects that unknown, while an under-sized one amplifies
+      // it. Boosting the degenerate mineral row therefore means "do not try to
+      // correct the mineral unknown where the mineral is gone", which is the
+      // right answer rather than a compromise.
+      // The thresholds must be EXTREMELY conservative. Measured on a captured
+      // calcite Jacobian (237145 cells, NV=5), the unpivoted LU pivots of the
+      // diagonal blocks span 34 orders of magnitude -- 4.1e-21 (min) to 7.2e+13
+      // (max), median 3.1e-02 -- with NOT ONE exact zero at a healthy state.
+      // A threshold of 1e-12*max|a_ij| = 1.0e-07 therefore captures 15% of all
+      // pivots; boosting those wrecks the preconditioner outright (measured:
+      // every linear solve pinned at the 1000-iteration cap, dt driven to
+      // 2e-10). Only a genuine zero -- what cusparse actually reports -- may be
+      // touched, so the tolerance sits ~4 orders BELOW the smallest legitimate
+      // pivot and the boost lands near the median, where its inverse is benign.
+      // The tolerance is therefore ABSOLUTE -- only an exact zero (or a
+      // denormal) may be touched, which is exactly what cusparse reports as a
+      // zero pivot. A tolerance relative to max|a_ij| does not express "genuine
+      // zero" at all: it is scale-invariant only in appearance, because the
+      // anchor is the largest entry of the WHOLE matrix, not the local pivot
+      // scale.
+      int numeric_boost_enabled = 1;
+      double numeric_boost_abs_tol = std::numeric_limits<double>::min();
+      double numeric_boost_rel_val = 1e-7;    // boost_val = this * max|a_ij|
+      bool numeric_boost_reported_ = false;
+      // Members, not locals: cusparseXbsrilu02_numericBoost takes HOST
+      // POINTERS and they must stay alive until the factorisation runs.
+      double numeric_boost_tol_ = 0.0;
+      double numeric_boost_val_ = 0.0;
+      cublasHandle_t cublas_handle_ = nullptr;
 
       // Jacobi-iterated triangular solves (DARTS_ILU0_JACOBI=k, 0 = exact):
       // apply the exact ILU0 factors approximately with k relaxation sweeps

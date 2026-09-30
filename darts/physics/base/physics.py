@@ -626,13 +626,16 @@ class PhysicsBase:
             is_barycentric=is_barycentric,
         )
 
+        # The well-control operators are only ever evaluated on the host, one well state at a time (well
+        # constraints, rates, well-head Jacobian rows): a device interpolator turns each of those into a
+        # host->device->host round trip, so keep this interpolator on the CPU whatever the engine platform.
         self.well_ctrl_itor, self.n_well_ctrl_itor_ops = self.create_interpolator(
             self.well_ctrl_operators,
             n_ops=self.well_ctrl_operators.n_ops,
             axes_step=operator_axes_step,
             axes_origin=operator_axes_origin,
             timer_name='well controls interpolation',
-            platform=platform,
+            platform='cpu',
             algorithm=itor_type,
             precision=itor_precision,
             is_barycentric=is_barycentric,

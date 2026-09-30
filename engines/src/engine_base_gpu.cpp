@@ -342,15 +342,7 @@ int engine_base_gpu::solve_linear_equation()
 		return 1;
 	}
 
-	// dX_d is the linear solver's INITIAL GUESS as well as its output, and
-	// linsolv_gmres_gpu forms r = B - A X from it (its own comment says "the
-	// engine hands in a zero initial guess"). Nothing zeroed it: it is
-	// cudaMalloc'd once and never cleared, so the first solve of a run starts
-	// from uninitialised device memory and every later one starts from the
-	// PREVIOUS Newton update. Measured on a calcite dissolution model at a hard
-	// step, that put the second linear solve's initial relative residual at
-	// 1.6e+02 instead of 1, and it then sat at an exactly unchanged residual for
-	// 800 of its 1000 iterations. Honour the documented contract.
+	// dX_d is the solver's initial guess as well as its output: start from zero
 	cudaMemset(dX_d, 0, sizeof(value_t) * (size_t)dX.size());
 
 	timer->node["linear solver solve"].start_gpu();
