@@ -37,6 +37,7 @@ import warnings
 import numpy as np
 
 from darts.engines import operator_set_evaluator_iface, value_vector
+from darts.physics.base.operator_evaluator import OperatorsBase
 
 # ── Module-level worker state and functions (must be picklable) ────────────
 
@@ -228,17 +229,28 @@ def _worker_evaluate_chunk_multi(key, coords_flat, n_dims, n_ops):
     exception reaches the caller as it does without the pool (a
     ``RecoverableEvaluationError`` cuts the timestep, nothing is cached).
 
+    Operator sets (:class:`OperatorsBase`) evaluate the chunk with their ``evaluate_batch``, vectorised where they
+    and their property container support it; other evaluators evaluate it point by point.
+
     :param key: hashable key identifying which evaluator to use
+    :type key: collections.abc.Hashable
     :param coords_flat: 1-D numpy array of shape [n_pts * n_dims]
+    :type coords_flat: np.ndarray
     :param n_dims: number of dimensions per point
+    :type n_dims: int
     :param n_ops: number of operators per point
+    :type n_ops: int
     :return: 1-D numpy array of shape [n_pts * n_ops]
+    :rtype: np.ndarray
     """
     global _worker_evaluators
     evaluator = _worker_evaluators[key]
     n_pts = len(coords_flat) // n_dims
     results = np.empty(n_pts * n_ops, dtype=np.float64)
 
+    if isinstance(evaluator, OperatorsBase):
+        evaluator.evaluate_batch(coords_flat, n_pts, results, n_ops)
+        return results
     for i in range(n_pts):
         sv = value_vector(coords_flat[i * n_dims : (i + 1) * n_dims].copy())
         vv = value_vector(np.zeros(n_ops))
@@ -692,7 +704,26 @@ class ParallelEvaluator(operator_set_evaluator_iface):
         return 0
 
     def _serial_evaluate_batch(self, states_np, n_points, values_np, n_dims, n_ops):
-        """Serial fallback using the local evaluator."""
+        """
+        Serial fallback using the local evaluator (its vectorised batch path if it is an operator set).
+
+        :param states_np: flat coordinates [n_points * n_dims]
+        :type states_np: np.ndarray
+        :param n_points: number of points
+        :type n_points: int
+        :param values_np: flat output [n_points * n_ops], written in place
+        :type values_np: np.ndarray
+        :param n_dims: coordinates per point
+        :type n_dims: int
+        :param n_ops: operators per point
+        :type n_ops: int
+        :returns: 0
+        :rtype: int
+        """
+        if isinstance(self._serial_evaluator, OperatorsBase):
+            return self._serial_evaluator.evaluate_batch(
+                states_np, n_points, values_np, n_ops
+            )
         for i in range(n_points):
             sv = value_vector(states_np[i * n_dims : (i + 1) * n_dims].copy())
             vv = value_vector(np.zeros(n_ops))
