@@ -548,7 +548,8 @@ class PhysicsBase:
         on the extended axes set (primary OBL axes + one axis per history field); the thermal_var
         interpolator always stays on the primary PT axes.
 
-        :param platform: Switch for CPU/GPU engine, 'cpu' (default) or 'gpu'
+        :param platform: Switch for CPU/GPU engine, 'cpu' (default) or 'gpu'; the property (output) and
+            well-control interpolators are created on the CPU on both platforms
         :type platform: str
         :param itor_type: Type of interpolation method, 'multilinear' (default) or 'linear'
         :type itor_type: str
@@ -600,12 +601,15 @@ class PhysicsBase:
                 is_barycentric=is_barycentric,
             )
 
+            # The property (output) operators are only evaluated from host code (Output, reporting), never by the
+            # engine, and a device interpolator allocates its hypercube hashmap on the GPU for every region: keep
+            # these interpolators on the CPU whatever the engine platform.
             self.property_itor[region], _ = self.create_interpolator(
                 self.property_operators[region],
                 n_ops=self.n_ops,
                 axes_step=operator_axes_step,
                 axes_origin=operator_axes_origin,
-                platform=platform,
+                platform='cpu',
                 algorithm=itor_type,
                 precision=itor_precision,
                 timer_name=f'property {region:d} interpolation',
