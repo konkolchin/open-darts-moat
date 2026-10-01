@@ -59,9 +59,10 @@ serial C++ default, so existing evaluators keep working unchanged. `OperatorsBas
 also provides a serial Python `evaluate_batch`.
 
 `evaluate()` (single point) always uses a local serial evaluator; the pool is used
-only for batched supporting-point materialisation. Small batches
-(`n_points <= n_workers`) skip the pool, and any pool error falls back to serial
-evaluation with a warning rather than aborting the run.
+only for batched supporting-point materialisation. Batches of one or two points
+skip the pool; larger ones are split into up to 8 chunks per worker, handed out one
+at a time. Any pool error falls back to serial evaluation with a warning rather than
+aborting the run.
 
 ## 3. Using it in a model
 
@@ -150,7 +151,11 @@ functions are likewise module-level.
   `get_evaluator_factory` with a lighter factory in that case.
 * `OMP_NUM_THREADS` and `n_workers` are independent. Over-subscription thrashes the
   CPU; a reasonable starting point is `n_workers × OMP_NUM_THREADS ≲ physical cores`.
-* NaN supporting points are warned about but still cached; a failed flash silently
-  degrades accuracy rather than stopping the run.
+* An evaluator exception in a worker makes the pool fall back to serial evaluation
+  of the batch, so it reaches the caller as in a run without the pool (a
+  `RecoverableEvaluationError` cuts the timestep). NaN values that an evaluator
+  returns are cached like any other.
+* Which worker evaluates a point changes from run to run, so an evaluator that keeps
+  state between points (a warm-started flash) can differ within its tolerance.
 * Only `reservoir_operators` are wrapped — property and well operators keep the
   serial path.
