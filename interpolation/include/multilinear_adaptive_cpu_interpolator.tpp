@@ -263,7 +263,7 @@ void multilinear_adaptive_cpu_interpolator<value_t, N_DIMS, N_OPS>::materialize_
   std::vector<std::pair<key_t, hypercube_data_t>> new_hc_entries(missing_hc.size());
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(static) if (missing_hc.size() >= interpolator_omp_min_batch)
 #endif
   for (int h = 0; h < static_cast<int>(missing_hc.size()); ++h)
   {
@@ -372,7 +372,7 @@ int multilinear_adaptive_cpu_interpolator<value_t, N_DIMS, N_OPS>::interpolate_w
   long long batch_overflows = 0;
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) reduction(+ : batch_overflows)
+#pragma omp parallel for schedule(static) reduction(+ : batch_overflows) if (n_cells >= interpolator_omp_min_batch)
 #endif
   for (int p = 0; p < static_cast<int>(n_cells); p++)
   {
@@ -429,7 +429,7 @@ int multilinear_adaptive_cpu_interpolator<value_t, N_DIMS, N_OPS>::interpolate_w
   static const size_t workspace_size = (2 * N_VERTS - 1) * N_OPS;
 
 #ifdef _OPENMP
-#pragma omp parallel
+#pragma omp parallel if (n_cells >= interpolator_omp_min_batch)
 #endif
   {
     std::vector<value_t> workspace(workspace_size);
