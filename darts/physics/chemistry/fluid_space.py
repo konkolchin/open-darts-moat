@@ -23,7 +23,8 @@ exploits that split:
 
 Applicability (checked at construction): kinetic minerals only, whose amounts
 do not enter the flash (probed once at the first evaluation), isothermal,
-``extrapolation_flag=False``, no history fields, CPU engines.
+``extrapolation_flag=False``, no history fields. The composition runs on the host; a
+GPU engine reads its results through the host mirror of ``operator_set_gradient_evaluator_cpu``.
 """
 
 import numpy as np
@@ -177,6 +178,7 @@ class FluidSpaceOperators(operator_set_gradient_evaluator_cpu):
             fe.n_min,
         )
         self.mineral_keys = fe.mineral_keys
+        self.set_host_mirror_shape(int(n_vars), self.n_ops)  # for a GPU engine
         self.n_vars, self.ny = int(n_vars), len(fe.y_axes)
         if self.n_ops_provider < self.n_fields:
             raise ValueError("fields provider writes fewer slots than there are fields")

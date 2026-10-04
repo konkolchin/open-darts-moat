@@ -302,6 +302,19 @@ inline void operator_set_gradient_evaluator_iface::report_axis_index_overflows(
 class operator_set_gradient_evaluator_cpu : public operator_set_gradient_evaluator_iface
 {
 public:
+   /**
+    * @brief Shape of the host arrays behind the device entry points: the engine passes
+    *        them only device pointers and the number of requested states.
+    *
+    * @param n_dims number of state variables per state (stride of the state array)
+    * @param n_ops  number of operators per state
+    */
+   void set_host_mirror_shape(int n_dims, int n_ops)
+   {
+      mirror_n_dims = n_dims;
+      mirror_n_ops = n_ops;
+   }
+
 #ifdef WITH_GPU
 
    /**
@@ -326,6 +339,11 @@ public:
    virtual int evaluate_with_derivatives_d(int n_states_idxs, double *state_d, int *states_idxs_d,
                                            double *values_d, double *derivatives_d) final;
 #endif
+
+protected:
+   int mirror_n_dims = 0, mirror_n_ops = 0;
+   std::vector<double> mirror_states, mirror_values, mirror_derivatives;
+   std::vector<int> mirror_idxs;
 };
 
 #ifdef WITH_GPU

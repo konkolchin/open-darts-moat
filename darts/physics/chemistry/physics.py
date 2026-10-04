@@ -157,12 +157,9 @@ class ElementBasedReactiveFlow(PhysicsBase):
         timers, hypercube cap and parallel point evaluation apply to it; ``'direct'``
         flashes every cell at every evaluation with finite-difference gradients. The
         engine operators and their exact gradients are composed per block by
-        :class:`FluidSpaceOperators` (see :mod:`darts.physics.chemistry.fluid_space`).
+        :class:`FluidSpaceOperators` (see :mod:`darts.physics.chemistry.fluid_space`)
+        on the host, also for a GPU engine, so the fields table is always a CPU one.
         """
-        if platform != 'cpu':
-            raise NotImplementedError(
-                "fields_mode composes the operators on the host: platform must be 'cpu'"
-            )
         if self.history.n_fields:
             raise NotImplementedError("fields_mode does not support history fields")
         fields_ev = self.fluid_fields_evaluators[region]  # may be a ParallelEvaluator
@@ -173,7 +170,7 @@ class ElementBasedReactiveFlow(PhysicsBase):
                 n_ops=fields_ev.n_fields,
                 axes_step=[self.axes_step[a] for a in fields_ev.y_axes],
                 axes_origin=[self.axes_origin[a] for a in fields_ev.y_axes],
-                platform=platform,
+                platform='cpu',
                 algorithm=itor_type,
                 precision=itor_precision,
                 region=f'{region}_fields1',  # field layout version, keeps caches apart

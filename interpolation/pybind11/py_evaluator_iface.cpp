@@ -33,5 +33,8 @@ void pybind_evaluator_iface(py::module &m)
            "state"_a, "values"_a)
       .def("evaluate_with_derivatives", &operator_set_gradient_evaluator_cpu::evaluate_with_derivatives,
            "Evaluate operator values and gradients for the given blocks", "states"_a, "states_idxs"_a,
-           "values"_a, "derivatives"_a);
+           "values"_a, "derivatives"_a)
+      .def("set_host_mirror_shape", &operator_set_gradient_evaluator_cpu::set_host_mirror_shape,
+           "State and operator counts per block, needed when a GPU engine calls this evaluator",
+           "n_dims"_a, "n_ops"_a);
 }
