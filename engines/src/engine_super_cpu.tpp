@@ -197,9 +197,10 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
         {
             RHS[i * N_VARS + c] = PV[i] * (op_vals_arr[i * N_OPS + ACC_OP + c] - op_vals_arr_n[i * N_OPS + ACC_OP + c]); // acc operators only
 
-            // Add reaction term to diagonal of reservoir cells (here the volume is pore volume or block volume):
+            // Add reaction term to diagonal of reservoir cells. Reactive solids live in the pore volume (PV),
+            // so the reaction term uses the same volume basis as the accumulation; RV is non-reactive rock:
             if (i < n_res_blocks)
-                RHS[i * N_VARS + c] += (PV[i] + RV[i]) * dt * op_vals_arr[i * N_OPS + KIN_OP + c] * kin_fac[i]; // kinetics
+                RHS[i * N_VARS + c] += PV[i] * dt * op_vals_arr[i * N_OPS + KIN_OP + c] * kin_fac[i]; // kinetics
 
             // Add potential energy accumulation
             if (THERMAL && c == (NE - 1))
@@ -220,7 +221,7 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                 // Include derivatives for reaction term if part of reservoir cells:
                 if (i < n_res_blocks)
                 {
-                    Jac[diag_idx + c * N_VARS + v] += (PV[i] + RV[i]) * dt * op_ders_arr[(i * N_OPS + KIN_OP + c) * N_VARS + v] * kin_fac[i]; // derivative kinetics
+                    Jac[diag_idx + c * N_VARS + v] += PV[i] * dt * op_ders_arr[(i * N_OPS + KIN_OP + c) * N_VARS + v] * kin_fac[i]; // derivative kinetics
                 }
 
                 // Include derivatives for potential energy term
