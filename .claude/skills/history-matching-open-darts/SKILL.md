@@ -39,5 +39,26 @@ PYTHONPATH=<repo> <env>/bin/python -m workflows truth    --spec study.json --stu
 PYTHONPATH=<repo> <env>/bin/python -m workflows run      --spec study.json --study runs/<name>
 ```
 
+## Figures
+
+`scripts/plot_history_match.py` in the folder of this file draws a finished ES-MDA study. It
+knows no model: give names, units and unit conversions yourself (`--label`, `--unit`, `--scale`
+for a quantity such as `oil_rate`, or `parameters` for the parameter values).
+
+```bash
+PYTHONPATH=<repo> <env>/bin/python <skill>/scripts/plot_history_match.py FIGURE runs/<name> \
+  --label "oil_rate=Oil rate" --unit "oil_rate=m3/day" --scale "oil_rate=-1" \
+  --label "parameters=log10 permeability" --unit "parameters=log10 mD"
+```
+
+| Figure | Shows | For |
+|---|---|---|
+| `match` | observed data with ±σ (filled: assimilated, open: held out), prior and posterior predictions, the truth of a twin | the main result: fit and prediction of held-out data |
+| `steps` | per step: mismatch of every member, held-out error and coverage, spread ratio, distance to the truth | the gates; collapse and overfitting |
+| `params` | maps of truth, prior mean, posterior mean and spread (cell field with `geometry.json`), else prior and posterior values per parameter | what the data changed, and where |
+| `animate` | predictions and mean field from prior to posterior, step by step (MP4 or GIF) | presentations |
+
+Output goes to `runs/<name>/figures/` unless `--out` says otherwise; `--help` lists the options.
+
 Adjoint gradients: `references/adjoint-hm.md`; the reproducible check is
 `workflows/evals/spikes/brugge_adjoint_check.py`.

@@ -261,10 +261,13 @@ def sobol_indices(outputs: np.ndarray, design: dict, labels: list) -> dict:
     }
     fa, fb = blocks["A"], blocks["B"]
     var = np.var(np.concatenate([fa, fb]), ddof=1)
+    # f(B) centered: the estimator stays unbiased, and an output with a large mean against its
+    # spread (a temperature in K) no longer inflates its variance
+    centered = fb - np.mean(np.concatenate([fa, fb]))
     result = {}
     for i in range(dim):
         fab = blocks[f"AB{i}"]
-        first = np.mean(fb * (fab - fa)) / var
+        first = np.mean(centered * (fab - fa)) / var
         total = 0.5 * np.mean((fa - fab) ** 2) / var
         result[labels[i]] = {"S1": float(first), "ST": float(total)}
     return result

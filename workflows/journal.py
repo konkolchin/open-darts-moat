@@ -68,6 +68,11 @@ class StudyStore:
         path.mkdir(parents=True, exist_ok=True)
         return path
 
+    def write_geometry(self, geometry: dict) -> None:
+        """Cell centroids and well positions of the model (``geometry.json``), for maps."""
+        payload = json.loads(json.dumps(geometry, default=lambda value: value.tolist()))
+        atomic_write_json(self.root / "geometry.json", payload)
+
     def write_spec(self, spec: StudySpec) -> None:
         spec.dump(self.spec_path)
 

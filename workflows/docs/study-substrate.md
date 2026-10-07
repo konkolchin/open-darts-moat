@@ -76,8 +76,12 @@ any other model write an adapter first and prove it with one member before desig
 |---|---|
 | all | `study.json`, `manifest.json`, `journal.jsonl`, `inputs/`, `members/<id>/result.json` |
 | ensemble | `design_points.npy`, `analysis.json` (percentiles with bootstrap CI, Morris/Sobol indices when designed) |
-| hm-esmda | `truth/truth.json` (twin only), `params_step<k>.npy` and `data_step<k>.npy` per step (flat under the study directory), `esmda_summary.json` (per-step chi², held-out RMSE, coverage, spread ratio) |
-| optimize | `candidates.json`, `optimize_summary.json` (baseline, best, `regret_of_baseline`) |
+| hm-esmda | `truth/truth.json` (twin only), `params_step<k>.npy` and `data_step<k>.npy` per step (flat under the study directory), `esmda_summary.json` (per-step chi², held-out RMSE, coverage, spread ratio), `geometry.json` (cell centroids and wells) |
+| optimize | `candidates.json`, `optimize_summary.json` (baseline, best, `regret_of_baseline`), `geometry.json` |
+
+Figures: `scripts/plot_ensemble.py`, `plot_history_match.py` and `plot_optimization.py` of the
+three study skills read these files and write `figures/` in the study directory; the shared style
+and command line are in `workflows/plotting.py`.
 
 Fast tests: `PYTHONPATH=<repo> <env>/bin/python -m unittest discover -s workflows/tests -t .`;
 simulator-backed tests add `WORKFLOWS_RUN_DARTS=1`.

@@ -16,7 +16,8 @@ identities, seed ledger), `journal.py` (study directory, atomic manifests, journ
 `executor.py` (one process per simulation, walltime, retries, rusage), `ensemble.py` (LHS, Sobol,
 Morris, Saltelli; bootstrap percentiles and indices), `esmda.py` (ES-MDA over dageo, diagonal
 noise, spatial localization, twin truths, gates), `optimize.py` (exhaustive well placement),
-`gates.py`, `cli.py` (`python -m workflows estimate|run|truth|analyze`), `evals/` (sandboxed,
+`gates.py`, `cli.py` (`python -m workflows estimate|run|truth|analyze`), `plotting.py` (style and
+command line of the figure scripts in the study skills), `evals/` (sandboxed,
 brokered agent evaluation with hidden references). Not implemented: adjoint and derivative-free
 drivers, surrogates, robust objectives, full-field Brugge bed, packaging.
 

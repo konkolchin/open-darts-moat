@@ -120,6 +120,12 @@ class DesignTests(unittest.TestCase):
         self.assertAlmostEqual(indices["x2"]["S1"], 0.4424, delta=0.05)
         self.assertAlmostEqual(indices["x3"]["S1"], 0.0, delta=0.05)
         self.assertAlmostEqual(indices["x3"]["ST"], 0.2437, delta=0.06)
+        small = saltelli_design(16, 3, np.random.default_rng(5))
+        outputs = ishigami(small["points"])
+        shifted = sobol_indices(outputs + 1000.0, small, ["x1", "x2", "x3"])
+        for name, values in sobol_indices(outputs, small, ["x1", "x2", "x3"]).items():
+            # a constant offset (a temperature in K) leaves the indices unchanged
+            self.assertAlmostEqual(shifted[name]["S1"], values["S1"], places=6)
         morris = morris_design(50, 3, np.random.default_rng(6))
         effects = morris_indices(ishigami(morris["points"]), morris, ["x1", "x2", "x3"])
         self.assertGreater(effects["x2"]["mu_star"], effects["x3"]["mu_star"])

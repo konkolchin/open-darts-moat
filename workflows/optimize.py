@@ -76,6 +76,7 @@ def run_exhaustive(
     adapter = load_adapter(spec.model.adapter, spec.model.model_dir)
     snapshot = adapter.snapshot(store.root / "inputs")
     geometry = adapter.geometry(snapshot)
+    store.write_geometry(geometry)
     prov = provenance()
     prov["input_hashes"] = snapshot.files
     identities = (

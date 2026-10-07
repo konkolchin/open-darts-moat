@@ -44,6 +44,28 @@ PYTHONPATH=<repo> <env>/bin/python -m workflows run     --spec study.json --stud
 PYTHONPATH=<repo> <env>/bin/python -m workflows analyze --spec study.json --study runs/<name>
 ```
 
+## Figures
+
+`scripts/plot_ensemble.py` in the folder of this file draws a finished study. It knows no model:
+give names, units and unit conversions of quantities and inputs yourself.
+
+```bash
+PYTHONPATH=<repo> <env>/bin/python <skill>/scripts/plot_ensemble.py FIGURE runs/<name> \
+  --quantity PRD:BHT --label "PRD:BHT=Production temperature" --unit "BHT=°C" \
+  --scale "BHT=1,-273.15" --time-scale 0.0027379 --time-label "Time [years]"
+```
+
+| Figure | Shows | For |
+|---|---|---|
+| `fan` | members, P10 to P90 band and P50 over time; bootstrap intervals at the final time | uncertainty over time (two or more report times) |
+| `dist` | cumulative distribution at `--time`; P10, P50, P90 with their intervals | the reported percentiles and whether `n` suffices |
+| `sensitivity` | Morris μ* ranking and μ*–σ plane, or Sobol S1 and ST | screening (Morris) and variance shares (Saltelli) |
+| `scatter` | the quantity against each scalar input, with the Spearman ρ | direction and shape of the effects (LHS, Sobol) |
+| `animate` | members as they finished, percentiles settling (MP4 or GIF, last frame as PNG) | presentations; convergence of the percentiles |
+
+Output goes to `runs/<name>/figures/` unless `--out` says otherwise; `--help` lists the options.
+Look at every figure you report before you cite it.
+
 Adapters (`model.adapter` in `study.json`): `workflows.adapters.brugge_proxy` (`models/Uniform_Brugge`),
 `workflows.adapters.testbench` (Egg and Johansen of a testbench checkout, `model_dir` =
 `<testbench>/models/egg` or `.../johansen`, needs `TESTBENCH_STORE`), `workflows.adapters.georising`

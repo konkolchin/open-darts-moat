@@ -35,3 +35,26 @@ Preserve existing file line endings; never make line-ending-only changes.
 PYTHONPATH=<repo> <env>/bin/python -m workflows estimate --spec study.json
 PYTHONPATH=<repo> <env>/bin/python -m workflows run      --spec study.json --study runs/<name>
 ```
+
+## Figures
+
+`scripts/plot_optimization.py` in the folder of this file draws the candidates of an
+`optimize` study, of an ensemble study swept over the decision variables (`--objective
+WELL:QUANTITY`, `--time`, `--x`, `--y`), or of a CSV table (for objectives computed elsewhere, such
+as NPV). It knows no model: give names, units and scalings yourself, for the key `objective`
+(placement), the quantity (ensemble) or the column (table).
+
+```bash
+PYTHONPATH=<repo> <env>/bin/python <skill>/scripts/plot_optimization.py FIGURE runs/<name> \
+  --label "objective=Cumulative oil after 100 days" --unit "objective=m3"
+```
+
+| Figure | Shows | For |
+|---|---|---|
+| `map` | objective over the two decision variables; best, top candidates, failed ones, baseline, other wells | where the optimum lies and how sharp it is |
+| `ranking` | feasible candidates sorted by objective against the baseline, top five listed | how flat the top is; how many beat the baseline |
+| `compare` | a quantity over time for baseline, best and runners-up (placement: cumulative oil, the objective) | how and when the gain arises |
+| `animate` | the search in evaluation order with the best so far (MP4 or GIF) | presentations; how fast the search finds the top |
+
+The objective is maximized unless `--minimize`. Output goes to `runs/<name>/figures/` unless
+`--out` says otherwise; `--help` lists the options.
