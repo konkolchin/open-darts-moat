@@ -428,5 +428,81 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual((Path(tmp) / "answer.md").read_text(), "answer")
 
 
+class TraceTests(unittest.TestCase):
+    def test_codex_session_and_claude_transcript(self):
+        from workflows.evals import trace
+
+        def usage(i, c, o):
+            info = {"last_token_usage": {"input_tokens": i, "cached_input_tokens": c}}
+            info["last_token_usage"]["output_tokens"] = o
+            info["total_token_usage"] = {"input_tokens": i}  # distinct per call here
+            return {
+                "type": "event_msg",
+                "payload": {"type": "token_count", "info": info},
+            }
+
+        def item(command, code):
+            item = {"type": "CommandExecution", "command": ["bash", "-lc", command]}
+            item["exit_code"] = code
+            return {
+                "type": "event_msg",
+                "payload": {"type": "item_completed", "item": item},
+            }
+
+        message = {
+            "type": "message",
+            "role": "developer",
+            "content": [{"text": "skills"}],
+        }
+
+        def call(source):
+            payload = {"type": "custom_tool_call", "input": source}
+            return {"type": "response_item", "payload": payload}
+
+        run = "x/python -m workflows run --spec s.json --study r"
+        codex = [
+            {"type": "session_meta", "payload": {"base_instructions": "You are Codex"}},
+            {"type": "response_item", "payload": message},
+            call('await tools.exec_command({cmd:"python -c 1"})'),
+            item("python -c 1", 127),
+            usage(100, 0, 5),
+            usage(100, 0, 5),  # Codex repeats a report: not a second call
+            call(f'await tools.exec_command({{cmd:"{run}",yield_time_ms:1000}})'),
+            usage(120, 90, 7),
+            call('await tools.write_stdin({session_id:1,chars:""})'),  # a poll
+            item(run, 0),
+            usage(130, 120, 2),
+        ]
+        bash = {"type": "tool_use", "id": "t1", "name": "Bash"}
+        bash["input"] = {"command": "cat SKILL.md"}
+        answer = {"id": "m1", "content": [bash], "stop_reason": "tool_use"}
+        answer["usage"] = {"input_tokens": 3, "cache_read_input_tokens": 50}
+        result = {"type": "tool_result", "tool_use_id": "t1", "is_error": True}
+        claude = [
+            {"type": "user", "message": {"content": "the prompt"}},
+            {"type": "assistant", "message": answer},
+            {"type": "user", "message": {"content": [result]}},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, lines in (("codex.jsonl", codex), ("claude.jsonl", claude)):
+                text = "\n".join(json.dumps(line) for line in lines)
+                (Path(tmp) / name).write_text(text + "\n")
+            _, meta, context, steps = trace.load(Path(tmp) / "codex.jsonl")
+            self.assertEqual([role for role, _ in context], ["system", "developer"])
+            self.assertEqual([s["task"] for s in steps], ["inspect", "run", "wait"])
+            self.assertIn(
+                "exit 127", [failure for _, _, failure in steps[0]["actions"]]
+            )
+            _, meta, context, steps = trace.load(Path(tmp) / "claude.jsonl")
+            self.assertEqual(context, [("user", "the prompt")])
+            self.assertEqual((steps[0]["task"], steps[0]["input"]), ("read", 53))
+            self.assertEqual(steps[0]["actions"][0][2], "error")
+            self.assertNotIn("note", meta)  # the message has its final usage
+            self.assertIn(
+                "| run | 1 | 120 |",
+                trace.report(Path(tmp), *trace.load(Path(tmp) / "codex.jsonl")[1:]),
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

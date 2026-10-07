@@ -45,11 +45,20 @@ PYTHONPATH=$REPO $PY -m workflows.evals.controller --runner claude --model claud
   `--reasoning-effort` sets the Codex `model_reasoning_effort` (`gpt-6-luna`: none, low, medium,
   high, xhigh, max).
 - The run root holds:
+  - `prompt.md`: the prompt as sent; `command.json`: the sandbox command;
   - `answer.md`: the final reply; `summary.json`: runner, model, effort, turns, wall time;
   - `run.json`: exit code, wall and CPU time, tokens, and cost (Claude);
   - `agent/`: the agent's study files and study folders;
-  - `agent.stdout`: the Codex event stream;
-  - `agent/home/.claude/projects/`: the Claude Code transcript.
+  - `agent.stdout`: the event stream of the agent CLI;
+  - the session record:
+    - Codex: `agent/home/.codex/sessions/`, with the system prompt, every message, every
+      command and the tokens of every model call;
+    - Claude Code: `agent/home/.claude/projects/`, the transcript with the usage of every call.
+    Claude Code keeps no system prompt.
+- `PYTHONPATH=$REPO $PY -m workflows.evals.trace <run root>` reads the session record. It prints
+  every model call with its tokens and actions, the failed commands, and the tokens per task
+  (read, write, estimate, run, analyze, inspect, answer). It also writes the full context sent
+  before the first call to `context.md`.
 - Members run on CPU cores; the sandbox has no GPU. The testbench checkout and the data store are
   mounted read-only when their variables are set.
 

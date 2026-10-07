@@ -19,6 +19,9 @@ Runs a skill-driven agent on hidden cases and scores it after exit (design secti
 - The agent submits studies with `python -m workflows.evals.broker --spec ... --study ...`
   (socket from `WORKFLOWS_BROKER`); case prompts may use `{repo}`, `{python}`, `{run_dir}`.
 - `scorer.py`: gates-based scoring against `truth/<case>/reference.json` (hidden).
+- `trace.py`: `python -m workflows.evals.trace <run root or transcript>`: context, model calls
+  with tokens and actions, failed commands, tokens per task, from the Codex session file or
+  the Claude Code transcript.
 - `report.py`: `python -m workflows.evals.report` tabulates `runs/` (pass, gate, turns, cost, wall)
   with per case/model/head aggregates for the acceptance rule below.
 

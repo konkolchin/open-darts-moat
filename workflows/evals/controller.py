@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
@@ -34,6 +34,9 @@ class AgentRun:
     stdout: str
     stderr: str
     usage: dict
+    command: list = field(
+        default_factory=list
+    )  # the sandbox command that ran the agent
 
 
 class AgentRunner(Protocol):
@@ -85,6 +88,7 @@ def _timed(
     except (ValueError, IndexError):
         usage = {}
     return AgentRun(
+        command=list(cmd),
         exit_code=exit_code,
         wall_s=wall,
         cpu_s=cpu,
@@ -103,7 +107,8 @@ def time_wrap(argv: list, rusage_file: Path) -> list:
 
 
 class ClaudeCliRunner:
-    """Headless Claude Code with pinned model id, JSON output and project-only settings.
+    """Headless Claude Code with pinned model id, project-only settings and the ``stream-json``
+    event stream (every message with its usage; the last line is the result summary).
 
     The working directory is the repository (read-only in the sandbox) so project skills are
     discovered; the agent writes under ``WORKFLOWS_RUN_DIR``. Tools are allow-listed explicitly
@@ -124,7 +129,8 @@ class ClaudeCliRunner:
             "-p",
             prompt,
             "--output-format",
-            "json",
+            "stream-json",
+            "--verbose",
             "--model",
             self.model_id,
             "--max-turns",
@@ -142,7 +148,7 @@ class ClaudeCliRunner:
             "claude", "node"
         )
         sandbox.chdir = sandbox.repo
-        env = {**env, "PATH": os.environ.get("PATH", "")}
+        env = {**env, "PATH": f"{Path(sys.executable).parent}:{os.environ['PATH']}"}
         env["CLAUDE_CONFIG_DIR"] = str(sandbox.home / ".claude")
         rusage_file = Path(sandbox.run_dir) / "rusage.txt"
         return _timed(
@@ -159,7 +165,9 @@ class CodexCliRunner:
     Codex reads ``AGENTS.md`` and the repository skills from the working directory, so the
     working directory is the repository. Codex's own sandbox is disabled because the outer
     sandbox is the boundary. Usage comes from the ``turn.completed`` events (tokens only; Codex
-    reports no cost), the final answer from ``--output-last-message``. With ``api`` Codex calls
+    reports no cost), the final answer from ``--output-last-message``. The session file under
+    ``CODEX_HOME/sessions`` keeps every item of the conversation and the token count of every
+    model call. With ``api`` Codex calls
     the OpenAI API with ``OPENAI_API_KEY`` from the environment instead of its login, so any API
     model can be named; ``effort`` sets ``model_reasoning_effort``.
     """
@@ -189,7 +197,6 @@ class CodexCliRunner:
             "-s",
             "danger-full-access",
             "--skip-git-repo-check",
-            "--ephemeral",
             "-C",
             str(sandbox.repo),
             "-m",
@@ -218,7 +225,7 @@ class CodexCliRunner:
             (codex_home / name, f".codex/{name}") for name in names
         )
         sandbox.chdir = sandbox.repo
-        env = {**env, "PATH": os.environ.get("PATH", "")}
+        env = {**env, "PATH": f"{Path(sys.executable).parent}:{os.environ['PATH']}"}
         env["CODEX_HOME"] = str(sandbox.home / ".codex")
         rusage_file = run_dir / "rusage.txt"
         result = _timed(
@@ -363,6 +370,7 @@ def run_case(
         prompt = case["prompt"]
         for key, value in values.items():
             prompt = prompt.replace("{" + key + "}", str(value))
+        (run_root / "prompt.md").write_text(prompt, encoding="utf-8")
         agent = runner.run(prompt, sandbox, env, case.get("budget", {}))
     finally:
         broker.shutdown()
@@ -373,6 +381,7 @@ def run_case(
         ("agent.stderr", agent.stderr),
     ):
         (run_root / name).write_text(stream or "", encoding="utf-8")
+    atomic_write_json(run_root / "command.json", agent.command)
     results_hashes = hash_tree(results_dir) if results_dir.exists() else {}
     verification = {
         "n_results_files": len(results_hashes),
