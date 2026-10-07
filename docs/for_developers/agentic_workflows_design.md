@@ -403,7 +403,7 @@ Cited through `docs/references.bib`: {cite}`Tian2022DiWA`, {cite}`Tian2023PhD`,
 {cite}`Chen2017Localization`, {cite}`Oliver2008Inverse`, {cite}`Morris1991`,
 {cite}`Campolongo2007`, {cite}`Saltelli2010`, {cite}`McKay1979LHS`, {cite}`Bangerth2006`,
 {cite}`Isebor2014`, {cite}`VanEssen2009`, {cite}`Brouwer2004`, {cite}`Jansen2011Adjoint`,
-{cite}`Zandvliet2008`, {cite}`Jones1998EGO`, {cite}`Novikov2026WellPlacement`,
+{cite}`Zandvliet2008`, {cite}`Jones1998EGO`,
 {cite}`dageo2025`. Non-redistributed inputs: the GEOEN45444 reviewer manuscript (surrogate
 methodology, case observation only), the agentic-clrm repository (executor, closed-loop report
 2026-07-26), GitLab MR !330, the open-darts-skills tree at `59bda10b`, the Agent Skills
