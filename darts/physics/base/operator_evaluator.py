@@ -764,15 +764,12 @@ class ReservoirOperators(OperatorsSuper):
                 * self.property.enthalpy[mole_basis_phase_idxs]
             )
         )  # fluid enthalpy (kJ/m3)
-        # solid enthalpy: phi_s[-] s_j [-] rho_mj [kmol/m3] H_j [kJ/kmol] (kJ/m3)
-        values[self.ACC_OP + self.nc] += (
-            self.compr
-            * self.property.phi_s
-            * np.sum(
-                self.property.sat[self.bulk_kin_phase_idxs]
-                * self.property.dens_m[self.bulk_kin_phase_idxs]
-                * self.property.enthalpy[self.bulk_kin_phase_idxs]
-            )
+        # solid enthalpy: s_j [-] rho_mj [kmol/m3] H_j [kJ/kmol] (kJ/m3) -- s_j of a
+        # BULK_VOLUME_FRACTION phase already is its pore-volume fraction (phi_s sums them)
+        values[self.ACC_OP + self.nc] += self.compr * np.sum(
+            self.property.sat[self.bulk_kin_phase_idxs]
+            * self.property.dens_m[self.bulk_kin_phase_idxs]
+            * self.property.enthalpy[self.bulk_kin_phase_idxs]
         )
         # Enthalpy to internal energy conversion
         values[self.ACC_OP + self.nc] -= self.compr * 100 * pressure
@@ -789,6 +786,13 @@ class ReservoirOperators(OperatorsSuper):
         # eq_phase_idxs + KineticFormulation.MOLE_FRACTION phases share this pooled basis.
         values[self.GRAD_OP + mole_basis_phase_idxs * self.ne + self.nc] = (
             self.property.temperature * self.property.cond[mole_basis_phase_idxs]
+        )
+        # BULK_VOLUME_FRACTION solids conduct too, weighted by their pore-volume fraction
+        values[self.GRAD_OP + self.bulk_kin_phase_idxs * self.ne + self.nc] = (
+            self.property.temperature * self.property.cond[self.bulk_kin_phase_idxs]
+        )
+        values[self.UPSAT_OP + self.bulk_kin_phase_idxs] = (
+            self.compr * self.property.sat[self.bulk_kin_phase_idxs]
         )
 
         """ Delta operator for reaction """
@@ -948,8 +952,9 @@ class WellOperators(OperatorsSuper):
             * self.property.dens_m[mole_basis_phase_idxs]
             * self.property.enthalpy[mole_basis_phase_idxs]
         )  # fluid enthalpy (kJ/m3)
-        # solid enthalpy: s_j [-] rho_mj [kmol/m3] H_j [kJ/kmol] (kJ/m3)
-        values[self.ACC_OP + self.nc] += self.property.phi_s * np.sum(
+        # solid enthalpy: s_j [-] rho_mj [kmol/m3] H_j [kJ/kmol] (kJ/m3) -- s_j of a
+        # BULK_VOLUME_FRACTION phase already is its pore-volume fraction (phi_s sums them)
+        values[self.ACC_OP + self.nc] += np.sum(
             self.property.sat[self.bulk_kin_phase_idxs]
             * self.property.dens_m[self.bulk_kin_phase_idxs]
             * self.property.enthalpy[self.bulk_kin_phase_idxs]
