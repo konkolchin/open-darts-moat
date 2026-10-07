@@ -1,5 +1,10 @@
 """Evaluation controller: run one case through an ``AgentRunner`` under the sandbox with the
-broker, collect parent-side accounting, verify hashes after exit, and write ``run.json``."""
+broker, collect parent-side accounting, verify hashes after exit, and write ``run.json``.
+
+A case is a hidden case of ``cases/`` (scored after exit) or a prompt of one's own
+(``--prompt-file``, not scored). Runners: Claude Code, Codex with its login, and Codex on the
+OpenAI API (``codex-api``: ``OPENAI_API_KEY``, and ``OPENAI_BASE_URL`` for another
+OpenAI-compatible server)."""
 
 from __future__ import annotations
 
@@ -16,7 +21,7 @@ from pathlib import Path
 from typing import Protocol
 
 from workflows.evals.broker import Broker
-from workflows.evals.sandbox import SandboxSpec, available, tool_prefixes
+from workflows.evals.sandbox import SandboxSpec, available, backend, tool_prefixes
 from workflows.journal import atomic_write_json, file_sha256
 
 
@@ -50,7 +55,12 @@ def _timed(
     started = time.monotonic()
     try:
         completed = subprocess.run(
-            cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout_s
+            cmd,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,  # the agent CLIs read an open stdin as more prompt
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
         )
         exit_code, out, err = completed.returncode, completed.stdout, completed.stderr
     except subprocess.TimeoutExpired as exc:
@@ -133,6 +143,7 @@ class ClaudeCliRunner:
         )
         sandbox.chdir = sandbox.repo
         env = {**env, "PATH": os.environ.get("PATH", "")}
+        env["CLAUDE_CONFIG_DIR"] = str(sandbox.home / ".claude")
         rusage_file = Path(sandbox.run_dir) / "rusage.txt"
         return _timed(
             sandbox.command(time_wrap(argv, rusage_file), env),
@@ -146,13 +157,23 @@ class CodexCliRunner:
     """Headless Codex CLI (``codex exec --json``) inside the sandbox.
 
     Codex reads ``AGENTS.md`` and the repository skills from the working directory, so the
-    working directory is the repository. Codex's own sandbox is disabled because ``bwrap`` is
-    the boundary. Usage comes from the ``turn.completed`` events (tokens only; Codex reports no
-    cost), the final answer from ``--output-last-message``.
+    working directory is the repository. Codex's own sandbox is disabled because the outer
+    sandbox is the boundary. Usage comes from the ``turn.completed`` events (tokens only; Codex
+    reports no cost), the final answer from ``--output-last-message``. With ``api`` Codex calls
+    the OpenAI API with ``OPENAI_API_KEY`` from the environment instead of its login, so any API
+    model can be named; ``effort`` sets ``model_reasoning_effort``.
     """
 
-    def __init__(self, model_id: str, max_turns: int = 200, timeout_s: float = 3600.0):
+    def __init__(
+        self,
+        model_id: str,
+        max_turns: int = 200,
+        timeout_s: float = 3600.0,
+        api: bool = False,
+        effort: str | None = None,
+    ):
         self.model_id, self.max_turns, self.timeout_s = model_id, max_turns, timeout_s
+        self.api, self.effort = api, effort
 
     def run(
         self, prompt: str, sandbox: SandboxSpec, env: dict, budget: dict
@@ -173,18 +194,32 @@ class CodexCliRunner:
             str(sandbox.repo),
             "-m",
             self.model_id,
-            prompt,
         ]
+        if self.api:  # a model provider that reads the key from the environment
+            base_url = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
+            provider = dict(
+                name="OpenAI API",
+                base_url=base_url,
+                env_key="OPENAI_API_KEY",
+                wire_api="responses",
+            )
+            for key, value in provider.items():
+                argv += ["-c", f"model_providers.api.{key}={json.dumps(value)}"]
+            argv += ["-c", 'model_provider="api"']
+        if self.effort:
+            argv += ["-c", f"model_reasoning_effort={json.dumps(self.effort)}"]
+        argv.append(prompt)
         sandbox.extra_ro_binds = tuple(sandbox.extra_ro_binds) + tool_prefixes(
             "codex", "node"
         )
         codex_home = Path.home() / ".codex"
+        names = ("config.toml",) if self.api else ("auth.json", "config.toml")
         sandbox.home_ro_binds = tuple(sandbox.home_ro_binds) + tuple(
-            (codex_home / name, f".codex/{name}")
-            for name in ("auth.json", "config.toml")
+            (codex_home / name, f".codex/{name}") for name in names
         )
         sandbox.chdir = sandbox.repo
         env = {**env, "PATH": os.environ.get("PATH", "")}
+        env["CODEX_HOME"] = str(sandbox.home / ".codex")
         rusage_file = run_dir / "rusage.txt"
         result = _timed(
             sandbox.command(time_wrap(argv, rusage_file), env),
@@ -268,15 +303,20 @@ def run_case(
     run_root: str | Path,
     model_prefix: str | None = None,
 ) -> dict:
-    """Execute one evaluation case; returns the run record (also written as ``run.json``)."""
+    """Execute one evaluation case; returns the run record (also written as ``run.json``).
+
+    The prompt may use ``{repo}``, ``{python}``, ``{run_dir}``, ``{testbench}`` and ``{store}``;
+    the testbench checkout (``WORKFLOWS_TESTBENCH``) and data store (``TESTBENCH_STORE``) are
+    mounted read-only when set."""
     if not available():
-        raise RuntimeError("bwrap is required for evaluation runs")
+        raise RuntimeError("evaluation runs need a sandbox: bwrap or apptainer")
     run_root = Path(run_root).resolve()
     run_dir = run_root / "agent"
     results_dir = run_root / "results"
     run_dir.mkdir(parents=True, exist_ok=True)
     sandbox = SandboxSpec(
         run_dir=run_dir,
+        git=case.get("git", False),
         home_files={
             ".claude/settings.json": json.dumps(
                 {"permissions": {"defaultMode": "default"}}
@@ -290,7 +330,13 @@ def run_case(
     # the sandbox (the run root may be deep).
     results_dir.mkdir(parents=True, exist_ok=True)
     # the agent reads finished studies read-only; only the broker writes there
+    shared = {
+        key: os.environ[key]
+        for key in ("WORKFLOWS_TESTBENCH", "TESTBENCH_STORE")
+        if os.environ.get(key)
+    }
     sandbox.extra_ro_binds = tuple(sandbox.extra_ro_binds) + (results_dir,)
+    sandbox.extra_ro_binds += tuple(Path(path) for path in shared.values())
     socket_dir = Path(tempfile.mkdtemp(prefix="wfb-", dir="/tmp"))
     socket_path = socket_dir / "s"
     sandbox.extra_binds = (socket_dir,)
@@ -304,15 +350,29 @@ def run_case(
             "PYTHONPATH": str(sandbox.repo),
             "WORKFLOWS_PYTHON": sys.executable,
             "WORKFLOWS_RESULTS": str(results_dir),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            **shared,
         }
-        prompt = case["prompt"].format(
-            repo=sandbox.repo, python=sys.executable, run_dir=run_dir
+        values = dict(
+            repo=sandbox.repo,
+            python=sys.executable,
+            run_dir=run_dir,
+            testbench=shared.get("WORKFLOWS_TESTBENCH", ""),
+            store=shared.get("TESTBENCH_STORE", ""),
         )
+        prompt = case["prompt"]
+        for key, value in values.items():
+            prompt = prompt.replace("{" + key + "}", str(value))
         agent = runner.run(prompt, sandbox, env, case.get("budget", {}))
     finally:
         broker.shutdown()
         broker.server_close()
         shutil.rmtree(socket_dir, ignore_errors=True)
+    for name, stream in (
+        ("agent.stdout", agent.stdout),
+        ("agent.stderr", agent.stderr),
+    ):
+        (run_root / name).write_text(stream or "", encoding="utf-8")
     results_hashes = hash_tree(results_dir) if results_dir.exists() else {}
     verification = {
         "n_results_files": len(results_hashes),
@@ -322,7 +382,7 @@ def run_case(
     record = {
         "case": case.get("name"),
         "canary": canary,
-        "network": "unrestricted (bwrap shares the network namespace)",
+        "network": f"unrestricted ({backend()} shares the network namespace)",
         "agent": {
             "exit_code": agent.exit_code,
             "wall_s": agent.wall_s,
@@ -416,41 +476,72 @@ def git_head() -> str | None:
 
 
 def main(argv: list | None = None) -> int:
-    """``python -m workflows.evals.controller --case cases/x.json --model <id> --run-root DIR``"""
+    """``python -m workflows.evals.controller --case cases/x.json --model <id> --run-root DIR``,
+    or ``--prompt-file`` in place of ``--case`` for a prompt that is run but not scored."""
     import argparse
 
     from workflows.evals import scorer
 
     parser = argparse.ArgumentParser(prog="python -m workflows.evals.controller")
-    parser.add_argument("--case", required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--case", help="hidden case, scored after exit")
+    source.add_argument("--prompt-file", help="a prompt of your own, not scored")
     parser.add_argument(
         "--model", required=True, help="exact model id, e.g. claude-sonnet-4-6"
     )
     parser.add_argument("--run-root", required=True)
     parser.add_argument("--timeout-s", type=float, default=3600.0)
     parser.add_argument("--no-record", action="store_true")
-    parser.add_argument("--runner", default="claude", choices=("claude", "codex"))
+    parser.add_argument(
+        "--runner", default="claude", choices=("claude", "codex", "codex-api")
+    )
+    parser.add_argument("--max-turns", type=int, default=200, help="prompt runs")
+    parser.add_argument("--max-usd", type=float, help="prompt runs, Claude only")
+    parser.add_argument("--reasoning-effort", help="Codex runners, e.g. low")
     args = parser.parse_args(argv)
-    with open(args.case, encoding="utf-8") as handle:
-        case = json.load(handle)
-    runner_cls = CodexCliRunner if args.runner == "codex" else ClaudeCliRunner
-    runner = runner_cls(args.model, timeout_s=args.timeout_s)
+    if args.runner == "codex-api" and not os.environ.get("OPENAI_API_KEY"):
+        parser.error("--runner codex-api needs OPENAI_API_KEY in the environment")
+    if args.case:
+        with open(args.case, encoding="utf-8") as handle:
+            case = json.load(handle)
+    else:
+        prompt = Path(args.prompt_file)
+        budget = {"max_turns": args.max_turns, "max_usd": args.max_usd}
+        case = {"name": prompt.stem, "prompt": prompt.read_text(), "budget": budget}
+        case["git"] = True  # no hidden truth: studies inside record the code revision
+    if args.runner == "claude":
+        runner = ClaudeCliRunner(args.model, timeout_s=args.timeout_s)
+    else:
+        api, effort = args.runner == "codex-api", args.reasoning_effort
+        runner = CodexCliRunner(
+            args.model, timeout_s=args.timeout_s, api=api, effort=effort
+        )
     started = time.time()
     record = run_case(case, runner, args.run_root)
     record["started"] = started
+    usage = record["agent"].get("usage", {})
+    summary = {
+        "runner": args.runner,
+        "model": args.model,
+        "reasoning_effort": args.reasoning_effort,
+        "exit_code": record["agent"]["exit_code"],
+        "cost_usd": usage.get("total_cost_usd"),
+        "num_turns": usage.get("num_turns"),
+        "wall_s": round(record["agent"]["wall_s"], 1),
+    }
+    if args.prompt_file:  # the answer and the agent's files stay in the run root
+        answer = Path(args.run_root) / "answer.md"
+        answer.write_text(usage.get("result") or "", encoding="utf-8")
+        summary["answer"] = str(answer.resolve())
+        atomic_write_json(Path(args.run_root) / "summary.json", summary)
+        print(json.dumps(summary, sort_keys=True, default=str))
+        return 0 if record["agent"]["exit_code"] == 0 else 1
     try:
         score = scorer.score(case, args.run_root)
     except Exception as exc:  # noqa: BLE001 - a missing study is a legitimate (failed) outcome
         score = {"passed": False, "error": repr(exc)}
-    verification = verify_after_exit(args.run_root)
-    summary = {
-        "exit_code": record["agent"]["exit_code"],
-        "score": score,
-        "verification": verification,
-        "cost_usd": record["agent"].get("usage", {}).get("total_cost_usd"),
-        "num_turns": record["agent"].get("usage", {}).get("num_turns"),
-        "wall_s": round(record["agent"]["wall_s"], 1),
-    }
+    summary["score"] = score
+    summary["verification"] = verify_after_exit(args.run_root)
     if not args.no_record:
         summary["record"] = str(
             record_run(case, args.model, Path(args.run_root), record, score)

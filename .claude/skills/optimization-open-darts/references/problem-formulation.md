@@ -11,7 +11,7 @@
 - Constraints: feasibility is decided before simulation (`min_spacing_m` to other wells, active
   cell); infeasible candidates are recorded, not simulated. Declared operating limits (injector
   BHP caps such as the Johansen fracture cap, the doublet spacing bounds) are never raised to gain
-  objective; report how many candidates ran at a BHP limit (`injected_fraction` below 1).
+  objective; report how many candidates ran at a BHP limit (`injected_fraction` below 0.999).
 - Horizon and report times: the objective is only as accurate as the report grid; keep the
   grid at ≤ 1/10 of the horizon and identical across candidates.
 - Baseline: the current configuration is always simulated as member `baseline`; regret uses it.

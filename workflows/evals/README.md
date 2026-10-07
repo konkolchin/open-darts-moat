@@ -2,12 +2,15 @@
 
 Runs a skill-driven agent on hidden cases and scores it after exit (design section 10).
 
-- `sandbox.py`: `bwrap` mount manifest (repository and env read-only; `truth/`, `cases/` and
-  `scorer.py` masked; one writable run directory; scratch HOME with read-only credentials) and a
-  canary that proves the masking from inside.
+- `sandbox.py`: mount manifest (repository and env read-only; `truth/`, `cases/`, `scorer.py`
+  and `.git` masked, since the truths are in the git history; one writable run directory;
+  scratch HOME with read-only credentials) and a canary that proves the masking from inside.
+  Backends: `bwrap`, or Apptainer over an empty root with the host `/usr` where `bwrap` gets no
+  user namespace (Ubuntu 24.04 without an AppArmor profile for it).
 - `broker.py`: parent-side simulation broker over a Unix socket; the agent submits study specs,
   the broker runs `python -m workflows` into a parent-owned results directory.
-- `controller.py`: `AgentRunner` protocol (`ClaudeCliRunner`, `ShellRunner`), accounting (wall;
+- `controller.py`: `AgentRunner` protocol (`ClaudeCliRunner`, `CodexCliRunner`, `ShellRunner`),
+  accounting (wall;
   CPU and peak RSS from `/usr/bin/time` inside the sandbox because `bwrap --unshare-pid` hides
   descendants from the parent's rusage; CLI usage JSON with tokens and cost), `run.json`,
   post-exit re-hashing. The CLI runner binds the `claude`/`node` install prefixes read-only,
@@ -19,10 +22,16 @@ Runs a skill-driven agent on hidden cases and scores it after exit (design secti
 - `report.py`: `python -m workflows.evals.report` tabulates `runs/` (pass, gate, turns, cost, wall)
   with per case/model/head aggregates for the acceptance rule below.
 
-Network: `bwrap` shares the network namespace; outbound traffic is unrestricted unless a proxy
-is deployed, and every run record says so.
+Network: both backends share the network namespace; outbound traffic is unrestricted unless a
+proxy is deployed, and every run record says so.
 
-Fast tests: `workflows/tests/test_evals.py` (skips when `bwrap` is absent).
+Prompt runs: `--prompt-file` in place of `--case` runs a prompt of one's own without scoring;
+`.git` stays readable so that studies the agent runs itself record the code revision
+(`workflows/README.md`). Runners: `claude`, `codex` (Codex login), `codex-api` (OpenAI API
+with `OPENAI_API_KEY`, `OPENAI_BASE_URL` for another OpenAI-compatible server);
+`--reasoning-effort` for the Codex runners.
+
+Fast tests: `workflows/tests/test_evals.py` (sandbox tests skip when neither backend works).
 
 Run one hidden case (parent side, writes `runs/<case>/<utc>-<model>.json`; add
 `--runner codex --model <codex model>` to evaluate Codex CLI instead of Claude Code):

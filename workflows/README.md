@@ -20,6 +20,39 @@ noise, spatial localization, twin truths, gates), `optimize.py` (exhaustive well
 brokered agent evaluation with hidden references). Not implemented: adjoint and derivative-free
 drivers, surrogates, robust objectives, full-field Brugge bed, packaging.
 
+## Run an agent on a prompt
+
+`workflows/evals/controller.py` runs a headless agent on a prompt of your own in the sandbox of
+`workflows/evals/sandbox.py`. The repository and the Python environment are read-only, one run
+folder is writable, and the agent's login is mounted into a scratch HOME. The sandbox uses
+`bwrap`, or Apptainer where `bwrap` is blocked (Ubuntu 24.04). A prompt run is not scored.
+
+```bash
+export REPO=/home/avnovikov/open-darts-skills PY=/home/avnovikov/miniconda3/envs/clrm/bin/python
+export WORKFLOWS_TESTBENCH=/home/avnovikov/testbench TESTBENCH_STORE=/data/testbench-data
+cd $REPO
+# Claude Code with your Claude login
+PYTHONPATH=$REPO $PY -m workflows.evals.controller --runner claude --model claude-haiku-4-5-20251001 \
+  --prompt-file $REPO/workflows/evals/prompts/doublet-uq.md --run-root /data/agent-runs/doublet-haiku
+# Codex with your Codex login, e.g. --runner codex --model gpt-6-luna --reasoning-effort low
+# GPT models through the OpenAI API: export OPENAI_API_KEY, then --runner codex-api --model gpt-5.4-mini
+# (OPENAI_BASE_URL points it at another OpenAI-compatible server)
+```
+
+- A prompt may use `{repo}`, `{python}`, `{run_dir}`, `{testbench}` and `{store}`. The two
+  questions of the first weak-model tests are in `workflows/evals/prompts/`.
+- Limits: `--max-turns` (default 200), `--max-usd` (Claude only), `--timeout-s` (wall time).
+  `--reasoning-effort` sets the Codex `model_reasoning_effort` (`gpt-6-luna`: none, low, medium,
+  high, xhigh, max).
+- The run root holds:
+  - `answer.md`: the final reply; `summary.json`: runner, model, effort, turns, wall time;
+  - `run.json`: exit code, wall and CPU time, tokens, and cost (Claude);
+  - `agent/`: the agent's study files and study folders;
+  - `agent.stdout`: the Codex event stream;
+  - `agent/home/.claude/projects/`: the Claude Code transcript.
+- Members run on CPU cores; the sandbox has no GPU. The testbench checkout and the data store are
+  mounted read-only when their variables are set.
+
 ## Where things are
 
 - Shared reference for the three study skills: `workflows/docs/study-substrate.md`.

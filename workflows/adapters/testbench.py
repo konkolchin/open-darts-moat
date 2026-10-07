@@ -14,8 +14,8 @@ at the 3,032 m of the data set's well), the form of the US EPA Class VI rule, wi
 fracture gradient (the data set has none). ``bhp_max`` defaults to the cap and may only lower it.
 Observed quantities are the columns of the model's well table. Egg (wells of the deck): WBHP, WOPR,
 WWPR, WWIR, WOPT, WWPT, WWIT. Johansen (well ``INJ``): ``bhp`` (bar), ``co2_mass_kg``,
-``injected_fraction`` (injected CO2 over the target mass; below 1 once the BHP limit has throttled
-the injection), ``plume_area_km2``, ``plume_max_distance_m``, ``pressure_max_bar`` and the other
+``injected_fraction`` (injected CO2 over the target mass: within 1e-6 of 1 unless the BHP limit has
+throttled the injection), ``plume_area_km2``, ``plume_max_distance_m``, ``pressure_max_bar`` and the other
 keys of the model's ``plume_metrics``.
 """
 

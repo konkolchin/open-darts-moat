@@ -73,16 +73,40 @@ class BrokerTests(unittest.TestCase):
             self.assertEqual(len(broker.log), 2)
 
 
-@unittest.skipUnless(sb.available(), "bwrap not available")
+class ManifestTests(unittest.TestCase):
+    def test_both_backends_mount_the_same_manifest(self):
+        truth = str(REPO / "workflows" / "evals" / "truth")
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = (Path(tmp) / "run").resolve()
+            for backend in ("bwrap", "apptainer"):
+                spec = sb.SandboxSpec(
+                    run_dir=run_dir, credentials=None, backend=backend
+                )
+                cmd = spec.command(["/bin/true"], {"A": "x, y"})
+                self.assertEqual(cmd[0], backend)
+                self.assertTrue(any(truth in part for part in cmd))
+            self.assertIn(f"{REPO}:{REPO}:ro", cmd)
+            self.assertIn(f"{run_dir}:{run_dir}:rw", cmd)
+            self.assertIn(f"{run_dir / '.apptainer-root' / 'empty'}:{truth}:ro", cmd)
+            self.assertNotIn("/etc:/etc:ro", cmd)  # only the entries of APPTAINER_ETC
+            self.assertEqual(cmd[-2:], ["A=x, y", "/bin/true"])
+            dot_git = f":{REPO / '.git'}:ro"  # the truths are in the git history
+            self.assertTrue(any(part.endswith(dot_git) for part in cmd))
+            spec = sb.SandboxSpec(run_dir=run_dir, credentials=None, git=True)
+            spec.backend = "apptainer"
+            self.assertFalse(any(part.endswith(dot_git) for part in spec.command([])))
+
+
+@unittest.skipUnless(sb.available(), "needs bwrap or apptainer")
 class SandboxTests(unittest.TestCase):
     def test_manifest_and_canary(self):
         with tempfile.TemporaryDirectory() as tmp:
             spec = sb.SandboxSpec(run_dir=Path(tmp) / "run", credentials=None)
             spec.run_dir.mkdir()
             cmd = spec.command(["/bin/true"])
-            self.assertEqual(cmd[0], "bwrap")
-            self.assertIn("--unshare-pid", cmd)
-            self.assertIn(str(REPO / "workflows" / "evals" / "truth"), cmd)
+            self.assertEqual(cmd[0], sb.backend())
+            truth = str(REPO / "workflows" / "evals" / "truth")
+            self.assertTrue(any(truth in part for part in cmd))
             checks = spec.canary()
             self.assertTrue(checks["passed"], checks)
 
@@ -133,7 +157,7 @@ class SandboxTests(unittest.TestCase):
 
 @unittest.skipUnless(
     sb.available() and os.environ.get("WORKFLOWS_RUN_DARTS") == "1",
-    "needs bwrap and WORKFLOWS_RUN_DARTS=1",
+    "needs bwrap or apptainer and WORKFLOWS_RUN_DARTS=1",
 )
 class SandboxDartsTests(unittest.TestCase):
     def test_placement_case_through_broker_and_scorer(self):
@@ -356,6 +380,52 @@ class CodexUsageTests(unittest.TestCase):
             self.assertEqual(usage["usage"]["cache_read_input_tokens"], 4)
             self.assertEqual(usage["result"], "OK")
             self.assertIsNone(usage["total_cost_usd"])
+
+
+class RunnerTests(unittest.TestCase):
+    def test_codex_api_reads_the_key_from_the_environment(self):
+        from workflows.evals import controller
+
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = sb.SandboxSpec(run_dir=Path(tmp), credentials=None, backend="bwrap")
+            runner = controller.CodexCliRunner("gpt-x", api=True, effort="low")
+            calls, done = [], controller.AgentRun(0, 0.0, 0.0, 0.0, "", "", {})
+            with (
+                unittest.mock.patch.dict(os.environ, {"OPENAI_API_KEY": "sk-secret"}),
+                unittest.mock.patch.object(
+                    controller, "_timed", lambda cmd, *a: calls.append(cmd) or done
+                ),
+            ):
+                runner.run("hello", spec, {}, {})
+            command = " ".join(calls[0])
+            self.assertIn('model_provider="api"', command)
+            self.assertIn('model_providers.api.env_key="OPENAI_API_KEY"', command)
+            self.assertIn('model_reasoning_effort="low"', command)
+            self.assertNotIn("sk-secret", command)
+            self.assertNotIn(".codex/auth.json", command)  # not the Codex login
+
+    def test_prompt_file_runs_without_scoring(self):
+        from workflows.evals import controller
+
+        with tempfile.TemporaryDirectory() as tmp:
+            prompt = Path(tmp) / "my-question.md"
+            prompt.write_text("Work in {run_dir}.")
+            agent = {"exit_code": 0, "wall_s": 2.0, "usage": {"result": "answer"}}
+            seen = []
+
+            def fake_run_case(case, runner, run_root):
+                seen.append((case, runner))
+                return {"agent": agent}
+
+            argv = ["--prompt-file", str(prompt), "--model", "gpt-x"]
+            argv += ["--run-root", tmp, "--runner", "codex", "--max-turns", "30"]
+            with unittest.mock.patch.object(controller, "run_case", fake_run_case):
+                self.assertEqual(controller.main(argv), 0)
+            case, runner = seen[0]
+            self.assertEqual(case["name"], "my-question")
+            self.assertEqual(case["budget"]["max_turns"], 30)
+            self.assertFalse(runner.api)
+            self.assertEqual((Path(tmp) / "answer.md").read_text(), "answer")
 
 
 if __name__ == "__main__":

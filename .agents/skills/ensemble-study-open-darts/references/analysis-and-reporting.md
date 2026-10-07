@@ -12,8 +12,9 @@ Report:
 - Percentiles with their intervals; call an interval-wide difference "not resolved".
 - Sensitivity ranking with the index; say which inputs are inert.
 - What was held fixed (controls, physics) and the scope of validity of the ranges.
-- Members held at a BHP limit (Johansen: `INJ:injected_fraction` below 1 at the last report time):
-  how many; their BHP sits at the limit and they injected less, so BHP percentiles stop there.
+- Members held at a BHP limit (Johansen: `INJ:injected_fraction` below 0.999 at the last report
+  time; values just under 1 are mass-balance noise): how many; their BHP sits at the limit and
+  they injected less, so BHP percentiles stop there.
 - Cost: simulations, wall time (`elapsed_s` of `run`), member seconds (`wall_s` per attempt in
   `journal.jsonl`; their sum is the run time of all members, not the wall time of the study; `cpu_s`
   is the CPU time), workers.
