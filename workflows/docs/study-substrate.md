@@ -13,8 +13,12 @@ PYTHONPATH=<repo> <env>/bin/python -m workflows analyze  --spec study.json --stu
 ```
 
 `<env>` is the session conda environment that has open-DARTS built or installed plus
-`workflows/requirements.txt`. Each command prints one JSON line. `run` resumes a study by
-default (journaled members are skipped); `--no-resume` restarts.
+`workflows/requirements.txt`. Each command prints its JSON result as the last stdout line, with
+its wall time `elapsed_s`. `run` blocks until the study is finished and resumes by default (a member
+is skipped when its `result.json` carries the same `member_key`: adapter, inputs, engine,
+realization, report times, observations); `--no-resume` reruns every member. The key holds the
+adapter's module name and the compiled libraries, not Python sources: after an edit of an adapter,
+of a model module outside the snapshot or of `darts/*.py`, use `--no-resume`.
 
 ## Study spec (`study.json`, schema `workflows/spec.py:STUDY_SCHEMA`)
 
@@ -22,12 +26,12 @@ default (journaled members are skipped); `--no-resume` restarts.
 |---|---|
 | `name`, `workflow` | `ensemble`, `hm-esmda`, `optimize` are implemented; `hm-adjoint` is reserved (spike only) |
 | `model` | `{"model_dir", "adapter", "module"="model", "cls"="Model", "kwargs"}`; adapter = dotted module exposing `Adapter(ModelAdapter)` |
-| `parameters` | list of `{"name", "family", "args"}`; families in `workflows/members.py`: `ScalarParam(low, high)`, `LogScalarParam`, `MultiplierField(n, sigma_log10, groups)`, `LogPermField(mean_log10, sigma_log10, range_m, n_components)`; `args.target` selects the realization key (`tran_multiplier`, `wi_multiplier`, `poro`, `bhp`, `permx`, `well_xyz`) |
+| `parameters` | list of `{"name", "family", "args"}`; families in `workflows/members.py`: `ScalarParam(low, high)`, `IndexParam(low, high)` (integers, for supplied realizations), `LogScalarParam`, `MultiplierField(n, sigma_log10, groups)`, `LogPermField(mean_log10, sigma_log10, range_m, n_components)`; `args.target` selects the realization key (Brugge proxy: `tran_multiplier`, `wi_multiplier`, `poro`, `bhp`, `permx`, `well_xyz`; other adapters: module docstring) |
 | `seed_root` | one integer; all streams derive from it (`SeedLedger`: design, geology, observation_noise, assimilation, optimizer, surrogate, agent) |
-| `observations` | `wells`, `quantities` (`oil_rate`, `wat_rate`, `gas_rate`, `bhp`, `bht`), `report_times` (days), `held_out_fraction`, `sigma_abs`/`sigma_rel`/`sigma_floor` |
-| `design` | workflow-specific (see the skill); `reference` optional; `compute` = `platform`, `walltime_s`, `max_workers`, `threads_per_member`, `retries`, `memory_per_member_gb` |
+| `observations` | `wells`, `quantities` (Brugge proxy: `oil_rate`, `wat_rate`, `gas_rate`, `bhp`, `bht`; other adapters: module docstring), `report_times` (days), `held_out_fraction`, `sigma_abs`/`sigma_rel`/`sigma_floor` |
+| `design` | workflow-specific (see the skill); `reference` optional; `compute` = `walltime_s`, `max_workers`, `gpu_workers`, `threads_per_member`, `retries`, `memory_per_member_gb` |
 
-Identities: `workflow_run_hash` (spec + engine fingerprint), `truth_generation_hash`
+Identities: `workflow_run_hash` (spec), `truth_generation_hash`
 (adds provenance), `score_version`; all recorded in `manifest.json`.
 
 ## Adapters (`workflows/adapter.py`)
@@ -35,8 +39,13 @@ Identities: `workflow_run_hash` (spec + engine fingerprint), `truth_generation_h
 One `ModelAdapter` per model: `input_patterns`, `rebuild_scope` (which realization keys need a
 fresh build), `member_seconds`, `build(paths, realization)`, `apply(model, realization)`,
 `run(model, report_times)`, `observe(model, observation)`. Shipped: `workflows.adapters.brugge_proxy`
-for `models/Uniform_Brugge` (431 cells, ~10 s per member, BHP-controlled wells). For any other model
-write an adapter first and prove it with one member before designing a study.
+for `models/Uniform_Brugge` (431 cells, ~10 s per member, BHP-controlled wells) and
+`workflows.adapters.testbench` for the Egg and Johansen models of an open-DARTS testbench checkout
+(`model_dir` = `<testbench>/models/egg` or `.../johansen`, data from `TESTBENCH_STORE`) and
+`workflows.adapters.georising` for the geothermal doublet `models/GeoRising`. The realization keys
+and observed quantities of the last two are listed in their module docstrings, those of the Brugge
+proxy in the table above; a realization key that an adapter does not know fails the member. For
+any other model write an adapter first and prove it with one member before designing a study.
 
 ## Execution model (invariants, not tunables)
 
@@ -46,6 +55,12 @@ write an adapter first and prove it with one member before designing a study.
 - Lean outputs: no VTK, no spreadsheets, `store_well_time_data(save_output_files=False)`.
 - Walltime kill + retries with distinct attempt ids; a retry with more threads is a
   non-equivalent attempt and is journaled as such.
+- GPU members: of `max_workers` members at a time, `gpu_workers` run on the GPU and the others on
+  CPU cores with the GPU hidden; a failed GPU member is retried on a CPU; every attempt records its
+  platform. Members share a GPU only under NVIDIA MPS: start the daemon before the study
+  (`nvidia-cuda-mps-control -d`, with `CUDA_MPS_PIPE_DIRECTORY` set to a short path) and launch
+  the study from that environment; with `gpu_workers` above 1 a study refuses to start without
+  the daemon. CPU and GPU results agree to solver tolerance only.
 - `journal.jsonl` is append-only; `manifest.json` holds identities, provenance, seeds, design.
 - Observations: instantaneous well rows at report times in the simulator's sign convention
   (production rates are negative on the Brugge proxy; `cumulative_production` flips the sign);
@@ -59,7 +74,7 @@ write an adapter first and prove it with one member before designing a study.
 
 | Workflow | Files under `--study` |
 |---|---|
-| all | `spec.json`, `manifest.json`, `journal.jsonl`, `inputs/`, `members/<id>/result.json` |
+| all | `study.json`, `manifest.json`, `journal.jsonl`, `inputs/`, `members/<id>/result.json` |
 | ensemble | `design_points.npy`, `analysis.json` (percentiles with bootstrap CI, Morris/Sobol indices when designed) |
 | hm-esmda | `truth/truth.json` (twin only), `params_step<k>.npy` and `data_step<k>.npy` per step (flat under the study directory), `esmda_summary.json` (per-step chi², held-out RMSE, coverage, spread ratio) |
 | optimize | `candidates.json`, `optimize_summary.json` (baseline, best, `regret_of_baseline`) |

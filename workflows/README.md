@@ -11,8 +11,8 @@ PYTHONPATH=$REPO /oahu/data/avnovikov/mambaforge/envs/skills/bin/python -m unitt
 
 Status: implementation steps 2-8 of the design are in place. `spec.py` (study document, schema,
 identities, seed ledger), `journal.py` (study directory, atomic manifests, journal, provenance),
-`cost.py` (simulation counts, worker sizing, estimates), `adapter.py` + `adapters/brugge_proxy.py`
-(model lifecycle; `models/Uniform_Brugge` only), `members.py` (parameter families, log-perm field),
+`cost.py` (simulation counts, worker sizing, estimates), `adapter.py` + `adapters/`
+(model lifecycle; Brugge proxy, testbench Egg and Johansen, GeoRising doublet), `members.py` (parameter families, log-perm field),
 `executor.py` (one process per simulation, walltime, retries, rusage), `ensemble.py` (LHS, Sobol,
 Morris, Saltelli; bootstrap percentiles and indices), `esmda.py` (ES-MDA over dageo, diagonal
 noise, spatial localization, twin truths, gates), `optimize.py` (exhaustive well placement),

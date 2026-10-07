@@ -45,6 +45,11 @@ class FormulaTests(unittest.TestCase):
         )
         morris = spec("ensemble", {"method": "morris", "n_trajectories": 10}, 14)
         self.assertEqual(planned_simulations(morris), 150)
+        morris.parameters = [
+            ParameterSpec("k", "LogPermField"),
+            ParameterSpec("t", "ScalarParam"),
+        ]
+        self.assertEqual(planned_simulations(morris), 10 * (11 + 1))
         self.assertEqual(
             planned_simulations(
                 spec("ensemble", {"method": "saltelli", "n_base": 512})

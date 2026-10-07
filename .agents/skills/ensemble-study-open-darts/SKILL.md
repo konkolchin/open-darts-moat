@@ -1,11 +1,12 @@
 ---
 name: ensemble-study-open-darts
-description: Design, run, and analyze ensemble, sensitivity, and uncertainty-quantification studies of open-DARTS models with the in-repo workflows package (LHS, Sobol, Morris, Saltelli designs; isolated per-member runs; journaled resume; bootstrap percentiles and sensitivity indices). Use for P10/P50/P90, parametric sensitivity, screening, or any request to run many realizations of a model.
+description: Design, run, and analyze ensemble, sensitivity, and uncertainty-quantification studies of open-DARTS models with the in-repo workflows package (LHS, Sobol, Morris, Saltelli designs; isolated per-member runs; resume of finished members; bootstrap percentiles and sensitivity indices). Use for P10/P50/P90, parametric sensitivity, screening, or any request to run many realizations of a model.
 ---
 
 # Ensemble study
 
 Use this skill when a question needs many simulations of one model under varied inputs.
+The `references/` files named below are in the folder of this file; read them, they are short.
 Preserve existing file line endings; never make line-ending-only changes.
 
 ## Invariants (do not trade these for speed)
@@ -26,8 +27,14 @@ Preserve existing file line endings; never make line-ending-only changes.
    scales for permeability and multipliers; keep the dimension small enough for the budget.
 3. Write `study.json` (`workflow: "ensemble"`, `design: {"method", "n", "second_order"?}`),
    then `estimate`; adjust `n` (power of two for Sobol/Saltelli) or the parameter set.
-4. `run`, then `analyze`; if interrupted, rerun `run` (resume is the default).
-5. Report per `references/analysis-and-reporting.md`.
+4. Smoke first: `run` a copy of the spec with `design.n` 2 (Morris: `n_trajectories` 1; Saltelli:
+   `n_base` 1) into its own study folder. Go on only when all its members are ok; `failures` gives the error of a
+   failed member (for example an unknown realization key or quantity). These runs count.
+5. `run` in the foreground: it returns when every member has finished and prints the analysis and
+   its wall time (`elapsed_s`). `analyze` recomputes the analysis of a finished study; on a study
+   that is still running it counts the members that have not finished as failed. If interrupted,
+   rerun `run` (resume is the default).
+6. Report per `references/analysis-and-reporting.md`.
 
 ## Commands
 
@@ -37,5 +44,17 @@ PYTHONPATH=<repo> <env>/bin/python -m workflows run     --spec study.json --stud
 PYTHONPATH=<repo> <env>/bin/python -m workflows analyze --spec study.json --study runs/<name>
 ```
 
-Only `models/Uniform_Brugge` has an adapter today (`workflows.adapters.brugge_proxy`); other
-models need a `ModelAdapter` first (`workflows/adapter.py`).
+Adapters (`model.adapter` in `study.json`): `workflows.adapters.brugge_proxy` (`models/Uniform_Brugge`),
+`workflows.adapters.testbench` (Egg and Johansen of a testbench checkout, `model_dir` =
+`<testbench>/models/egg` or `.../johansen`, needs `TESTBENCH_STORE`), `workflows.adapters.georising`
+(geothermal doublet `models/GeoRising`). The realization keys and the observed quantities of the
+last two are listed in their module docstrings (Brugge proxy: `workflows/docs/study-substrate.md`);
+read them before writing `study.json`. A parameter reaches a scalar key through `args.target`;
+`wells` and `well_ij` take a dict or a list and have no parameter family yet. Limits declared there
+(the doublet spacing of 600 to 1,200 m, the Johansen injector BHP cap) belong to the problem: keep
+the ranges inside them and never raise them; the adapter refuses a member beyond them. Other models
+need a `ModelAdapter` first (`workflows/adapter.py`).
+
+Compute: set `compute.max_workers` to the number of members to run at a time (at most the number of
+physical cores). `compute.gpu_workers` of them run on the GPU; above 1 it needs a running NVIDIA MPS
+daemon (`workflows/docs/study-substrate.md`) and the study refuses to start without one.

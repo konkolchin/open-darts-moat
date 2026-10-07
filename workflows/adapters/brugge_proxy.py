@@ -11,6 +11,7 @@ spreadsheet files.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -31,8 +32,8 @@ QUANTITIES = {
 
 
 def _import_model(model_dir: Path):
-    if str(model_dir) not in sys.path:
-        sys.path.insert(0, str(model_dir))
+    sys.modules.pop("model", None)  # another adapter's model may be loaded
+    sys.path.insert(0, str(model_dir))
     from model import Model
 
     return Model
@@ -47,7 +48,6 @@ class Adapter(ModelAdapter):
         "bhp": "cheap",
         "permx": "geometry",
         "well_xyz": "geometry",
-        "relperm": "physics",
     }
     member_seconds = (8.0, 12.0)
 
@@ -90,6 +90,9 @@ class Adapter(ModelAdapter):
         return geometry
 
     def build(self, paths: dict, realization: dict):
+        # the keys of rebuild_scope are the realization keys of this adapter
+        if unknown := set(realization) - set(self.rebuild_scope):
+            raise KeyError(f"unknown realization keys {sorted(unknown)}")
         model_cls = _import_model(self.model_dir)
         inputs = Path(paths["inputs"])
         perm = realization.get("permx")
@@ -100,7 +103,7 @@ class Adapter(ModelAdapter):
             perm=None if perm is None else np.asarray(perm, dtype=float),
             well_coords=realization.get("well_xyz"),
         )
-        model.init()
+        model.init(platform=os.environ.get("WORKFLOWS_PLATFORM", "cpu"))
         model.set_output(
             output_folder=str(Path(paths["workdir"]) / "output"), verbose=False
         )
@@ -147,17 +150,6 @@ class Adapter(ModelAdapter):
                     )
         if touched:
             model.reset()
-
-    def run(self, model, report_times) -> None:
-        current = 0.0
-        for target in report_times:
-            step = float(target) - current
-            if step <= 0:
-                raise ValueError(
-                    "report times must be strictly increasing and positive"
-                )
-            model.run(step, save_reservoir_data=False, verbose=0)
-            current = float(target)
 
     def observe(self, model, observation: ObservationSpec | None) -> dict:
         data = model.output.store_well_time_data(save_output_files=False)

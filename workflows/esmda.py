@@ -188,6 +188,7 @@ def _executor(spec: StudySpec):
     return IsolatedExecutor(
         n_workers=spec.compute.max_workers,
         threads_per_member=spec.compute.threads_per_member,
+        gpu_workers=spec.compute.gpu_workers,
         timeout_s=spec.compute.walltime_s,
         retries=spec.compute.retries,
         memory_per_member_gb=spec.compute.memory_per_member_gb,

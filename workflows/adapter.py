@@ -5,7 +5,14 @@ A ``ModelAdapter`` is the only code that touches a ``DartsModel``. Its lifecycle
 ``stage`` (place the snapshot into each worker directory by read-only symlink or copy, returning
 absolute paths), ``build`` (construct the model in the worker process from those paths),
 ``apply`` (cheap per-realization knobs), ``run`` (report-step segments) and ``observe`` (the
-observation vector). The rebuild scope of each parameter family is declared by the adapter.
+observation vector). An adapter may declare the rebuild scope of each realization key
+(``rebuild_scope``).
+
+A realization is a dict from realization keys to values; a parameter of a study reaches a key
+through ``args.target``. An adapter lists its keys and observed quantities in its module docstring
+(the Brugge proxy: ``rebuild_scope`` and ``QUANTITIES``) and fails a member whose realization holds
+a key it does not know. ``build`` and ``observe`` are specific to a model; by default ``apply``
+does nothing (``build`` set everything) and ``run`` steps to each report time.
 """
 
 from __future__ import annotations
@@ -130,11 +137,14 @@ def stage_inputs(
 
 
 class ModelAdapter(abc.ABC):
-    """Model-specific mapping between a study and a ``DartsModel`` (one subclass per bed)."""
+    """Model-specific mapping between a study and a ``DartsModel``.
+
+    One subclass per model or model family.
+    """
 
     PROTOCOL_VERSION = PROTOCOL_VERSION
     input_patterns: tuple = ()
-    rebuild_scope: dict = {}  # parameter family -> "cheap" | "physics" | "geometry"
+    rebuild_scope: dict = {}  # realization key -> "cheap" | "physics" | "geometry"
     member_seconds: tuple = (10.0, 30.0)
 
     def __init__(self, model_dir: str | Path):
@@ -160,15 +170,26 @@ class ModelAdapter(abc.ABC):
 
     @abc.abstractmethod
     def build(self, paths: dict, realization: dict):
-        """Construct and initialize the model in the worker process."""
+        """Construct and initialize the model in the worker process.
 
-    @abc.abstractmethod
+        Initialize on the platform in the environment variable ``WORKFLOWS_PLATFORM`` ("gpu" or
+        "cpu"; "cpu" when unset).
+        """
+
     def apply(self, model, realization: dict) -> None:
         """Apply cheap per-realization knobs (mesh-level arrays, controls) and reset the engine."""
+        return  # default: build() sets everything
 
-    @abc.abstractmethod
     def run(self, model, report_times) -> None:
         """Run to each report time in turn so that every report time is a timestep boundary."""
+        current = 0.0
+        for target in report_times:
+            if target <= current:
+                raise ValueError(
+                    "report times must be strictly increasing and positive"
+                )
+            model.run(float(target) - current, verbose=False, save_reservoir_data=False)
+            current = float(target)
 
     @abc.abstractmethod
     def observe(self, model, observation: ObservationSpec | None) -> dict:

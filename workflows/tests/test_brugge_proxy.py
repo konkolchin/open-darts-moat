@@ -116,7 +116,6 @@ class BruggeProxyAdapterTests(unittest.TestCase):
                 all(e["engine_stats"]["n_timesteps_total"] > 0 for e in events)
             )
             self.assertTrue(all("well_data.h5" in e["output_hashes"] for e in events))
-            self.assertEqual(store.completed_members(), {"m0", "m1"})
             for task in tasks:
                 member_dir = store.member_dir(task.member)
                 self.assertTrue((member_dir / "result.json").exists())
@@ -183,6 +182,7 @@ class BruggeProxyEnsembleTests(unittest.TestCase):
             self.assertEqual(manifest["n_members"], 3)
             self.assertEqual(len(manifest["labels"]), 4)
             self.assertIn("truth_generation_hash", manifest["identities"])
+            self.assertIn("interpolators", manifest["provenance"]["engine_fingerprint"])
             self.assertTrue(
                 (
                     Path(
@@ -191,6 +191,9 @@ class BruggeProxyEnsembleTests(unittest.TestCase):
                     )
                 ).exists()
             )
+            spec.observations.quantities = ["rate"]  # not a quantity of the adapter
+            failed = run_study(spec, study, executor=IsolatedExecutor(retries=0))
+            self.assertIn("KeyError", failed["failures"]["m00000"])
 
 
 @unittest.skipUnless(

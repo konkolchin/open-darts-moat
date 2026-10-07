@@ -5,6 +5,15 @@ killed and retried; retries get a distinct attempt identity, and a retry with a 
 thread count is reported as non-equivalent (``equivalent=False``) instead of silently replacing
 the originally specified run. Permanent failures are recorded, not raised, so that a study never
 loses the members that did complete. The parent records every attempt in the study journal.
+
+Platforms. Of the ``n_workers`` members that run at a time, ``gpu_workers`` run on the GPU and the
+others on CPU cores. A worker learns its platform from the environment variable
+``WORKFLOWS_PLATFORM`` (``"gpu"`` or ``"cpu"``), which the adapter passes to ``model.init``; a CPU
+worker also gets an empty ``CUDA_VISIBLE_DEVICES``. Several GPU members share one device through the
+NVIDIA MPS daemon, which has to run before the study starts.
+
+Identity. ``member_key`` hashes what determines a member result. ``run_members`` reuses a stored
+``result.json`` only when it carries the key of the task; otherwise the member is run again.
 """
 
 from __future__ import annotations
@@ -12,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import resource
+import subprocess
 import sys
 import time
 from contextlib import contextmanager
@@ -20,7 +30,8 @@ from pathlib import Path
 
 from workflows.cost import usable_workers
 from workflows.journal import StudyStore, atomic_write_json, file_sha256
-from workflows.spec import ObservationSpec, RunResult
+from workflows.members import jsonable
+from workflows.spec import ObservationSpec, RunResult, canonical_json, sha256_text
 
 THREAD_BUMPS = (0, 0, 2, 1)  # per attempt: same, same, then different thread counts
 ENGINE_STAT_FIELDS = (
@@ -81,14 +92,28 @@ class MemberTask:
 
 def realization_hash(realization: dict) -> str:
     """sha256 of the canonical JSON of a realization (arrays included) for per-member provenance."""
-    from workflows.members import jsonable
-    from workflows.spec import canonical_json, sha256_text
-
     return sha256_text(canonical_json(jsonable(realization)))
 
 
+def member_key(task: MemberTask) -> str:
+    """Identity of a member result: inputs, engine, adapter, realization and observation contract.
+
+    The adapter enters by its module name and the engine by the hash of its compiled libraries, so
+    an edit of the adapter or of ``darts/*.py`` does not change the key; files in the input snapshot
+    do. Compute settings, seeds and the study name are not part of it: a rerun of the study folder
+    with a changed spec reuses the members whose simulation is unchanged.
+    """
+    parts = [task.adapter, task.input_hash, task.binary_fingerprint]
+    parts += [realization_hash(task.realization), task.report_times, task.observation]
+    return sha256_text(canonical_json(parts))
+
+
 def run_member(task: MemberTask) -> dict:
-    """Worker entry point: stage, build, apply, run, observe; write ``result.json``."""
+    """Worker entry point: stage, build, apply, run, observe; write ``result.json``.
+
+    The result holds the realization, the observed series, the solver statistics of the engine,
+    the platform the member ran on and its ``member_key``.
+    """
     from workflows.adapter import InputSnapshot, load_adapter
 
     workdir = Path(task.study_root) / "members" / task.member
@@ -118,6 +143,8 @@ def run_member(task: MemberTask) -> dict:
         "engine_stats": engine_stats,
         "output_hashes": output_hashes,
         "realization_hash": realization_hash(task.realization),
+        "platform": os.environ.get("WORKFLOWS_PLATFORM", "cpu"),
+        "member_key": member_key(task),
         "spec_hash": task.spec_hash,
         "input_hash": task.input_hash,
         "binary_fingerprint": task.binary_fingerprint,
@@ -126,15 +153,21 @@ def run_member(task: MemberTask) -> dict:
     return result
 
 
-def _worker_init(threads: int) -> None:
+def _worker_init(threads: int, platform: str) -> None:
+    """Environment of a worker process: thread counts and the platform of its member."""
     for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
         os.environ[var] = str(threads)
     os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
+    os.environ["WORKFLOWS_PLATFORM"] = platform  # read by the adapter's build()
+    if platform == "cpu":
+        os.environ["CUDA_VISIBLE_DEVICES"] = ""  # CPU members must not open the GPU
 
 
-def _isolated_task(fn, item, queue, threads: int) -> None:
-    """Child entry point: set the thread environment before the task imports the simulator."""
-    _worker_init(threads)
+def _isolated_task(fn, item, queue, threads: int, platform: str) -> None:
+    """Child entry point: set the thread and platform environment before the simulator is imported."""
+    _worker_init(threads, platform)
+    # only the parent writes to the study's stdout
+    os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
     started = time.monotonic()
     try:
         payload = fn(item)
@@ -192,6 +225,7 @@ class Attempt:
     error: str | None = None
     payload: object = None
     diagnostics: list = field(default_factory=list)
+    platform: str = "cpu"  # where the attempt ran: "gpu" or "cpu"
 
 
 class SerialExecutor:
@@ -231,6 +265,9 @@ class IsolatedExecutor:
 
     ``map`` returns the final :class:`Attempt` per item (status ``"ok"`` or a failure class) and
     calls ``on_attempt`` for every attempt, including the ones that were retried.
+
+    ``gpu_workers`` of the ``n_workers`` slots are GPU slots: a first attempt takes a free GPU slot,
+    any other attempt runs on a CPU core. More than one GPU slot needs a running NVIDIA MPS daemon.
     """
 
     def __init__(
@@ -242,6 +279,7 @@ class IsolatedExecutor:
         thread_bumps: tuple = THREAD_BUMPS,
         memory_per_member_gb: float | None = None,
         poll_s: float = 0.2,
+        gpu_workers: int = 0,
     ):
         self.n_workers = n_workers or usable_workers(
             threads_per_member, memory_per_member_gb
@@ -251,6 +289,7 @@ class IsolatedExecutor:
         self.retries = int(retries)
         self.thread_bumps = tuple(thread_bumps)
         self.poll_s = poll_s
+        self.gpu_workers = gpu_workers
 
     def _threads_for(self, attempt: int) -> int:
         bump = self.thread_bumps[min(attempt - 1, len(self.thread_bumps) - 1)]
@@ -259,19 +298,29 @@ class IsolatedExecutor:
     def map(self, fn, items, on_attempt=None) -> list:
         import multiprocessing as mp
 
+        if self.gpu_workers > 1:
+            # several members share one GPU only through the MPS daemon
+            ask = dict(input=b"get_server_list", capture_output=True)
+            if subprocess.run(["nvidia-cuda-mps-control"], **ask).returncode:
+                raise RuntimeError("gpu_workers > 1 needs a running NVIDIA MPS daemon")
         items = list(items)
         ctx = mp.get_context("spawn")
         final: list = [None] * len(items)
         attempts = [0] * len(items)
+        platforms = ["cpu"] * len(items)
         pending = list(range(len(items)))
         running: dict = {}
 
         def launch(index: int) -> None:
             attempts[index] += 1
             threads = self._threads_for(attempts[index])
+            # a retry goes to the CPU: one failed client can take the shared GPU server down
+            on_gpu = sum(platforms[i] == "gpu" for i in running)
+            gpu = attempts[index] == 1 and on_gpu < self.gpu_workers
+            platform = platforms[index] = "gpu" if gpu else "cpu"
             queue = ctx.Queue(1)
             process = ctx.Process(
-                target=_isolated_task, args=(fn, items[index], queue, threads)
+                target=_isolated_task, args=(fn, items[index], queue, threads, platform)
             )
             process.start()
             running[index] = (process, queue, threads, time.monotonic())
@@ -284,6 +333,7 @@ class IsolatedExecutor:
                 threads=threads,
                 equivalent=(threads == self.threads_per_member),
                 wall_s=wall,
+                platform=platforms[index],
                 **extra,
             )
             if on_attempt:
@@ -345,23 +395,15 @@ class IsolatedExecutor:
 def run_members(store: StudyStore, tasks: list, executor, resume: bool = True) -> list:
     """Run member tasks through ``executor`` and journal every attempt as a ``RunResult``.
 
-    With ``resume`` (default), a task whose member is already journaled ``ok`` under the same
-    ``spec_hash`` and whose ``result.json`` exists is not rerun: its payload is loaded and returned
-    as a zero-cost attempt. Member names are unique per driver (ensemble ``m<i>``, ES-MDA
-    ``w<wave>m<i>``, placement ``baseline``/``c<cell>``), so partial studies continue safely.
+    With ``resume`` (default), a task whose ``result.json`` carries the same ``member_key`` is not
+    rerun: its payload is returned as a zero-cost attempt. A result with another key is removed.
     """
-    reusable = {}
-    if resume:
-        for event in store.events():
-            if event.get("stage") == "member" and event.get("status") == "ok":
-                reusable[event["member"]] = event.get("spec_hash")
     results = [None] * len(tasks)
     todo = []
     for index, task in enumerate(tasks):
         path = store.member_dir(task.member) / "result.json"
-        if resume and reusable.get(task.member) == task.spec_hash and path.exists():
-            with open(path, encoding="utf-8") as handle:
-                payload = json.load(handle)
+        payload = json.loads(path.read_text()) if resume and path.exists() else {}
+        if payload.get("member_key") == member_key(task):
             results[index] = Attempt(
                 index=index,
                 attempt=0,
@@ -372,6 +414,7 @@ def run_members(store: StudyStore, tasks: list, executor, resume: bool = True) -
                 payload=payload,
             )
         else:
+            path.unlink(missing_ok=True)
             todo.append(index)
     if not todo:
         return results
@@ -392,6 +435,7 @@ def run_members(store: StudyStore, tasks: list, executor, resume: bool = True) -
                 cpu_s=attempt.cpu_s,
                 peak_rss_mb=attempt.peak_rss_mb,
                 threads=attempt.threads,
+                platform=attempt.platform,
                 equivalent=attempt.equivalent,
                 engine_stats=payload.get("engine_stats", {}),
                 output_hashes=payload.get("output_hashes", {}),

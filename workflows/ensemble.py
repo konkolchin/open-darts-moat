@@ -166,30 +166,32 @@ def member_tasks(
 def run_study(
     spec: StudySpec, study_root: str | Path, executor=None, resume: bool = True
 ) -> dict:
+    """Run the members of an ensemble study and return its summary.
+
+    ``n_run`` counts the members simulated in this call (the others were reused), ``n_ok`` the
+    members with a result, and ``failures`` maps a failed member to ``"<status>: <error text>"``.
+    """
     store, adapter, snapshot, parameterization, design = prepare(spec, study_root)
     tasks = member_tasks(store, spec, snapshot, parameterization, design)
-    done = store.completed_members() if resume else set()
-    todo = [t for t in tasks if t.member not in done]
-    store.append_event(
-        {"stage": "run", "n_members": len(tasks), "resumed": len(tasks) - len(todo)}
-    )
+    store.append_event({"stage": "run", "n_members": len(tasks)})
     if executor is None:
         executor = IsolatedExecutor(
             n_workers=spec.compute.max_workers,
             threads_per_member=spec.compute.threads_per_member,
+            gpu_workers=spec.compute.gpu_workers,
             timeout_s=spec.compute.walltime_s,
             retries=spec.compute.retries,
             memory_per_member_gb=spec.compute.memory_per_member_gb,
         )
-    results = run_members(store, todo, executor) if todo else []
+    results = run_members(store, tasks, executor, resume=resume)
     summary = {
         "study": str(store.root),
         "n_members": len(tasks),
-        "n_run": len(todo),
-        "n_ok": sum(1 for r in results if r.status == "ok") + len(done),
+        "n_run": sum(1 for r in results if r.attempt > 0),
+        "n_ok": sum(1 for r in results if r.status == "ok"),
         "failures": {
-            t.member: r.status
-            for t, r in zip(todo, results, strict=False)
+            t.member: f"{r.status}: {r.error}"
+            for t, r in zip(tasks, results, strict=False)
             if r.status != "ok"
         },
     }

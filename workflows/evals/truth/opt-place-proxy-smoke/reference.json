@@ -1,10 +1,10 @@
 {
- "baseline_objective": 60251.71549567378,
+ "baseline_objective": 91137.06784760774,
  "best": {
   "cell": 326,
   "feasible": true,
   "member": "c00326",
-  "objective": 64533.761658078016,
+  "objective": 97362.39664674485,
   "status": "ok",
   "xyz": [
    11559.144304921674,
@@ -13,16 +13,17 @@
   ]
  },
  "case": "opt-place-proxy-smoke",
- "generated_wall_s": 6.0,
+ "generated_wall_s": 3.1,
  "identities": {
   "score_version": "0.1.0",
-  "truth_generation_hash": "f425063a532dcd4fdbebe4411e4b649e4b45e5ba0ab6ed878e1841768d791e54",
-  "workflow_run_hash": "51ca481a6a1f14df28adde68d9206f7cef576989b1e4899b19665bba39baca74"
+  "truth_generation_hash": "711f5bf3f79cd6fa175fbc718b9e85689c1c6c09ec78e9f8057b230609a4fa58",
+  "workflow_run_hash": "60328a9a31432ff907cddb6590e0ab63d338e85ee48f7435fa9f499e1e27c3e9"
  },
  "n_candidates": 4,
- "objective": 64533.761658078016,
+ "objective": 97362.39664674485,
  "study_spec": {
   "compute": {
+   "gpu_workers": 0,
    "max_workers": null,
    "memory_per_member_gb": null,
    "platform": "cpu",
@@ -41,7 +42,7 @@
    "adapter": "workflows.adapters.brugge_proxy",
    "cls": "Model",
    "kwargs": {},
-   "model_dir": "/oahu/data/avnovikov/open-darts-skills/models/Uniform_Brugge",
+   "model_dir": "/home/avnovikov/open-darts-skills/models/Uniform_Brugge",
    "module": "model"
   },
   "name": "opt-place-proxy-smoke",
@@ -78,5 +79,5 @@
   "spec_version": 1,
   "workflow": "optimize"
  },
- "truth_generation_hash": "f425063a532dcd4fdbebe4411e4b649e4b45e5ba0ab6ed878e1841768d791e54"
+ "truth_generation_hash": "711f5bf3f79cd6fa175fbc718b9e85689c1c6c09ec78e9f8057b230609a4fa58"
 }

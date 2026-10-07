@@ -53,6 +53,25 @@ class ScalarParam(Family):
 
 
 @dataclass
+class IndexParam(Family):
+    """Equally likely integer from ``low`` to ``high``, for example a supplied realization.
+
+    A Latin hypercube with ``n = high - low + 1`` draws every index once.
+    """
+
+    low: int
+    high: int
+
+    def __post_init__(self):
+        if self.high < self.low:
+            raise ValueError("IndexParam needs low <= high")
+
+    def from_unit(self, u):
+        steps = np.floor(np.asarray(u, dtype=float) * (self.high - self.low + 1))
+        return np.minimum(self.low + steps, self.high)
+
+
+@dataclass
 class LogScalarParam(Family):
     """Log-uniform between ``low`` and ``high`` (both positive)."""
 
@@ -138,7 +157,7 @@ class LogPermField(Family):
 
     def from_unit(self, u):
         if self._basis is None:
-            raise RuntimeError("call set_centroids first")
+            raise RuntimeError("LogPermField needs adapter geometry (cell centroids)")
         z = stats.norm.ppf(np.clip(np.asarray(u, dtype=float), 1e-12, 1 - 1e-12))
         log10k = self.mean_log10 + self._basis @ (self._scales * z)
         return 10.0**log10k
@@ -156,6 +175,7 @@ class LogPermField(Family):
 
 FAMILIES = {
     "ScalarParam": ScalarParam,
+    "IndexParam": IndexParam,
     "LogScalarParam": LogScalarParam,
     "MultiplierField": MultiplierField,
     "LogPermField": LogPermField,
@@ -178,11 +198,8 @@ class Parameterization:
             args = dict(spec.args)
             target = args.pop("target", DEFAULT_TARGETS.get(spec.family, spec.name))
             family = FAMILIES[spec.family](name=spec.name, target=target, **args)
-            if isinstance(family, LogPermField):
-                if geometry is None:
-                    raise ValueError(
-                        "LogPermField needs adapter geometry (cell centroids)"
-                    )
+            # without geometry a field has its dimension (cost estimates) but cannot be sampled
+            if isinstance(family, LogPermField) and geometry is not None:
                 family.set_centroids(geometry["centroids"])
             families.append(family)
         return cls(families)
@@ -208,8 +225,10 @@ class Parameterization:
         return realization
 
 
+# realization key of a family when ``args.target`` is not given
 DEFAULT_TARGETS = {
     "ScalarParam": "value",
+    "IndexParam": "realization",
     "LogScalarParam": "tran_multiplier",
     "MultiplierField": "tran_multiplier",
     "LogPermField": "permx",

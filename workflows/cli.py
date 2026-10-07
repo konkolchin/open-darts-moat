@@ -1,10 +1,11 @@
-"""Command-line entry point: ``python -m workflows <command> --spec study.json`` (one JSON line on stdout)."""
+"""Command-line entry point: ``python -m workflows <command> --spec study.json`` (the JSON result is the last stdout line)."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import sys
+import time
 
 from workflows import cost
 from workflows.spec import StudySpec
@@ -136,7 +137,10 @@ def main(argv=None) -> int:
     p.add_argument("--study", required=True)
     p.set_defaults(func=cmd_analyze)
     args = parser.parse_args(argv)
+    started = time.monotonic()
     result = args.func(args)
+    # wall time of the command, part of every result
+    result["elapsed_s"] = round(time.monotonic() - started, 1)
     print(json.dumps(result, sort_keys=True))
     return 0
 

@@ -120,12 +120,22 @@ class ObservationSpec:
 
 @dataclass
 class ComputeSpec:
+    """How the members of a study are run.
+
+    ``max_workers`` members run at a time, ``gpu_workers`` of them on the GPU and the others on CPU
+    cores, each with ``threads_per_member`` threads. Without ``max_workers`` the count follows from
+    the usable cores and, given ``memory_per_member_gb`` (expected memory of one member), from the
+    available memory. A member that fails or runs past ``walltime_s`` (it is killed) is tried again
+    up to ``retries`` times. ``platform`` is not read; the platform is chosen by ``gpu_workers``.
+    """
+
     platform: str = "cpu"
     walltime_s: float = 1800.0
     max_workers: int | None = None
     threads_per_member: int = 1
     retries: int = 2
     memory_per_member_gb: float | None = None
+    gpu_workers: int = 0  # of max_workers, how many run on the GPU at a time
 
 
 @dataclass
@@ -152,6 +162,7 @@ class RunResult:
     realization_hash: str | None = (
         None  # sha256 of the canonical realization (spec-level inputs)
     )
+    platform: str | None = None  # "gpu" or "cpu": where the attempt ran
 
 
 @dataclass
@@ -316,6 +327,7 @@ STUDY_SCHEMA: dict = {
                 "platform": {"type": "string", "enum": list(PLATFORMS)},
                 "walltime_s": {"type": "number", "exclusiveMinimum": 0},
                 "max_workers": {"type": ["integer", "null"], "minimum": 1},
+                "gpu_workers": {"type": "integer", "minimum": 0},
                 "threads_per_member": {"type": "integer", "minimum": 1},
                 "retries": {"type": "integer", "minimum": 0},
                 "memory_per_member_gb": {

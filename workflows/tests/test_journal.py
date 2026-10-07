@@ -53,7 +53,6 @@ class StudyStoreTests(unittest.TestCase):
             self.assertEqual([e["seq"] for e in events], [0, 1, 2])
             self.assertTrue(all("ts" in e for e in events))
             self.assertFalse(events[-1]["equivalent"])
-            self.assertEqual(store.completed_members(), {"m0", "m1"})
             self.assertTrue(store.member_dir("m0").is_dir())
             reopened = StudyStore(store.root)
             reopened.append_event({"stage": "done"})

@@ -20,16 +20,15 @@ from workflows.spec import StudySpec
 def cumulative_production(
     observed: dict, wells: list, quantity: str, sign: float = -1.0
 ) -> float:
-    """Trapezoidal cumulative volume over the report times; producer rates are negative here."""
-    times = np.asarray(observed["time"], dtype=float)
+    """Cumulative volume from time zero; producer rates are negative here.
+
+    The first rate is held from time zero to the first report time.
+    """
+    times = np.concatenate([[0.0], observed["time"]])
     total = 0.0
     for well in wells:
         rate = sign * np.asarray(observed["values"][f"{well}:{quantity}"], dtype=float)
-        total += float(
-            np.trapezoid(rate, np.concatenate([[0.0], times])[1:])
-            if rate.size > 1
-            else rate[0] * times[0]
-        )
+        total += float(np.trapezoid(np.concatenate([rate[:1], rate]), times))
     return total
 
 
@@ -56,6 +55,7 @@ def _executor(spec: StudySpec):
     return IsolatedExecutor(
         n_workers=spec.compute.max_workers,
         threads_per_member=spec.compute.threads_per_member,
+        gpu_workers=spec.compute.gpu_workers,
         timeout_s=spec.compute.walltime_s,
         retries=spec.compute.retries,
         memory_per_member_gb=spec.compute.memory_per_member_gb,

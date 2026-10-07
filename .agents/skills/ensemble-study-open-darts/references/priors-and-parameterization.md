@@ -1,7 +1,7 @@
 # Priors and parameterization
 
-Families (`workflows/members.py`): `ScalarParam(low, high)`, `LogScalarParam(low, high)`
-(uniform in log10), `MultiplierField(n, sigma_log10, groups)` (log-normal multipliers per group),
+Families (`workflows/members.py`): `ScalarParam(low, high)`, `IndexParam(low, high)` (equally likely
+integers, for supplied realizations), `LogScalarParam(low, high)` (uniform in log10), `MultiplierField(n, sigma_log10, groups)` (log-normal multipliers per group),
 `LogPermField(mean_log10, sigma_log10, range_m, n_components)` (Gaussian log-perm field on cell
 centroids, Karhunen–Loève truncated to `n_components`; `energy_fraction` is reported).
 
@@ -24,5 +24,7 @@ Guidance:
 - Keep D ≤ 10–15 for Saltelli; use Morris first to drop inert inputs.
 - Geology fields: `range_m` about a quarter of the field extent is a reasonable start; more
   components than needed only adds cost, `energy_fraction ≥ 0.9` is a sane check.
-- Realization keys must match the adapter's `apply/build`; the substrate rejects unknown
-  targets at parameterization time.
+- Realization keys must match the adapter's `apply/build` (see the adapter's module docstring; the
+  table above is the Brugge proxy). A `ScalarParam` or `LogScalarParam` reaches a key through
+  `args.target`, for example `{"name": "perm", "family": "LogScalarParam", "args": {"target":
+  "perm_mult", "low": 0.5, "high": 3.2}}`.

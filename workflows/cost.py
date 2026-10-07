@@ -12,6 +12,7 @@ import math
 import os
 from dataclasses import dataclass, field
 
+from workflows.members import Parameterization
 from workflows.spec import StudySpec
 
 LINE_SEARCH_RUNS_DEFAULT = (
@@ -67,7 +68,8 @@ def planned_simulations(spec: StudySpec) -> int:
     d = spec.design
     if spec.workflow == "ensemble":
         method = d.get("method", "lhs")
-        n_dims = int(d.get("n_dims", len(spec.parameters)))
+        # dimension of the design: a field parameter counts with all its components
+        n_dims = Parameterization.from_specs(spec.parameters).dim
         if method in ("lhs", "sobol_sequence"):
             return int(d["n"])
         if method == "morris":

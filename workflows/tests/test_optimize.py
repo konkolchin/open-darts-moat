@@ -41,7 +41,7 @@ class OptimizeTests(unittest.TestCase):
             },
         }
         total = cumulative_production(observed, ["P1", "P2"], "oil_rate")
-        self.assertAlmostEqual(total, 150.0 * 20.0)
+        self.assertAlmostEqual(total, 150.0 * 30.0)
         single = cumulative_production(
             {"time": [10.0], "values": {"P1:oil_rate": [-100.0]}}, ["P1"], "oil_rate"
         )

@@ -104,14 +104,6 @@ class StudyStore:
         with open(self.journal_path, encoding="utf-8") as handle:
             return [json.loads(line) for line in handle if line.strip()]
 
-    def completed_members(self) -> set:
-        """Member ids whose latest event reports ``status == "ok"`` (used by ``--resume``)."""
-        latest = {}
-        for event in self.events():
-            if "member" in event and "status" in event:
-                latest[event["member"]] = event["status"]
-        return {member for member, status in latest.items() if status == "ok"}
-
     def _count_events(self) -> int:
         if not self.journal_path.exists():
             return 0
@@ -130,15 +122,13 @@ def git_output(repo: str | Path, *args: str) -> str | None:
 
 
 def engine_fingerprint() -> str | None:
-    """SHA-256 of the compiled open-DARTS engine module, or ``None`` when darts is not importable."""
+    """SHA-256 of the compiled open-DARTS libraries, or ``None`` when darts is not importable."""
     try:
         import darts
     except ImportError:
         return None
     darts_dir = Path(darts.__file__).parent
-    libs = sorted(darts_dir.glob("engines*.so")) + sorted(
-        darts_dir.glob("engines*.pyd")
-    )
+    libs = sorted(darts_dir.rglob("*.so")) + sorted(darts_dir.rglob("*.pyd"))
     if not libs:
         return None
     return ";".join(f"{lib.name}:{file_sha256(lib)}" for lib in libs)

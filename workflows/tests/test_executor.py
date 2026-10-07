@@ -12,6 +12,13 @@ def ok_task(item):
     return {"value": item * 2, "threads": os.environ.get("OMP_NUM_THREADS")}
 
 
+def slot_task(item):
+    started = time.time()
+    time.sleep(0.3)
+    names = ("WORKFLOWS_PLATFORM", "CUDA_VISIBLE_DEVICES")
+    return {"t": (started, time.time()), **{k: os.environ.get(k) for k in names}}
+
+
 def flaky_task(item):
     # fails on the first two attempts (marker file counts attempts), succeeds afterwards
     marker = Path(item)
@@ -58,10 +65,31 @@ class IsolatedExecutorTests(unittest.TestCase):
             )
         )
 
+    def test_gpu_slots_and_hidden_gpu_on_cpu_members(self):
+        import unittest.mock as mock
+
+        executor = IsolatedExecutor(n_workers=4, gpu_workers=2, retries=0)
+        with (
+            mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "keep"}),
+            mock.patch("workflows.executor.subprocess.run") as mps,
+        ):
+            mps.return_value.returncode = 1  # no MPS daemon answers
+            self.assertRaises(RuntimeError, executor.map, slot_task, range(8))
+            mps.return_value.returncode = 0
+            results = executor.map(slot_task, range(8))
+        gpu = [r.payload for r in results if r.platform == "gpu"]
+        cpu = [r.payload for r in results if r.platform == "cpu"]
+        self.assertTrue(len(gpu) > 2 and cpu)  # a finished member frees its GPU slot
+        self.assertTrue(all(p["WORKFLOWS_PLATFORM"] == "gpu" for p in gpu))
+        self.assertTrue(all(p["CUDA_VISIBLE_DEVICES"] == "keep" for p in gpu))
+        self.assertTrue(all(p["CUDA_VISIBLE_DEVICES"] == "" for p in cpu))
+        active = [sum(q["t"][0] <= p["t"][0] < q["t"][1] for q in gpu) for p in gpu]
+        self.assertEqual(max(active), 2)  # both GPU slots are used, never a third
+
     def test_retries_get_distinct_attempts_and_thread_bumps(self):
         with tempfile.TemporaryDirectory() as tmp:
             executor = IsolatedExecutor(
-                n_workers=1, timeout_s=30, retries=2, thread_bumps=(0, 0, 2)
+                gpu_workers=1, timeout_s=30, retries=2, thread_bumps=(0, 0, 2)
             )
             seen = []
             results = executor.map(
@@ -72,6 +100,7 @@ class IsolatedExecutorTests(unittest.TestCase):
                 [a.status for a in seen], ["timestep_failure", "timestep_failure", "ok"]
             )
             self.assertEqual([a.threads for a in seen], [1, 1, 3])
+            self.assertEqual([a.platform for a in seen], ["gpu", "cpu", "cpu"])
             self.assertEqual([a.equivalent for a in seen], [True, True, False])
             self.assertEqual(results[0].status, "ok")
             self.assertFalse(results[0].equivalent)
@@ -113,18 +142,25 @@ class RealizationHashTests(unittest.TestCase):
 
 
 class ResumeTests(unittest.TestCase):
-    def test_completed_members_are_reused_when_spec_matches(self):
+    def test_members_are_reused_when_the_member_key_matches(self):
         import json as _json
         import tempfile
         import unittest.mock as mock
+        from dataclasses import replace
         from pathlib import Path
 
-        from workflows.executor import MemberTask, SerialExecutor, run_members
+        from workflows.executor import (
+            MemberTask,
+            SerialExecutor,
+            member_key,
+            run_members,
+        )
         from workflows.journal import StudyStore
 
         def fake_run_member(task):
             payload = {
                 "member": task.member,
+                "member_key": member_key(task),
                 "observation": {"values": {}},
                 "engine_stats": {},
                 "output_hashes": {},
@@ -134,17 +170,17 @@ class ResumeTests(unittest.TestCase):
             path.write_text(_json.dumps(payload))
             return payload
 
-        def task(name, spec_hash="h1"):
+        def task(name, realization=None):
             return MemberTask(
                 member=name,
                 study_root=str(root),
                 adapter="a",
                 model_dir=".",
                 snapshot={"root": ".", "files": {}},
-                realization={},
+                realization=realization or {},
                 report_times=[1.0],
                 observation={},
-                spec_hash=spec_hash,
+                spec_hash="s",
                 input_hash="i",
                 binary_fingerprint="b",
             )
@@ -155,6 +191,7 @@ class ResumeTests(unittest.TestCase):
             with mock.patch("workflows.executor.run_member", fake_run_member):
                 first = run_members(store, [task("m0"), task("m1")], SerialExecutor())
                 self.assertEqual([r.status for r in first], ["ok", "ok"])
+                self.assertEqual(store.events()[0]["platform"], "cpu")
                 n_events = len(
                     [e for e in store.events() if e.get("stage") == "member"]
                 )
@@ -166,11 +203,19 @@ class ResumeTests(unittest.TestCase):
                 n_after = len([e for e in store.events() if e.get("stage") == "member"])
                 self.assertEqual(n_after - n_events, 1)  # only m2 ran
                 changed = run_members(
-                    store, [task("m0", spec_hash="h2")], SerialExecutor()
+                    store, [task("m0", {"permx": [2.0]})], SerialExecutor()
                 )
-                self.assertEqual(changed[0].attempt, 1)  # different spec: rerun
-                fresh = run_members(store, [task("m0")], SerialExecutor(), resume=False)
+                self.assertEqual(changed[0].attempt, 1)  # other realization: rerun
+                fresh = run_members(store, [task("m1")], SerialExecutor(), resume=False)
                 self.assertEqual(fresh[0].attempt, 1)
+            changes = dict(adapter="x", input_hash="x", binary_fingerprint="x")
+            changes |= dict(report_times=[2.0], observation={"wells": ["P"]})
+            for name, value in changes.items():
+                other = replace(task("m0"), **{name: value})
+                self.assertNotEqual(member_key(other), member_key(task("m0")))
+            with mock.patch("workflows.executor.run_member", side_effect=OSError):
+                run_members(store, [task("m1", {"a": 1})], SerialExecutor())
+            self.assertFalse((root / "members/m1/result.json").exists())
 
 
 if __name__ == "__main__":

@@ -59,11 +59,14 @@ class MembersTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             Parameterization.from_specs([ParameterSpec(name="x", family="Unknown")])
 
-    def test_logperm_field_needs_geometry_and_keeps_energy(self):
-        with self.assertRaises(ValueError):
-            Parameterization.from_specs(
-                [ParameterSpec(name="k", family="LogPermField")]
-            )
+    def test_index_param_draws_every_supplied_realization_once(self):
+        specs = [ParameterSpec("field", "IndexParam", {"low": 1, "high": 100})]
+        param = Parameterization.from_specs(specs)
+        drawn = [param.to_realization([(k + 0.5) / 100]) for k in range(100)]
+        self.assertEqual([r["realization"] for r in drawn], list(range(1, 101)))
+        self.assertEqual(param.to_realization([1.0])["realization"], 100)
+
+    def test_logperm_field_keeps_energy(self):
         grid = np.array([[i * 100.0, j * 100.0] for i in range(10) for j in range(10)])
         field = LogPermField(
             name="k",
@@ -165,6 +168,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(out["simulations"], 12)
             self.assertEqual(out["workers"], 4)
             self.assertGreater(out["wall_s"][1], out["wall_s"][0])
+            self.assertGreaterEqual(out["elapsed_s"], 0.0)
 
 
 if __name__ == "__main__":
