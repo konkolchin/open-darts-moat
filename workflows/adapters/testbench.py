@@ -63,6 +63,9 @@ class Adapter(ModelAdapter):
 
     member_seconds = (5.0, 60.0)
 
+    def realization_keys(self) -> set | None:
+        return set(KEYS.get(self.model_dir.name, ())) or None
+
     def inputs(self) -> dict:
         """Input files in the testbench store; makes tbkit and this model's modules importable."""
         for name in ("model", "reference"):  # another testbench model may be loaded

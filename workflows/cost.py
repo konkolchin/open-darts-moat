@@ -217,9 +217,8 @@ def estimate(
         total * member_disk_mb / 1024.0,
         expected_attempts * member_disk_mb / 1024.0,
     )
-    notes = [
-        f"{total} planned simulations, {failure_rate:.0%} expected retries, {workers} workers"
-    ]
+    retried = f", {failure_rate:.0%} expected retries" if failure_rate else ""
+    notes = [f"{total} planned simulations{retried}, {workers} workers"]
     return Estimate(
         simulations=total,
         workers=workers,

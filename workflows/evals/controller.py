@@ -2,9 +2,12 @@
 broker, collect parent-side accounting, verify hashes after exit, and write ``run.json``.
 
 A case is a hidden case of ``cases/`` (scored after exit) or a prompt of one's own
-(``--prompt-file``, not scored). Runners: Claude Code, Codex with its login, and Codex on the
-OpenAI API (``codex-api``: ``OPENAI_API_KEY``, and ``OPENAI_BASE_URL`` for another
-OpenAI-compatible server)."""
+(``--prompt-file``, not scored). Runners: Claude Code with its login, or on an
+Anthropic-compatible server (``ANTHROPIC_BASE_URL`` and ``ANTHROPIC_AUTH_TOKEN``); Codex with its
+login; and Codex on the OpenAI API (``codex-api``: ``OPENAI_API_KEY``, and ``OPENAI_BASE_URL``
+with ``--context-window`` for another OpenAI-compatible server). The agent inherits the
+controller's environment, so no credential appears on a command line, but not the variables of
+an outer agent session or of a provider its runner does not use (``SESSION_PREFIXES``)."""
 
 from __future__ import annotations
 
@@ -19,6 +22,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
+from urllib.parse import urlparse
 
 from workflows.evals.broker import Broker
 from workflows.evals.sandbox import SandboxSpec, available, backend, tool_prefixes
@@ -46,6 +50,30 @@ class AgentRunner(Protocol):
 
 
 TIME_BIN = "/usr/bin/time"
+OPENAI_API = "https://api.openai.com/v1"
+# An outer agent session marks the commands it runs (Claude Code's CLAUDECODE and
+# CLAUDE_CODE_CHILD_SESSION turn off a nested session's transcript; Codex sets CODEX_*), and an
+# inherited API key or base URL takes precedence over a login.
+SESSION_PREFIXES = ("CLAUDE", "ANTHROPIC", "OPENAI", "CODEX_", "AI_AGENT", "MCP_")
+
+
+def session_variables(env: dict, keep: tuple = ()) -> tuple:
+    """Names of the controller's environment with a ``SESSION_PREFIXES`` prefix that the agent
+    does not inherit: all but those starting with one of ``keep`` and those ``env`` sets."""
+    return tuple(
+        sorted(
+            name
+            for name in os.environ
+            if name.startswith(SESSION_PREFIXES)
+            and not name.startswith(keep)
+            and name not in env
+        )
+    )
+
+
+def openai_api(base_url: str) -> bool:
+    """Whether ``base_url`` is the OpenAI API rather than another OpenAI-compatible server."""
+    return (urlparse(base_url).hostname or "").endswith(".openai.com")
 
 
 def _timed(
@@ -112,10 +140,25 @@ class ClaudeCliRunner:
 
     The working directory is the repository (read-only in the sandbox) so project skills are
     discovered; the agent writes under ``WORKFLOWS_RUN_DIR``. Tools are allow-listed explicitly
-    because headless runs cannot prompt; the sandbox, not the permission system, is the boundary.
+    because headless runs cannot prompt, and no other tool exists; the sandbox, not the
+    permission system, is the boundary. ``claude -p`` ends the session when the model ends its
+    turn and kills background tasks then, so commands run in the foreground with a Bash timeout
+    as long as the run. Claude Code uses its login; with ``ANTHROPIC_BASE_URL`` (an
+    Anthropic-compatible server) it uses ``ANTHROPIC_AUTH_TOKEN`` or ``ANTHROPIC_API_KEY`` and
+    every model alias names ``model_id``.
     """
 
     ALLOWED_TOOLS = "Bash,Read,Write,Edit,Glob,Grep,Skill"
+    # the variables through which Claude Code picks a model by itself
+    MODEL_VARIABLES = (
+        "ANTHROPIC_MODEL",
+        "ANTHROPIC_DEFAULT_FABLE_MODEL",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+        "ANTHROPIC_SMALL_FAST_MODEL",
+        "CLAUDE_CODE_SUBAGENT_MODEL",
+    )
 
     def __init__(self, model_id: str, max_turns: int = 200, timeout_s: float = 3600.0):
         self.model_id, self.max_turns, self.timeout_s = model_id, max_turns, timeout_s
@@ -139,6 +182,8 @@ class ClaudeCliRunner:
             "default",
             "--allowedTools",
             self.ALLOWED_TOOLS,
+            "--tools",
+            self.ALLOWED_TOOLS,
             "--setting-sources",
             "project",
         ]
@@ -150,6 +195,17 @@ class ClaudeCliRunner:
         sandbox.chdir = sandbox.repo
         env = {**env, "PATH": f"{Path(sys.executable).parent}:{os.environ['PATH']}"}
         env["CLAUDE_CONFIG_DIR"] = str(sandbox.home / ".claude")
+        env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] = "1"
+        timeout_ms = str(int(self.timeout_s * 1000))
+        env["BASH_DEFAULT_TIMEOUT_MS"] = env["BASH_MAX_TIMEOUT_MS"] = timeout_ms
+        if os.environ.get("ANTHROPIC_BASE_URL"):
+            env.update(dict.fromkeys(self.MODEL_VARIABLES, self.model_id))
+            env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+            sandbox.credentials = None  # the login is not sent to another server
+            keep = ("ANTHROPIC",)  # the server and its token
+        else:
+            keep = ("CLAUDE_CODE_OAUTH_TOKEN",)  # a login token, but no API key
+        sandbox.unset = session_variables(env, keep)
         rusage_file = Path(sandbox.run_dir) / "rusage.txt"
         return _timed(
             sandbox.command(time_wrap(argv, rusage_file), env),
@@ -167,10 +223,21 @@ class CodexCliRunner:
     sandbox is the boundary. Usage comes from the ``turn.completed`` events (tokens only; Codex
     reports no cost), the final answer from ``--output-last-message``. The session file under
     ``CODEX_HOME/sessions`` keeps every item of the conversation and the token count of every
-    model call. With ``api`` Codex calls
-    the OpenAI API with ``OPENAI_API_KEY`` from the environment instead of its login, so any API
-    model can be named; ``effort`` sets ``model_reasoning_effort``.
+    model call. Every run ignores the user's ``config.toml`` and gets the tool set of ``LEAN``.
+    With ``api`` Codex calls the OpenAI API with ``OPENAI_API_KEY`` from the environment instead
+    of its login, so any API model can be named, or another OpenAI-compatible server
+    (``OPENAI_BASE_URL``), which gets no image tool. ``context_window`` tells Codex the context of
+    the model in tokens (it knows those of OpenAI models only) and compacts at 85 % of it;
+    ``effort`` sets ``model_reasoning_effort``.
     """
+
+    # the same tools on every server: no sub-agents, goals or web search (llama-server accepts
+    # function tools only)
+    LEAN = (
+        "features.multi_agent=false",
+        "features.goals=false",
+        'web_search="disabled"',
+    )
 
     def __init__(
         self,
@@ -179,9 +246,10 @@ class CodexCliRunner:
         timeout_s: float = 3600.0,
         api: bool = False,
         effort: str | None = None,
+        context_window: int | None = None,
     ):
         self.model_id, self.max_turns, self.timeout_s = model_id, max_turns, timeout_s
-        self.api, self.effort = api, effort
+        self.api, self.effort, self.context_window = api, effort, context_window
 
     def run(
         self, prompt: str, sandbox: SandboxSpec, env: dict, budget: dict
@@ -197,13 +265,15 @@ class CodexCliRunner:
             "-s",
             "danger-full-access",
             "--skip-git-repo-check",
+            "--ignore-user-config",
             "-C",
             str(sandbox.repo),
             "-m",
             self.model_id,
         ]
+        argv += [arg for item in self.LEAN for arg in ("-c", item)]
         if self.api:  # a model provider that reads the key from the environment
-            base_url = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
+            base_url = os.environ.get("OPENAI_BASE_URL", OPENAI_API)
             provider = dict(
                 name="OpenAI API",
                 base_url=base_url,
@@ -213,6 +283,12 @@ class CodexCliRunner:
             for key, value in provider.items():
                 argv += ["-c", f"model_providers.api.{key}={json.dumps(value)}"]
             argv += ["-c", 'model_provider="api"']
+            if not openai_api(base_url):  # llama-server refuses an image tool output
+                argv += ["-c", "features.view_image=false"]
+        if self.context_window:
+            limit = int(self.context_window * 0.85)
+            argv += ["-c", f"model_context_window={self.context_window}"]
+            argv += ["-c", f"model_auto_compact_token_limit={limit}"]
         if self.effort:
             argv += ["-c", f"model_reasoning_effort={json.dumps(self.effort)}"]
         argv.append(prompt)
@@ -220,13 +296,17 @@ class CodexCliRunner:
             "codex", "node"
         )
         codex_home = Path.home() / ".codex"
-        names = ("config.toml",) if self.api else ("auth.json", "config.toml")
+        names = () if self.api else ("auth.json",)  # the login; config.toml is ignored
         sandbox.home_ro_binds = tuple(sandbox.home_ro_binds) + tuple(
             (codex_home / name, f".codex/{name}") for name in names
         )
         sandbox.chdir = sandbox.repo
         env = {**env, "PATH": f"{Path(sys.executable).parent}:{os.environ['PATH']}"}
         env["CODEX_HOME"] = str(sandbox.home / ".codex")
+        # Codex refuses a CODEX_HOME that does not exist
+        Path(env["CODEX_HOME"]).mkdir(parents=True, exist_ok=True)
+        keep = ("OPENAI_API_KEY", "OPENAI_BASE_URL") if self.api else ()
+        sandbox.unset = session_variables(env, keep)
         rusage_file = run_dir / "rusage.txt"
         result = _timed(
             sandbox.command(time_wrap(argv, rusage_file), env),
@@ -507,9 +587,17 @@ def main(argv: list | None = None) -> int:
     parser.add_argument("--max-turns", type=int, default=200, help="prompt runs")
     parser.add_argument("--max-usd", type=float, help="prompt runs, Claude only")
     parser.add_argument("--reasoning-effort", help="Codex runners, e.g. low")
+    parser.add_argument(
+        "--context-window",
+        type=int,
+        help="Codex runners: the context of the model in tokens (needed on another server)",
+    )
     args = parser.parse_args(argv)
     if args.runner == "codex-api" and not os.environ.get("OPENAI_API_KEY"):
         parser.error("--runner codex-api needs OPENAI_API_KEY in the environment")
+    base_url = os.environ.get("OPENAI_BASE_URL", OPENAI_API)
+    if args.runner == "codex-api" and not (args.context_window or openai_api(base_url)):
+        parser.error(f"--runner codex-api on {base_url} needs --context-window")
     if args.case:
         with open(args.case, encoding="utf-8") as handle:
             case = json.load(handle)
@@ -523,7 +611,11 @@ def main(argv: list | None = None) -> int:
     else:
         api, effort = args.runner == "codex-api", args.reasoning_effort
         runner = CodexCliRunner(
-            args.model, timeout_s=args.timeout_s, api=api, effort=effort
+            args.model,
+            timeout_s=args.timeout_s,
+            api=api,
+            effort=effort,
+            context_window=args.context_window,
         )
     started = time.time()
     record = run_case(case, runner, args.run_root)
@@ -533,6 +625,7 @@ def main(argv: list | None = None) -> int:
         "runner": args.runner,
         "model": args.model,
         "reasoning_effort": args.reasoning_effort,
+        "context_window": args.context_window,
         "exit_code": record["agent"]["exit_code"],
         "cost_usd": usage.get("total_cost_usd"),
         "num_turns": usage.get("num_turns"),

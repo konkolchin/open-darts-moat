@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from workflows.journal import atomic_write_json, file_sha256
-from workflows.spec import ObservationSpec, canonical_json, sha256_text
+from workflows.spec import ObservationSpec, SpecError, canonical_json, sha256_text
 
 PROTOCOL_VERSION = 1
 SNAPSHOT_NAME = "snapshot.json"
@@ -198,10 +198,24 @@ class ModelAdapter(abc.ABC):
     def cost_hint(self) -> tuple:
         return self.member_seconds
 
+    def realization_keys(self) -> set | None:
+        """Realization keys the adapter accepts, checked against the study's parameter targets
+        before any member runs; ``None`` when the adapter does not declare them."""
+        return set(self.rebuild_scope) or None
+
 
 def load_adapter(dotted: str, model_dir: str | Path) -> ModelAdapter:
     """Import ``<dotted>.Adapter`` and instantiate it after checking the protocol version."""
-    module = importlib.import_module(dotted)
+    try:
+        module = importlib.import_module(dotted)
+    except ModuleNotFoundError as exc:
+        # the adapter module itself is missing, not one of its dependencies
+        if exc.name and dotted.startswith(exc.name):
+            raise SpecError([f"$.model.adapter: no module {dotted!r}"]) from exc
+        raise
+    if not Path(model_dir).is_dir():
+        where = Path(model_dir).resolve()
+        raise SpecError([f"$.model.model_dir: {where} is not a directory"])
     cls = module.Adapter
     if getattr(cls, "PROTOCOL_VERSION", None) != PROTOCOL_VERSION:
         raise ProtocolMismatch(

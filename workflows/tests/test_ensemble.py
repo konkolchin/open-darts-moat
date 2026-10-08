@@ -7,6 +7,8 @@ import numpy as np
 
 from workflows import cli
 from workflows.ensemble import (
+    analyze,
+    check_targets,
     lhs_design,
     make_design,
     morris_design,
@@ -14,6 +16,7 @@ from workflows.ensemble import (
     saltelli_design,
     sobol_indices,
 )
+from workflows.journal import StudyStore
 from workflows.members import (
     LogPermField,
     LogScalarParam,
@@ -24,6 +27,7 @@ from workflows.spec import (
     ModelRef,
     ObservationSpec,
     ParameterSpec,
+    SpecError,
     StudySpec,
 )
 
@@ -56,7 +60,7 @@ class MembersTests(unittest.TestCase):
         np.testing.assert_allclose(realization["wi_multiplier"], 1.0)
         with self.assertRaises(ValueError):
             param.to_realization([0.5, 0.5])
-        with self.assertRaises(KeyError):
+        with self.assertRaises(SpecError):
             Parameterization.from_specs([ParameterSpec(name="x", family="Unknown")])
 
     def test_index_param_draws_every_supplied_realization_once(self):
@@ -175,6 +179,106 @@ class CliTests(unittest.TestCase):
             self.assertEqual(out["workers"], 4)
             self.assertGreater(out["wall_s"][1], out["wall_s"][0])
             self.assertGreaterEqual(out["elapsed_s"], 0.0)
+
+    def test_invalid_spec_exits_2_with_every_problem(self):
+        import io
+        from contextlib import redirect_stdout
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "study.json"
+            spec = {"name": "x", "workflow": "ensemble", "design": {"seed_root": 1}}
+            path.write_text(json.dumps(spec))
+            buffer = io.StringIO()
+            with redirect_stdout(buffer):
+                code = cli.main(["estimate", "--spec", str(path)])
+        out = json.loads(buffer.getvalue())
+        self.assertEqual(code, 2)
+        self.assertEqual(out["error"], "invalid study spec")
+        # model, parameters and seed_root missing; design needs n; seed_root misplaced
+        self.assertEqual(len(out["problems"]), 5)
+
+    def test_a_second_command_on_a_study_waits_for_the_first(self):
+        import io
+        import threading
+        import time
+        from contextlib import redirect_stderr
+
+        order, message = [], io.StringIO()
+
+        def second():
+            with cli.study_lock(tmp, "analyze"):
+                order.append("second")
+
+        with tempfile.TemporaryDirectory() as tmp, redirect_stderr(message):
+            with cli.study_lock(tmp, "run"):
+                thread = threading.Thread(target=second)
+                thread.start()
+                time.sleep(0.5)
+                order.append("first done")
+            thread.join(10)
+        self.assertEqual(order, ["first done", "second"])
+        self.assertIn("waiting for the study", message.getvalue())
+        self.assertIn("run pid", message.getvalue())
+
+
+class AnalysisTests(unittest.TestCase):
+    def test_targets_are_checked_against_the_adapter(self):
+        class Adapter:
+            def realization_keys(self):
+                return {"rate", "inj_temp"}
+
+        def scalar(name, **args):
+            return ParameterSpec(name, "ScalarParam", args)
+
+        check_targets(
+            Parameterization.from_specs([scalar("rate", target="rate")]), Adapter()
+        )
+        specs = [scalar("rate"), scalar("t", target="inj_temp")]
+        specs.append(scalar("t2", target="inj_temp"))
+        with self.assertRaises(SpecError) as caught:
+            check_targets(Parameterization.from_specs(specs), Adapter())
+        # 'value' (default target) unknown, inj_temp set twice
+        self.assertEqual(len(caught.exception.problems), 2)
+
+    def test_percentiles_at_every_report_time_and_members_not_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = StudyStore(root)
+            store.write_spec(
+                StudySpec(
+                    name="a",
+                    workflow="ensemble",
+                    model=ModelRef(model_dir=".", adapter="x"),
+                    parameters=[ParameterSpec("x", "ScalarParam", {"target": "x"})],
+                    seed_root=3,
+                    observations=ObservationSpec(
+                        wells=["W"], quantities=["q"], report_times=[1.0, 2.0]
+                    ),
+                    design={"method": "lhs", "n": 12},
+                )
+            )
+            manifest = {"n_members": 12, "design": {"method": "lhs"}, "labels": ["x"]}
+            store.write_manifest(manifest)
+            np.save(root / "design_points.npy", np.zeros((12, 1)))
+            for i in range(10):  # m00010 failed, m00011 was never run
+                values = {"W:q": [float(i), 2.0 * i]}
+                result = {"observation": {"time": [1.0, 2.0], "values": values}}
+                (root / "members" / f"m{i:05d}").mkdir()
+                (root / "members" / f"m{i:05d}" / "result.json").write_text(
+                    json.dumps(result)
+                )
+            store.append_event({"stage": "member", "member": "m00010"})
+            analysis = analyze(root)
+        self.assertEqual((analysis["n_failed"], analysis["n_not_run"]), (1, 1))
+        entry = analysis["quantities"]["W:q"]
+        rows = entry["percentiles_by_time"]
+        self.assertEqual([r["time"] for r in rows], [1.0, 2.0])
+        self.assertAlmostEqual(rows[0]["P50"]["value"], 4.5)
+        self.assertEqual(rows[-1]["P50"], entry["percentiles"]["P50"])
+        printed = cli._analysis_summary(analysis)["quantities"]["W:q"]
+        p50 = printed["percentiles_by_time"][-1]["P50"]
+        self.assertEqual(p50[0], 9.0)  # [value, 90 % interval low, high]
+        self.assertEqual(len(p50), 3)
 
 
 if __name__ == "__main__":

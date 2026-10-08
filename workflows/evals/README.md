@@ -15,7 +15,15 @@ Runs a skill-driven agent on hidden cases and scores it after exit (design secti
   descendants from the parent's rusage; CLI usage JSON with tokens and cost), `run.json`,
   post-exit re-hashing. The CLI runner binds the `claude`/`node` install prefixes read-only,
   works from the repository root so project skills are discovered, and allow-lists tools
-  explicitly (headless runs cannot prompt; the sandbox is the boundary).
+  explicitly (headless runs cannot prompt; the sandbox is the boundary). Only those tools exist,
+  and commands run in the foreground with a Bash timeout as long as the run: `claude -p` ends
+  the session, and kills background tasks, when the model ends its turn. Codex runs ignore the
+  user's `config.toml` and get one lean tool set (no sub-agents, goals or web search). The agent
+  inherits the controller's environment without the variables of an outer agent session or of
+  another provider (`CLAUDE*`, `ANTHROPIC*`, `OPENAI*`, `CODEX_*`, `AI_AGENT`, `MCP_*`) beyond
+  those its runner uses: an `ANTHROPIC_API_KEY` would take precedence over the Claude login, and
+  `CLAUDE_CODE_CHILD_SESSION` turns off the transcript. A Claude run billed to an API key sets
+  `ANTHROPIC_BASE_URL=https://api.anthropic.com` and `ANTHROPIC_API_KEY`.
 - The agent submits studies with `python -m workflows.evals.broker --spec ... --study ...`
   (socket from `WORKFLOWS_BROKER`); case prompts may use `{repo}`, `{python}`, `{run_dir}`.
 - `scorer.py`: gates-based scoring against `truth/<case>/reference.json` (hidden).
@@ -43,6 +51,22 @@ Run one hidden case (parent side, writes `runs/<case>/<utc>-<model>.json`; add
 PYTHONPATH=<repo> <env>/bin/python -m workflows.evals.controller \
   --case workflows/evals/cases/opt-place-proxy-smoke.json --model claude-sonnet-4-6 --run-root <dir>
 ```
+
+## Local servers
+
+- Claude Code: `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` (any value for a server without
+  auth) in the controller's environment, `--runner claude --model <served model>`. Every Claude
+  Code model alias then names that model, nonessential traffic is off and the Claude login is not
+  mounted.
+- Codex: `OPENAI_BASE_URL` (e.g. `http://127.0.0.1:8092/v1`) and `OPENAI_API_KEY`,
+  `--runner codex-api --model <served model> --context-window <tokens>`. Codex has no metadata
+  for a served model: the option gives it the context and auto-compaction at 85 % of it. There is
+  no image tool, because llama-server refuses an image as a tool output.
+- The server: one slot per agent and at least 64K tokens of context for Codex (it compacts at
+  85 % of `--context-window`), 128K for Claude Code (it cannot be told a smaller window).
+  In the campaign of 8 October 2026 the successful local runs peaked at 40K-72K tokens on 128K
+  single-slot llama-server entries; a 16K entry compacted five times in 23 calls, lost the skill
+  descriptions and ran no simulation, and at 32K Codex shortened the skill descriptions.
 
 ## Pre-registered protocol (smoke tier)
 

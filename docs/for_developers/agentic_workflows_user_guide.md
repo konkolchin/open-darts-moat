@@ -10,8 +10,8 @@ the repository: the study layer `workflows/`, three skills under `.agents/skills
 the package is imported through the checkout.
 
 Prerequisites: an environment with open-DARTS built or installed (`$build-open-darts`, or
-`helper_scripts/install_darts.sh -e`) and `pip install -r workflows/requirements.txt` into that
-same interpreter; that interpreter is `<env>/bin/python` below. Headless runs need the `claude`
+`helper_scripts/install_darts.sh -e`) and numpy, scipy, pandas, h5py and jsonschema (dageo for
+hm-esmda) in that same interpreter; that interpreter is `<env>/bin/python` below. Headless runs need the `claude`
 or `codex` CLI installed and logged in; the evaluator additionally needs `bubblewrap` (`bwrap`).
 
 ## 1. What the workflows do
@@ -56,7 +56,9 @@ $PY -m workflows analyze  --spec study.json --study runs/s1  # ensemble: re-anal
 ```
 
 Each command prints one JSON line. `run` resumes a study by default (members already recorded
-`ok` in the journal are skipped; `--no-resume` restarts). Results live under `--study`:
+`ok` in the journal are skipped; `--no-resume` restarts). A second command on the same study waits
+for the first; one member of a new study runs alone first and stops the run if it fails; spec
+problems are reported before anything runs (exit status 2). Results live under `--study`:
 `manifest.json`, `journal.jsonl`, `members/<id>/result.json`, and per workflow `analysis.json`,
 `esmda_summary.json` with `params_step<k>.npy` and `data_step<k>.npy`, or
 `optimize_summary.json` with `candidates.json` (table in the substrate reference).

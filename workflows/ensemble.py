@@ -19,7 +19,7 @@ from workflows.adapter import load_adapter
 from workflows.executor import IsolatedExecutor, MemberTask, run_members
 from workflows.journal import StudyStore, atomic_write_json, provenance
 from workflows.members import Parameterization, jsonable
-from workflows.spec import StudySpec
+from workflows.spec import SpecError, StudySpec
 
 MORRIS_LEVELS = 4
 
@@ -110,11 +110,31 @@ def make_design(spec: StudySpec, dim: int) -> dict:
     raise ValueError(f"unknown ensemble design method {method!r}")
 
 
+def check_targets(parameterization: Parameterization, adapter) -> None:
+    """Refuse, before any member runs, a realization key that the adapter does not accept or that
+    several parameters set (a realization holds one value per key: the last would win)."""
+    keys = adapter.realization_keys()
+    targets = [f.target for f in parameterization.families]
+    problems = [
+        f"$.parameters: several parameters set the realization key {t!r}"
+        for t in sorted({t for t in targets if targets.count(t) > 1})
+    ]
+    problems += [
+        f"$.parameters ({f.name}): {type(adapter).__module__} has no realization key "
+        f"{f.target!r}; set args.target to one of {sorted(keys)}"
+        for f in parameterization.families
+        if keys is not None and f.target not in keys
+    ]
+    if problems:
+        raise SpecError(problems)
+
+
 def prepare(spec: StudySpec, study_root: str | Path) -> tuple:
     """Snapshot inputs, build the parameterization and design, write spec and manifest."""
+    adapter = load_adapter(spec.model.adapter, spec.model.model_dir)
+    check_targets(Parameterization.from_specs(spec.parameters), adapter)
     store = StudyStore(study_root)
     store.write_spec(spec)
-    adapter = load_adapter(spec.model.adapter, spec.model.model_dir)
     snapshot = adapter.snapshot(store.root / "inputs")
     geometry = adapter.geometry(snapshot) if hasattr(adapter, "geometry") else None
     parameterization = Parameterization.from_specs(spec.parameters, geometry)
@@ -169,7 +189,10 @@ def run_study(
     """Run the members of an ensemble study and return its summary.
 
     ``n_run`` counts the members simulated in this call (the others were reused), ``n_ok`` the
-    members with a result, and ``failures`` maps a failed member to ``"<status>: <error text>"``.
+    members with a result, ``n_not_run`` the members skipped because the first member failed,
+    ``n_attempts`` the simulations started by this call (retries included),
+    ``n_attempts_total`` and ``member_s_total`` (summed member wall seconds) those of the
+    study's journal. ``failures`` maps up to ten failed members to ``"<status>: <error text>"``.
     """
     store, adapter, snapshot, parameterization, design = prepare(spec, study_root)
     tasks = member_tasks(store, spec, snapshot, parameterization, design)
@@ -184,17 +207,31 @@ def run_study(
             memory_per_member_gb=spec.compute.memory_per_member_gb,
         )
     results = run_members(store, tasks, executor, resume=resume)
+    attempts = [e for e in store.events() if e.get("stage") == "member"]
+    failed = [
+        (t, r)
+        for t, r in zip(tasks, results, strict=True)
+        if r.status not in ("ok", "not_run")
+    ]
     summary = {
         "study": str(store.root),
         "n_members": len(tasks),
         "n_run": sum(1 for r in results if r.attempt > 0),
         "n_ok": sum(1 for r in results if r.status == "ok"),
+        "n_failed": len(failed),
+        "n_not_run": sum(1 for r in results if r.status == "not_run"),
+        "n_attempts": sum(r.attempt for r in results),
+        "n_attempts_total": len(attempts),
+        "member_s_total": round(sum(e.get("wall_s") or 0.0 for e in attempts), 1),
         "failures": {
-            t.member: f"{r.status}: {r.error}"
-            for t, r in zip(tasks, results, strict=False)
-            if r.status != "ok"
+            t.member: f"{r.status}: {(r.error or '')[:300]}" for t, r in failed[:10]
         },
     }
+    if summary["n_not_run"]:
+        summary["stopped"] = (
+            "the first member failed and the others were not run; fix the cause (failures, "
+            "members/<id>/member.log) and run again"
+        )
     store.append_event({"stage": "run-done", **summary})
     return summary
 
@@ -274,51 +311,75 @@ def sobol_indices(outputs: np.ndarray, design: dict, labels: list) -> dict:
 
 
 def analyze(study_root: str | Path) -> dict:
+    """Percentiles at every report time and, by design, Morris or Sobol indices at the last one.
+
+    Members without a result are ``failed_members`` when their last attempt in the journal failed
+    and ``not_run_members`` otherwise (an interrupted run, a study stopped by its first member).
+    """
     store = StudyStore(study_root)
     spec = store.read_spec()
     manifest = store.read_manifest()
-    rows, failed = load_results(store)
+    rows, missing = load_results(store)
+    # by its last attempt: one that was ok, under an earlier spec, leaves a member not run
+    last = {
+        e["member"]: e.get("status")
+        for e in store.events()
+        if e.get("stage") == "member"
+    }
+    failed = [i for i in missing if last.get(f"m{i:05d}", "ok") != "ok"]
+    not_run = [i for i in missing if last.get(f"m{i:05d}", "ok") == "ok"]
     design = dict(manifest["design"])
     design["points"] = np.load(store.root / "design_points.npy")
     labels = manifest["labels"]
     rng = spec.seeds().generator("design", index=1)
+    # a stream of its own for the earlier report times: the final-time intervals do not
+    # depend on how many report times a study has
+    rng_times = spec.seeds().generator("design", index=2)
+    times = spec.observations.report_times
     analysis = {
         "n_members": manifest["n_members"],
         "n_failed": len(failed),
         "failed_members": failed,
+        "n_not_run": len(not_run),
+        "not_run_members": not_run,
         "quantities": {},
     }
     keys = (
         sorted(rows[[i for i, r in enumerate(rows) if r is not None][0]]["values"])
-        if len(failed) < len(rows)
+        if len(missing) < len(rows)
         else []
     )
     for key in keys:
         matrix = np.array(
-            [
-                r["values"][key]
-                if r is not None
-                else [np.nan] * len(spec.observations.report_times)
-                for r in rows
-            ]
+            [r["values"][key] if r is not None else [np.nan] * len(times) for r in rows]
         )
         final = matrix[:, -1]
         valid = final[~np.isnan(final)]
         entry = {
-            "final_time": spec.observations.report_times[-1],
+            "final_time": times[-1],
             "percentiles": bootstrap_percentiles(valid, rng),
         }
+        by_time = []
+        for k, t in enumerate(times[:-1]):
+            column = matrix[:, k][~np.isnan(matrix[:, k])]
+            if column.size:
+                boot = bootstrap_percentiles(column, rng_times)
+                by_time.append(
+                    {"time": t, **{p: boot[p] for p in ("P10", "P50", "P90")}}
+                )
+        final_entry = {p: entry["percentiles"][p] for p in ("P10", "P50", "P90")}
+        entry["percentiles_by_time"] = [*by_time, {"time": times[-1], **final_entry}]
         if design["method"] == "morris":
-            if failed:
+            if missing:
                 entry["morris"] = {
-                    "error": "failed members present; Morris effects require complete trajectories"
+                    "error": "members without a result; Morris effects require complete trajectories"
                 }
             else:
                 entry["morris"] = morris_indices(final, design, labels)
         if design["method"] == "saltelli":
-            if failed:
+            if missing:
                 entry["sobol"] = {
-                    "error": "failed members present; Saltelli rows are never resampled"
+                    "error": "members without a result; Saltelli rows are never resampled"
                 }
             else:
                 entry["sobol"] = sobol_indices(final, design, labels)

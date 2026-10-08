@@ -8,9 +8,11 @@
 
 Rules:
 - Size by budget first: `estimate` prints the planned range; a 10 s proxy member allows
-  hundreds of runs per hour on a shared node, a 40 s full-field member tens.
-- Never resample failed rows: the journal keeps them as failures; Saltelli indices are computed on
-  the complete rows and the failure count is part of the result.
+  hundreds of runs per hour on a shared node, a 40 s full-field member tens. A budget counts
+  attempts: a failing member is tried 1 + `compute.retries` times (default 2).
+- Never resample failed rows: the journal keeps them as failures; with a member missing,
+  analysis.json gives no Morris or Sobol indices (it says why), and the failure count is part of
+  the result.
 - Fix `seed_root`; the design is reproducible and the manifest stores the design points.
 - Supplied realizations: to run each of N supplied fields once use the family `IndexParam` with
   `low: 1`, `high: N` (its default target is `realization`) and `lhs` with `n: N`. A `ScalarParam`

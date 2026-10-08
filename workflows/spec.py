@@ -188,8 +188,8 @@ class StudySpec:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, data: dict) -> StudySpec:
-        validate(data)
+    def from_dict(cls, data: dict, rules: bool = True) -> StudySpec:
+        validate(data, rules)
         obs = data.get("observations")
         compute = dict(data.get("compute", {}))
         if compute.get("max_workers") is not None:
@@ -208,9 +208,15 @@ class StudySpec:
         )
 
     @classmethod
-    def load(cls, path: str | Path) -> StudySpec:
-        with open(path, encoding="utf-8") as handle:
-            return cls.from_dict(json.load(handle))
+    def load(cls, path: str | Path, rules: bool = True) -> StudySpec:
+        try:
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+        except OSError as exc:
+            raise SpecError([f"$: cannot read {path} ({exc.strerror})"]) from exc
+        except json.JSONDecodeError as exc:
+            raise SpecError([f"$: {path} is not valid JSON ({exc})"]) from exc
+        return cls.from_dict(data, rules)
 
     def dump(self, path: str | Path) -> None:
         with open(path, "w", encoding="utf-8") as handle:
@@ -341,8 +347,80 @@ STUDY_SCHEMA: dict = {
 }
 
 
-def validate(data: dict) -> None:
-    """Validate a study document against ``STUDY_SCHEMA``; raises ``jsonschema.ValidationError``."""
+# keys of an ensemble design per method: (required, optional); ``method`` defaults to lhs
+ENSEMBLE_DESIGN_KEYS = {
+    "lhs": ({"n"}, set()),
+    "sobol_sequence": ({"n"}, set()),
+    "morris": ({"n_trajectories"}, set()),
+    "saltelli": ({"n_base"}, {"second_order"}),
+}
+
+
+class SpecError(ValueError):
+    """An invalid study document; ``problems`` lists every problem as ``"<path>: <message>"``."""
+
+    def __init__(self, problems: list):
+        self.problems = list(problems)
+        super().__init__("invalid study spec: " + "; ".join(self.problems))
+
+
+def _design_problems(design: dict) -> list:
+    method = design.get("method", "lhs")
+    if not isinstance(method, str) or method not in ENSEMBLE_DESIGN_KEYS:
+        return [
+            f"$.design.method: {method!r} is not one of {sorted(ENSEMBLE_DESIGN_KEYS)}"
+        ]
+    required, optional = ENSEMBLE_DESIGN_KEYS[method]
+    allowed = ", ".join(sorted({"method"} | required | optional))
+    problems = [
+        f"$.design: {method} needs {key!r}" for key in sorted(required - set(design))
+    ]
+    for key in sorted(set(design) - required - optional - {"method"}):
+        where = (
+            "it belongs at the top level of study.json"
+            if key in STUDY_SCHEMA["properties"]
+            else f"{method} takes {allowed}"
+        )
+        problems.append(f"$.design: unknown key {key!r} ({where})")
+    for key in sorted(required & set(design)):
+        size = design[key]
+        whole = isinstance(size, int | float) and not isinstance(size, bool)
+        if not whole or size != int(size) or size < 1:
+            problems.append(f"$.design.{key}: {size!r} is not a positive integer")
+        elif key == "n_trajectories" and size < 2:
+            problems.append("$.design.n_trajectories: Morris needs at least 2 (sigma)")
+        elif method in ("sobol_sequence", "saltelli") and int(size) & (int(size) - 1):
+            problems.append(f"$.design.{key}: {size!r} is not a power of two")
+    return problems
+
+
+def _short_message(message: str) -> str:
+    """A schema message cut to its head and tail: the reason follows the offending value."""
+    return message if len(message) <= 200 else f"{message[:80]} ... {message[-110:]}"
+
+
+def validate(data: dict, rules: bool = True) -> None:
+    """Validate a study document against ``STUDY_SCHEMA`` and, with ``rules``, the rules the
+    schema cannot express (report times, ensemble design keys and sizes); a study that already
+    ran is read with the schema only.
+
+    Raises ``SpecError`` with the problems found (the schema itself is never printed).
+    """
     import jsonschema
 
-    jsonschema.validate(instance=data, schema=STUDY_SCHEMA)
+    errors = jsonschema.Draft202012Validator(STUDY_SCHEMA).iter_errors(data)
+    errors = sorted(errors, key=lambda e: e.json_path)
+    problems = [f"{e.json_path}: {_short_message(e.message)}" for e in errors]
+    if rules and isinstance(data, dict):
+        obs = data.get("observations")
+        times = obs.get("report_times") if isinstance(obs, dict) else None
+        if isinstance(times, list) and all(isinstance(t, int | float) for t in times):
+            if any(b <= a for a, b in zip([0.0, *times], times, strict=False)):
+                problems.append(
+                    "$.observations.report_times: must be positive and strictly increasing (days)"
+                )
+        design = data.get("design", {})
+        if data.get("workflow") == "ensemble" and isinstance(design, dict):
+            problems += _design_problems(design)
+    if problems:
+        raise SpecError(problems)

@@ -90,9 +90,14 @@ def series(s: dict, key: str) -> np.ndarray:
 
 def intervals(s: dict, labels, key: str, k: int, values: np.ndarray) -> tuple:
     """P10, P50 and P90 of the shown ``values`` with their 90 % bootstrap intervals: those of
-    ``analysis.json`` at the final report time, else recomputed the same way."""
-    entry = s["analysis"].get("quantities", {}).get(key, {}).get("percentiles")
-    if entry and k == len(s["times"]) - 1:
+    ``analysis.json`` at report time ``k``, else recomputed the same way."""
+    quantity = s["analysis"].get("quantities", {}).get(key, {})
+    by_time = quantity.get("percentiles_by_time") or []
+    if len(by_time) == len(s["times"]):
+        entry = by_time[k]
+    else:
+        entry = quantity.get("percentiles") if k == len(s["times"]) - 1 else None
+    if entry:
         factor, offset = labels.scale(key)
         out = {
             n: (

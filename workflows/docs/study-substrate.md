@@ -12,13 +12,20 @@ PYTHONPATH=<repo> <env>/bin/python -m workflows truth    --spec study.json --stu
 PYTHONPATH=<repo> <env>/bin/python -m workflows analyze  --spec study.json --study <dir>   # ensemble
 ```
 
-`<env>` is the session conda environment that has open-DARTS built or installed plus
-`workflows/requirements.txt`. Each command prints its JSON result as the last stdout line, with
+`<env>` is the session conda environment that has open-DARTS built or installed plus numpy, scipy,
+pandas, h5py and jsonschema (dageo for hm-esmda). Each command prints its JSON result as the last stdout line, with
 its wall time `elapsed_s`. `run` blocks until the study is finished and resumes by default (a member
 is skipped when its `result.json` carries the same `member_key`: adapter, inputs, engine,
 realization, report times, observations); `--no-resume` reruns every member. The key holds the
 adapter's module name and the compiled libraries, not Python sources: after an edit of an adapter,
 of a model module outside the snapshot or of `darts/*.py`, use `--no-resume`.
+`run`, `truth` and `analyze` hold `<study>/.lock`: a second command on the same study waits for the
+first (a line on stderr) and then proceeds, and the members of a stopped or killed run end with it,
+so members are never simulated twice and a study is never analyzed half-finished. In a study
+without results one member runs alone first; if it fails, the others are not run (`n_not_run`;
+ensemble and optimize exit with status 3). Spec problems, including parameter targets the adapter
+does not accept, are reported before anything runs (`"error": "invalid study spec"`, `problems`,
+exit status 2); fix them and run `estimate` again. Progress lines go to stderr.
 
 ## Study spec (`study.json`, schema `workflows/spec.py:STUDY_SCHEMA`)
 
@@ -44,7 +51,8 @@ for `models/Uniform_Brugge` (431 cells, ~10 s per member, BHP-controlled wells) 
 (`model_dir` = `<testbench>/models/egg` or `.../johansen`, data from `TESTBENCH_STORE`) and
 `workflows.adapters.georising` for the geothermal doublet `models/GeoRising`. The realization keys
 and observed quantities of the last two are listed in their module docstrings, those of the Brugge
-proxy in the table above; a realization key that an adapter does not know fails the member. For
+proxy in the table above; `estimate` and `run` refuse an ensemble parameter target that the
+adapter does not declare. For
 any other model write an adapter first and prove it with one member before designing a study.
 
 ## Execution model (invariants, not tunables)
@@ -75,7 +83,7 @@ any other model write an adapter first and prove it with one member before desig
 | Workflow | Files under `--study` |
 |---|---|
 | all | `study.json`, `manifest.json`, `journal.jsonl`, `inputs/`, `members/<id>/result.json` |
-| ensemble | `design_points.npy`, `analysis.json` (percentiles with bootstrap CI, Morris/Sobol indices when designed) |
+| ensemble | `design_points.npy`, `analysis.json` (percentiles with bootstrap CI at every report time, Morris/Sobol indices at the last when designed; failed and not-run members) |
 | hm-esmda | `truth/truth.json` (twin only), `params_step<k>.npy` and `data_step<k>.npy` per step (flat under the study directory), `esmda_summary.json` (per-step chi², held-out RMSE, coverage, spread ratio), `geometry.json` (cell centroids and wells) |
 | optimize | `candidates.json`, `optimize_summary.json` (baseline, best, `regret_of_baseline`), `geometry.json` |
 

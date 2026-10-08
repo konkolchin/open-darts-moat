@@ -1,14 +1,55 @@
-"""Command-line entry point: ``python -m workflows <command> --spec study.json`` (the JSON result is the last stdout line)."""
+"""Command-line entry point: ``python -m workflows <command> --spec study.json`` (the JSON result is the last stdout line).
+
+Exit status: 0 done, 2 invalid study spec (the problems are in the JSON result), 3 an ensemble or
+optimize run that produced no member result. Progress and waiting messages go to stderr.
+"""
 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
+import os
 import sys
 import time
+from contextlib import contextmanager
+from pathlib import Path
 
 from workflows import cost
-from workflows.spec import StudySpec
+from workflows.spec import SpecError, StudySpec
+
+
+@contextmanager
+def study_lock(study: str, command: str):
+    """Hold ``<study>/.lock`` for the whole command: a second ``run``, ``truth`` or ``analyze``
+    of the same study waits for the first, so members are never simulated twice and a study is
+    never analyzed while it runs. A study directory that cannot be written is not locked."""
+    root = Path(study)
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        handle = open(os.open(root / ".lock", os.O_RDWR | os.O_CREAT, 0o644), "r+")
+    except OSError:
+        handle = None
+    if handle is None:
+        yield
+        return
+    with handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            holder = handle.read().strip() or "another process"
+            done = sum(1 for _ in (root / "members").glob("*/result.json"))
+            print(
+                f"waiting for the study {root} to be free ({holder}; members done: {done})",
+                file=sys.stderr,
+                flush=True,
+            )
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        handle.seek(0)
+        handle.truncate()
+        handle.write(f"{command} pid {os.getpid()}")
+        handle.flush()
+        yield
 
 
 def cmd_estimate(args) -> dict:
@@ -16,27 +57,69 @@ def cmd_estimate(args) -> dict:
     from workflows.adapter import load_adapter
 
     adapter = load_adapter(spec.model.adapter, spec.model.model_dir)
+    if spec.workflow == "ensemble":
+        from workflows.ensemble import check_targets
+        from workflows.members import Parameterization
+
+        check_targets(Parameterization.from_specs(spec.parameters), adapter)
     low, high = cost.planned_simulation_range(spec)
     workers = spec.compute.max_workers or cost.usable_workers(
         spec.compute.threads_per_member, spec.compute.memory_per_member_gb
     )
     estimate = cost.estimate(
-        high, adapter.cost_hint(), workers, extra_runs=int(args.extra_runs)
+        high,
+        adapter.cost_hint(),
+        workers,
+        failure_rate=0.05 if spec.compute.retries else 0.0,
+        extra_runs=int(args.extra_runs),
     )
     return {"command": "estimate", "planned_range": [low, high], **estimate.to_dict()}
 
 
+def _short(value):
+    """``value`` with every float rounded to five significant digits."""
+    if isinstance(value, float):
+        return float(f"{value:.5g}")
+    if isinstance(value, dict):
+        return {k: _short(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_short(v) for v in value]
+    return value
+
+
 def _analysis_summary(analysis: dict) -> dict:
-    """Percentiles (value and 90 % bootstrap interval) per quantity plus failure count."""
+    """What a report needs, values rounded to five significant digits: per quantity P10, P50 and
+    P90 at the last report time (``percentiles``) and as ``[value, 90 % interval low, high]`` at
+    every report time, and the Morris or Sobol indices (last report time); member counts.
+    analysis.json keeps the full precision."""
+    names = ("P10", "P50", "P90")
+    quantities = {}
+    for key, entry in analysis.get("quantities", {}).items():
+        rows = entry.get("percentiles_by_time") or [
+            {"time": entry.get("final_time"), **entry.get("percentiles", {})}
+        ]
+        summary = {
+            "final_time": entry.get("final_time"),
+            "percentiles": _short(
+                {p: entry.get("percentiles", {}).get(p) for p in names}
+            ),
+            "percentiles_by_time": [
+                {
+                    "time": r["time"],
+                    **_short({p: [r[p]["value"], *r[p]["ci90"]] for p in names}),
+                }
+                for r in rows
+            ],
+        }
+        for index in ("morris", "sobol"):
+            if index in entry:
+                summary[index] = _short(entry[index])
+        quantities[key] = summary
     return {
+        "n_members": analysis.get("n_members"),
         "n_failed": analysis.get("n_failed"),
-        "quantities": {
-            key: {
-                "final_time": entry.get("final_time"),
-                "percentiles": entry.get("percentiles"),
-            }
-            for key, entry in analysis.get("quantities", {}).items()
-        },
+        "n_not_run": analysis.get("n_not_run", 0),
+        "quantities": quantities,
     }
 
 
@@ -71,6 +154,8 @@ def cmd_run(args) -> dict:
             "study": args.study,
             "n_candidates": summary["n_candidates"],
             "n_infeasible": summary.get("n_infeasible"),
+            "n_not_run": summary.get("n_not_run"),
+            "n_ok": summary.get("n_ok"),
             "baseline_objective": summary.get("baseline_objective"),
             "best": summary["best"],
             "regret_of_baseline": summary.get("regret_of_baseline"),
@@ -128,7 +213,9 @@ def main(argv=None) -> int:
     p.add_argument("--spec", required=True)
     p.add_argument("--study", required=True)
     p.set_defaults(func=cmd_truth)
-    p = sub.add_parser("analyze", help="analyze a finished ensemble study")
+    p = sub.add_parser(
+        "analyze", help="analyze an ensemble study (waits while it runs)"
+    )
     p.add_argument(
         "--spec",
         required=False,
@@ -138,11 +225,20 @@ def main(argv=None) -> int:
     p.set_defaults(func=cmd_analyze)
     args = parser.parse_args(argv)
     started = time.monotonic()
-    result = args.func(args)
+    try:
+        if args.command == "estimate":
+            result = args.func(args)
+        else:
+            with study_lock(args.study, args.command):
+                result = args.func(args)
+    except SpecError as exc:
+        error = {"command": args.command, "error": "invalid study spec"}
+        print(json.dumps({**error, "problems": exc.problems}, sort_keys=True))
+        return 2
     # wall time of the command, part of every result
     result["elapsed_s"] = round(time.monotonic() - started, 1)
     print(json.dumps(result, sort_keys=True))
-    return 0
+    return 3 if result.get("n_ok") == 0 else 0
 
 
 if __name__ == "__main__":

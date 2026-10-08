@@ -77,7 +77,7 @@ class StudyStore:
         spec.dump(self.spec_path)
 
     def read_spec(self) -> StudySpec:
-        return StudySpec.load(self.spec_path)
+        return StudySpec.load(self.spec_path, rules=False)
 
     def write_manifest(self, manifest: dict) -> None:
         atomic_write_json(self.manifest_path, manifest)

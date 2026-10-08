@@ -71,8 +71,10 @@ class Broker(socketserver.ThreadingUnixStreamServer):
             argv += ["--study", str(study_dir)]
         completed = subprocess.run(argv, capture_output=True, text=True)
         if completed.returncode != 0:
+            # a refused spec (2) or a stopped run (3) still prints its JSON result
+            last = (completed.stdout.strip().splitlines() or [""])[-1]
             return {
-                "result": None,
+                "result": json.loads(last) if last.startswith("{") else None,
                 "stderr": completed.stderr[-4000:],
                 "returncode": completed.returncode,
             }

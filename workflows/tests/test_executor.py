@@ -38,6 +38,10 @@ def crash_task(item):
     os._exit(3)
 
 
+def ok_or_hang_task(item):
+    return ok_task(item) if item else hang_task(item)
+
+
 class SerialExecutorTests(unittest.TestCase):
     def test_serial_reports_status_and_payload(self):
         seen = []
@@ -118,6 +122,17 @@ class IsolatedExecutorTests(unittest.TestCase):
         )
         self.assertEqual(crashed[0].status, "native_crash")
         self.assertIn("3", crashed[0].error)
+
+    def test_an_interrupted_map_leaves_no_member_running(self):
+        import multiprocessing
+
+        def interrupt(attempt):
+            raise KeyboardInterrupt
+
+        executor = IsolatedExecutor(n_workers=2, retries=0, timeout_s=60.0, poll_s=0.05)
+        with self.assertRaises(KeyboardInterrupt):
+            executor.map(ok_or_hang_task, [1, 0], on_attempt=interrupt)
+        self.assertEqual(multiprocessing.active_children(), [])
 
     def test_attempt_record_is_journal_ready(self):
         record = Attempt(
@@ -216,6 +231,55 @@ class ResumeTests(unittest.TestCase):
             with mock.patch("workflows.executor.run_member", side_effect=OSError):
                 run_members(store, [task("m1", {"a": 1})], SerialExecutor())
             self.assertFalse((root / "members/m1/result.json").exists())
+
+    def test_first_member_of_a_new_study_runs_alone(self):
+        import io
+        import tempfile
+        import unittest.mock as mock
+        from contextlib import redirect_stderr
+        from pathlib import Path
+
+        from workflows.executor import MemberTask, SerialExecutor, run_members
+        from workflows.journal import StudyStore
+
+        def task(name):
+            return MemberTask(
+                member=name,
+                study_root=str(root),
+                adapter="a",
+                model_dir=".",
+                snapshot={"root": ".", "files": {}},
+                realization={},
+                report_times=[1.0],
+                observation={},
+                spec_hash="s",
+                input_hash="i",
+                binary_fingerprint="b",
+            )
+
+        def broken(task):
+            raise KeyError("unknown realization keys ['value']")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "study"
+            store = StudyStore(root)
+            err = io.StringIO()
+            tasks = [task("m0"), task("m1"), task("m2")]
+            with mock.patch("workflows.executor.run_member", broken):
+                with redirect_stderr(err):
+                    results = run_members(store, tasks, SerialExecutor())
+                attempted = [e["member"] for e in store.events()]
+                # a rerun tries a member never tried before: one bad sample blocks nothing
+                with redirect_stderr(io.StringIO()):
+                    again = run_members(store, tasks, SerialExecutor())
+            retried = [e["member"] for e in store.events()]
+        self.assertEqual(
+            [r.status for r in results], ["exception", "not_run", "not_run"]
+        )
+        self.assertEqual(attempted, ["m0"])
+        self.assertIn("[run] m0 failed (exception)", err.getvalue())
+        self.assertEqual([r.status for r in again], ["not_run", "exception", "not_run"])
+        self.assertEqual(retried, ["m0", "m1"])
 
 
 if __name__ == "__main__":

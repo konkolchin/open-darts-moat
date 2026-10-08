@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -18,6 +19,29 @@ from workflows.evals.controller import (
 from workflows.spec import ModelRef, ObservationSpec, ParameterSpec, StudySpec
 
 REPO = Path(__file__).resolve().parents[2]
+
+
+def built_command(runner, spec, environ: dict) -> list:
+    """The sandbox command ``runner`` builds when the controller's environment is ``environ``
+    (plus PATH and HOME), without running it."""
+    from workflows.evals import controller
+
+    calls, done = [], controller.AgentRun(0, 0.0, 0.0, 0.0, "", "", {})
+    environ = {"PATH": os.environ["PATH"], "HOME": str(Path.home()), **environ}
+    with (
+        unittest.mock.patch.dict(os.environ, environ, clear=True),
+        unittest.mock.patch.object(
+            controller, "_timed", lambda cmd, *a: calls.append(cmd) or done
+        ),
+    ):
+        runner.run("hello", spec, {}, {})
+    return calls[0]
+
+
+def bwrap_env(cmd: list) -> tuple:
+    """The variables a ``bwrap`` command sets (dict) and unsets (set)."""
+    setenv = {cmd[i + 1]: cmd[i + 2] for i, arg in enumerate(cmd) if arg == "--setenv"}
+    return setenv, {cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--unsetenv"}
 
 
 def make_spec_dict(name="b") -> dict:
@@ -96,6 +120,19 @@ class ManifestTests(unittest.TestCase):
             spec.backend = "apptainer"
             self.assertFalse(any(part.endswith(dot_git) for part in spec.command([])))
 
+    def test_unset_names_are_removed_before_the_variables_are_set(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = sb.SandboxSpec(
+                run_dir=Path(tmp), credentials=None, backend="bwrap", unset=("X", "Y")
+            )
+            cmd = spec.command(["/bin/true"], {"X": "1"})
+            tail = "--unsetenv X --unsetenv Y --setenv X 1 /bin/true"
+            self.assertEqual(" ".join(cmd[-8:]), tail)
+            spec.backend = "apptainer"
+            cmd = spec.command(["/bin/true"], {"X": "1"})
+            tail = f"/usr/bin/env -u X -u Y HOME={spec.home} X=1 /bin/true"
+            self.assertEqual(" ".join(cmd[-8:]), tail)
+
 
 @unittest.skipUnless(sb.available(), "needs bwrap or apptainer")
 class SandboxTests(unittest.TestCase):
@@ -109,6 +146,20 @@ class SandboxTests(unittest.TestCase):
             self.assertTrue(any(truth in part for part in cmd))
             checks = spec.canary()
             self.assertTrue(checks["passed"], checks)
+
+    def test_unset_names_do_not_reach_the_agent(self):
+        environ = {"CLAUDECODE": "1", "EVAL_INHERITED": "yes"}
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            unittest.mock.patch.dict(os.environ, environ),
+        ):
+            spec = sb.SandboxSpec(run_dir=Path(tmp), credentials=None)
+            spec.unset = ("CLAUDECODE",)
+            probe = 'echo "${CLAUDECODE:-unset} ${EVAL_INHERITED:-unset}"'
+            out = subprocess.run(
+                spec.command(["/bin/sh", "-c", probe]), capture_output=True, text=True
+            )
+        self.assertEqual(out.stdout.strip(), "unset yes", out.stderr)
 
     def test_run_case_with_shell_runner_and_post_exit_verification(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -386,23 +437,152 @@ class RunnerTests(unittest.TestCase):
     def test_codex_api_reads_the_key_from_the_environment(self):
         from workflows.evals import controller
 
+        environ = {"OPENAI_API_KEY": "s3cr3t-openai", "CODEX_API_KEY": "s3cr3t-codex"}
         with tempfile.TemporaryDirectory() as tmp:
             spec = sb.SandboxSpec(run_dir=Path(tmp), credentials=None, backend="bwrap")
             runner = controller.CodexCliRunner("gpt-x", api=True, effort="low")
-            calls, done = [], controller.AgentRun(0, 0.0, 0.0, 0.0, "", "", {})
-            with (
-                unittest.mock.patch.dict(os.environ, {"OPENAI_API_KEY": "sk-secret"}),
-                unittest.mock.patch.object(
-                    controller, "_timed", lambda cmd, *a: calls.append(cmd) or done
-                ),
-            ):
-                runner.run("hello", spec, {}, {})
-            command = " ".join(calls[0])
+            cmd = built_command(runner, spec, environ)
+            command = " ".join(cmd)
             self.assertIn('model_provider="api"', command)
             self.assertIn('model_providers.api.env_key="OPENAI_API_KEY"', command)
             self.assertIn('model_reasoning_effort="low"', command)
-            self.assertNotIn("sk-secret", command)
+            self.assertNotIn("s3cr3t", command)
             self.assertNotIn(".codex/auth.json", command)  # not the Codex login
+            self.assertNotIn("config.toml", command)
+            self.assertNotIn("view_image", command)  # the OpenAI API takes images
+            self.assertEqual(bwrap_env(cmd)[1], {"CODEX_API_KEY"})
+
+    def test_codex_api_on_another_server_gets_its_context_window(self):
+        from workflows.evals import controller
+
+        environ = {
+            "OPENAI_API_KEY": "s3cr3t-local",
+            "OPENAI_BASE_URL": "http://127.0.0.1:8092/v1",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = sb.SandboxSpec(run_dir=Path(tmp), credentials=None, backend="bwrap")
+            runner = controller.CodexCliRunner("qwen-x", api=True, context_window=65536)
+            cmd = built_command(runner, spec, environ)
+            command = " ".join(cmd)
+            url = 'model_providers.api.base_url="http://127.0.0.1:8092/v1"'
+            self.assertIn(url, command)
+            self.assertIn("-c features.view_image=false", command)
+            self.assertIn("-c model_context_window=65536", command)
+            self.assertIn("-c model_auto_compact_token_limit=55705", command)
+            self.assertEqual(bwrap_env(cmd)[1], set())  # the server's key and URL stay
+            self.assertNotIn("s3cr3t", command)
+
+    def test_codex_login_runs_get_the_same_lean_configuration(self):
+        from workflows.evals import controller
+
+        environ = {
+            "OPENAI_API_KEY": "s3cr3t-openai",  # Codex would take it over its login
+            "CODEX_API_KEY": "s3cr3t-codex",
+            "OPENAI_BASE_URL": "http://127.0.0.1:8092/v1",
+            "CODEX_HOME": "/outer/.codex",  # an outer Codex session
+            "CLAUDECODE": "1",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = sb.SandboxSpec(run_dir=Path(tmp), credentials=None, backend="bwrap")
+            cmd = built_command(controller.CodexCliRunner("gpt-x"), spec, environ)
+            setenv, unset = bwrap_env(cmd)
+            command = " ".join(cmd)
+            self.assertIn("--ignore-user-config", cmd)
+            for item in controller.CodexCliRunner.LEAN:
+                self.assertIn(f"-c {item}", command)
+            self.assertNotIn("view_image", command)
+            self.assertNotIn("model_context_window", command)
+            self.assertNotIn("config.toml", command)
+            self.assertEqual(setenv["CODEX_HOME"], str(spec.home / ".codex"))
+            self.assertTrue((spec.home / ".codex").is_dir())
+            self.assertEqual(unset, set(environ) - {"CODEX_HOME"})
+
+    def test_claude_runs_in_the_foreground_with_its_login(self):
+        from workflows.evals import controller
+
+        environ = {
+            "CLAUDECODE": "1",  # an outer Claude Code session
+            "CLAUDE_CODE_CHILD_SESSION": "1",
+            "CLAUDE_CONFIG_DIR": "/outer/.claude",
+            "AI_AGENT": "claude-code/x",
+            "MCP_CONNECTION_NONBLOCKING": "1",
+            "CODEX_HOME": "/outer/.codex",
+            "ANTHROPIC_API_KEY": "s3cr3t-ant",  # Claude Code would bill it, not the login
+            "OPENAI_API_KEY": "s3cr3t-openai",
+            "CLAUDE_CODE_OAUTH_TOKEN": "s3cr3t-login",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = sb.SandboxSpec(run_dir=Path(tmp), credentials=None, backend="bwrap")
+            runner = controller.ClaudeCliRunner("claude-x", timeout_s=600)
+            cmd = built_command(runner, spec, environ)
+            setenv, unset = bwrap_env(cmd)
+            tools = controller.ClaudeCliRunner.ALLOWED_TOOLS
+            self.assertEqual(cmd[cmd.index("--tools") + 1], tools)
+            self.assertEqual(cmd[cmd.index("--allowedTools") + 1], tools)
+            self.assertEqual(setenv["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"], "1")
+            self.assertEqual(setenv["BASH_DEFAULT_TIMEOUT_MS"], "600000")
+            self.assertEqual(setenv["BASH_MAX_TIMEOUT_MS"], "600000")
+            self.assertEqual(setenv["CLAUDE_CONFIG_DIR"], str(spec.home / ".claude"))
+            self.assertNotIn("ANTHROPIC_MODEL", setenv)
+            keep = {"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"}
+            self.assertEqual(unset, set(environ) - keep)
+            self.assertNotIn("s3cr3t", " ".join(cmd))
+
+    def test_claude_on_a_server_gets_the_served_model_for_every_alias(self):
+        from workflows.evals import controller
+
+        environ = {
+            "ANTHROPIC_BASE_URL": "http://127.0.0.1:8092",
+            "ANTHROPIC_AUTH_TOKEN": "s3cr3t-local",
+            "ANTHROPIC_SMALL_FAST_MODEL": "claude-haiku-x",
+            "CLAUDE_CODE_OAUTH_TOKEN": "s3cr3t-login",  # never sent to the server
+            "CLAUDECODE": "1",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            login = Path(tmp) / ".credentials.json"
+            login.write_text("{}")
+            spec = sb.SandboxSpec(run_dir=Path(tmp), credentials=login, backend="bwrap")
+            cmd = built_command(controller.ClaudeCliRunner("qwen-x"), spec, environ)
+            setenv, unset = bwrap_env(cmd)
+            self.assertEqual(cmd[cmd.index("--model") + 1], "qwen-x")
+            for name in controller.ClaudeCliRunner.MODEL_VARIABLES:
+                self.assertEqual(setenv[name], "qwen-x")
+            self.assertEqual(setenv["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "1")
+            self.assertEqual(unset, {"CLAUDECODE", "CLAUDE_CODE_OAUTH_TOKEN"})
+            self.assertNotIn(str(login), cmd)  # the login is not mounted
+            self.assertNotIn("s3cr3t", " ".join(cmd))
+
+    def test_codex_api_on_another_server_needs_the_context_window(self):
+        from workflows.evals import controller
+
+        with tempfile.TemporaryDirectory() as tmp:
+            prompt = Path(tmp) / "q.md"
+            prompt.write_text("Work in {run_dir}.")
+            seen = []
+
+            def fake_run_case(case, runner, run_root):
+                seen.append(runner)
+                return {"agent": {"exit_code": 0, "wall_s": 1.0, "usage": {}}}
+
+            argv = ["--prompt-file", str(prompt), "--model", "qwen-x"]
+            argv += ["--run-root", tmp, "--runner", "codex-api"]
+            environ = {
+                "OPENAI_API_KEY": "sk-local",
+                "OPENAI_BASE_URL": "http://127.0.0.1:8092/v1",
+            }
+            with (
+                unittest.mock.patch.dict(os.environ, environ),
+                unittest.mock.patch.object(controller, "run_case", fake_run_case),
+                unittest.mock.patch("sys.stdout"),
+                unittest.mock.patch("sys.stderr"),
+            ):
+                with self.assertRaises(SystemExit):
+                    controller.main(argv)
+                argv += ["--context-window", "65536"]
+                self.assertEqual(controller.main(argv), 0)
+            self.assertEqual(seen[0].context_window, 65536)
+            summary = json.loads((Path(tmp) / "summary.json").read_text())
+            self.assertEqual(summary["context_window"], 65536)
 
     def test_prompt_file_runs_without_scoring(self):
         from workflows.evals import controller

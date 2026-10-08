@@ -7,7 +7,8 @@ read-only bind of the CLI credentials. Two backends mount the same manifest: ``b
 and ``apptainer`` where the host refuses ``bwrap`` an unprivileged user namespace (Ubuntu 24.04
 does unless an AppArmor profile allows it; Apptainer installs one). Neither filters egress, so
 outbound network stays shared and is recorded as unrestricted. Both pass the caller's
-environment on, so an API key reaches the agent without appearing on a command line.
+environment on, except the names in ``unset``, so an API key reaches the agent without appearing
+on a command line.
 """
 
 from __future__ import annotations
@@ -57,6 +58,7 @@ class SandboxSpec:
     git: bool = (
         False  # git directory read-only, for studies run inside (no hidden truth)
     )
+    unset: tuple = ()  # names of the caller's environment the agent does not inherit
 
     @property
     def home(self) -> Path:
@@ -133,6 +135,8 @@ class SandboxSpec:
                 flag = "--ro-bind" if mode == "ro" else "--bind"
                 cmd += [flag, str(source), str(target)]
         cmd += ["--setenv", "HOME", str(home), "--chdir", chdir]
+        for key in self.unset:
+            cmd += ["--unsetenv", key]
         for key, value in (env or {}).items():
             cmd += ["--setenv", key, str(value)]
         return cmd + argv
@@ -142,7 +146,8 @@ class SandboxSpec:
         top-level symlinks (``/bin`` to ``usr/bin`` and the like) are recreated there and
         ``/etc`` is reduced to ``APPTAINER_ETC``; a mask binds an empty directory or ``/dev/null``.
         ``--contain`` keeps ``/dev``, ``/tmp`` and HOME private and the environment shared, as
-        ``bwrap`` does; ``env(1)`` sets the variables of ``env``."""
+        ``bwrap`` does; ``env(1)`` removes the names of ``unset`` and sets the variables of
+        ``env``."""
         root = run_dir / ".apptainer-root"
         for name in (
             "usr",
@@ -179,7 +184,15 @@ class SandboxSpec:
                 ]
             cmd += [arg for s, t in pairs for arg in ("--bind", f"{s}:{t}:{mode}")]
         variables = [f"{key}={value}" for key, value in env.items()]
-        return cmd + [str(root), "/usr/bin/env", f"HOME={home}", *variables, *argv]
+        unset = [arg for key in self.unset for arg in ("-u", key)]
+        return cmd + [
+            str(root),
+            "/usr/bin/env",
+            *unset,
+            f"HOME={home}",
+            *variables,
+            *argv,
+        ]
 
     def canary(self) -> dict:
         """Prove from inside the sandbox that masked paths are unreadable and the run dir writable."""

@@ -25,7 +25,7 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from workflows.cost import usable_workers
@@ -163,8 +163,19 @@ def _worker_init(threads: int, platform: str) -> None:
         os.environ["CUDA_VISIBLE_DEVICES"] = ""  # CPU members must not open the GPU
 
 
+def _die_with_parent() -> None:
+    """On Linux a member is killed when the study process ends, however it ends: a killed ``run``
+    leaves no simulation running that a second ``run`` would start again."""
+    if sys.platform.startswith("linux"):
+        import ctypes
+        import signal
+
+        ctypes.CDLL(None).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
+
+
 def _isolated_task(fn, item, queue, threads: int, platform: str) -> None:
     """Child entry point: set the thread and platform environment before the simulator is imported."""
+    _die_with_parent()
     _worker_init(threads, platform)
     # only the parent writes to the study's stdout
     os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
@@ -296,6 +307,15 @@ class IsolatedExecutor:
         return max(1, self.threads_per_member + bump)
 
     def map(self, fn, items, on_attempt=None) -> list:
+        self._running: dict = {}
+        try:
+            return self._map(fn, items, on_attempt)
+        finally:  # an interrupted study leaves no member running
+            for process, *_ in self._running.values():
+                process.kill()
+                process.join(10)
+
+    def _map(self, fn, items, on_attempt) -> list:
         import multiprocessing as mp
 
         if self.gpu_workers > 1:
@@ -309,7 +329,7 @@ class IsolatedExecutor:
         attempts = [0] * len(items)
         platforms = ["cpu"] * len(items)
         pending = list(range(len(items)))
-        running: dict = {}
+        running = self._running
 
         def launch(index: int) -> None:
             attempts[index] += 1
@@ -392,11 +412,45 @@ class IsolatedExecutor:
         return final
 
 
+class Progress:
+    """Progress lines on stderr (the command's JSON result is the last stdout line): one per tenth
+    of the members, one after a minute without a line, and the first failure of each status."""
+
+    def __init__(self, total: int):
+        self.total, self.ok, self.failed, self.tenth = total, 0, 0, 1
+        self.started = self.last = time.monotonic()
+        self.statuses = set()
+
+    def final(self, member: str, attempt: Attempt) -> None:
+        if attempt.status == "ok":
+            self.ok += 1
+        else:
+            self.failed += 1
+        done, now, lines = self.ok + self.failed, time.monotonic(), []
+        if attempt.status not in ("ok", *self.statuses):
+            self.statuses.add(attempt.status)
+            error = (attempt.error or "")[:300]
+            lines.append(f"[run] {member} failed ({attempt.status}): {error}")
+        if done * 10 >= self.tenth * self.total or now - self.last >= 60:
+            while self.tenth * self.total <= done * 10:
+                self.tenth += 1
+            lines.append(
+                f"[run] {done}/{self.total} members done "
+                f"(ok {self.ok}, failed {self.failed}), {now - self.started:.0f} s"
+            )
+        for line in lines:
+            print(line, file=sys.stderr, flush=True)
+            self.last = now
+
+
 def run_members(store: StudyStore, tasks: list, executor, resume: bool = True) -> list:
     """Run member tasks through ``executor`` and journal every attempt as a ``RunResult``.
 
     With ``resume`` (default), a task whose ``result.json`` carries the same ``member_key`` is not
     rerun: its payload is returned as a zero-cost attempt. A result with another key is removed.
+    In a study without any result yet one member never tried before runs alone; if it fails, the
+    other tasks are not run (status ``"not_run"``): a wrong spec or a broken model costs one
+    member, not all.
     """
     results = [None] * len(tasks)
     todo = []
@@ -419,6 +473,8 @@ def run_members(store: StudyStore, tasks: list, executor, resume: bool = True) -
     if not todo:
         return results
     subset = [tasks[i] for i in todo]
+    progress = Progress(len(subset))
+    retries = getattr(executor, "retries", 0)
 
     def journal(attempt: Attempt) -> None:
         task = subset[attempt.index]
@@ -442,9 +498,41 @@ def run_members(store: StudyStore, tasks: list, executor, resume: bool = True) -
                 realization_hash=payload.get("realization_hash"),
             )
         )
+        if attempt.status == "ok" or attempt.attempt > retries:
+            progress.final(task.member, attempt)
 
-    for j, attempt in enumerate(executor.map(run_member, subset, on_attempt=journal)):
-        results[todo[j]] = attempt
+    # the member that runs alone is one never tried: a failure of its own sample cannot block
+    # the study, and every rerun after a systematic failure costs one new member
+    tried = {e.get("member") for e in store.events() if e.get("stage") == "member"}
+    probe = next((j for j, t in enumerate(subset) if t.member not in tried), None)
+    first = (
+        probe is not None
+        and len(subset) > 1
+        and not any(store.members_dir.glob("*/result.json"))
+    )
+    rest = [j for j in range(len(subset)) if j != probe]
+    for batch in [[probe], rest] if first else [list(range(len(subset)))]:
+
+        def shifted(attempt: Attempt, batch: list = batch) -> None:
+            journal(replace(attempt, index=batch[attempt.index]))
+
+        attempts = executor.map(
+            run_member, [subset[j] for j in batch], on_attempt=shifted
+        )
+        for j, attempt in zip(batch, attempts, strict=True):
+            results[todo[j]] = attempt
+        if first and results[todo[probe]].status != "ok":
+            for j in rest:
+                results[todo[j]] = Attempt(
+                    index=todo[j],
+                    attempt=0,
+                    status="not_run",
+                    threads=0,
+                    equivalent=True,
+                    wall_s=0.0,
+                    error="not run: the first member of the study failed",
+                )
+            break
     return results
 
 

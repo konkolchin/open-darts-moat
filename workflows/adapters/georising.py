@@ -101,6 +101,9 @@ class Adapter(ModelAdapter):
     input_patterns = ("model.py", "permXVanEssen.in")
     member_seconds = (2.0, 10.0)
 
+    def realization_keys(self) -> set:
+        return set(KEYS)
+
     def build(self, paths: dict, realization: dict):
         """Construct the member's model from the staged inputs and initialize on its platform."""
         wells = set(realization.get("wells", {})) - {"INJ", "PRD"}

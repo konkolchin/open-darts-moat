@@ -148,7 +148,11 @@ def run_exhaustive(
         "objective": objective,
         "producers": producers,
         "n_candidates": len(candidates),
-        "n_infeasible": sum(1 for row in rows[1:] if not row["feasible"]),
+        "n_infeasible": sum(
+            1 for row in rows[1:] if row["status"] not in ("ok", "not_run")
+        ),
+        "n_not_run": sum(1 for row in rows if row["status"] == "not_run"),
+        "n_ok": sum(1 for row in rows if row["feasible"]),
         "baseline_objective": baseline,
         "best": best,
         "regret_of_baseline": gates.regret(baseline, best["objective"], baseline)

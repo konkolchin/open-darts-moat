@@ -25,16 +25,17 @@ Preserve existing file line endings; never make line-ending-only changes.
    Morris; variance decomposition → Saltelli; distribution/percentiles → LHS or Sobol).
 2. Read `references/priors-and-parameterization.md`; choose families and ranges, prefer log
    scales for permeability and multipliers; keep the dimension small enough for the budget.
-3. Write `study.json` (`workflow: "ensemble"`, `design: {"method", "n", "second_order"?}`),
-   then `estimate`; adjust `n` (power of two for Sobol/Saltelli) or the parameter set.
-4. Smoke first: `run` a copy of the spec with `design.n` 2 (Morris: `n_trajectories` 1; Saltelli:
-   `n_base` 1) into its own study folder. Go on only when all its members are ok; `failures` gives the error of a
-   failed member (for example an unknown realization key or quantity). These runs count.
-5. `run` in the foreground: it returns when every member has finished and prints the analysis and
-   its wall time (`elapsed_s`). `analyze` recomputes the analysis of a finished study; on a study
-   that is still running it counts the members that have not finished as failed. If interrupted,
-   rerun `run` (resume is the default).
-6. Report per `references/analysis-and-reporting.md`.
+3. Write `study.json` (example below), then `estimate`: it checks the spec and the parameter
+   targets against the adapter and lists the problems it finds (exit status 2; fix them and run
+   it again), else prints the planned simulations; adjust `n` (power of two for Sobol/Saltelli)
+   or the parameter set.
+4. `run` in the foreground: it returns when every member has finished and prints the analysis and
+   its wall time (`elapsed_s`); progress lines go to stderr. In a new study the first member runs
+   alone and its failure stops the run (exit status 3, the error in `failures`), so no separate
+   smoke study is needed. A run takes minutes: if your tool returns before it ends, wait for that
+   command, or issue the same command again: it waits for the running study and then reuses its
+   finished members (also after an interruption). Never start a second copy in the background.
+5. Report per `references/analysis-and-reporting.md`.
 
 ## Commands
 
@@ -42,6 +43,21 @@ Preserve existing file line endings; never make line-ending-only changes.
 PYTHONPATH=<repo> <env>/bin/python -m workflows estimate --spec study.json
 PYTHONPATH=<repo> <env>/bin/python -m workflows run     --spec study.json --study runs/<name>
 PYTHONPATH=<repo> <env>/bin/python -m workflows analyze --spec study.json --study runs/<name>
+```
+
+A complete `study.json` (Brugge proxy; keys and quantities of other models: Adapters below). Report
+times are days from the start; the adapter runs the model to each of them, whatever the model's
+own schedule. Morris instead of LHS: `"design": {"method": "morris", "n_trajectories": 10}`.
+
+```json
+{"name": "ens", "workflow": "ensemble", "seed_root": 11,
+ "model": {"model_dir": "<repo>/models/Uniform_Brugge", "adapter": "workflows.adapters.brugge_proxy"},
+ "parameters": [
+  {"name": "tm", "family": "LogScalarParam", "args": {"target": "tran_multiplier", "low": 0.5, "high": 2.0}},
+  {"name": "wi", "family": "LogScalarParam", "args": {"target": "wi_multiplier", "low": 0.5, "high": 2.0}}],
+ "observations": {"wells": ["P1", "P2"], "quantities": ["oil_rate"], "report_times": [20, 40, 60]},
+ "design": {"method": "lhs", "n": 8},
+ "compute": {"max_workers": 4, "gpu_workers": 0}}
 ```
 
 ## Figures
@@ -64,7 +80,8 @@ PYTHONPATH=<repo> <env>/bin/python <skill>/scripts/plot_ensemble.py FIGURE runs/
 | `animate` | members as they finished, percentiles settling (MP4 or GIF, last frame as PNG) | presentations; convergence of the percentiles |
 
 Output goes to `runs/<name>/figures/` unless `--out` says otherwise; `--help` lists the options.
-Look at every figure you report before you cite it.
+Check the names, units and scales you gave; numbers you report come from the analysis, not from
+a figure.
 
 Adapters (`model.adapter` in `study.json`): `workflows.adapters.brugge_proxy` (`models/Uniform_Brugge`),
 `workflows.adapters.testbench` (Egg and Johansen of a testbench checkout, `model_dir` =

@@ -8,12 +8,12 @@ CDF, so that Latin-hypercube, Sobol, Morris and Saltelli designs all live in the
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 
 import numpy as np
 from scipy import stats
 
-from workflows.spec import ParameterSpec
+from workflows.spec import ParameterSpec, SpecError
 
 DENSE_FIELD_LIMIT = 4000  # cells; larger fields need gstools (not yet wired)
 
@@ -48,6 +48,12 @@ class ScalarParam(Family):
     low: float = 0.0
     high: float = 1.0
 
+    def __post_init__(self):
+        if self.high <= self.low:
+            raise ValueError(
+                "ScalarParam needs low < high (a constant is not a parameter)"
+            )
+
     def from_unit(self, u):
         return self.low + (self.high - self.low) * np.asarray(u, dtype=float)
 
@@ -63,8 +69,10 @@ class IndexParam(Family):
     high: int
 
     def __post_init__(self):
-        if self.high < self.low:
-            raise ValueError("IndexParam needs low <= high")
+        if self.high <= self.low:
+            raise ValueError(
+                "IndexParam needs low < high (a constant is not a parameter)"
+            )
 
     def from_unit(self, u):
         steps = np.floor(np.asarray(u, dtype=float) * (self.high - self.low + 1))
@@ -188,20 +196,45 @@ class Parameterization:
 
     @classmethod
     def from_specs(cls, specs: list, geometry: dict | None = None) -> Parameterization:
-        families = []
-        for spec in specs:
+        """Families of the parameter specs; every bad spec is reported in one ``SpecError``."""
+        families, problems = [], []
+        for i, spec in enumerate(specs):
             spec = spec if isinstance(spec, ParameterSpec) else ParameterSpec(**spec)
+            where = f"$.parameters[{i}] ({spec.name})"
             if spec.family not in FAMILIES:
-                raise KeyError(
-                    f"unknown parameter family {spec.family!r}; known: {sorted(FAMILIES)}"
+                problems.append(
+                    f"{where}: unknown family {spec.family!r}; known: {sorted(FAMILIES)}"
                 )
+                continue
             args = dict(spec.args)
             target = args.pop("target", DEFAULT_TARGETS.get(spec.family, spec.name))
-            family = FAMILIES[spec.family](name=spec.name, target=target, **args)
+            if not isinstance(target, str):
+                problems.append(f"{where}: args.target {target!r} is not a key name")
+                continue
+            try:
+                family = FAMILIES[spec.family](name=spec.name, target=target, **args)
+            except TypeError:
+                takes = [
+                    f.name
+                    for f in fields(FAMILIES[spec.family])
+                    if f.name not in ("name", "centroids")
+                    and not f.name.startswith("_")
+                ]
+                unknown = sorted(set(args) - set(takes))
+                problems.append(
+                    f"{where}: {spec.family} takes args {', '.join(takes)}"
+                    + (f", not {', '.join(unknown)}" if unknown else "")
+                )
+                continue
+            except ValueError as exc:
+                problems.append(f"{where}: {exc}")
+                continue
             # without geometry a field has its dimension (cost estimates) but cannot be sampled
             if isinstance(family, LogPermField) and geometry is not None:
                 family.set_centroids(geometry["centroids"])
             families.append(family)
+        if problems:
+            raise SpecError(problems)
         return cls(families)
 
     @property

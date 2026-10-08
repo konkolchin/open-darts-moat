@@ -13,6 +13,7 @@ from workflows.spec import (
     ParameterSpec,
     RunResult,
     SeedLedger,
+    SpecError,
     StudySpec,
     validate,
 )
@@ -83,20 +84,53 @@ class StudySpecTests(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text())["workflow"], "ensemble")
 
     def test_schema_rejects_unknown_workflow_extra_keys_and_empty_parameters(self):
-        import jsonschema
-
         bad = make_spec().to_dict()
         bad["workflow"] = "magic"
-        with self.assertRaises(jsonschema.ValidationError):
+        with self.assertRaises(SpecError):
             validate(bad)
         extra = make_spec().to_dict()
         extra["surprise"] = 1
-        with self.assertRaises(jsonschema.ValidationError):
+        with self.assertRaises(SpecError):
             validate(extra)
         empty = make_spec().to_dict()
         empty["parameters"] = []
-        with self.assertRaises(jsonschema.ValidationError):
+        with self.assertRaises(SpecError):
             validate(empty)
+
+    def test_validation_lists_every_problem_briefly(self):
+        bad = make_spec().to_dict()
+        bad["observation"] = bad.pop("observations")
+        bad["design"]["compute"] = {"max_workers": 2}
+        del bad["seed_root"]
+        with self.assertRaises(SpecError) as caught:
+            validate(bad)
+        self.assertEqual(len(caught.exception.problems), 3)
+        self.assertIn("belongs at the top level", str(caught.exception))
+        self.assertLess(len(str(caught.exception)), 500)
+        times = make_spec().to_dict()
+        times["observations"]["report_times"] = [240.0, 240.0]
+        morris = make_spec(design={"method": "morris", "n": 8}).to_dict()
+        listed = make_spec().to_dict()
+        listed["observations"] = [listed["observations"]]
+        cases = [(times, 1), (morris, 2), (listed, 1)]
+        for design in ({"method": "sobol_sequence", "n": 100}, {"n_trajectories": 1}):
+            cases.append(
+                (make_spec(design={"method": "morris", **design}).to_dict(), 1)
+            )
+        for data, n_problems in cases:
+            with self.assertRaises(SpecError) as caught:
+                validate(data)
+            self.assertEqual(len(caught.exception.problems), n_problems)
+
+    def test_a_study_that_already_ran_is_read_with_the_schema_only(self):
+        data = make_spec().to_dict()
+        data["design"]["seed_root"] = data["seed_root"]  # ignored when the study ran
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "study.json"
+            path.write_text(json.dumps(data))
+            with self.assertRaises(SpecError):
+                StudySpec.load(path)
+            self.assertEqual(StudySpec.load(path, rules=False).design["n"], 100)
 
     def test_integral_json_numbers_are_coerced_at_load(self):
         data = json.loads(json.dumps(make_spec().to_dict()))
