@@ -189,6 +189,19 @@ __forceinline__ __host__ __device__ static int32_t get_axis_interval_index_low_m
     return axis_interval_index;
 }
 
+/**
+ * Coordinate of the grid node with signed index `idx` on an axis: where the adaptive
+ * interpolators place their supporting points. Python gets the same value through
+ * darts.interpolators.point_coordinates, because the point stores key rows by node and a
+ * node computed in numpy can differ in the last bit (a build with FMA contraction fuses
+ * this expression).
+ */
+__forceinline__ __host__ __device__ static double get_axis_point_coordinate(double axis_origin, double axis_step,
+                                                                            int32_t idx)
+{
+    return axis_origin + axis_step * static_cast<double>(idx);
+}
+
 // Provide std::hash specialization so cell_key_t works transparently in std::unordered_map.
 namespace std
 {

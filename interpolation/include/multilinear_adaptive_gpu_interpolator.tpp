@@ -130,7 +130,7 @@ multilinear_adaptive_gpu_interpolator<value_t, N_DIMS, N_OPS>::get_point_data(co
   // Compute physical coordinates from multi-index, evaluate, store, return.
   point_data_t new_point;
   for (uint8_t i = 0; i < N_DIMS; ++i)
-    this->new_point_coords[i] = this->axes_origin[i] + this->axes_step[i] * static_cast<double>(point_key.idx[i]);
+    this->new_point_coords[i] = get_axis_point_coordinate(this->axes_origin[i], this->axes_step[i], point_key.idx[i]);
   this->supporting_point_evaluator->evaluate(this->new_point_coords, this->new_operator_values);
   for (int op = 0; op < N_OPS; op++)
   {
@@ -315,7 +315,7 @@ int multilinear_adaptive_gpu_interpolator<value_t, N_DIMS, N_OPS>::evaluate_with
       for (size_t k = 0; k < n_missing; ++k)
         for (uint8_t d = 0; d < N_DIMS; ++d)
           batch_coords[k * N_DIMS + d] =
-              this->axes_origin[d] + this->axes_step[d] * static_cast<double>(missing_pts[k].idx[d]);
+              get_axis_point_coordinate(this->axes_origin[d], this->axes_step[d], missing_pts[k].idx[d]);
       std::vector<double> batch_values(n_missing * N_OPS);
       this->supporting_point_evaluator->evaluate_batch(
           batch_coords, static_cast<int>(n_missing), batch_values, N_OPS);

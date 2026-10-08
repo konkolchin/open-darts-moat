@@ -3,7 +3,11 @@ from itertools import product
 
 import numpy as np
 
-from darts.interpolators import operator_set_evaluator_iface, value_vector
+from darts.interpolators import (
+    operator_set_evaluator_iface,
+    point_key,
+    value_vector,
+)
 from darts.physics.base.property_container import PropertyContainer
 
 
@@ -220,7 +224,7 @@ class OperatorsBase(operator_set_evaluator_iface):
         self._point_itor = None
         self._point_n_slots = 0
         self._point_axes_origin = None
-        self._point_axes_step_inv = None
+        self._point_axes_step = None
 
     def attach_point_store(self, itor, n_slots=None, axes_origin=None, axes_step=None):
         """
@@ -232,7 +236,7 @@ class OperatorsBase(operator_set_evaluator_iface):
 
         The store is the same ``point_data_store`` the interpolator materializes
         supporting points into, keyed on the integer multi-index this
-        interpolator's OBL axes give a state (see :meth:`_point_key`). Two users
+        interpolator's OBL axes give a state (see :meth:`_node_key`). Two users
         share this wiring:
 
         - :meth:`extrapolate` reads/writes the operator values at extrapolation
@@ -249,6 +253,10 @@ class OperatorsBase(operator_set_evaluator_iface):
         Rows tabulated either way are picked up by the incremental disk
         persistence (``OblCacheCodec`` via ``PhysicsBase.write_cache``) that
         already covers the interpolator, with no separate save/load path.
+
+        Only grid nodes go through the store (see :meth:`_node_key`): a state
+        between nodes, e.g. in a direct ``evaluate()`` call, is evaluated without
+        it, so its values never stand in for a node's.
 
         Leave unattached (or pass ``itor=None``) to disable caching entirely.
         An ``itor`` that does not expose ``try_get_point``/``set_point`` is
@@ -277,47 +285,44 @@ class OperatorsBase(operator_set_evaluator_iface):
         self._point_itor = itor
         self._point_n_slots = n_slots
         self._point_axes_origin = np.asarray(axes_origin, dtype=np.float64)
-        self._point_axes_step_inv = 1.0 / np.asarray(axes_step, dtype=np.float64)
+        self._point_axes_step = np.asarray(axes_step, dtype=np.float64)
 
-    def _point_key(self, state_np):
+    def _node_key(self, state_np):
         """
-        Return the point-store multi-index key for a supporting point: the signed
-        per-axis grid index over the first ``len(axes_origin)`` state coordinates
-        (the axes passed to :meth:`attach_point_store`), saturated to int32.
-        Axes beyond those (e.g. history axes for the flash store's primary-only
-        wiring) are excluded from the key.
+        Return the point-store key of a state that is exactly an OBL grid node, at the
+        coordinates the interpolators evaluate that node, and None for any other state
+        (see :func:`darts.interpolators.point_key`). The key covers the first
+        ``len(axes_origin)`` state coordinates (the axes passed to
+        :meth:`attach_point_store`); axes beyond those, e.g. history axes for the flash
+        store's primary-only wiring, are not part of it.
 
-        :param state_np: State at the supporting point
+        :param state_np: State
         :type state_np: np.ndarray
-        :return: int32 multi-index key of length len(axes_origin)
-        :rtype: np.ndarray
+        :return: int32 multi-index key, or None if the state is not a grid node
+        :rtype: np.ndarray | None
         """
-        scaled = (
-            state_np[: self._point_axes_origin.size] - self._point_axes_origin
-        ) * self._point_axes_step_inv
-        idx = np.clip(np.rint(scaled), -2147483648, 2147483647)
-        return idx.astype(np.int32)
+        return point_key(self._point_axes_origin, self._point_axes_step, state_np)
 
     def _evaluate_supporting_point(self, ref_state):
         """
-        Operator values at an extrapolation supporting point (a real OBL grid
-        node), as a length-``n_ops`` array. Read from the attached interpolator
-        point store when possible (see :meth:`attach_point_store`); on a miss (or
-        with no store attached) the point is evaluated through :meth:`evaluate`
-        and, when a store is attached, tabulated so later interpolation and
-        extrapolation reuse it.
+        Operator values at an extrapolation supporting point, as a length-``n_ops``
+        array. A grid node (see :meth:`_node_key`) is read from the attached
+        interpolator point store when possible (see :meth:`attach_point_store`);
+        on a miss it is evaluated through :meth:`evaluate` and tabulated so later
+        interpolation and extrapolation reuse it. Any other point, or any point
+        with no store attached, is evaluated without the store.
 
         :param ref_state: Full-length state at the supporting point
         :type ref_state: np.ndarray
         :return: Operator values at the supporting point, length ``self.n_ops``
         :rtype: np.ndarray
         """
-        if self._point_itor is None:
+        key = None if self._point_itor is None else self._node_key(ref_state)
+        if key is None:
             ref_vals = value_vector(np.zeros(self.n_ops))
             self.evaluate(value_vector(ref_state), ref_vals)
             return ref_vals.to_numpy()
 
-        key = self._point_key(ref_state)
         cached = self._point_itor.try_get_point(key)
         if cached is not None:
             return np.asarray(cached)[: self.n_ops]
@@ -554,6 +559,8 @@ class OperatorsBase(operator_set_evaluator_iface):
         Supporting-point operator values are read from / tabulated into the attached
         interpolator point store when one is wired (see :meth:`attach_point_store`),
         so repeated boundary extrapolations and ordinary interpolation share work.
+        Only supports that are exactly grid nodes go through the store; ``z - offset * dz``
+        often misses a node in the last bits and is then evaluated as it is.
         """
         # Unpack composition from state
         vec = state.to_numpy()
@@ -806,7 +813,10 @@ class FlashOperators(OperatorsBase):
         in :meth:`~darts.physics.base.physics.PhysicsBase.set_operators`), so this
         method works for any container layout, not just the base NU/X/TEMP/PRES one.
         """
-        key = self._point_key(state_np)
+        key = self._node_key(state_np)
+        if key is None:
+            self.property.evaluate_flash(state_np)
+            return
         cached = self._point_itor.try_get_point(key)
         if cached is not None:
             self.property.set_flash_results(cached)
@@ -830,9 +840,9 @@ class FlashOperators(OperatorsBase):
         of what ran in between (other supporting points, ``compute_total_enthalpy``, ...).
 
         Tabulation goes through the C++ flash point store when one is attached (see
-        :meth:`attach_point_store`); otherwise there is no cache and the flash is
-        recomputed on every call (a standalone instance never wired to a Physics
-        interpolator).
+        :meth:`attach_point_store`) and the state is a grid node; otherwise the flash
+        is computed without the store (a state between nodes, or a standalone
+        instance never wired to a Physics interpolator).
 
         :param state_np: State at the supporting point [pres, comp_0, ..., comp_N-1, (temp), (history)]
         :type state_np: np.ndarray

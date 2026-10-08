@@ -29,7 +29,7 @@ void multilinear_adaptive_cpu_interpolator<value_t, N_DIMS, N_OPS>::get_point_co
 {
   for (uint8_t i = 0; i < N_DIMS; ++i)
   {
-    coordinates[i] = this->axes_origin[i] + this->axes_step[i] * static_cast<double>(k.idx[i]);
+    coordinates[i] = get_axis_point_coordinate(this->axes_origin[i], this->axes_step[i], k.idx[i]);
   }
 }
 
