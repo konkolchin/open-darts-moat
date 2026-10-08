@@ -3,6 +3,7 @@ from typing import Any
 import numpy as np
 
 from darts.engines import value_vector
+from darts.nonlinear_solvers import RecoverableEvaluationError
 from darts.physics.properties.basic import ConstFunc, RockCompactionEvaluator
 from darts.physics.properties.flash import Flash
 from darts.physics.properties.hysteresis import (
@@ -397,13 +398,11 @@ class PropertyContainer:
         # Evaluates flash, then uses getter for nu and x - for compatibility with DARTS-flash
         if evaluate_PT:
             # In case of PH-formulation, PT flashes are required for calculating initial distribution
-            error_output = self.flash_ev.evaluate(
-                pressure, state_spec_2, zc_norm, evaluate_PT=True
-            )
+            self.flash_ev.evaluate(pressure, state_spec_2, zc_norm, evaluate_PT=True)
             flash_results = self.flash_ev.get_flash_results(evaluate_PT=True)
             self.temperature = state_spec_2
         else:
-            error_output = self.flash_ev.evaluate(pressure, state_spec_2, zc_norm)
+            self.flash_ev.evaluate(pressure, state_spec_2, zc_norm)
             flash_results = self.flash_ev.get_flash_results()
             self.temperature = flash_results.temperature
 
@@ -412,8 +411,10 @@ class PropertyContainer:
         try:
             self.x = np.array(flash_results.X).reshape(self.np_fl, self.nc_fl)
         except ValueError as e:
-            print(e.args[0], pressure, state_spec_2, zc)
-            error_output += 1
+            raise RecoverableEvaluationError(
+                f"flash returned {len(self.nu)} phases for a {self.np_fl}-phase property container "
+                f"at p={pressure}, {state_spec_2}, z={zc}"
+            ) from e
 
         # Set present phase idxs
         ph = np.array([j for j in range(self.np_fl) if self.nu[j] > 0], dtype=int)
