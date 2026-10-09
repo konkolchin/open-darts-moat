@@ -7,7 +7,7 @@
     tags:
         - windows_docker
     variables:
-        CONDA_ENV: "darts-win-${CI_JOB_ID}"
+        CONDA_ENV: "darts-win"
         CONDA_BIN_PATH: 'C:\conda\condabin'
     before_script:
         # create and activate a conda env
