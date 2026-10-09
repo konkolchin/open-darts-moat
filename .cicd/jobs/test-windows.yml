@@ -90,6 +90,8 @@ test-windows:
     variables:
         ODLS: ''
     needs:
+        - job: windows-image-builder
+          optional: true
         - job: build-windows
           parallel:
               matrix:
@@ -114,6 +116,8 @@ test-windows-BOS:
     variables:
         ODLS: '-a'
     needs:
+        - job: windows-image-builder
+          optional: true
         - job: build-windows-BOS
           parallel:
               matrix:

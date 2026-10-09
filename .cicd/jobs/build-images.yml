@@ -162,6 +162,9 @@ windows-image-builder:
       }
     # --- build and push (only when needed) ---
     - |
+      # Push only from sources that run under a real member's account. Trigger, API and
+      # cross-project pipelines may lack registry write access (same rule as docker-image-builder).
+      $PUSH_OK = @('push', 'web', 'schedule', 'merge_request_event') -contains $env:CI_PIPELINE_SOURCE
       if ($NEEDS_BUILD) {
         $tags = @("${FULL_IMAGE}:${IMAGE_TAG}")
         if ($env:CI_COMMIT_REF_PROTECTED -eq "true") { $tags += "${FULL_IMAGE}:latest" }
@@ -170,11 +173,25 @@ windows-image-builder:
         foreach ($t in $tags) { $tagArgs += @("-t", $t) }
         docker build -m $env:DOCKER_BUILD_MEMORY --build-arg PY_VER=$env:GMSH_PY_VER $tagArgs -f .cicd/build-windows/Dockerfile .cicd/build-windows
         if ($LASTEXITCODE -ne 0) { throw "docker build failed" }
-        foreach ($t in $tags) {
-          docker push $t
-          if ($LASTEXITCODE -ne 0) { throw "docker push $t failed" }
+        if ($PUSH_OK) {
+          foreach ($t in $tags) {
+            docker push $t
+            if ($LASTEXITCODE -ne 0) { throw "docker push $t failed" }
+          }
+        } else {
+          Write-Host "Pipeline source '$env:CI_PIPELINE_SOURCE' does not push images - build only"
         }
       }
+    # Hand the image to the build/test jobs. The content-hash tag is used whenever it is in the
+    # registry (just pushed, or already there), so a merge request that changes the Dockerfile is
+    # tested on its own image; otherwise the jobs fall back to WINDOWS_BUILDER_IMAGE from .gitlab-ci.yml.
+    - |
+      $builderImage = if ($PUSH_OK -or -not $NEEDS_BUILD) { "${FULL_IMAGE}:${IMAGE_TAG}" } else { $env:WINDOWS_BUILDER_IMAGE }
+      Write-Host "WINDOWS_BUILDER_IMAGE for downstream jobs => $builderImage"
+      [System.IO.File]::WriteAllText((Join-Path $PWD 'windows-builder.env'), "WINDOWS_BUILDER_IMAGE=$builderImage`n")
+  artifacts:
+    reports:
+      dotenv: windows-builder.env
   after_script:
     - docker logout $env:CI_REGISTRY
   rules:

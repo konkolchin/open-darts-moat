@@ -44,8 +44,9 @@ variables:
   # in the existing pipeline, or push a commit / run a new pipeline to also get test_all_models.
   MR_NON_DRAFT: "0"
   # Windows CI runs in containers built from .cicd/build-windows/Dockerfile.
-  # Override to pin a specific content-hash tag (e.g. ".../windows-builder:sha-abc123...")
-  # produced by the windows-image-builder job.
+  # Default used when windows-image-builder does not run; when it does, it overrides this with
+  # the content-hash tag of the image built for the pipeline (dotenv artifact). Set it as a
+  # pipeline variable to pin a specific tag (e.g. ".../windows-builder:sha-abc123...").
   WINDOWS_BUILDER_IMAGE: "${CI_REGISTRY_IMAGE}/windows-builder:latest"
 
 stages:

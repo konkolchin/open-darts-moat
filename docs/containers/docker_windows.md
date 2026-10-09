@@ -76,10 +76,13 @@ The `-BOS` jobs build and test the proprietary BOS solvers and run only when `RU
   daemon and uses `docker build`. It hashes the files listed in `DOCKER_HASH_FILES` (the Dockerfile and
   `build-images.yml`) together with the Python build argument, and skips the build if the tag `sha-<hash>` is
   already in the registry. Set `UPDATE_DOCKER_IMAGE=1` to force a rebuild. The `latest` tag is only moved on
-  protected branches.
-- **Image selection.** The jobs use the image from the `WINDOWS_BUILDER_IMAGE` variable in `.gitlab-ci.yml`
-  (default `.../windows-builder:latest`). Set it to a `sha-...` tag to pin a specific image, for example to test an
-  unmerged Dockerfile change.
+  protected branches. Images are pushed only from `push`, `web`, `schedule` and merge request pipelines, since
+  trigger and API pipelines may not have registry write access.
+- **Image selection.** The job writes the `sha-<hash>` image it built (or found in the registry) to a dotenv
+  artifact, which overrides `WINDOWS_BUILDER_IMAGE` in the build and test jobs. A merge request that changes the
+  Dockerfile is therefore tested on its own image. When `windows-image-builder` does not run, the jobs use the default
+  `.../windows-builder:latest` from `.gitlab-ci.yml`. A `WINDOWS_BUILDER_IMAGE` pipeline variable takes precedence
+  over both, which allows pinning a specific tag.
 - **MSVC environment.** The docker-windows executor does not run the image `ENTRYPOINT`, so the jobs call
   `helper_scripts\build_vars.ps1` to import the MSVC environment. It lives in the repository rather than in the
   image, so editing it does not change the image hash and force a full rebuild.
@@ -116,5 +119,6 @@ The `-BOS` jobs build and test the proprietary BOS solvers and run only when `RU
 - **Job uses Python 3.14 or a different version than `PY_VER`.** The conda environment was not activated. Check the
   runner shell (see above) and the `python ... sys.executable` line printed in the job log.
 - **`docker build` runs out of memory.** Increase `-m` (the pipeline uses `DOCKER_BUILD_MEMORY`) or the Docker Desktop memory limit.
-- **Merge request changes to the Dockerfile are not used by the jobs.** Jobs pull `windows-builder:latest`; point
-  `WINDOWS_BUILDER_IMAGE` to the `sha-...` tag produced by `windows-image-builder` for your pipeline.
+- **Jobs do not use the image built in the merge request.** Check the `windows-image-builder` log for the line
+  `WINDOWS_BUILDER_IMAGE for downstream jobs => ...`; if the pipeline source does not push images, the jobs fall back
+  to `latest`. A `WINDOWS_BUILDER_IMAGE` pipeline variable overrides the dotenv value.
