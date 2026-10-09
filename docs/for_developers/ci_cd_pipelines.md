@@ -20,7 +20,7 @@ The Linux build jobs run in a Docker image defined in `.cicd/build-linux/Dockerf
 
 ## Windows builder image
 
-The Windows build and test jobs run in a Docker image defined in `.cicd/build-windows/Dockerfile` (see [Build containers](../containers/docker.md#windows) for how to use it locally and for the runner requirements).
+The Windows build and test jobs run in a Docker image defined in `.cicd/build-windows/Dockerfile` (see [Build containers](../containers/docker.md#windows) for how to use it locally).
 
 | Job | Defined in | Runner tag | Purpose |
 |---|---|---|---|
@@ -47,3 +47,27 @@ The `-BOS` jobs build and test the proprietary BOS solvers and run only when `RU
 - **Python version.** Each job creates its own conda environment from `PY_VER`; the Python used inside the image
   (`GMSH_PY_VER`) only serves to build Gmsh. Right after activating the environment, the jobs check that the
   interpreter version equals `PY_VER`.
+
+### Runner requirements (tag `windows_docker`)
+
+- GitLab Runner with `executor = "docker-windows"`.
+- **`shell = "powershell"`** in the runner's `config.toml`. The job scripts are PowerShell. If the shell is not set and
+  `pwsh` (PowerShell 7) is not in the image, the runner falls back to `cmd`; the script then fails line by line and
+  jobs continue with the wrong Python, which shows up as `CONDA_PREFIX is empty` or pip errors for
+  `open-darts-flash`.
+- The Docker daemon is in Windows-container mode, and the host OS build matches the image base
+  (`mcr.microsoft.com/windows/servercore:ltsc2022`), otherwise the container does not start.
+- Enough memory per container for the MSVC build, for example:
+
+  ```toml
+  [runners.docker]
+    image = "mcr.microsoft.com/windows/servercore:ltsc2022"
+    memory = "16g"
+    cpus = "8"
+  ```
+
+- Registry credentials, so that the image can be pulled: either `docker login` on the host, or `DOCKER_AUTH_CONFIG`
+  as a CI variable.
+- The `windows-image-builder` job needs a runner with the `windows-shell` tag (a shell executor on a host with Docker).
+  `docker login` there prints a warning that the password is stored unencrypted; it is harmless because the
+  job token is short-lived and the job runs `docker logout` afterwards.

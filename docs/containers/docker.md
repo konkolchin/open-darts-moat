@@ -67,36 +67,12 @@ The image is defined in `.cicd/build-windows/Dockerfile` and contains:
    python run_test_suite2.py
    ```
 
-The jobs, the image build and the image selection are described in [CI/CD pipelines](../for_developers/ci_cd_pipelines.md#windows-builder-image).
-
-### Runner requirements (tag `windows_docker`)
-
-- GitLab Runner with `executor = "docker-windows"`.
-- **`shell = "powershell"`** in the runner's `config.toml`. The job scripts are PowerShell. If the shell is not set and
-  `pwsh` (PowerShell 7) is not in the image, the runner falls back to `cmd`; the script then fails line by line and
-  jobs continue with the wrong Python, which shows up as `CONDA_PREFIX is empty` or pip errors for
-  `open-darts-flash`.
-- The Docker daemon is in Windows-container mode, and the host OS build matches the image base
-  (`mcr.microsoft.com/windows/servercore:ltsc2022`), otherwise the container does not start.
-- Enough memory per container for the MSVC build, for example:
-
-  ```toml
-  [runners.docker]
-    image = "mcr.microsoft.com/windows/servercore:ltsc2022"
-    memory = "16g"
-    cpus = "8"
-  ```
-
-- Registry credentials, so that the image can be pulled: either `docker login` on the host, or `DOCKER_AUTH_CONFIG`
-  as a CI variable.
-- The `windows-image-builder` job needs a runner with the `windows-shell` tag (a shell executor on a host with Docker).
-  `docker login` there prints a warning that the password is stored unencrypted; it is harmless because the
-  job token is short-lived and the job runs `docker logout` afterwards.
+The jobs, the image build, the image selection and the requirements for the runner are described in [CI/CD pipelines](../for_developers/ci_cd_pipelines.md#windows-builder-image).
 
 ### Troubleshooting
 
 - **Job uses Python 3.14 or a different version than `PY_VER`.** The conda environment was not activated. Check the
-  runner shell (see above) and the `python ... sys.executable` line printed in the job log.
+  runner shell (see [runner requirements](../for_developers/ci_cd_pipelines.md#runner-requirements-tag-windows-docker)) and the `python ... sys.executable` line printed in the job log.
 - **`docker build` runs out of memory.** Increase `-m` (the pipeline uses `DOCKER_BUILD_MEMORY`) or the Docker Desktop memory limit.
 - **Jobs do not use the image built in the merge request.** Check the `windows-image-builder` log for the line
   `WINDOWS_BUILDER_IMAGE for downstream jobs => ...`; if the pipeline source does not push images, the jobs fall back
