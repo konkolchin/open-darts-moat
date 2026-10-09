@@ -282,10 +282,6 @@ int engine_pm_cpu::init_base(conn_mesh* mesh_, std::vector<ms_well*>& well_list_
   // initialize jacobian structure
   init_jacobian_structure_pm(Jacobian);
 
-  // expose the (fixed-structure) Jacobian CSR to Python so external linear solvers
-  // such as pypardiso can consume it via get_linear_system(); matches the elasticity engine.
-  this->expose_jacobian();
-
 #ifdef WITH_GPU
   for (const auto& param : ls_params)
   {

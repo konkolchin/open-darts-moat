@@ -55,8 +55,7 @@ solution.pvd
 *.h5
 *.vim
 
-# generated meshes, wheels, vtk output and local notes
-*.md
+# generated meshes, wheels and vtk output
 *.whl
 *.vtk
 *.msh

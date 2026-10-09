@@ -712,5 +712,6 @@ def run_all():
     # plot_profiles(data_folder=output_directory, labels=labels, analytics=None, animate=True)
 
 if __name__ == '__main__':
-    #run_tests()
-    run_all()
+    run_tests()
+    # long multi-case runs used for the DAS (synthetic fiber) study; enable explicitly
+    #run_all()
