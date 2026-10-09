@@ -67,33 +67,7 @@ The image is defined in `.cicd/build-windows/Dockerfile` and contains:
    python run_test_suite2.py
    ```
 
-### How the image is used by CI/CD
-
-| Job | Defined in | Runner tag | Purpose |
-|---|---|---|---|
-| `windows-image-builder` | `.cicd/jobs/build-images.yml` | `windows-shell` | Builds and pushes `$CI_REGISTRY_IMAGE/windows-builder` |
-| `build-windows`, `build-windows-BOS` | `.cicd/jobs/build-windows.yml` | `windows_docker` | Build the wheel inside the container |
-| `test-windows`, `test-windows-BOS` | `.cicd/jobs/test-windows.yml` | `windows_docker` | Install the wheel and run the model tests inside the container |
-
-The `-BOS` jobs build and test the proprietary BOS solvers and run only when `RUN_BOS_JOBS=1`.
-
-- **Image build.** Kaniko cannot produce Windows images, so `windows-image-builder` runs on a host with a Docker
-  daemon and uses `docker build` (script: `helper_scripts/build_windows_image.ps1`). It hashes the files listed in `DOCKER_HASH_FILES` (the Dockerfile and
-  `build-images.yml`) together with the Python build argument, and skips the build if the tag `sha-<hash>` is
-  already in the registry. Set `UPDATE_DOCKER_IMAGE=1` to force a rebuild. The `latest` tag is only moved on
-  protected branches. Images are pushed only from `push`, `web`, `schedule` and merge request pipelines, since
-  trigger and API pipelines may not have registry write access.
-- **Image selection.** The job writes the `sha-<hash>` image it built (or found in the registry) to a dotenv
-  artifact, which overrides `WINDOWS_BUILDER_IMAGE` in the build and test jobs. A merge request that changes the
-  Dockerfile is therefore tested on its own image. When `windows-image-builder` does not run, the jobs use the default
-  `.../windows-builder:latest` from `.gitlab-ci.yml`. A `WINDOWS_BUILDER_IMAGE` pipeline variable takes precedence
-  over both, which allows pinning a specific tag.
-- **MSVC environment.** The job shell is started by the docker-windows executor and does not reliably inherit
-  the MSVC environment set up by the image `ENTRYPOINT`, so the jobs call `helper_scripts\build_vars.ps1` to import it. It lives in the repository rather than in the
-  image, so editing it does not change the image hash and force a full rebuild.
-- **Python version.** Each job creates its own conda environment from `PY_VER`; the Python used inside the image
-  (`GMSH_PY_VER`) only serves to build Gmsh. Right after activating the environment, the jobs check that the
-  interpreter version equals `PY_VER`.
+The jobs, the image build and the image selection are described in [CI/CD pipelines](../for_developers/ci_cd_pipelines.md#windows-builder-image).
 
 ### Runner requirements (tag `windows_docker`)
 
