@@ -40,7 +40,9 @@ The `-BOS` jobs build and test the proprietary BOS solvers and run only when `RU
   artifact, which overrides `WINDOWS_BUILDER_IMAGE` in the build and test jobs. A merge request that changes the
   Dockerfile is therefore tested on its own image. When `windows-image-builder` does not run, the jobs use the default
   `.../windows-builder:latest` from `.gitlab-ci.yml`. A `WINDOWS_BUILDER_IMAGE` pipeline variable takes precedence
-  over both, which allows pinning a specific tag.
+  over both, which allows pinning a specific tag. To check which image a pipeline used, compare the line
+  `WINDOWS_BUILDER_IMAGE for downstream jobs => ...` in the `windows-image-builder` log with the image pulled by a
+  build job.
 - **MSVC environment.** The job shell is started by the docker-windows executor and does not reliably inherit
   the MSVC environment set up by the image `ENTRYPOINT`, so the jobs call `helper_scripts\build_vars.ps1` to import it. It lives in the repository rather than in the
   image, so editing it does not change the image hash and force a full rebuild.

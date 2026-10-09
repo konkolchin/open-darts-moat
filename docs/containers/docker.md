@@ -69,15 +69,6 @@ The image is defined in `.cicd/build-windows/Dockerfile` and contains:
 
 The jobs, the image build, the image selection and the requirements for the runner are described in [CI/CD pipelines](../for_developers/ci_cd_pipelines.md#windows-builder-image).
 
-### Troubleshooting
-
-- **Job uses Python 3.14 or a different version than `PY_VER`.** The conda environment was not activated. Check the
-  runner shell (see [runner requirements](../for_developers/ci_cd_pipelines.md#runner-requirements-tag-windows-docker)) and the `python ... sys.executable` line printed in the job log.
-- **`docker build` runs out of memory.** Increase `-m` (the pipeline uses `DOCKER_BUILD_MEMORY`) or the Docker Desktop memory limit.
-- **Jobs do not use the image built in the merge request.** Check the `windows-image-builder` log for the line
-  `WINDOWS_BUILDER_IMAGE for downstream jobs => ...`; if the pipeline source does not push images, the jobs fall back
-  to `latest`. A `WINDOWS_BUILDER_IMAGE` pipeline variable overrides the dotenv value.
-
 ## Linux
 
 The Linux CI/CD jobs run in a Docker image based on Ubuntu 18.04 (for compatibility of the produced binaries with
