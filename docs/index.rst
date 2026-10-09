@@ -30,6 +30,7 @@ Welcome to open-DARTS documentation!
 
    for_developers/darts_gitlab_setup.md
    for_developers/parallel_operators.md
+   for_developers/ci_cd_pipelines.md
    containers/docker_windows.md
    containers/docker_linux.md
 
