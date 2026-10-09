@@ -77,7 +77,7 @@ build-linux-tsan:
         # uninstrumented). -g: Clang for the main build and for HYPRE/SuperLU,
         # so HYPRE's OpenMP also runs on libomp. No -p (IPhreeqc/Reaktoro):
         # tsan_check.py's model list doesn't touch chemistry models.
-        - ./helper_scripts/build_darts_cmake.sh -c -w -m -j 8 -A -g "${CXX}" $ODLS
+        - ./helper_scripts/build_darts_cmake.sh -c -w -m -j 1 -A -g "${CXX}" $ODLS
     artifacts:
       paths:
         - './dist/*.whl'
