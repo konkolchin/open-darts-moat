@@ -26,7 +26,12 @@
         - if (Test-Path $condaHookPath) { (& $condaHookPath) | Out-Null }
         # Initialize conda environment
         - conda create --name $env:CONDA_ENV python=$env:PY_VER --yes -q
-        - conda activate $env:CONDA_ENV
+        # `conda activate` does not take effect in this executor (CONDA_PREFIX stays empty and the
+        # Miniforge base python is used), so put the env on PATH and set CONDA_PREFIX explicitly.
+        # build_darts_cmake.bat -p requires CONDA_PREFIX.
+        - $env:CONDA_PREFIX = Join-Path $condaRoot "envs\$env:CONDA_ENV"
+        - $env:PATH = "$env:CONDA_PREFIX;$env:CONDA_PREFIX\Scripts;$env:CONDA_PREFIX\Library\bin;$env:PATH"
+        - python -c "import sys; v='%d.%d' % sys.version_info[:2]; print('python', v, sys.executable); sys.exit(0 if v == '$env:PY_VER' else 1)"
         # Make sure wheel package could be installed
         - python -m pip install --upgrade pip setuptools wheel
     script:

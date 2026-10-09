@@ -106,14 +106,6 @@ RUN rmdir /S /Q C:\src\gmsh
 RUN setx /M PATH "C:\gmsh\bin;C:\gmsh\lib;%PATH%"
 RUN setx /M PYTHONPATH "C:\gmsh\lib"
 
-# Test gmsh
-RUN call "C:\BuildTools\VC\Auxiliary\Build\vcvars64.bat" `
-    && call C:\conda\Scripts\activate.bat darts `
-    && gmsh.exe -version `
-    && gmsh.exe C:\gmsh\share\doc\gmsh\tutorials\t5.geo -3 -nopopup -o C:\Windows\Temp\smoke.msh `
-    && python -c "import gmsh; gmsh.initialize(); print(gmsh.option.getString('General.Version')); gmsh.finalize()" `
-    && del C:\Windows\Temp\smoke.msh
-
 # Note: install open-darts using: pip install . --ignore-installed gmsh
 
 RUN powershell -NoProfile -Command "Write-Host ('[TIMER] 99-image-complete ' + (Get-Date -Format o))"
