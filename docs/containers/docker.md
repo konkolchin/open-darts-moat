@@ -41,8 +41,7 @@ The image is defined in `.cicd/build-windows/Dockerfile` and contains:
    docker build -m 16g -t windows-builder -f .cicd\build-windows\Dockerfile .cicd\build-windows
    ```
 
-   This is the same command the pipeline uses. To check the base image alone, run
-   `docker run -it mcr.microsoft.com/windows/servercore:ltsc2022 cmd`.
+   To check the base image alone, run `docker run -it mcr.microsoft.com/windows/servercore:ltsc2022 cmd`.
 
 3. Start a container with enough memory for the MSVC build. To leave it running but detach, press `Ctrl+P`, then `Ctrl+Q`.
 
