@@ -607,7 +607,10 @@ report_build_summary()
       echo ""
       echo " open-DARTS unique warnings:"
       # Same AMGX exclusion as the count above (thirdparty/ paths + amgx:: stubs).
-      grep -E "$warn_pattern" make_darts.log 2>/dev/null | grep -Ev "thirdparty/|amgx::" | sort -u | head -100
+      # sed (reads to EOF) instead of head -100: with more than 100 unique warnings
+      # head exits early, sort dies of SIGPIPE, and set -e + pipefail then aborts
+      # the script (exit 141) before OPENDARTS_WARNING_COUNT is printed.
+      grep -E "$warn_pattern" make_darts.log 2>/dev/null | grep -Ev "thirdparty/|amgx::" | sort -u | sed -n '1,100p'
     fi
 
     echo ""
