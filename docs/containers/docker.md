@@ -1,4 +1,9 @@
-# Windows build container
+# Build containers
+
+The CI/CD jobs build and test open-DARTS inside Docker images, one for Windows and one for Linux. The same images can
+be used locally to reproduce a CI failure or to compile open-DARTS without installing a toolchain.
+
+## Windows
 
 The Windows CI/CD jobs run inside a Docker image instead of directly on the runner host. Each job gets a clean
 file system and conda installation, so there are no stale environments or leftover outputs between jobs, and the
@@ -12,7 +17,7 @@ The image is defined in `.cicd/build-windows/Dockerfile` and contains:
 - Git
 - a headless Gmsh compiled from source (no GUI dependencies) in `C:\gmsh`, exposed to Python through `PYTHONPATH`
 
-## Run open-DARTS in the container locally
+### Run open-DARTS in the container locally
 
 1. Start Docker Desktop with administrator privileges (the icon appears in the system tray) and make sure it is
    switched to **Windows containers** (right-click the tray icon).
@@ -62,7 +67,7 @@ The image is defined in `.cicd/build-windows/Dockerfile` and contains:
    python run_test_suite2.py
    ```
 
-## How the image is used by CI/CD
+### How the image is used by CI/CD
 
 | Job | Defined in | Runner tag | Purpose |
 |---|---|---|---|
@@ -90,7 +95,7 @@ The `-BOS` jobs build and test the proprietary BOS solvers and run only when `RU
   (`GMSH_PY_VER`) only serves to build Gmsh. Right after activating the environment, the jobs check that the
   interpreter version equals `PY_VER`.
 
-## Runner requirements (tag `windows_docker`)
+### Runner requirements (tag `windows_docker`)
 
 - GitLab Runner with `executor = "docker-windows"`.
 - **`shell = "powershell"`** in the runner's `config.toml`. The job scripts are PowerShell. If the shell is not set and
@@ -114,7 +119,7 @@ The `-BOS` jobs build and test the proprietary BOS solvers and run only when `RU
   `docker login` there prints a warning that the password is stored unencrypted; it is harmless because the
   job token is short-lived and the job runs `docker logout` afterwards.
 
-## Troubleshooting
+### Troubleshooting
 
 - **Job uses Python 3.14 or a different version than `PY_VER`.** The conda environment was not activated. Check the
   runner shell (see above) and the `python ... sys.executable` line printed in the job log.
@@ -122,3 +127,64 @@ The `-BOS` jobs build and test the proprietary BOS solvers and run only when `RU
 - **Jobs do not use the image built in the merge request.** Check the `windows-image-builder` log for the line
   `WINDOWS_BUILDER_IMAGE for downstream jobs => ...`; if the pipeline source does not push images, the jobs fall back
   to `latest`. A `WINDOWS_BUILDER_IMAGE` pipeline variable overrides the dotenv value.
+
+## Linux
+
+The Linux CI/CD jobs run in a Docker image based on Ubuntu 18.04 (for compatibility of the produced binaries with
+older glibc versions). It is defined in `.cicd/build-linux/Dockerfile` and contains:
+
+- GCC 13.3.0, compiled from source and installed into `/opt/gcc-13.3.0` (configured through `Toolchain.cmake`)
+- CMake 3.29.3 in `/opt/cmake`
+- Miniforge (conda-forge) in `/opt/conda`
+- the `mold` linker, `ccache`, `valgrind`, `git` and `smbclient`
+
+The same image can be used locally to reproduce a CI failure. For GPU builds a CUDA base image is used
+instead (see the comment at the top of the Dockerfile).
+
+### Run open-DARTS in the container locally
+
+1. On a Windows host, start Docker Desktop with administrator privileges and switch to **Linux containers**
+   (right-click the tray icon). On Linux, make sure the Docker daemon is running.
+2. Build the image from the folder that contains the Dockerfile. Compiling GCC takes a long time.
+   Add `--progress=plain --no-cache` to see the output of every command.
+
+   ```bash
+   cd .cicd/build-linux
+   docker build -t ubuntu18gcc13 -f Dockerfile .
+   ```
+
+3. Start a container:
+
+   ```bash
+   docker run -it ubuntu18gcc13 bash
+   ```
+
+   Mount a folder (for example `-v "$PWD/results:/results"`) if you want to keep results after the container exits.
+
+4. Inside the container, create and activate a conda environment, then download and build open-DARTS:
+
+   ```bash
+   source /opt/conda/bin/activate
+
+   export CONDA_ENV=darts
+   export PY_VER=3.11   # supported Python versions are listed in pyproject.toml
+
+   conda create -n ${CONDA_ENV} python=${PY_VER} --yes
+   conda activate ${CONDA_ENV}
+
+   git clone --branch development --recursive https://gitlab.com/open-darts/open-darts.git
+   cd open-darts
+   helper_scripts/build_darts_cmake.sh -w -p -j 10
+   ```
+
+   `-w` builds the Python wheel, `-p` enables Phreeqc support, `-j` sets the number of build threads.
+
+5. Install the wheel and run a model:
+
+   ```bash
+   pip install dist/open_darts-*.whl
+   cd models/cpg_sloping_fault
+   python main.py
+   ```
+
+For how the image is built and selected in the CI/CD pipelines, see [CI/CD pipelines](../for_developers/ci_cd_pipelines.md).

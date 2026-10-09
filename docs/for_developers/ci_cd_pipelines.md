@@ -3,7 +3,7 @@
 ## Linux builder image
 
 The Linux build jobs run in a Docker image defined in `.cicd/build-linux/Dockerfile`
-(see [Linux build container](../containers/docker_linux.md) for how to use it locally).
+(see [Build containers](../containers/docker.md#linux) for how to use it locally).
 
 - `docker-image-builder` (`.cicd/jobs/build-images.yml`) builds the image with Kaniko and pushes it to
   `$CI_REGISTRY_IMAGE/linux-builder`. It hashes the Dockerfile, `Toolchain.cmake` and `build-images.yml`
