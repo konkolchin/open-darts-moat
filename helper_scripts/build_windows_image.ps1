@@ -57,10 +57,15 @@ if ($env:UPDATE_DOCKER_IMAGE -ne "1") {
 # Push only from sources that run under a real member's account. Trigger, API and cross-project
 # pipelines may lack registry write access (same rule as docker-image-builder for the Linux image).
 $PUSH_OK = @('push', 'web', 'schedule', 'merge_request_event') -contains $env:CI_PIPELINE_SOURCE
+# Tags besides sha-<hash>: latest and the git tag are published from protected refs and release tags,
+# never from a merge request pipeline.
+$extraTags = @()
+if ($env:CI_PIPELINE_SOURCE -ne 'merge_request_event') {
+    if ($env:CI_COMMIT_REF_PROTECTED -eq "true") { $extraTags += "${FULL_IMAGE}:latest" }
+    if ($env:CI_COMMIT_TAG) { $extraTags += "${FULL_IMAGE}:$env:CI_COMMIT_TAG" }
+}
 if ($NEEDS_BUILD) {
-    $tags = @("${FULL_IMAGE}:${IMAGE_TAG}")
-    if ($env:CI_COMMIT_REF_PROTECTED -eq "true") { $tags += "${FULL_IMAGE}:latest" }
-    if ($env:CI_COMMIT_TAG) { $tags += "${FULL_IMAGE}:$env:CI_COMMIT_TAG" }
+    $tags = @("${FULL_IMAGE}:${IMAGE_TAG}") + $extraTags
     $tagArgs = @()
     foreach ($t in $tags) { $tagArgs += @("-t", $t) }
     docker build -m $env:DOCKER_BUILD_MEMORY --build-arg PY_VER=$env:GMSH_PY_VER $tagArgs -f .cicd/build-windows/Dockerfile .cicd/build-windows
@@ -72,6 +77,32 @@ if ($NEEDS_BUILD) {
         }
     } else {
         Write-Host "Pipeline source '$env:CI_PIPELINE_SOURCE' does not push images - build only"
+    }
+} elseif ($PUSH_OK -and $extraTags.Count -gt 0) {
+    # The content-hash image is already in the registry, typically pushed by the merge request
+    # pipeline that introduced this Dockerfile. Without this step the pipeline on the protected
+    # branch would skip the build and never publish latest. Add the extra tags to the existing
+    # image without rebuilding it; layers are already in the registry, so the push only sends manifests.
+    $sourceImage = "${FULL_IMAGE}:${IMAGE_TAG}"
+    $sourceManifest = "$(docker manifest inspect $sourceImage)"
+    if ($LASTEXITCODE -ne 0) { throw "docker manifest inspect $sourceImage failed" }
+    $pending = @()
+    foreach ($t in $extraTags) {
+        $manifest = "$(docker manifest inspect $t 2>$null)"
+        if ($LASTEXITCODE -ne 0 -or $manifest -ne $sourceManifest) { $pending += $t }
+    }
+    if ($pending.Count -eq 0) {
+        Write-Host "Tags already point to $sourceImage - nothing to publish"
+    } else {
+        docker pull $sourceImage
+        if ($LASTEXITCODE -ne 0) { throw "docker pull $sourceImage failed" }
+        foreach ($t in $pending) {
+            docker tag $sourceImage $t
+            if ($LASTEXITCODE -ne 0) { throw "docker tag $t failed" }
+            docker push $t
+            if ($LASTEXITCODE -ne 0) { throw "docker push $t failed" }
+            Write-Host "Published $t from the existing $sourceImage"
+        }
     }
 }
 

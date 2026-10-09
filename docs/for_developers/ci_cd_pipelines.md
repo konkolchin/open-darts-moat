@@ -79,8 +79,10 @@ The `-BOS` jobs build and test the proprietary BOS solvers and run only when `RU
 - **Image build.** Kaniko cannot produce Windows images, so `windows-image-builder` runs on a host with a Docker
   daemon and uses `docker build` (script: `helper_scripts/build_windows_image.ps1`). It hashes the files listed in `DOCKER_HASH_FILES` (the Dockerfile and
   `build-images.yml`) together with the Python build argument, and skips the build if the tag `sha-<hash>` is
-  already in the registry. Set `UPDATE_DOCKER_IMAGE=1` to force a rebuild. The `latest` tag is only moved on
-  protected branches. Images are pushed only from `push`, `web`, `schedule` and merge request pipelines, since
+  already in the registry. Set `UPDATE_DOCKER_IMAGE=1` to force a rebuild. The `latest` tag (and the git tag of a
+  release) is only published from protected refs, never from merge request pipelines. If the `sha-<hash>` image already
+  exists, for example because the merge request pipeline pushed it, the pipeline on the protected branch does not
+  rebuild it but adds the missing tags to the existing image (`docker pull`, `tag`, `push`). Images are pushed only from `push`, `web`, `schedule` and merge request pipelines, since
   trigger and API pipelines may not have registry write access.
 - **Image selection.** The job writes the `sha-<hash>` image it built (or found in the registry) to a dotenv
   artifact, which overrides `WINDOWS_BUILDER_IMAGE` in the build and test jobs. A merge request that changes the
