@@ -15,29 +15,13 @@ except:
     pass
 
 def format_simulation_time(t: float) -> str:
-    """Converts a time in days (float) into a string showing 
-
-    days, minutes, seconds, and milliseconds.
-    """
-    # 1. Extract whole days
+    """Format a simulation time in days as 'D days + M min + S sec + MS msec'."""
     days = int(t)
-
-    # 2. Convert remaining fractional days to total minutes
-    # (1 day = 1440 minutes)
-    remaining_days = t - days
-    total_minutes = remaining_days * 1440
+    total_minutes = (t - days) * 1440       # 1 day = 1440 min
     minutes = int(total_minutes)
-
-    # 3. Convert remaining fractional minutes to total seconds
-    remaining_minutes = total_minutes - minutes
-    total_seconds = remaining_minutes * 60
+    total_seconds = (total_minutes - minutes) * 60
     seconds = int(total_seconds)
-
-    # 4. Convert remaining fractional seconds to milliseconds
-    remaining_seconds = total_seconds - seconds
-    milliseconds = int(round(remaining_seconds * 1000))
-
-    # Return the formatted string
+    milliseconds = int(round((total_seconds - seconds) * 1000))
     return f"{days} days + {minutes} min + {seconds} sec + {milliseconds} msec"
 
 
@@ -93,6 +77,10 @@ def run_python(m, days=0, restart_dt=0, max_time_steps_num=6000, log_3d_body_pat
                     print('Exit due to exceed of max_time_steps_num=', max_time_steps_num)
                     exit(0)
 
+            # for DAS monitoring stage: manually increase the timestep after the slip is finished
+            #if m.slip_area[-1] > 0.999999:
+            #    dt = max_dt
+            #el
             if m.nonlinear_solver.status.n_newton < 4:
                 dt *= 1.5
             if dt > max_dt:
@@ -164,7 +152,7 @@ def run_and_plot(config: dict, plot_analytics: bool=False, compare_with_ref=Fals
     m.init()
     # optionally use pypardiso (direct sparse solver) instead of the engine's built-in solver
     m.use_pardiso = config.get('use_pardiso', False)
-    m.output_directory = config['output_folder']
+    m.output_directory = config.get('output_folder', get_output_folder(config))
     redirect_darts_output(os.path.join(m.output_directory, 'log.txt'))
     m.timer.node["update"] = timer_node()
     m.ith_step = 0  # Store initial conditions as ../solution0.vtk
@@ -661,7 +649,9 @@ def run_all():
               'friction_law': 'slip_weakening',
               'use_pardiso': True,
               'mesh_file': 'meshes/new_setup_coarse.geo'}
-    cases += [config]
+    # commented: rerunning only mixed/well/coarse_longerfault for now (fresh u_y after the
+    # displacement-copy fix -- the previous coarse_longerfault run predates it and has u_y == 0)
+    #cases += [config]
 
     config = {'mode': 'mixed',
               'timesteps': np.ones(25),
@@ -669,8 +659,7 @@ def run_all():
               'friction_law': 'slip_weakening',
               'use_pardiso': True,
               'mesh_file': 'meshes/new_setup_coarse_longerfault.geo'}
-    # commented: running only mixed/well/coarse for now
-    #cases += [config]
+    cases += [config]
 
     config = {'mode': 'quasi_static',
               'timesteps': [1.0],

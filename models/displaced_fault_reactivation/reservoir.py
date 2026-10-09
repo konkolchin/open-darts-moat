@@ -21,19 +21,38 @@ from darts.input.input_data import InputData
 from utils import dict_hash
 
 class UnstructReservoir(UnstructReservoirMech):
-    def __init__(self, timer, fluid_density, rock_density, mesh_file, cache_discretizer: bool = True):
+    def __init__(self, timer, fluid_density, rock_density, mesh_file, cache_discretizer: bool = True,
+                gravity: bool = False, top_bc: str = 'roller'):
         super().__init__(timer, discretizer='pm_discretizer', fluid_vars=['p'], thermoporoelasticity=False)
 
         self.rho_s = rock_density
         self.rho_f = fluid_density
         self.mesh_file = mesh_file
+        self.gravity_on = gravity  # PDE gravity term (pm.grav), set in reservoir_depletion() below --
+                                    # NOT the initial-equilibrium body force self.unstr_discr.f, which
+                                    # already always includes gravity regardless of this flag.
+        # Mechanical condition on the TOP boundary (tag 994), set in reservoir_depletion():
+        #   'roller' -- STUCK_ROLLER(0): zero normal displacement (the long-standing setting);
+        #   'load'   -- LOAD(sigma_yy(+H/2)): the overburden traction, -293 bar. The domain top is
+        #               not the free surface, it is a truncation 1250 m below it (both sigma_yy and
+        #               p0 vanish at y = 3500), so it genuinely carries that load. This is the
+        #               condition the never-called initial_stage() applies. See notes/boundary.md.
+        assert top_bc in ('roller', 'load'), 'top_bc must be "roller" or "load", got %r' % top_bc
+        self.top_bc = top_bc
 
         self.bc_type = bound_cond()  # get predefined constants for boundary conditions
 
         self.cache_discretizer = cache_discretizer
         # per-mesh cache file so different meshes don't overwrite each other (and parallel runs on
-        # different meshes don't collide on a single shared cache).
-        self.cache_filename = 'cached_preprocessing_%s.pkl' % os.path.basename(mesh_file)
+        # different meshes don't collide on a single shared cache). Also per-gravity-setting and
+        # per-top-BC: pm.grav and the boundary conditions are baked into the cached fluxes/RHS at
+        # discretization time (see reservoir_depletion and the calc_all_fluxes_once() call below), so
+        # runs differing in either must NOT share a cache -- reusing one would silently apply the
+        # other's setting. (The stored hash covers bc_rhs and would catch it, but only by discarding
+        # and rebuilding the cache every time the setting is toggled.)
+        self.cache_filename = 'cached_preprocessing_%s%s%s.pkl' % (
+            os.path.basename(mesh_file), '_grav' if gravity else '',
+            '_topload' if top_bc == 'load' else '')
         cached_var_names = ['self.unstr_discr',
                             'self.pm',
                             'self.porosity',
@@ -145,6 +164,16 @@ class UnstructReservoir(UnstructReservoirMech):
                     elif var_name == 'self.rho_s':
                         assert var == self.rho_s
                     exec(var_name + " = var")
+                # self.unstr_discr comes from the cache wholesale, so its .mesh_file still holds
+                # whatever path was current when the cache was first built. If the mesh/cache file
+                # was since renamed (same content, new name), that stale path breaks anything that
+                # re-reads the raw mesh later (e.g. write_to_vtk_pm_discretizer -> meshio.read(...)).
+                # self.mesh_file itself is not cached (set fresh from this run's config), so refresh
+                # unstr_discr from it -- discretization content is unaffected, this is a path only.
+                # UnstructDiscretizer.__init__ compiles a .geo mesh_file to .msh and stores THAT
+                # path (mesh_file.replace('.geo', '.msh')), not the .geo path itself -- match that.
+                self.unstr_discr.mesh_file = (self.mesh_file.replace('.geo', '.msh')
+                                              if self.mesh_file.endswith('.geo') else self.mesh_file)
 
                 self.pm.init(self.unstr_discr.mat_cells_tot, self.unstr_discr.frac_cells_tot,
                              index_vector(self.ref_contact_cells))
@@ -378,7 +407,15 @@ class UnstructReservoir(UnstructReservoirMech):
         self.unstr_discr.boundary_conditions[992] = {'flow': self.bc_type.NO_FLOW, 'mech': self.bc_type.STUCK_ROLLER(0.0), 'cells': []}
         self.unstr_discr.boundary_conditions[982] = {'flow': self.bc_type.NO_FLOW, 'mech': self.bc_type.STUCK_ROLLER(0.0), 'cells': []}
         self.unstr_discr.boundary_conditions[993] = {'flow': self.bc_type.NO_FLOW, 'mech': self.bc_type.STUCK_ROLLER(0.0), 'cells': []}
-        self.unstr_discr.boundary_conditions[994] = {'flow': self.bc_type.NO_FLOW, 'mech': self.bc_type.STUCK_ROLLER(0.0), 'cells': []}
+        # TOP: either displacement-confined (default) or carrying the overburden traction -- see the
+        # top_bc note in __init__. LEFT/RIGHT/BOT stay STUCK_ROLLER and ZM/ZP stay ROLLER, so with
+        # a traction top the body is still fully constrained (no rigid-body modes): x by the side
+        # rollers, y by the bottom roller, z by the extruded-face rollers; only the top may move.
+        if self.top_bc == 'load':
+            top_mech = self.bc_type.LOAD(self.sigma_yy(self.H / 2), [0.0, 0.0, 0.0])
+        else:
+            top_mech = self.bc_type.STUCK_ROLLER(0.0)
+        self.unstr_discr.boundary_conditions[994] = {'flow': self.bc_type.NO_FLOW, 'mech': top_mech, 'cells': []}
         self.unstr_discr.boundary_conditions[995] = {'flow': self.bc_type.NO_FLOW, 'mech': self.bc_type.ROLLER, 'cells': []}
         self.unstr_discr.boundary_conditions[996] = {'flow': self.bc_type.NO_FLOW, 'mech': self.bc_type.ROLLER, 'cells': []}
         # top and bottom fracture boundaries
@@ -392,7 +429,14 @@ class UnstructReservoir(UnstructReservoirMech):
 
         # init poromechanics discretizer
         self.pm = pm_discretizer()
-        self.pm.grav = matrix([0.0, 0.0, 0.0], 1, 3)
+        # PDE gravity vector for the discretizer (flux/RHS terms; separate from the always-on gravity
+        # already baked into the initial-equilibrium body force self.unstr_discr.f below). +y is up
+        # here (see sigma_yy/p0 above, both decreasing with increasing y), so gravity acts in -y.
+        # Same magnitude/unit convention (gravity / 1.E+5) as the rest of this file, not scipy's
+        # gravitational_constant used by the generic UnstructReservoirMech.init_gravity() helper --
+        # that's Newton's G (6.674e-11), not standard gravity, and would be wrong here.
+        self.pm.grav = matrix([0.0, -gravity / 1.E+5, 0.0], 1, 3) if self.gravity_on \
+                       else matrix([0.0, 0.0, 0.0], 1, 3)
         self.pm.visc = 1#9.81e-2
         self.unstr_discr.f = np.zeros(4 * (self.unstr_discr.mat_cells_tot + self.unstr_discr.frac_cells_tot))
         self.p_init = np.zeros(self.unstr_discr.mat_cells_tot + self.unstr_discr.frac_cells_tot)
@@ -461,7 +505,15 @@ class UnstructReservoir(UnstructReservoirMech):
             elif prop_id == 993:
                mech['rn'] = -np.interp(b_cell.centroid[0], self.pt993, self.uy993)
             elif (prop_id == 994):
-               mech['rn'] = np.interp(b_cell.centroid[0], self.pt994, self.uy994)
+               # NB this loop OVERWRITES whatever rn the boundary_conditions dict was given, with a
+               # prescribed normal DISPLACEMENT interpolated from data/analytics/yp.csv (so the top
+               # is not u_n = 0, it follows that reference profile: u_y ~ -4.6 .. -3.8 m).
+               # With a traction top, rn must instead be the overburden stress -- reusing the CSV
+               # value would feed a displacement in metres to a Neumann condition expecting bars.
+               if self.top_bc == 'load':
+                   mech['rn'] = self.sigma_yy(self.H / 2)     # -293 bar overburden
+               else:
+                   mech['rn'] = np.interp(b_cell.centroid[0], self.pt994, self.uy994)
             self.bc_rhs[4 * bound_id:4 * bound_id + 3] = mech['rn'] * n + mech['rt']
             self.bc_rhs[4 * bound_id + 3] = flow['r']
             self.bc_rhs_prev[4 * bound_id:4 * bound_id + 3] = np.array([0, 0, 0])

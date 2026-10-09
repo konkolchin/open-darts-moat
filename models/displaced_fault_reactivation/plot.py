@@ -17,7 +17,7 @@ well_offsets = [250.0, 500.0] # 2 vertical lines, X coordinates here
 # plots/y<depth>/. The mesh top (surface) is at y=2250 m; 2240 m is 10 m below it.
 mesh_top = 2250.0
 #horizontal_depths = [mesh_top - 10.0] # DAS on the surface (buried at 10 m depth)
-horizontal_depths = [] # don't plot horiz lines 
+horizontal_depths = [] # don't plot horiz lines
 
 output_directory = os.path.join(vtk_directory, 'plots')
 os.makedirs(output_directory, exist_ok=True)
@@ -76,8 +76,20 @@ def plot_strain(tstep_plot_name, tstep_plot, well_offsets=(0.0,)):
     # non-uniform in time and distorts wave move-out; use physical time for the contours.
     t_plot_sec = None
     if True:  # set False for an unfinished run with no solution.pvd yet
-        from main import read_pvd
+        from main import read_pvd, format_simulation_time
         times, _ = read_pvd(os.path.join(vtk_directory, 'solution.pvd'))  # physical times (days)
+        # A run in progress (or one that stopped early) may not have written every step the caller
+        # asked for yet; clip the window to what solution.pvd actually lists rather than crashing.
+        n_avail = len(times)
+        if tstep_plot.size and tstep_plot[-1] >= n_avail:
+            requested_end = tstep_plot[-1]
+            tstep_plot = tstep_plot[tstep_plot < n_avail]
+            print("Requested steps up to %d, but only %d are available (run in progress?); "
+                  "clipped window to up to step %d" % (requested_end, n_avail,
+                  tstep_plot[-1] if tstep_plot.size else -1))
+            if tstep_plot.size == 0:
+                print("Window '%s' has no available steps yet -- skipping" % tstep_plot_name)
+                return
         t_steps = np.asarray(times)[tstep_plot]
         t_plot_sec = (t_steps - t_steps[0]) * 86400.0  # days -> seconds, relative to window start
         print("Timesteps for plotting:", t_steps[:5], '...', t_steps[-5:])
@@ -118,7 +130,7 @@ def plot_strain(tstep_plot_name, tstep_plot, well_offsets=(0.0,)):
 
     # contour axes: physical time when available, otherwise timestep index
     if t_plot_sec is not None:
-        contour_x, contour_xlabel = t_plot_sec, 'Time, s'
+        contour_x, contour_xlabel = t_plot_sec, 'Time, s (from t0 = %s)' % format_simulation_time(t_steps[0])
     else:
         contour_x, contour_xlabel = tstep_plot, 'Timestep index'
 
@@ -151,8 +163,20 @@ def plot_strain_horizontal(tstep_plot_name, tstep_plot, depths=(2240.0,)):
 
     t_plot_sec = None
     if True:  # set False for an unfinished run with no solution.pvd yet
-        from main import read_pvd
+        from main import read_pvd, format_simulation_time
         times, _ = read_pvd(os.path.join(vtk_directory, 'solution.pvd'))  # physical times (days)
+        # A run in progress (or one that stopped early) may not have written every step the caller
+        # asked for yet; clip the window to what solution.pvd actually lists rather than crashing.
+        n_avail = len(times)
+        if tstep_plot.size and tstep_plot[-1] >= n_avail:
+            requested_end = tstep_plot[-1]
+            tstep_plot = tstep_plot[tstep_plot < n_avail]
+            print("Requested steps up to %d, but only %d are available (run in progress?); "
+                  "clipped window to up to step %d" % (requested_end, n_avail,
+                  tstep_plot[-1] if tstep_plot.size else -1))
+            if tstep_plot.size == 0:
+                print("Window '%s' has no available steps yet -- skipping" % tstep_plot_name)
+                return
         t_steps = np.asarray(times)[tstep_plot]
         t_plot_sec = (t_steps - t_steps[0]) * 86400.0  # days -> seconds, relative to window start
         print("Timesteps for plotting:", t_steps[:5], '...', t_steps[-5:])
@@ -189,7 +213,7 @@ def plot_strain_horizontal(tstep_plot_name, tstep_plot, depths=(2240.0,)):
             acc[yd]['strain_rate_xx'].append(strain_rate_xx[idx])
 
     if t_plot_sec is not None:
-        contour_x, contour_xlabel = t_plot_sec, 'Time, s'
+        contour_x, contour_xlabel = t_plot_sec, 'Time, s (from t0 = %s)' % format_simulation_time(t_steps[0])
     else:
         contour_x, contour_xlabel = tstep_plot, 'Timestep index'
 

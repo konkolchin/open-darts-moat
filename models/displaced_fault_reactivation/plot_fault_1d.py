@@ -5,7 +5,7 @@ this only picks the case folder and which fault step(s) to plot.
 import os
 from main import plot_profiles, read_pvd
 
-data_folder = 'sol_mixed_well_slip_weakening_new_setup_coarse_longer.geo'
+data_folder = 'sol_mixed_well_slip_weakening_new_setup_coarse_longerfault.geo'
 
 # fault step(s) to plot. None -> last available (post-slip). Set a list to overlay, e.g. [1, 500, 1010].
 fault_steps = None
