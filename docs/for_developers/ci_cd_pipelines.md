@@ -123,8 +123,6 @@ The `-BOS` jobs build and test the proprietary BOS solvers and run only when `RU
     cpus = "8"
   ```
 
-- Registry credentials, so that the image can be pulled: either `docker login` on the host, or `DOCKER_AUTH_CONFIG`
-  as a CI variable.
 - The `windows-image-builder` job needs a runner with the `windows-shell` tag (a shell executor on a host with Docker).
   `docker login` there prints a warning that the password is stored unencrypted; it is harmless because the
   job token is short-lived and the job runs `docker logout` afterwards.
