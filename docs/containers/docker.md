@@ -15,6 +15,12 @@ To run either image on a Windows machine:
    Windows image needs Windows containers, the Linux image needs Linux containers, so switch whenever you change
    from one to the other.
 
+Windows containers and the host OS version: the Windows image is based on `windows/servercore:ltsc2022` (build 20348).
+On Windows 10/11, Docker runs Windows containers with Hyper-V isolation by default, so the host build does not have to
+match (the Hyper-V Windows feature must be enabled). On Windows Server the default is process isolation, which needs
+the same build as the image; on another build add `--isolation=hyperv` to `docker build` and `docker run`. The same
+applies to the CI runner host.
+
 On a Linux host only the Docker daemon needs to be running.
 
 ## Windows
