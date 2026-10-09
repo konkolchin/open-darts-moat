@@ -5,6 +5,9 @@ be used locally to reproduce a CI failure or to compile open-DARTS without insta
 
 ## Docker on a Windows host
 
+Prerequisites: Docker Desktop installed; for Windows containers the Windows features "Containers" and "Hyper-V" enabled;
+for Linux containers the WSL 2 backend of Docker Desktop.
+
 To run either image on a Windows machine:
 
 1. Start the **Docker Desktop** application first, with administrator privileges. Wait until its icon in the system
