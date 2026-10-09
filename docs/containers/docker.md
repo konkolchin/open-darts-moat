@@ -3,6 +3,20 @@
 The CI/CD jobs build and test open-DARTS inside Docker images, one for Windows and one for Linux. The same images can
 be used locally to reproduce a CI failure or to compile open-DARTS without installing a toolchain.
 
+## Docker on a Windows host
+
+To run either image on a Windows machine:
+
+1. Start the **Docker Desktop** application first, with administrator privileges. Wait until its icon in the system
+   tray shows that the engine is running.
+2. Open the shell you will use (`cmd` or PowerShell) with **administrator privileges**.
+3. Select the container type: right-click the Docker Desktop icon in the system tray and choose
+   **Switch to Windows containers...** or **Switch to Linux containers...**. Only one type is active at a time: the
+   Windows image needs Windows containers, the Linux image needs Linux containers, so switch whenever you change
+   from one to the other.
+
+On a Linux host only the Docker daemon needs to be running.
+
 ## Windows
 
 The Windows CI/CD jobs run inside a Docker image instead of directly on the runner host. Each job gets a clean
@@ -19,10 +33,9 @@ The image is defined in `.cicd/build-windows/Dockerfile` and contains:
 
 ### Run open-DARTS in the container locally
 
-1. Start Docker Desktop with administrator privileges (the icon appears in the system tray) and make sure it is
-   switched to **Windows containers** (right-click the tray icon).
-2. Open a command prompt (`cmd`) with administrator privileges.
-3. Build the image from the repository root. The build compiles Gmsh and takes a long time.
+1. Prepare Docker as described in [Docker on a Windows host](#docker-on-a-windows-host) and switch it to
+   **Windows containers**. Use a command prompt (`cmd`) with administrator privileges.
+2. Build the image from the repository root. The build compiles Gmsh and takes a long time.
 
    ```bat
    docker build -m 16g -t windows-builder -f .cicd\build-windows\Dockerfile .cicd\build-windows
@@ -31,7 +44,7 @@ The image is defined in `.cicd/build-windows/Dockerfile` and contains:
    This is the same command the pipeline uses. To check the base image alone, run
    `docker run -it mcr.microsoft.com/windows/servercore:ltsc2022 cmd`.
 
-4. Start a container with enough memory for the MSVC build. To leave it running but detach, press `Ctrl+P`, then `Ctrl+Q`.
+3. Start a container with enough memory for the MSVC build. To leave it running but detach, press `Ctrl+P`, then `Ctrl+Q`.
 
    ```bat
    docker run -it -m 16g windows-builder cmd
@@ -39,7 +52,7 @@ The image is defined in `.cicd/build-windows/Dockerfile` and contains:
 
    The MSVC environment is already loaded in this shell.
 
-5. Inside the container, create and activate a conda environment, then build and install open-DARTS:
+4. Inside the container, create and activate a conda environment, then build and install open-DARTS:
 
    ```bat
    call C:\conda\Scripts\activate.bat
@@ -56,7 +69,7 @@ The image is defined in `.cicd/build-windows/Dockerfile` and contains:
    the PyPI one on `PYTHONPATH`. Use `helper_scripts\install_darts.bat` instead if you want the default Gmsh from PyPI
    (it needs a desktop GUI stack and will not import in the container).
 
-6. Run a model, or the whole test suite:
+5. Run a model, or the whole test suite:
 
    ```bat
    cd models\cpg_sloping_fault
@@ -84,8 +97,8 @@ instead (see the comment at the top of the Dockerfile).
 
 ### Run open-DARTS in the container locally
 
-1. On a Windows host, start Docker Desktop with administrator privileges and switch to **Linux containers**
-   (right-click the tray icon). On Linux, make sure the Docker daemon is running.
+1. On a Windows host, prepare Docker as described in [Docker on a Windows host](#docker-on-a-windows-host) and switch it
+   to **Linux containers**. On a Linux host, make sure the Docker daemon is running.
 2. Build the image from the folder that contains the Dockerfile. Compiling GCC takes a long time.
    Add `--progress=plain --no-cache` to see the output of every command.
 
