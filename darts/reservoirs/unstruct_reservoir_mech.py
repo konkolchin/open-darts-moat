@@ -1560,13 +1560,13 @@ class UnstructReservoirMech:
 
                         if 'delta_eff_stress' not in cell_data:
                             cell_data['delta_eff_stress'] = []
-                        cell_data['delta_eff_stress'].append(
-                            np.zeros((self.n_matrix, 6), dtype=np.float64)
-                        )
-                        for j in range(6):
-                            cell_data['delta_eff_stress'][-1][:, j] = (
-                                cell_data['delta_tot_stress'][-1][:, j] - delta_pressure
-                            )
+                        # Biot effective stress sigma_tot - biot*p. Pore pressure is isotropic, so it
+                        # enters only the normal components (0..2), never the shear (3..5). The
+                        # strain below is computed from this same stress.
+                        biot = getattr(self, 'biot', 1.0)
+                        stress = cell_data['delta_tot_stress'][-1].copy()
+                        stress[:, 0:3] -= biot * delta_pressure[:, None]
+                        cell_data['delta_eff_stress'].append(stress)
 
                         # compute strain from stress and geomech props
                         # https://en.wikipedia.org/wiki/Hooke%27s_law, In matrix form, Hooke's law for isotropic materials can be written as
@@ -1575,12 +1575,6 @@ class UnstructReservoirMech:
                         cell_data['strain'].append(
                             np.zeros((self.n_matrix, 6), dtype=np.float64)
                         )
-                        # Strain is produced by the Biot effective stress sigma_tot - biot*p, not
-                        # the Terzaghi (biot=1) stress used for failure. Pore pressure is isotropic,
-                        # so it enters only the normal components (0..2), never the shear (3..5).
-                        biot = getattr(self, 'biot', 1.0)
-                        stress = cell_data['delta_tot_stress'][-1].copy()
-                        stress[:, 0:3] -= biot * delta_pressure[:, None]
                         E = cell_data['E'][-1]
                         poisson = cell_data['poisson'][-1]
                         cell_data['strain'][-1][:, 0] = (
