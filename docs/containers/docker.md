@@ -57,7 +57,8 @@ The image is defined in `.cicd/build-windows/Dockerfile` and contains:
    docker run -it -m 16g windows-builder cmd
    ```
 
-   The MSVC environment is already loaded in this shell.
+   The MSVC environment is already loaded in this shell. Files created in the container are lost when it is removed:
+   add `-v <host folder>:C:\results` to `docker run` to keep results on the host.
 
 4. Inside the container, create and activate a conda environment, then build and install open-DARTS:
 
@@ -90,6 +91,9 @@ The image is defined in `.cicd/build-windows/Dockerfile` and contains:
    cd models
    python run_test_suite2.py
    ```
+
+   To build another version of open-DARTS, replace `development` in the `git clone` command with your branch name, or
+   mount your working copy into the container (`-v <path to open-darts>:C:\open-darts`) and build from there.
 
 The jobs, the image build, the image selection and the requirements for the runner are described in [CI/CD pipelines](../for_developers/ci_cd_pipelines.md#windows-builder-image).
 
@@ -153,5 +157,8 @@ as described in the comment at the top of the Dockerfile; the GPU jobs in CI run
    cd models/cpg_sloping_fault
    python main.py
    ```
+
+   To build another version of open-DARTS, replace `development` in the `git clone` command with your branch name, or
+   mount your working copy into the container (`-v "$PWD/open-darts:/open-darts"`) and build from there.
 
 For how the image is built and selected in the CI/CD pipelines, see [CI/CD pipelines](../for_developers/ci_cd_pipelines.md).
