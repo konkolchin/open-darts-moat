@@ -13,7 +13,7 @@ repos:
       # shellcheck raises purely from failing to parse PowerShell syntax.
       - id: gitlab-ci-verify
         name: gitlab-ci-verify
-        entry: gitlab-ci-verify --gitlab-ci-file .gitlab-ci.yml --no-lint-api --severity error --format json --output gitlab_ci_verify_report.json -E SC-1073,SC-1065,SC-1064,SC-1072,SC-2283,SC-1036,SC-1088
+        entry: gitlab-ci-verify --gitlab-ci-file .gitlab-ci.yml --no-lint-api --severity error --format json --output gitlab_ci_verify_report.json -E SC-1073,SC-1065,SC-1064,SC-1072
         language: python
         additional_dependencies: [gitlab-ci-verify==2.10.0]
         pass_filenames: false

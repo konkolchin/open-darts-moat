@@ -46,13 +46,7 @@
         # on PYTHONPATH, so that is the one actually imported at runtime.
         - python -m pip install . --ignore-installed gmsh
         # Check for warnings
-        - |
-          $match = Select-String -Path make_darts.log -Pattern 'OPENDARTS_WARNING_COUNT=(\d+)' | Select-Object -Last 1
-          $warnCount = if ($match) { [int]$match.Matches[0].Groups[1].Value } else { 0 }
-          if ($warnCount -gt 0 -and ($env:CI_COMMIT_BRANCH -eq "development" -or $env:CI_COMMIT_BRANCH -eq "main")) {
-            Write-Host "FAILED: $warnCount open-DARTS compilation warning(s) on $($env:CI_COMMIT_BRANCH) branch"
-            exit 1
-          }
+        - .\helper_scripts\check_build_warnings.ps1
     needs:
     - job: windows-image-builder
       optional: true

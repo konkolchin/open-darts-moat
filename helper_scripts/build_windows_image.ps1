@@ -1,0 +1,87 @@
+# Build and push the Windows builder image used by the Windows CI jobs.
+#
+# Called by the windows-image-builder job (.cicd/jobs/build-images.yml). Kaniko cannot produce
+# Windows images, so this runs `docker build` on a host with a Docker daemon in Windows-container
+# mode. The job's variables are read from the environment:
+#   DOCKER_HASH_FILES     semicolon-separated files whose content defines the image tag
+#   IMAGE_NAME            image name inside the project registry
+#   GMSH_PY_VER           python version passed to the Dockerfile (used only to build gmsh)
+#   DOCKER_BUILD_MEMORY   memory limit of `docker build`
+#   UPDATE_DOCKER_IMAGE   "1" forces a rebuild even if the content-hash tag exists
+#
+# The image is tagged "sha-<content hash>"; the build is skipped when that tag is already in the
+# registry. The tag handed to the downstream jobs is written to windows-builder.env (dotenv).
+#
+# $ErrorActionPreference is deliberately not set to Stop: the 'docker manifest inspect' miss below
+# is expected and must not abort the script. Failures that matter are thrown explicitly.
+
+# --- content hash ---
+$files = $env:DOCKER_HASH_FILES.Split(';') | Where-Object { $_ -ne '' } | ForEach-Object { $_.Trim() }
+Write-Host "Files included in content hash: $($files -join ' ')"
+$bytes = New-Object System.Collections.Generic.List[byte]
+foreach ($f in $files) {
+    # A silently skipped input would yield a tag that no longer tracks image content, so fail loudly.
+    try {
+        # Resolve to an absolute path: .NET methods resolve relative paths against
+        # [Environment]::CurrentDirectory, which PowerShell does not keep in sync with $PWD.
+        $full = (Resolve-Path -LiteralPath $f -ErrorAction Stop).Path
+        $bytes.AddRange([System.IO.File]::ReadAllBytes($full))
+    } catch {
+        throw "Hash input unreadable: $f - $($_.Exception.Message)"
+    }
+}
+# Build args affect image content too, so hash them alongside the files.
+$bytes.AddRange([System.Text.Encoding]::UTF8.GetBytes("PY_VER=$env:GMSH_PY_VER"))
+$sha = [System.BitConverter]::ToString(
+    [System.Security.Cryptography.SHA256]::Create().ComputeHash($bytes.ToArray())
+).Replace('-', '').ToLower()
+$IMAGE_TAG = "sha-" + $sha.Substring(0, 16)
+$FULL_IMAGE = "$env:CI_REGISTRY_IMAGE/$env:IMAGE_NAME"
+Write-Host "Docker context hash => $IMAGE_TAG"
+
+# --- is this content already in the registry? ---
+$NEEDS_BUILD = $true
+if ($env:UPDATE_DOCKER_IMAGE -ne "1") {
+    docker manifest inspect "${FULL_IMAGE}:${IMAGE_TAG}" *> $null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "Image ${FULL_IMAGE}:${IMAGE_TAG} already exists - skipping build"
+        $NEEDS_BUILD = $false
+    } else {
+        Write-Host "Image not found in registry - building..."
+    }
+} else {
+    Write-Host "UPDATE_DOCKER_IMAGE=1 - forcing rebuild"
+}
+
+# --- build and push (only when needed) ---
+# Push only from sources that run under a real member's account. Trigger, API and cross-project
+# pipelines may lack registry write access (same rule as docker-image-builder for the Linux image).
+$PUSH_OK = @('push', 'web', 'schedule', 'merge_request_event') -contains $env:CI_PIPELINE_SOURCE
+if ($NEEDS_BUILD) {
+    $tags = @("${FULL_IMAGE}:${IMAGE_TAG}")
+    if ($env:CI_COMMIT_REF_PROTECTED -eq "true") { $tags += "${FULL_IMAGE}:latest" }
+    if ($env:CI_COMMIT_TAG) { $tags += "${FULL_IMAGE}:$env:CI_COMMIT_TAG" }
+    $tagArgs = @()
+    foreach ($t in $tags) { $tagArgs += @("-t", $t) }
+    docker build -m $env:DOCKER_BUILD_MEMORY --build-arg PY_VER=$env:GMSH_PY_VER $tagArgs -f .cicd/build-windows/Dockerfile .cicd/build-windows
+    if ($LASTEXITCODE -ne 0) { throw "docker build failed" }
+    if ($PUSH_OK) {
+        foreach ($t in $tags) {
+            docker push $t
+            if ($LASTEXITCODE -ne 0) { throw "docker push $t failed" }
+        }
+    } else {
+        Write-Host "Pipeline source '$env:CI_PIPELINE_SOURCE' does not push images - build only"
+    }
+}
+
+# --- hand the image to the build/test jobs ---
+# The content-hash tag is used whenever it is in the registry (just pushed, or already there), so a
+# merge request that changes the Dockerfile is tested on its own image; otherwise the jobs fall back
+# to WINDOWS_BUILDER_IMAGE from .gitlab-ci.yml.
+$builderImage = if ($PUSH_OK -or -not $NEEDS_BUILD) { "${FULL_IMAGE}:${IMAGE_TAG}" } else { $env:WINDOWS_BUILDER_IMAGE }
+Write-Host "WINDOWS_BUILDER_IMAGE for downstream jobs => $builderImage"
+[System.IO.File]::WriteAllText((Join-Path $PWD 'windows-builder.env'), "WINDOWS_BUILDER_IMAGE=$builderImage`n")
+
+# A failed 'docker manifest inspect' above leaves a non-zero $LASTEXITCODE that must not become the job result.
+exit 0
