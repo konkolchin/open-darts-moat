@@ -9,7 +9,9 @@ To run either image on a Windows machine:
 
 1. Start the **Docker Desktop** application first, with administrator privileges. Wait until its icon in the system
    tray shows that the engine is running.
-2. Open the shell you will use (`cmd` or PowerShell) with **administrator privileges**.
+2. Open the shell you will use (`cmd` or PowerShell) with **administrator privileges**. Without them `docker` commands
+   may fail with "Access is denied" on the Docker named pipe. Membership of the `docker-users` Windows group
+   (followed by signing out and in) may be enough instead.
 3. Select the container type: right-click the Docker Desktop icon in the system tray and choose
    **Switch to Windows containers...** or **Switch to Linux containers...**. Only one type is active at a time: the
    Windows image needs Windows containers, the Linux image needs Linux containers, so switch whenever you change
