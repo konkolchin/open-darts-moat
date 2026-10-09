@@ -5,6 +5,7 @@ import numpy as np
 
 from darts.interpolators import (
     operator_set_evaluator_iface,
+    point_coordinates,
     point_key,
     value_vector,
 )
@@ -559,8 +560,9 @@ class OperatorsBase(operator_set_evaluator_iface):
         Supporting-point operator values are read from / tabulated into the attached
         interpolator point store when one is wired (see :meth:`attach_point_store`),
         so repeated boundary extrapolations and ordinary interpolation share work.
-        Only supports that are exactly grid nodes go through the store; ``z - offset * dz``
-        often misses a node in the last bits and is then evaluated as it is.
+        When the state is a grid node, its supports are evaluated at the grid nodes they
+        stand for (see :func:`darts.interpolators.point_coordinates`); the supports of
+        any other state are evaluated at ``z - offset * dz``, without the store.
         """
         # Unpack composition from state
         vec = state.to_numpy()
@@ -662,14 +664,24 @@ class OperatorsBase(operator_set_evaluator_iface):
                 if len(selected) == n_supporting_points:
                     break
 
-        supporting_points = [c[2] for c in selected]
-
-        # Gather valid reference points, through the interpolator point store
+        # Gather valid reference points, through the interpolator point store.
+        # The supports of a grid node are grid nodes too: evaluate each at the coordinates
+        # the interpolators give that node (z - offset * dz can miss them in the last bits),
+        # so its stored row is the node's row whichever evaluation reaches the node first.
+        vertex_key = None if self._point_itor is None else self._node_key(vec)
+        comp_key_idx = 1 + np.asarray(nonzero_comp_idxs, dtype=int)
         zps_list = []
         vals_list = []
-        for zp in supporting_points:
+        for _, offsets, zp, _ in selected:
             ref_state = vec.copy()
             ref_state[1 : self.nc] = zp
+            if vertex_key is not None:
+                key = vertex_key.copy()
+                key[comp_key_idx] -= offsets
+                ref_state[: key.size] = point_coordinates(
+                    self._point_axes_origin, self._point_axes_step, key
+                )
+                zp = ref_state[1 : self.nc].copy()
             zps_list.append(zp)
             vals_list.append(self._evaluate_supporting_point(ref_state))
 

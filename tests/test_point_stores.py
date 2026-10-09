@@ -1,7 +1,6 @@
 """The point stores of the operator sets take rows only for states that are exactly OBL grid nodes, at the coordinates
-the interpolators evaluate them (``darts.interpolators.point_key``), so they never change an operator value."""
-
-import itertools
+the interpolators evaluate them (``darts.interpolators.point_key``); boundary extrapolation from a grid node evaluates its
+supporting points at grid nodes too, so they go through the store."""
 
 import numpy as np
 
@@ -119,24 +118,20 @@ def test_evaluate_between_nodes_leaves_the_stores_empty():
         assert not op_store.rows and not flash_store.rows
 
 
-def test_extrapolation_through_the_stores_changes_nothing():
-    # Grid nodes one cell outside the simplex, extrapolated from supporting points inside it
+def test_extrapolation_supports_are_grid_nodes():
+    # Grid nodes one cell outside the simplex, extrapolated from three grid nodes inside it
     fresh, _, _ = make_operators(with_stores=False)
     for key in ([33, 120, 81], [70, 60, 141], [150, 2, 199], [199, 99, 102]):
         vertex = node(key)
         assert 1.0 - vertex[1] - vertex[2] < 0.0
-        expected = operator_values(fresh, vertex)
         ops, op_store, _ = make_operators()
-        assert np.array_equal(operator_values(ops, vertex), expected)
-        # a stored row is the row of its node, as an interpolator evaluates it
+        extrapolated = operator_values(ops, vertex)
+        # every supporting point went through the store, as the row of its grid node
+        assert len(op_store.rows) == 3
         for support_key, row in op_store.rows.items():
             assert np.array_equal(row, operator_values(fresh, node(support_key)))
-        # nor do the nodes around the vertex change it when the interpolators reached them first
-        ops, op_store, _ = make_operators()
-        for offsets in itertools.product(range(3), repeat=2):
-            if any(offsets):
-                support_key = np.array(key) - [0, *offsets]
-                op_store.set_point(
-                    support_key, operator_values(fresh, node(support_key))
-                )
-        assert np.array_equal(operator_values(ops, vertex), expected)
+        # so the same rows, reached first by the interpolators, give the same extrapolation
+        ops, op_store_2, _ = make_operators()
+        for support_key in op_store.rows:
+            op_store_2.set_point(support_key, operator_values(fresh, node(support_key)))
+        assert np.array_equal(operator_values(ops, vertex), extrapolated)
