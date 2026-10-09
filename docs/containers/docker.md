@@ -92,8 +92,9 @@ older glibc versions). It is defined in `.cicd/build-linux/Dockerfile` and conta
 - Miniforge (conda-forge) in `/opt/conda`
 - the `mold` linker, `ccache`, `valgrind`, `git` and `smbclient`
 
-The same image can be used locally to reproduce a CI failure. For GPU builds a CUDA base image is used
-instead (see the comment at the top of the Dockerfile).
+The same image can be used locally to reproduce a CI failure. To build a GPU-capable image, change the base image
+as described in the comment at the top of the Dockerfile; the GPU jobs in CI run on Apptainer images
+(`.cicd/build-linux/singularity.def`).
 
 ### Run open-DARTS in the container locally
 
