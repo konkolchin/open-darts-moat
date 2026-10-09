@@ -64,9 +64,13 @@ RUN powershell -Command `
     Write-Host \"Added SDK path: $rcPath\""
 
 # Step 7: Set up environment variables
-RUN setx /M PATH "C:\cmake\cmake-3.29.3-windows-x86_64\bin;%PATH%"
-RUN setx /M PATH "C:\Git\cmd;%PATH%"
-RUN setx /M PATH "C:\conda;C:\conda\Scripts;C:\conda\Library\bin;%PATH%"
+# PATH is prepended to the machine value in a single step: setx truncates values
+# longer than 1024 characters without an error, and expanding %PATH% there would
+# also bake the build-time process PATH into the machine value.
+RUN powershell -NoProfile -Command `
+    "$new = 'C:\cmake\cmake-3.29.3-windows-x86_64\bin;C:\Git\cmd;C:\conda;C:\conda\Scripts;C:\conda\Library\bin;' + [Environment]::GetEnvironmentVariable('PATH','Machine'); `
+    [Environment]::SetEnvironmentVariable('PATH', $new, 'Machine'); `
+    Write-Host \"PATH length: $($new.Length)\""
 
 RUN powershell -NoProfile -Command "Write-Host ('[TIMER] 08-conda-env ' + (Get-Date -Format o))"
 # Step 8: Create conda environment for the gmsh build.
@@ -106,7 +110,10 @@ RUN cd C:\gmsh\lib `
 
 RUN rmdir /S /Q C:\src\gmsh
 
-RUN setx /M PATH "C:\gmsh\bin;C:\gmsh\lib;%PATH%"
+RUN powershell -NoProfile -Command `
+    "$new = 'C:\gmsh\bin;C:\gmsh\lib;' + [Environment]::GetEnvironmentVariable('PATH','Machine'); `
+    [Environment]::SetEnvironmentVariable('PATH', $new, 'Machine'); `
+    Write-Host \"PATH length: $($new.Length)\""
 RUN setx /M PYTHONPATH "C:\gmsh\lib"
 
 # Note: install open-darts using: pip install . --ignore-installed gmsh
