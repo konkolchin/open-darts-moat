@@ -4,9 +4,9 @@
 #include <string.h>
 #include <string>
 
-#include "openDARTS/config/version.hpp"
-#include "openDARTS/linear_solvers/csr_matrix.hpp"
-#include "openDARTS/linear_solvers/data_types.hpp"
+#include "version.hpp"
+#include "csr_matrix.hpp"
+#include "data_types.hpp"
 
 #include "test_common.hpp"
 
@@ -23,7 +23,7 @@ int main()
     The output is compared to a reference result.
   */
   int error_output = 0;
-  
+
   error_output += test_csr_format_string_input();
   error_output += test_csr_format_char_input();
 
@@ -64,7 +64,7 @@ int test_csr_format_string_input()
   }
 
   // Compare the generated output to the reference output
-  files_are_equal = opendarts::linear_solvers::testing::compare_files(output_filename,
+  files_are_equal = opendarts::linear_solvers::testing::compare_matrix_files(output_filename,
       reference_filename); // check if equal to reference
 
   if (files_are_equal)
@@ -112,7 +112,7 @@ int test_csr_format_char_input()
   }
 
   // Compare the generated output to the reference output
-  files_are_equal = opendarts::linear_solvers::testing::compare_files(output_filename,
+  files_are_equal = opendarts::linear_solvers::testing::compare_matrix_files(output_filename,
       reference_filename); // check if equal to reference
 
   if (files_are_equal)

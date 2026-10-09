@@ -11,7 +11,58 @@ from darts.physics.properties.hysteresis import (
 )
 
 
+class PropertyBatch:
+    """
+    Phase properties of a batch of states, the array form of what :meth:`PropertyContainer.evaluate` leaves in the
+    container for one state. :meth:`PropertyContainer.evaluate_batch` returns it.
+
+    Every array has the point index as its first axis. Along the other axes it holds, for each point, the value the
+    container attribute of the same name has after ``evaluate()`` of that point, including the zeros that
+    :meth:`PropertyContainer.clean_arrays` leaves for absent phases.
+
+    - ``evaluated`` (n,) bool: points the container evaluated; the operator sets evaluate the other points one by one
+      with ``evaluate()``, so a container can leave out states it handles only in its scalar code
+    - ``present`` (n, nph) bool: phase j is present (``j in ph``)
+    - ``x`` (n, np_fl, nc_fl); ``dens``, ``dens_m``, ``sat`` (n, nph); ``mu``, ``kr``, ``pc`` (n, np_fl);
+      ``mass_source`` (n, nc); ``temperature`` (n,)
+    - ``rock_compr`` (n,): ``rock_compr_ev.evaluate(p)``, the rock compaction factor the reservoir operators apply
+    """
+
+    def __init__(self, n_points: int, container: "PropertyContainer"):
+        """
+        Zero arrays (``evaluated`` True, ``rock_compr`` 1, ``temperature`` the container's constant temperature).
+
+        :param n_points: number of states in the batch
+        :type n_points: int
+        :param container: property container that sets the array dimensions and the constant temperature
+        :type container: PropertyContainer
+        """
+        nph, np_fl = container.nph, container.np_fl
+        nc, nc_fl = container.nc, container.nc_fl
+        temperature = container.temperature
+        self.evaluated = np.ones(n_points, dtype=bool)
+        self.present = np.zeros((n_points, nph), dtype=bool)
+        self.x = np.zeros((n_points, np_fl, nc_fl))
+        self.dens = np.zeros((n_points, nph))
+        self.dens_m = np.zeros((n_points, nph))
+        self.sat = np.zeros((n_points, nph))
+        self.mu = np.zeros((n_points, np_fl))
+        self.kr = np.zeros((n_points, np_fl))
+        self.pc = np.zeros((n_points, np_fl))
+        self.mass_source = np.zeros((n_points, nc))
+        self.temperature = np.full(
+            n_points, np.nan if temperature is None else float(temperature)
+        )
+        self.rock_compr = np.ones(n_points)
+
+
 class PropertyContainer:
+    """
+    Phase properties for the operator sets: the property evaluators (flash, densities, viscosities, relative
+    permeabilities, capillary pressures, ...) and the arrays that :meth:`evaluate` fills for one state.
+    :meth:`evaluate_batch` is the optional array form for many states.
+    """
+
     # Interface attributes (folded in from the former PropertyBase):
     nc: int
     nph: int
@@ -26,7 +77,6 @@ class PropertyContainer:
         np_sol: int = 0,
         eps_z: float = 1e-11,
         rock_comp: float = 1e-6,
-        rate_ann_mat=None,
         temperature: float = None,
         n_history: int = 0,
     ):
@@ -47,8 +97,6 @@ class PropertyContainer:
         :type eps_z: float
         :param rock_comp: Rock compressibility, default is 1e-6
         :type rock_comp: float
-        :param rate_ann_mat: Rate annihilation matrix, optional
-        :type rate_ann_mat: numpy.ndarray, optional
         :param temperature: Constant temperature for isothermal simulation, default is None (thermal)
         :type temperature: float, optional
         :param n_history: Number of OBL history variables (e.g. ``sg_max``) appended to the state
@@ -65,11 +113,6 @@ class PropertyContainer:
         self.ns = nc_sol
         self.nc_fl = self.nc - nc_sol
         self.np_fl = self.nph - np_sol
-
-        self.rate_ann_mat = (
-            rate_ann_mat if rate_ann_mat is not None else np.eye(len(components_name))
-        )
-        self.nelem = self.rate_ann_mat.shape[0]
 
         self.Mw = Mw
         self.eps_z = eps_z
@@ -282,30 +325,43 @@ class PropertyContainer:
         for j in range(self.np_fl):
             self.x[j][:] = 0
 
-    def compute_saturation(self, ph):
-        # Get saturations [volume fraction]
-        vol = [self.nu[j] / self.dens_m[j] for j in ph]
-        self.sat[ph] = vol / np.sum(vol)
+    def compute_saturation(self, state_pt=None, evaluate_PT_from_PHflash: bool = False):
+        """
+        Compute phase saturations from molar phase fractions and phase densities.
 
-        return
+        Two uses:
+        - ``state_pt=None`` (default): used from within :meth:`evaluate`, where flash and
+          phase densities (``self.ph``, ``self.dens_m``) have already been computed for
+          the current state earlier in that call.
+        - ``state_pt`` given: used for initial-conditions calculation (previously the
+          separate ``compute_saturation_full()`` method). Runs the flash for the given
+          PT-state and computes phase densities before computing saturations.
 
-    def compute_saturation_full(self, state_pt, evaluate_PT_from_PHflash: bool = False):
-        pressure, temperature, zc = self.get_state(state_pt)
-        self.clean_arrays()
-        self.ph = self.run_flash(
-            pressure, temperature, zc, evaluate_PT=evaluate_PT_from_PHflash
-        )
-
-        for j in self.ph:
-            M = np.sum(self.Mw * self.x[j][:])
-            self.dens_m[j] = (
-                self.density_ev[self.phases_name[j]].evaluate(
-                    pressure, temperature, self.x[j, :]
-                )
-                / M
+        :param state_pt: State (pressure, [temperature], compositions) to flash; if
+                          ``None``, uses the already-computed ``self.ph``/``self.dens_m``
+        :param evaluate_PT_from_PHflash: Passed to :meth:`run_flash` when ``state_pt`` is
+                                          given, to evaluate PT-state from a PH-flash object
+        :returns: Saturation of the first phase, ``self.sat[0]``
+        """
+        if state_pt is not None:
+            pressure, temperature, zc = self.get_state(state_pt)
+            self.clean_arrays()
+            self.ph = self.run_flash(
+                pressure, temperature, zc, evaluate_PT=evaluate_PT_from_PHflash
             )
 
-        self.compute_saturation(self.ph)
+            for j in self.ph:
+                M = np.sum(self.Mw * self.x[j][:])
+                self.dens_m[j] = (
+                    self.density_ev[self.phases_name[j]].evaluate(
+                        pressure, temperature, self.x[j, :]
+                    )
+                    / M
+                )
+
+        # Get saturations [volume fraction]
+        vol = [self.nu[j] / self.dens_m[j] for j in self.ph]
+        self.sat[self.ph] = vol / np.sum(vol)
 
         return self.sat[0]
 
@@ -423,7 +479,7 @@ class PropertyContainer:
                 self.x[j, : self.nc_fl] * self.Mw[: self.nc_fl]
             )
 
-        self.compute_saturation(self.ph)
+        self.compute_saturation()
 
         # Extract every appended history variable by label, preserving the physics-declared
         # order. history_labels is populated by PhysicsBase.add_property_region; when it's
@@ -446,7 +502,7 @@ class PropertyContainer:
         # evaluators can accept any subset of history variables by name (e.g. sg_max=...).
         # Plain evaluators without the mixin are called with sat only, unchanged.
         if isinstance(self.capillary_pressure_ev, dict):
-            for j in self.ph:
+            for j in range(self.np_fl):
                 pc_ev = self.capillary_pressure_ev[self.phases_name[j]]
                 if self.history_values and isinstance(pc_ev, HistoryAwareCapPressure):
                     self.pc[j] = pc_ev.evaluate(self.sat[j], **self.history_values)
@@ -475,6 +531,30 @@ class PropertyContainer:
         )
 
         return
+
+    def evaluate_batch(self, states: np.ndarray):
+        """
+        Evaluate the phase properties of many states at once (optional batch protocol).
+
+        The operator sets with a vectorised assembly (:class:`ReservoirOperators`, :class:`WellOperators`,
+        :class:`WellCtrlOperators`) call it when an OBL interpolator asks for many new supporting points, and evaluate
+        with :meth:`evaluate`, one point at a time, the points it leaves out (``PropertyBatch.evaluated`` False) or
+        all points when it returns ``None``. An implementation must give for every evaluated point the values
+        :meth:`evaluate` gives for that state; when it repeats the arithmetic of :meth:`evaluate` operation by
+        operation the operator values are bitwise identical to the scalar ones. The operator sets themselves call
+        ``diffusion_ev[phase].evaluate()`` once per batch and ``permporo_mult_ev.evaluate(phi_f)`` once per distinct
+        ``phi_f``, and use the scalar path for thermal physics and for states that need composition extrapolation.
+        A subclass that overrides :meth:`evaluate` must override this method too: the operator sets do not use a
+        batch form defined above the class that last overrides :meth:`evaluate`.
+
+        The default returns ``None``: the container has no batch support.
+
+        :param states: states, one per row, laid out as for :meth:`evaluate`
+        :type states: np.ndarray
+        :returns: properties of the states, or ``None`` if the container cannot evaluate them as a batch
+        :rtype: PropertyBatch | None
+        """
+        return None
 
     def evaluate_thermal(self, state):
         """
@@ -509,27 +589,6 @@ class PropertyContainer:
             )
 
         return
-
-    def evaluate_at_cond(self, state):
-        # Composition vector and pressure from state:
-        pressure, state_spec_2, zc = self.get_state(state)
-
-        ph = self.run_flash(
-            pressure, state_spec_2, zc, evaluate_PT=self.evaluate_PT_bool
-        )
-
-        for j in ph:
-            M = np.sum(self.Mw * self.x[j][:])  # molar weight of mixture
-            self.dens_m[j] = (
-                self.density_ev[self.phases_name[j]].evaluate(
-                    self.pressure, self.temperature, self.x[j][:]
-                )
-                / M
-            )
-
-        self.compute_saturation(ph)
-
-        return self.sat, self.dens_m
 
     def set_output_props(self, props: dict):
         """

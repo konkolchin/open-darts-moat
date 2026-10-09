@@ -147,6 +147,15 @@ class NonlinearSolverSpec:
     :ivar post_routines: user routines run in ``post_iteration`` after the update.
     :ivar fallbacks: ordered :class:`FallbackSpec` list tried when the timestep
         solve diverges, before the timestep is cut.
+    :ivar on_linear_nonconvergence: policy for a linear solve that exhausted its
+        iteration budget on a *usable* iterate (finite, non-regressing residual;
+        the unified ``linear_solver::solve()`` convention reports it as a
+        positive code). ``'accept'`` (default) applies the inexact-Newton step
+        and lets the Newton residual gate decide -- the historical behaviour of
+        the default FGMRES+CPR solver; ``'cut'`` treats it as a failed solve and
+        cuts the timestep -- the historical behaviour of MGR. A hard linear
+        failure (non-finite or growing residual) always cuts, regardless of
+        this policy.
     """
 
     tolerance: float = 1e-3
@@ -158,6 +167,10 @@ class NonlinearSolverSpec:
     pre_routines: list = field(default_factory=list)
     post_routines: list = field(default_factory=list)
     fallbacks: list = field(default_factory=list)
+    # keyword-only: appending a positional field to this base would shift every
+    # positional argument the subclasses inherit (NewtonSpec's `chop` was the
+    # 10th), silently rebinding existing call sites.
+    on_linear_nonconvergence: str = field(default="accept", kw_only=True)
 
     def __post_init__(self):
         self.validate()
@@ -186,6 +199,11 @@ class NonlinearSolverSpec:
             raise ValueError(
                 "coupled_well_res_norm_method must be 1 or 2, got "
                 f"{self.coupled_well_res_norm_method}"
+            )
+        if self.on_linear_nonconvergence not in ("accept", "cut"):
+            raise ValueError(
+                "on_linear_nonconvergence must be 'accept' or 'cut', got "
+                f"{self.on_linear_nonconvergence!r}"
             )
 
     def make_solver(self, model) -> "NonlinearSolver":
@@ -225,6 +243,21 @@ class NonlinearSolverSpec:
 # ------------------------------------------------------------------ runtime status
 
 
+class RecoverableEvaluationError(RuntimeError):
+    """The current Newton trial state cannot be evaluated; cut the timestep.
+
+    Raise it from a property/flash evaluator (it propagates through the OBL
+    supporting-point generation back to the Newton driver) or from a spec
+    pre/post routine, when a failure belongs to the trial state rather than to
+    the model -- e.g. a flash that does not converge at a state reached by an
+    overshooting Newton update. The Newton driver then ends the attempt through
+    the ordinary failed-step path (engine rollback to the last accepted state,
+    timestep cut) and reports the message as ``status.divergence_reason``.
+    The OBL batch that raised it is not stored, so no failed point is cached.
+    Any other exception still aborts the run.
+    """
+
+
 class NonlinearStatus:
     """Per-timestep nonlinear solve status, replacing the C++ engine's
     ``n_newton_last_dt``/``n_linear_last_dt``/``newton_residual_last_dt``/
@@ -236,7 +269,11 @@ class NonlinearStatus:
         self.newton_residual = np.inf
         self.well_residual = np.inf
         self.linear_solver_rc = 0
+        self.n_linear_nonconverged = 0
         self.residual_history = []
+        # set by the divergence guard of the Newton driver when it abandons the
+        # timestep (see NewtonSpec.max_residual & co.); None otherwise
+        self.divergence_reason = None
 
     def reset(self):
         self.__init__()
@@ -252,6 +289,9 @@ class SolverStats:
         self.n_newton_wasted = 0
         self.n_linear_total = 0
         self.n_linear_wasted = 0
+        # timestep attempts abandoned by the divergence guard (a subset of
+        # n_timesteps_wasted)
+        self.n_divergence_aborts = 0
 
     def update(self, converged: bool, status: NonlinearStatus):
         if converged:
@@ -262,13 +302,33 @@ class SolverStats:
             self.n_timesteps_wasted += 1
             self.n_newton_wasted += status.n_newton
             self.n_linear_wasted += status.n_linear
+            if getattr(status, "divergence_reason", None):
+                self.n_divergence_aborts += 1
 
-    def print(self):
-        print(
+    def format(self) -> str:
+        """The one-line totals, as the C++ engine used to print them."""
+        return (
             f"----- TS = {self.n_timesteps_total:d}({self.n_timesteps_wasted:d}), "
             f"NI = {self.n_newton_total:d}({self.n_newton_wasted:d}), "
             f"LI = {self.n_linear_total:d}({self.n_linear_wasted:d}) -----"
         )
+
+    def print(self):
+        print(self.format())
+
+    def log(self):
+        """Write the totals to the darts output stream, at INFO level.
+
+        That is the stream ``redirect_darts_output()`` points at the run log and
+        the C++ engine prints its own lines on -- where :meth:`print` never
+        reached, writing to Python's stdout instead. ``DartsModel.run()`` calls
+        this one whatever ``verbose`` is, so a run log always carries the
+        totals, and :meth:`print` for the console copy. Silence it with
+        ``logging.set_logging_level(logging.LoggingLevel.WARNING)``.
+        """
+        from darts.engines import logging
+
+        logging.info(self.format())
 
 
 def write_to_log(message: str):
@@ -308,6 +368,9 @@ class NonlinearSolver:
         self.model = model
         self.status = NonlinearStatus()
         self.stats = SolverStats()
+        # per-timestep Newton-iteration-count history, one entry per accepted
+        # timestep (appended by run_timestep()); read back for post-run plotting/diagnostics
+        self.n_newton_iters = []
         # ordered dX-correction pipeline assembled from the spec by build_corrections()
         self._corrections = []
         # extra routines injected by a FallbackSpec retry (empty on the primary solver)
@@ -446,6 +509,8 @@ class NonlinearSolver:
             np.isfinite(status.newton_residual) and np.isfinite(status.well_residual)
         ):
             return False
+        if status.divergence_reason:
+            return False
         return not (
             status.linear_solver_rc != 0
             or status.newton_residual >= spec.tolerance
@@ -454,10 +519,17 @@ class NonlinearSolver:
 
     def _failure_message(self, dt: float) -> str:
         status = self.status
+        if status.divergence_reason:
+            return (
+                f"FAILED TO CONVERGE WITH DT = {dt:.3f} "
+                f"(divergence guard: {status.divergence_reason}) \n"
+            )
         if status.linear_solver_rc == 1:
             reason = "linear solver setup failed"
         elif status.linear_solver_rc == 2:
             reason = "linear solver solve failed"
+        elif status.linear_solver_rc == 3:
+            reason = "linear solver did not converge (on_linear_nonconvergence='cut')"
         elif not (
             np.isfinite(status.newton_residual) and np.isfinite(status.well_residual)
         ):
@@ -472,18 +544,29 @@ class NonlinearSolver:
         """Solve the linearized system via the model's backend-neutral dispatch
         funnel and account the result uniformly for every backend.
 
-        The backend selection lives in :meth:`DartsModel._solve_linear_equation`,
+        The backend selection lives in
+        :meth:`~darts.linear_solvers.LinearSolver._solve_linear_equation`,
         which returns ``(rc, n_iters, residual)`` — ``rc`` is ``0`` on success,
-        ``1`` on setup failure, ``2`` on solve failure (Python PETSc/Pardiso
-        report failure via this same code, so a divergent solve now aborts the
-        Newton loop / triggers a fallback exactly like the C++ path). This split
-        is the seam the linear-solver refactoring (MR280) later replaces
-        wholesale, so the accounting stays backend-agnostic here."""
-        rc, n_iters, residual = self.model._solve_linear_equation()
-        if rc == 0:
+        ``1`` on setup failure, ``2`` on hard solve failure, and ``3`` when the
+        iteration budget was exhausted with a usable iterate. Python PETSc/Pardiso
+        report through the same codes, so accounting and failure policy stay
+        backend-agnostic here."""
+        rc, n_iters, residual = self.model.linear_solver._solve_linear_equation()
+        if rc in (0, 3):
             status = self.status
             status.n_linear += n_iters
+            nc_marker = ""
+            if rc == 3:
+                # Unified solve() convention: the linear solver exhausted its
+                # budget on a USABLE iterate (finite, non-regressing residual).
+                # Count and mark it, then apply the spec policy: 'accept'
+                # (default) takes the inexact-Newton step and lets the Newton
+                # residual gate decide; 'cut' fails the step like a hard error.
+                status.n_linear_nonconverged += 1
+                nc_marker = " NC"
             write_to_log(
-                f"\t #{status.n_newton + 1:d} ({status.newton_residual:.4e}, {status.well_residual:.4e}): lin {n_iters:d} ({residual:.1e})\n"
+                f"\t #{status.n_newton + 1:d} ({status.newton_residual:.4e}, {status.well_residual:.4e}): lin {n_iters:d} ({residual:.1e}){nc_marker}\n"
             )
+            if rc == 3 and self.spec.on_linear_nonconvergence == "accept":
+                return 0
         return rc

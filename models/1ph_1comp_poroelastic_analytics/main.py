@@ -4,6 +4,7 @@ import numpy as np
 import meshio
 from math import fabs
 import os
+import sys
 from scipy.interpolate import interp1d
 import subprocess
 from darts.tools.gen_msh import generate_box_3d
@@ -26,6 +27,25 @@ try:
     set_num_threads(1)
 except:
     pass
+
+def _pkl_suffix():
+    '''
+    Solver/platform suffix of the reference files: '_odls' / '_iter' / '_gpu'.
+    Shares the suite-wide helper, as SPE10_mech does, so the name matches the tracked references;
+    with another suffix the test finds no reference and compares nothing.
+    Falls back to the same rule when main.py
+    is run standalone from this directory, where models/ is not on sys.path.
+    '''
+    models_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if models_dir not in sys.path:
+        sys.path.append(models_dir)
+    try:
+        from compare_well_time_series import get_pkl_suffix
+        return get_pkl_suffix()
+    except ImportError:
+        if os.getenv('TEST_GPU') == '1':
+            return '_gpu'
+        return '_iter' if os.getenv('ODLS') == '-a' else '_odls'
 
 def generate_mesh(mesh='rect'):
     '''
@@ -58,10 +78,10 @@ def run_python(m, days=0, restart_dt=0, log_3d_body_path=0, init_step = False):
     if days:
         runtime = days
     else:
-        runtime = m.runtime
+        runtime = m.ts_control.runtime
 
-    mult_dt = m.data_ts.dt_mult
-    max_dt = m.data_ts.dt_max
+    mult_dt = m.ts_control.dt_mult
+    max_dt = m.ts_control.dt_max
     m.e = m.physics.engine
 
     # get current engine time
@@ -69,11 +89,11 @@ def run_python(m, days=0, restart_dt=0, log_3d_body_path=0, init_step = False):
 
     # same logic as in engine.run
     if fabs(t) < 1e-15:
-        dt = m.data_ts.dt_first
+        dt = m.ts_control.dt_first
     elif restart_dt > 0:
         dt = restart_dt
     else:
-        dt = m.data_ts.dt_max
+        dt = m.ts_control.dt_max
 
     # evaluate end time
     runtime += t
@@ -129,16 +149,13 @@ def test(case='mandel', discr_name='mech_discretizer', mesh='rect', overwrite='0
     print('case:' + case, 'discr_name:' + discr_name, 'mesh: ' + mesh, 'overwrite: ' + overwrite, sep=', ')
     import platform
 
-    nt = 20
-    max_dt = 200
-    t = np.logspace(-3, np.log10(max_dt), nt)
-    # nt = 200
-    # max_t = 200
-    # t = max_t / nt * np.ones(nt)
     if 'rect' in mesh:
         generate_mesh(mesh=mesh)
     m = Model(case=case, discretizer=discr_name, mesh=mesh)
     m.init()
+    # the model's own schedule, as in run_and_plot: 60 log-spaced steps (bai 1e-7..0.1 days, others 1e-3..30 days).
+    # the steps are short relative to the elapsed time, so backward Euler stays close to the analytical solution
+    t = m.idata.sim.time_steps
     redirect_darts_output('log.txt')
     # output_directory = 'sol_{:s}'.format(m.physics_type)
     m.timer.node["update"] = timer_node()
@@ -147,29 +164,31 @@ def test(case='mandel', discr_name='mech_discretizer', mesh='rect', overwrite='0
     time = 0.0
     data = []
 
-    # poromech tests run with direct linear solvers (superlu), but somehow there is a difference
-    # while using old and new lib. To handle this, use '_iter' pkls for old lib
-    pkl_suffix = ''
-    if os.getenv('ODLS') != None and os.getenv('ODLS') == '-a':
-        pkl_suffix = '_iter'
+    pkl_suffix = _pkl_suffix()
     file_name = os.path.join('ref', 'perf_' + platform.system().lower()[:3] + pkl_suffix +
                              '_' + case + '_' + discr_name + '_' + mesh + '.pkl')
     failed = 0
 
     is_plk_exist = os.path.isfile(file_name)
+    compare = is_plk_exist
     if is_plk_exist:
         ref_data = m.load_performance_data(file_name=file_name)
+        if len(ref_data) != t.size:
+            # e.g. after a schedule change: fail instead of an IndexError, and still save with overwrite
+            print('Reference', file_name, 'has', len(ref_data), 'time steps, the run has', t.size, '- not compared')
+            compare = False
+            failed += 1
 
     for ith_step, dt in enumerate(t):
         time += dt
-        m.data_ts.dt_first = dt
-        m.data_ts.dt_max = dt
+        m.ts_control.dt_first = dt
+        m.ts_control.dt_max = dt
         run_python(m, dt)
 
         # write a vtk snapshot
         # m.reservoir.write_to_vtk(output_directory, ith_step + 1, m.physics)
         data.append(m.get_performance_data(is_last_ts=(ith_step == t.size - 1)))
-        if is_plk_exist:
+        if compare:
             # to compare with analytic need only solution vector
             if False:
                 an_data_step = {'solution' : get_analytic_solution(m, discr_name, t=time)['solution']}
@@ -295,8 +314,8 @@ def run_and_plot(case='mandel', discretizer='mech_discretizer', mesh='rect', con
     time = 0.0
     for ith_step, dt in enumerate(t):
         time += dt
-        m.data_ts.dt_first = dt
-        m.data_ts.dt_max = dt
+        m.ts_control.dt_first = dt
+        m.ts_control.dt_max = dt
         run_python(m, dt)
 
         X = np.array(m.physics.engine.X, copy=False)
@@ -483,7 +502,7 @@ def run(case='mandel', discretizer='mech_discretizer', mesh='rect'):
     # set equilibrium (including boundary conditions)
     # m.reservoir.set_equilibrium()
     # m.physics.engine.find_equilibrium = True
-    # m.data_ts.dt_first = 1
+    # m.ts_control.dt_first = 1
     # run_python(m, 1.0)
     # m.reinit_reference(output_directory)
     # m.physics.engine.find_equilibrium = False
@@ -494,8 +513,8 @@ def run(case='mandel', discretizer='mech_discretizer', mesh='rect'):
     time = 0.0
     for ith_step, dt in enumerate(m.idata.sim.time_steps):
         time += dt
-        m.data_ts.dt_first = dt
-        m.data_ts.dt_max = dt
+        m.ts_control.dt_first = dt
+        m.ts_control.dt_max = dt
         run_python(m, dt)
         m.reservoir.write_to_vtk(m.output_directory, ith_step + 1, m.physics.engine)
 

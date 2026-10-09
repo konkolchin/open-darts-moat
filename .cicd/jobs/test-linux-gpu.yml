@@ -4,8 +4,9 @@
         # run simulation fot test models set
         - cd models
         # passing additional argument LOG to trigger verbose check performance
-        - systemd-run --scope -p MemoryMax=30000M -p MemoryHigh=20000M --user darts run_test_suite2.py LOG
-        - echo "run_test_suite2 returned" $?
+        # keep the status so the tests below still run when models fail
+        - systemd-run --scope -p MemoryMax=30000M -p MemoryHigh=20000M --user darts run_test_suite2.py LOG || MODELS_STATUS=$?
+        - echo "run_test_suite2 returned ${MODELS_STATUS:-0}"
         - cd ..
         # test interpolators from outside the checkout so Python imports the installed wheel
         - |
@@ -20,10 +21,11 @@
         - cd ../../..
         #
         - echo "test finished"
+        - exit "${MODELS_STATUS:-0}"
     after_script:
         - &archive_logic
             - cd models
-            - ./archive_pkl.sh $ODLS $TEST_GPU
+            - ./archive_pkl.sh "$ODLS" "$TEST_GPU"
             - cd ..
     rules:
         - if: $CI_COMMIT_REF_PROTECTED == "true"
@@ -31,7 +33,7 @@
         - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
         - if: $TEST_CUSTOM_BRANCH == "1"
     variables:
-        ODLS: '-a'
+        ODLS: ''   # vestigial for the GPU build (GSELINSOLVERSPATH drives bos linkage); kept '' for pkl-suffix consistency
         TEST_GPU: '1'
         PY_VER: $DEFAULT_PY_VER
         CONDA_ENV: "darts_gpu_${CI_JOB_ID}"
@@ -46,6 +48,9 @@
       when: always
 
 test-linux-oahu-gpu:
+    # The Oahu runner exposes shared physical GPUs. Serialize this project's GPU
+    # tests so two pipelines cannot select and overload the same device.
+    resource_group: oahu-gpu
     tags:
         - linux_gpu
     variables:
@@ -60,6 +65,16 @@ test-linux-oahu-gpu:
         - pip uninstall open-darts-flash  --yes
         - export WHEEL_PATH="$(ls ./dist/*.whl | head -n 1)"
         - pip install "${WHEEL_PATH}[test]"
+        - |
+          gpu_env_file="$(mktemp)"
+          python "${CI_PROJECT_DIR}/helper_scripts/gpu_ci_preflight.py" \
+            --env-file "$gpu_env_file" || {
+              rm -f "$gpu_env_file"
+              exit 1
+            }
+          source "$gpu_env_file"
+          rm -f "$gpu_env_file"
+          echo "Selected CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES GPU_DEVICE=$GPU_DEVICE"
     after_script:
         - *archive_logic  # parent's commands
         - source ${CONDAPATH}/bin/activate
@@ -74,6 +89,10 @@ test-linux-oahu-gpu:
     extends: .test-linux-gpu
     variables:
         CONDAPATH: /data/gitlab-runner/miniconda3
+        # Job-private conda package cache (same fix as pre-commit/gitingest):
+        # concurrent tahiti jobs racing on the shared miniconda3/pkgs/ cache
+        # break each other's downloads/extractions.
+        CONDA_PKGS_DIRS: "${CI_PROJECT_DIR}/.conda-pkgs"
     before_script:
         - spack env activate open_darts_gcc134
         - . "${CONDAPATH}/etc/profile.d/conda.sh"
@@ -84,6 +103,16 @@ test-linux-oahu-gpu:
         - pip uninstall open-darts-flash --yes
         - export WHEEL_PATH="$(ls ./dist/*.whl | head -n 1)"
         - pip install "${WHEEL_PATH}[test]"
+        - |
+          gpu_env_file="$(mktemp)"
+          python "${CI_PROJECT_DIR}/helper_scripts/gpu_ci_preflight.py" \
+            --env-file "$gpu_env_file" || {
+              rm -f "$gpu_env_file"
+              exit 1
+            }
+          source "$gpu_env_file"
+          rm -f "$gpu_env_file"
+          echo "Selected CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES GPU_DEVICE=$GPU_DEVICE"
     after_script:
         - spack env activate open_darts_gcc134
         - . "${CONDAPATH}/etc/profile.d/conda.sh"
@@ -95,6 +124,12 @@ test-linux-tahiti-image-gpu:
     tags:
         - linux_tahiti_gpu
     extends: .test-linux-gpu
+    variables:
+        # Job-private conda package cache (same fix as pre-commit/gitingest):
+        # the image's conda uses the shared /data/gitlab-runner/miniconda3/pkgs/
+        # cache (runner ~/.condarc); two concurrent test jobs racing on it failed
+        # with "Encountered corrupt package tarball" / ".partial" rename errors.
+        CONDA_PKGS_DIRS: "${CI_PROJECT_DIR}/.conda-pkgs"
     before_script:
         - |
           set -euo pipefail
@@ -123,6 +158,27 @@ test-linux-tahiti-image-gpu:
             WHEEL_PATH=\$(ls ./dist/*.whl | head -n 1) && \
             pip install \"\${WHEEL_PATH}[test]\" --force-reinstall
             "
+        - |
+          # Use a project-local temporary file because the helper runs inside
+          # Apptainer and its exports must be sourced by the outer runner shell.
+          gpu_env_file="$(mktemp "${CI_PROJECT_DIR}/.gpu_ci_env.XXXXXX")"
+          export APPTAINERENV_CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-}"
+          export APPTAINERENV_GPU_DEVICE="${GPU_DEVICE:-}"
+          apptainer exec --nv "$APPTAINER_IMAGE" bash -lc "
+            source /opt/conda/etc/profile.d/conda.sh &&
+            conda activate ${CONDA_ENV} &&
+            python '${CI_PROJECT_DIR}/helper_scripts/gpu_ci_preflight.py' \
+              --env-file '${gpu_env_file}'
+          " || {
+            rm -f "$gpu_env_file"
+            exit 1
+          }
+          source "$gpu_env_file"
+          rm -f "$gpu_env_file"
+          export APPTAINERENV_CUDA_VISIBLE_DEVICES="$CUDA_VISIBLE_DEVICES"
+          export APPTAINERENV_GPU_DEVICE="$GPU_DEVICE"
+          export APPTAINERENV_DARTS_CI_PHYSICAL_GPU_DEVICE="${DARTS_CI_PHYSICAL_GPU_DEVICE:-}"
+          echo "Selected CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES GPU_DEVICE=$GPU_DEVICE"
     script:
         - |
           apptainer exec --nv "$APPTAINER_IMAGE" bash -lc "
@@ -130,8 +186,8 @@ test-linux-tahiti-image-gpu:
             source /opt/conda/etc/profile.d/conda.sh && \
             conda activate ${CONDA_ENV} && \
             cd models && \
-            darts run_test_suite2.py LOG && \
-            echo 'run_test_suite2 returned' $? && \
+            { darts run_test_suite2.py LOG || MODELS_STATUS=\$?; } && \
+            echo 'run_test_suite2 returned' \${MODELS_STATUS:-0} && \
             cd .. && \
             # test interpolators from outside the checkout so Python imports the installed wheel
             PROJECT_DIR=\${CI_PROJECT_DIR:-\$PWD} && \
@@ -143,7 +199,8 @@ test-linux-tahiti-image-gpu:
             cd discretizer/tests/compare_discretizers && \
             python main.py && \
             cd ../../.. && \
-            echo 'test finished'
+            echo 'test finished' && \
+            exit \${MODELS_STATUS:-0}
             "
     after_script:
         - |
