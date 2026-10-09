@@ -65,9 +65,12 @@ The image is defined in `.cicd/build-windows/Dockerfile` and contains:
    ```
 
    `-w` builds the Python wheel, `-p` enables Phreeqc support, `-t` runs the solver tests and installs the `test`
-   extra (pytest), `-j` sets the number of build threads. `pip install . --ignore-installed gmsh` installs open-DARTS while the headless Gmsh from the image stays ahead of
-   the PyPI one on `PYTHONPATH`. Use `helper_scripts\install_darts.bat` instead if you want the default Gmsh from PyPI
-   (it needs a desktop GUI stack and will not import in the container).
+   extra (pytest), `-j` sets the number of build threads.
+
+   `pip install . --ignore-installed gmsh` is the installation step used by CI: open-DARTS is installed, and the
+   headless Gmsh from the image (see above) stays ahead of the PyPI one on `PYTHONPATH`, so it is the one that gets
+   imported. A custom Gmsh is only needed in the container. On a regular machine outside the container the Gmsh from
+   PyPI imports fine, and `helper_scripts\install_darts.bat` (which installs the default Gmsh) can be used instead.
 
 5. Run a model, or the whole test suite:
 
