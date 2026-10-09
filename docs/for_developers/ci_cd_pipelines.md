@@ -31,19 +31,21 @@ rebuilds the image regardless.
 `UPDATE_DOCKER_IMAGE=1`.
 
 **Which image the jobs use.**
-- In a merge request pipeline that changes one of the hashed files, the image is built and the `sha-<hash>` tag is
-  pushed; the build jobs of that pipeline are meant to use it (see the image selection notes below).
-- `latest` moves only when an image is actually built in a pipeline on a protected branch or a release tag, i.e. after
-  a merge to `development` or `main` (push pipelines), or in a web or scheduled pipeline there. Until then, pipelines
-  without their own image use the previous `latest`.
-- **Limitation:** if the `sha-<hash>` tag already exists, for example because the merge request pipeline pushed it, the
-  pipeline on the protected branch after the merge skips the build and does not move `latest`. Run a pipeline on
-  `development` (or `main`) with `UPDATE_DOCKER_IMAGE=1` to publish `latest`.
+- Linux: the jobs always use `latest`. A merge request that changes one of the hashed files builds the new image
+  without pushing it (to validate the Dockerfile), so its jobs still run on the previous `latest`; the change takes
+  effect after the merge, when the pipeline on the protected branch builds and pushes the image.
+- Windows: in a merge request pipeline that changes one of the hashed files, the image is built and the `sha-<hash>`
+  tag is pushed, and the build and test jobs of that pipeline are meant to use it (see the image selection notes in
+  the Windows section). After the merge, the pipeline on the protected branch finds that tag in the registry and adds
+  the `latest` tag to it without rebuilding.
+- `latest` moves only in pipelines on a protected branch or a release tag, i.e. after a merge to `development` or
+  `main` (push pipelines), or in a web or scheduled pipeline there.
 
-**Updating an image on purpose.** Edit the Dockerfile, open a merge request and check in the pipeline log that the image
-builder printed the new `sha-<hash>` and which image the build jobs pulled; after merging, publish `latest` as
-described above. Every Dockerfile change leaves a `sha-` tag in the container registry, so old tags need a cleanup
-policy (Settings > Packages and registries > Container registry cleanup policies).
+**Updating an image on purpose.** Edit the Dockerfile and open a merge request. For Windows, check in the pipeline log
+that the image builder printed the new `sha-<hash>` and which image the build jobs pulled. `latest` is published after
+the merge. Every Windows Dockerfile change leaves a `sha-` tag from the merge request in the container registry, and
+every merge leaves one for each image, so old tags need a cleanup policy (Settings > Packages and registries >
+Container registry cleanup policies).
 
 ## Linux builder image
 
@@ -53,15 +55,14 @@ The Linux build jobs run in a Docker image defined in `.cicd/build-linux/Dockerf
 - `docker-image-builder` (`.cicd/jobs/build-images.yml`) builds the image with Kaniko and pushes it to
   `$CI_REGISTRY_IMAGE/linux-builder`. It hashes the Dockerfile, `Toolchain.cmake` and `build-images.yml`
   and skips the build if the tag `sha-<hash>` already exists. Set `UPDATE_DOCKER_IMAGE=1` to force a rebuild.
-- The `latest` tag is moved only from protected branches and tags (push, web and scheduled pipelines). Merge
-  request pipelines push the content-hash tag only. Other pipelines build without pushing.
-- The job writes the tag it built (or found) to a dotenv artifact, which overrides `LINUX_BUILDER_IMAGE` in the
-  `build-linux*` jobs, so a merge request that changes the Dockerfile is built on its own image. When
-  `docker-image-builder` does not run or nothing could be pushed, the jobs use `${CI_REGISTRY_IMAGE}/linux-builder`
-  (`latest`). A `LINUX_BUILDER_IMAGE` pipeline variable takes precedence over both. To check which image a pipeline
-  used, compare the line `LINUX_BUILDER_IMAGE for downstream jobs => ...` in the `docker-image-builder` log with the
-  image pulled by a build job.
-- The GPU and Valgrind jobs run on Apptainer images defined in `.cicd/build-linux/singularity.def`.
+- The image (tags `sha-<hash>` and `latest`, plus the git tag for release tags) is pushed only from protected branches
+  and tags, in push, web and scheduled pipelines. Trigger, API and cross-project pipelines may have no registry write
+  access, and other pipelines (including merge requests) build without pushing, which validates a Dockerfile change
+  before it is merged.
+- The jobs that extend `.build-linux` (`build-linux`, `build-linux-BOS` and the Valgrind job) use
+  `${CI_REGISTRY_IMAGE}/linux-builder`, i.e. `latest`.
+- The test jobs use the `python:<version>` images. The GPU jobs run on Apptainer images defined in
+  `.cicd/build-linux/singularity.def`.
 
 ## Windows builder image
 

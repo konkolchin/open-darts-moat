@@ -43,10 +43,6 @@ variables:
   # Marking an MR ready does not start a pipeline by itself: play the manual build-linux-valgrind job
   # in the existing pipeline, or push a commit / run a new pipeline to also get test_all_models.
   MR_NON_DRAFT: "0"
-  # Linux builder image. Default used when docker-image-builder does not run; when it does, it
-  # overrides this with the content-hash tag of the image built for the pipeline (dotenv
-  # artifact), so a merge request that changes the Dockerfile is built on its own image.
-  LINUX_BUILDER_IMAGE: "${CI_REGISTRY_IMAGE}/linux-builder"
   # Windows CI runs in containers built from .cicd/build-windows/Dockerfile.
   # Default used when windows-image-builder does not run; when it does, it overrides this with
   # the content-hash tag of the image built for the pipeline (dotenv artifact). Set it as a
