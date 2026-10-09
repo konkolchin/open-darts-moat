@@ -37,18 +37,21 @@ RUN curl.exe -SL --output winsdksetup.exe "https://go.microsoft.com/fwlink/?link
 RUN powershell -NoProfile -Command "Write-Host ('[TIMER] 03-cmake ' + (Get-Date -Format o))"
 # Step 3: Install CMake 3.29.3
 RUN curl -SL --output cmake.zip https://github.com/Kitware/CMake/releases/download/v3.29.3/cmake-3.29.3-windows-x86_64.zip `
+    && powershell -NoProfile -Command "if ((Get-FileHash cmake.zip -Algorithm SHA256).Hash -ne '6423ED300E6AA1B15C4AEAE9A7399157F53FC84A2FB7242CA64C8DFD83E5F8A6') { throw 'SHA256 mismatch: cmake.zip' }" `
     && powershell -Command "Expand-Archive -Path cmake.zip -DestinationPath C:\cmake" `
     && del /q cmake.zip
 
 RUN powershell -NoProfile -Command "Write-Host ('[TIMER] 04-miniforge ' + (Get-Date -Format o))"
-# Step 4: Install Miniforge (conda-forge)
-RUN curl -SL --output miniforge.exe https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Windows-x86_64.exe `
+# Step 4: Install Miniforge (conda-forge). Pinned: "latest" would change the base python/conda silently.
+RUN curl -SL --output miniforge.exe https://github.com/conda-forge/miniforge/releases/download/26.7.2-0/Miniforge3-26.7.2-0-Windows-x86_64.exe `
+    && powershell -NoProfile -Command "if ((Get-FileHash miniforge.exe -Algorithm SHA256).Hash -ne '71CF9519087BE74FA53021219FF292BEB2FC05FA49E0BB6EB0E0B6B14FCCBAAB') { throw 'SHA256 mismatch: miniforge.exe' }" `
     && start /w miniforge.exe /S /D=C:\conda `
     && del /q miniforge.exe
 
 RUN powershell -NoProfile -Command "Write-Host ('[TIMER] 05-git ' + (Get-Date -Format o))"
 # Step 5: Install Git
 RUN curl -SL --output git-installer.exe https://github.com/git-for-windows/git/releases/download/v2.45.2.windows.1/Git-2.45.2-64-bit.exe `
+    && powershell -NoProfile -Command "if ((Get-FileHash git-installer.exe -Algorithm SHA256).Hash -ne 'CE022A6A19E58BBBD4823F51CF798B006B4A683B93B0616A7BB5BEEEE901DA98') { throw 'SHA256 mismatch: git-installer.exe' }" `
     && start /w git-installer.exe /VERYSILENT /NORESTART /NOCANCEL /SP- /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS /DIR="C:\Git" `
     && del /q git-installer.exe
 
