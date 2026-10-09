@@ -60,11 +60,12 @@ The image is defined in `.cicd/build-windows/Dockerfile` and contains:
 
    git clone --branch development --recursive https://gitlab.com/open-darts/open-darts.git
    cd open-darts
-   helper_scripts\build_darts_cmake.bat -w -p -j 10
+   helper_scripts\build_darts_cmake.bat -w -p -t -j 10
    pip install . --ignore-installed gmsh
    ```
 
-   `pip install . --ignore-installed gmsh` installs open-DARTS while the headless Gmsh from the image stays ahead of
+   `-w` builds the Python wheel, `-p` enables Phreeqc support, `-t` runs the solver tests and installs the `test`
+   extra (pytest), `-j` sets the number of build threads. `pip install . --ignore-installed gmsh` installs open-DARTS while the headless Gmsh from the image stays ahead of
    the PyPI one on `PYTHONPATH`. Use `helper_scripts\install_darts.bat` instead if you want the default Gmsh from PyPI
    (it needs a desktop GUI stack and will not import in the container).
 
@@ -128,15 +129,16 @@ as described in the comment at the top of the Dockerfile; the GPU jobs in CI run
 
    git clone --branch development --recursive https://gitlab.com/open-darts/open-darts.git
    cd open-darts
-   helper_scripts/build_darts_cmake.sh -w -p -j 10
+   helper_scripts/build_darts_cmake.sh -w -p -t -j 10
    ```
 
-   `-w` builds the Python wheel, `-p` enables Phreeqc support, `-j` sets the number of build threads.
+   `-w` builds the Python wheel, `-p` enables Phreeqc support, `-t` runs the solver tests and installs the `test`
+   extra (pytest), `-j` sets the number of build threads. The script also installs open-DARTS into the active conda
+   environment.
 
-5. Install the wheel and run a model:
+5. Run a model:
 
    ```bash
-   pip install dist/open_darts-*.whl
    cd models/cpg_sloping_fault
    python main.py
    ```
