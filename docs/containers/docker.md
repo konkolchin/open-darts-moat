@@ -40,7 +40,9 @@ The image is defined in `.cicd/build-windows/Dockerfile` and contains:
 - CMake 3.29.3
 - Miniforge (conda-forge) in `C:\conda`
 - Git
-- a headless Gmsh compiled from source (no GUI dependencies) in `C:\gmsh`, exposed to Python through `PYTHONPATH`
+- a headless Gmsh compiled from source (no GUI dependencies) in `C:\gmsh`, exposed to Python through `PYTHONPATH`.
+  It is the same release that Linux gets from PyPI according to the requirement in `pyproject.toml`; a manual
+  `docker build` uses the tag in the `GMSH_REF` argument of the Dockerfile (`--build-arg GMSH_REF=<tag>` overrides it)
 
 ### Run open-DARTS in the container locally
 

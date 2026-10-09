@@ -10,7 +10,7 @@ Both builder images (Linux: `docker-image-builder`, Windows: `windows-image-buil
 | Image | Files in the hash |
 |---|---|
 | Linux | `.cicd/build-linux/Dockerfile`, `.cicd/build-linux/Toolchain.cmake`, `.cicd/jobs/build-images.yml` |
-| Windows | `.cicd/build-windows/Dockerfile`, `.cicd/jobs/build-images.yml`, and the Python build argument `GMSH_PY_VER` |
+| Windows | `.cicd/build-windows/Dockerfile`, `.cicd/jobs/build-images.yml`, the Python build argument `GMSH_PY_VER` and the resolved Gmsh git tag (see below) |
 
 If a tag with this hash is already in the registry, the build is skipped. Otherwise the image is built, so editing any
 of the files above is what updates an image. `UPDATE_DOCKER_IMAGE=1` (a variable of a manual or scheduled pipeline)
@@ -94,6 +94,13 @@ The `-BOS` jobs build and test the proprietary BOS solvers and run only when `RU
 - **MSVC environment.** The job shell is started by the docker-windows executor and does not reliably inherit
   the MSVC environment set up by the image `ENTRYPOINT`, so the jobs call `helper_scripts\build_vars.ps1` to import it. It lives in the repository rather than in the
   image, so editing it does not change the image hash and force a full rebuild.
+- **Gmsh version.** Linux and local installs get Gmsh from PyPI, limited by the requirement in `pyproject.toml`
+  (currently `gmsh<=4.13`). The image compiles Gmsh from source, so `helper_scripts/build_windows_image.ps1` looks up
+  the newest PyPI release that satisfies that requirement (4.13.0), checks that the matching git tag
+  (`gmsh_4_13_0`) exists in the Gmsh repository, and passes it to the Dockerfile as `GMSH_REF`. All platforms therefore run the
+  same Gmsh release, and the image is rebuilt when the requirement or the PyPI release changes. Set the variable
+  `GMSH_REF` (a Gmsh branch, tag or commit) in a pipeline to build something else, for example to try a newer release.
+  The host of `windows-image-builder` needs access to `pypi.org` and `gitlab.onelab.info`.
 - **Python version.** Each job creates its own conda environment from `PY_VER`; the Python used inside the image
   (`GMSH_PY_VER`) only serves to build Gmsh. Right after activating the environment, the jobs check that the
   interpreter version equals `PY_VER`.

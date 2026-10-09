@@ -6,6 +6,7 @@
 #   DOCKER_HASH_FILES     semicolon-separated files whose content defines the image tag
 #   IMAGE_NAME            image name inside the project registry
 #   GMSH_PY_VER           python version passed to the Dockerfile (used only to build gmsh)
+#   GMSH_REF              optional: gmsh git ref to build, overrides the version resolved below
 #   DOCKER_BUILD_MEMORY   memory limit of `docker build`
 #   UPDATE_DOCKER_IMAGE   "1" forces a rebuild even if the content-hash tag exists
 #
@@ -14,6 +15,64 @@
 #
 # $ErrorActionPreference is deliberately not set to Stop: the 'docker manifest inspect' miss below
 # is expected and must not abort the script. Failures that matter are thrown explicitly.
+
+# --- gmsh version ---
+# Linux and local installs get gmsh from PyPI, constrained by pyproject.toml (e.g. 'gmsh<=4.13'). The
+# Windows image compiles gmsh from source, so build the git tag of the same PyPI release (4.13.0 ->
+# gmsh_4_13_0) to run the same gmsh everywhere. The ref is part of the content hash, so the image is
+# rebuilt when the resolved release changes.
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+function ConvertTo-PaddedVersion([string]$text) {
+    $parts = @($text.Split('.') | ForEach-Object { [int]$_ })
+    while ($parts.Count -lt 4) { $parts += 0 }
+    return [version]($parts[0..3] -join '.')
+}
+
+function Test-VersionSpecifier([version]$version, [string]$specifier) {
+    foreach ($clause in $specifier.Split(',')) {
+        $c = $clause.Trim()
+        if (-not $c) { continue }
+        if ($c -notmatch '^(<=|>=|==|!=|<|>)\s*([0-9]+(\.[0-9]+)*)$') {
+            throw "Unsupported gmsh version specifier '$c' in pyproject.toml"
+        }
+        $limit = ConvertTo-PaddedVersion $Matches[2]
+        $ok = switch ($Matches[1]) {
+            '<=' { $version -le $limit }
+            '>=' { $version -ge $limit }
+            '==' { $version -eq $limit }
+            '!=' { $version -ne $limit }
+            '<'  { $version -lt $limit }
+            '>'  { $version -gt $limit }
+        }
+        if (-not $ok) { return $false }
+    }
+    return $true
+}
+
+if ($env:GMSH_REF) {
+    $GMSH_REF = $env:GMSH_REF
+    Write-Host "GMSH_REF override => $GMSH_REF"
+} else {
+    $pyproject = Get-Content -LiteralPath 'pyproject.toml' -Raw
+    if ($pyproject -notmatch "'gmsh\s*([^']*)'") { throw "No gmsh requirement found in pyproject.toml" }
+    $specifier = $Matches[1]
+    Write-Host "gmsh requirement in pyproject.toml: '$specifier'"
+    $pypi = Invoke-RestMethod -Uri 'https://pypi.org/pypi/gmsh/json'
+    $best = $pypi.releases.PSObject.Properties |
+        Where-Object { $_.Name -match '^[0-9]+(\.[0-9]+)*$' -and @($_.Value | Where-Object { -not $_.yanked }).Count -gt 0 } |
+        ForEach-Object { [pscustomobject]@{ Name = $_.Name; Version = (ConvertTo-PaddedVersion $_.Name) } } |
+        Where-Object { Test-VersionSpecifier $_.Version $specifier } |
+        Sort-Object Version | Select-Object -Last 1
+    if (-not $best) { throw "No gmsh release on PyPI satisfies '$specifier'" }
+    $numbers = @($best.Name.Split('.'))
+    while ($numbers.Count -lt 3) { $numbers += '0' }
+    $GMSH_REF = 'gmsh_' + ($numbers -join '_')
+    Write-Host "PyPI gmsh release satisfying '$specifier': $($best.Name) => git tag $GMSH_REF"
+}
+# Fail here rather than hours into the image build if the tag does not exist upstream.
+$remoteRef = git ls-remote --tags https://gitlab.onelab.info/gmsh/gmsh.git "refs/tags/$GMSH_REF"
+if (-not $remoteRef) { throw "gmsh ref '$GMSH_REF' not found in the gmsh repository" }
 
 # --- content hash ---
 $files = $env:DOCKER_HASH_FILES.Split(';') | Where-Object { $_ -ne '' } | ForEach-Object { $_.Trim() }
@@ -31,7 +90,7 @@ foreach ($f in $files) {
     }
 }
 # Build args affect image content too, so hash them alongside the files.
-$bytes.AddRange([System.Text.Encoding]::UTF8.GetBytes("PY_VER=$env:GMSH_PY_VER"))
+$bytes.AddRange([System.Text.Encoding]::UTF8.GetBytes("PY_VER=$env:GMSH_PY_VER;GMSH_REF=$GMSH_REF"))
 $sha = [System.BitConverter]::ToString(
     [System.Security.Cryptography.SHA256]::Create().ComputeHash($bytes.ToArray())
 ).Replace('-', '').ToLower()
@@ -68,7 +127,7 @@ if ($NEEDS_BUILD) {
     $tags = @("${FULL_IMAGE}:${IMAGE_TAG}") + $extraTags
     $tagArgs = @()
     foreach ($t in $tags) { $tagArgs += @("-t", $t) }
-    docker build -m $env:DOCKER_BUILD_MEMORY --build-arg PY_VER=$env:GMSH_PY_VER $tagArgs -f .cicd/build-windows/Dockerfile .cicd/build-windows
+    docker build -m $env:DOCKER_BUILD_MEMORY --build-arg PY_VER=$env:GMSH_PY_VER --build-arg GMSH_REF=$GMSH_REF $tagArgs -f .cicd/build-windows/Dockerfile .cicd/build-windows
     if ($LASTEXITCODE -ne 0) { throw "docker build failed" }
     if ($PUSH_OK) {
         foreach ($t in $tags) {

@@ -81,7 +81,10 @@ RUN C:\conda\Scripts\conda.exe create -n darts python=%PY_VER% --yes
 
 RUN powershell -NoProfile -Command "Write-Host ('[TIMER] 09a-gmsh-clone ' + (Get-Date -Format o))"
 # Step 9: Compile and install gmsh without graphical dependencies (DENABLE_FLTK=0)
-ARG GMSH_REF=29461e8d64551661c57aca54bef830c1ed0e7218
+# GMSH_REF is the git tag of the gmsh release that Linux and local installs get from PyPI (see
+# helper_scripts/build_windows_image.ps1, which resolves it from the requirement in pyproject.toml).
+# The default is only used for a manual `docker build`.
+ARG GMSH_REF=gmsh_4_13_0
 
 RUN git clone https://gitlab.onelab.info/gmsh/gmsh.git C:\src\gmsh `
     && cd C:\src\gmsh `
@@ -104,9 +107,13 @@ RUN call "C:\BuildTools\VC\Auxiliary\Build\vcvars64.bat" `
     && nmake `
     && nmake install
 
-# gmsh.py looks for gmsh-5.0.dll; MSVC emits plain gmsh.dll
-RUN cd C:\gmsh\lib `
-    && (mklink /H gmsh-5.0.dll gmsh.dll || copy /Y gmsh.dll gmsh-5.0.dll)
+# gmsh.py looks for gmsh-<major>.<minor>.dll (for example gmsh-4.13.dll); MSVC emits plain gmsh.dll.
+# The name is read from the installed gmsh.py, so it follows GMSH_REF.
+RUN powershell -NoProfile -Command `
+    "$name = [regex]::Match((Get-Content C:\gmsh\lib\gmsh.py -Raw), 'libname = \"(gmsh-[0-9.]+\.dll)\"').Groups[1].Value; `
+    if (-not $name) { throw 'libname not found in gmsh.py' }; `
+    Copy-Item C:\gmsh\lib\gmsh.dll (Join-Path C:\gmsh\lib $name); `
+    Write-Host \"gmsh.dll copied to $name\""
 
 RUN rmdir /S /Q C:\src\gmsh
 
