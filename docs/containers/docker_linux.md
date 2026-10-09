@@ -62,13 +62,17 @@ instead (see the comment at the top of the Dockerfile).
 - `docker-image-builder` (`.cicd/jobs/build-images.yml`) builds the image with Kaniko and pushes it to
   `$CI_REGISTRY_IMAGE/linux-builder`. It hashes the Dockerfile, `Toolchain.cmake` and `build-images.yml`
   and skips the build if the tag `sha-<hash>` already exists. Set `UPDATE_DOCKER_IMAGE=1` to force a rebuild.
-- Images are pushed only from protected branches and tags (push, web and scheduled pipelines). Other
-  pipelines run the build without pushing, so a Dockerfile change is validated before it is merged.
-- `build-linux*` and `test-linux*` jobs use `${CI_REGISTRY_IMAGE}/linux-builder` as the job image.
+- The `latest` tag is moved only from protected branches and tags (push, web and scheduled pipelines). Merge
+  request pipelines push the content-hash tag only. Other pipelines build without pushing.
+- The job writes the tag it built (or found) to a dotenv artifact, which overrides `LINUX_BUILDER_IMAGE` in the
+  `build-linux*` jobs, so a merge request that changes the Dockerfile is built on its own image. When
+  `docker-image-builder` does not run or nothing could be pushed, the jobs use `${CI_REGISTRY_IMAGE}/linux-builder`
+  (`latest`). A `LINUX_BUILDER_IMAGE` pipeline variable takes precedence over both.
 - The GPU and Valgrind jobs run on Apptainer images defined in `.cicd/build-linux/singularity.def`.
 
 ## Troubleshooting
 
 - **The build is killed or is very slow.** Increase the memory available to Docker (Docker Desktop settings on Windows).
-- **A Dockerfile change is not picked up in CI.** The jobs use the `latest` tag, which moves only on protected
-  branches; check the `sha-...` tag of your pipeline in the container registry.
+- **A Dockerfile change is not picked up in CI.** Check the `docker-image-builder` log for the line
+  `LINUX_BUILDER_IMAGE for downstream jobs => ...` and compare it with the image a build job pulled; if the pipeline
+  source does not push images, the jobs fall back to `latest`.

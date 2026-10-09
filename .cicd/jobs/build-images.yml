@@ -50,7 +50,7 @@ docker-image-builder:
     - |
       if [ "$NEEDS_BUILD" = "1" ]; then
         DEST_ARGS="--destination=${FULL_IMAGE}:${IMAGE_TAG}"
-        if [ "${CI_COMMIT_REF_PROTECTED}" = "true" ]; then
+        if [ "${CI_COMMIT_REF_PROTECTED}" = "true" ] && [ "${CI_PIPELINE_SOURCE}" != "merge_request_event" ]; then
           DEST_ARGS="${DEST_ARGS} --destination=${FULL_IMAGE}:latest"
         fi
         if [ -n "${CI_COMMIT_TAG:-}" ]; then
@@ -70,6 +70,11 @@ docker-image-builder:
             push|web|schedule) PUSH_OK=1 ;;
           esac
         fi
+        # Merge request pipelines push the content-hash tag only (never latest), so that the
+        # build jobs of the merge request run on the image built from its own Dockerfile.
+        if [ "${CI_PIPELINE_SOURCE}" = "merge_request_event" ]; then
+          PUSH_OK=1
+        fi
         if [ "$PUSH_OK" != "1" ]; then
           DEST_ARGS="--no-push"
         fi
@@ -81,6 +86,19 @@ docker-image-builder:
           --use-new-run \
           --compressed-caching=false
       fi
+    # Hand the image to the build jobs: the content-hash tag whenever it is in the registry (just
+    # pushed, or already there), otherwise the LINUX_BUILDER_IMAGE default from .gitlab-ci.yml.
+    - |
+      if [ "${PUSH_OK:-0}" = "1" ] || [ "$NEEDS_BUILD" = "0" ]; then
+        BUILDER_IMAGE="${FULL_IMAGE}:${IMAGE_TAG}"
+      else
+        BUILDER_IMAGE="${LINUX_BUILDER_IMAGE}"
+      fi
+      echo "LINUX_BUILDER_IMAGE for downstream jobs => ${BUILDER_IMAGE}"
+      echo "LINUX_BUILDER_IMAGE=${BUILDER_IMAGE}" > linux-builder.env
+  artifacts:
+    reports:
+      dotenv: linux-builder.env
   rules:
     - if: $CI_COMMIT_REF_PROTECTED == "true"
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"

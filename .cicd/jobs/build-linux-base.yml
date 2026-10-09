@@ -1,6 +1,6 @@
 .build-linux:
     stage: build
-    image: "${CI_REGISTRY_IMAGE}/linux-builder"
+    image: "${LINUX_BUILDER_IMAGE}"
     # Will be executed on runner with linux tag - that assumed to run on linux host
     tags:
         - linux
