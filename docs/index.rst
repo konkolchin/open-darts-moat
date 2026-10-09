@@ -30,6 +30,8 @@ Welcome to open-DARTS documentation!
 
    for_developers/darts_gitlab_setup.md
    for_developers/parallel_operators.md
+   containers/docker_windows.md
+   containers/docker_linux.md
 
 .. toctree::
    :maxdepth: 2
