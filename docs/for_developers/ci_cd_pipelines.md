@@ -1,5 +1,50 @@
 # CI/CD pipelines
 
+## When the builder images are rebuilt
+
+Both builder images (Linux: `docker-image-builder`, Windows: `windows-image-builder`, both in
+`.cicd/jobs/build-images.yml`) are rebuilt by content, not by schedule.
+
+**What triggers a rebuild.** Each image gets the tag `sha-<hash>`, where the hash covers
+
+| Image | Files in the hash |
+|---|---|
+| Linux | `.cicd/build-linux/Dockerfile`, `.cicd/build-linux/Toolchain.cmake`, `.cicd/jobs/build-images.yml` |
+| Windows | `.cicd/build-windows/Dockerfile`, `.cicd/jobs/build-images.yml`, and the Python build argument `GMSH_PY_VER` |
+
+If a tag with this hash is already in the registry, the build is skipped. Otherwise the image is built, so editing any
+of the files above is what updates an image. `UPDATE_DOCKER_IMAGE=1` (a variable of a manual or scheduled pipeline)
+rebuilds the image regardless.
+
+- `build-images.yml` is hashed as a whole, so **any edit of this file rebuilds both images**, also an edit of an
+  unrelated job in it. A Windows rebuild takes hours (the job timeout is 6 hours).
+- These do **not** trigger a rebuild: changes to `helper_scripts/*.ps1` and other scripts (jobs read them from the
+  repository), and new versions of the base images (`ubuntu:18.04`, `servercore:ltsc2022`). The Linux Dockerfile
+  also installs the latest Miniforge and the current apt packages, so an image rebuilt later can differ from the
+  previous one even for the same Dockerfile. Nothing rebuilds the images on a schedule; use a scheduled pipeline with
+  `UPDATE_DOCKER_IMAGE=1` if periodic refreshes are wanted.
+- Pinned downloads (CMake, Miniforge and Git on Windows; GCC, CMake and `mold` on Linux) change only when the
+  Dockerfile is edited. When a Windows version is bumped, update its SHA256 in the Dockerfile as well.
+
+**Which pipelines run the image builders.** Pipelines on protected branches, merge request pipelines, pipelines on
+`main` or a release tag, and any pipeline with `TEST_CUSTOM_BRANCH=1`, `TEST_ALL_PYTHONS=1` or
+`UPDATE_DOCKER_IMAGE=1`.
+
+**Which image the jobs use.**
+- In a merge request pipeline that changes one of the hashed files, the image is built and the `sha-<hash>` tag is
+  pushed; the build jobs of that pipeline are meant to use it (see the image selection notes below).
+- `latest` moves only when an image is actually built in a pipeline on a protected branch or a release tag, i.e. after
+  a merge to `development` or `main` (push pipelines), or in a web or scheduled pipeline there. Until then, pipelines
+  without their own image use the previous `latest`.
+- **Limitation:** if the `sha-<hash>` tag already exists, for example because the merge request pipeline pushed it, the
+  pipeline on the protected branch after the merge skips the build and does not move `latest`. Run a pipeline on
+  `development` (or `main`) with `UPDATE_DOCKER_IMAGE=1` to publish `latest`.
+
+**Updating an image on purpose.** Edit the Dockerfile, open a merge request and check in the pipeline log that the image
+builder printed the new `sha-<hash>` and which image the build jobs pulled; after merging, publish `latest` as
+described above. Every Dockerfile change leaves a `sha-` tag in the container registry, so old tags need a cleanup
+policy (Settings > Packages and registries > Container registry cleanup policies).
+
 ## Linux builder image
 
 The Linux build jobs run in a Docker image defined in `.cicd/build-linux/Dockerfile`
