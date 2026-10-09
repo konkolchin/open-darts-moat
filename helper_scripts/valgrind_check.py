@@ -23,6 +23,9 @@ valgrind_models = [
     'GeoRising',
     'CoaxWell',
     'chemistry/carbonated_water',
+    'THM_vs_geomech_proxy',
+    'displaced_fault_reactivation',
+    'SPE10_mech',
 ]
 
 # if the user passed extra models, append them (comma-separated):

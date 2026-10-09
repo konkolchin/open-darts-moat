@@ -3,12 +3,9 @@
 Mirrors helper_scripts/valgrind_check.py's structure and conventions -- see
 that file for the general pattern this follows (per-model subprocess, log
 parsing rather than trusting the tool's own exit code, one summary file per
-model). The two differ in what they check (leaks vs. races) and, necessarily,
-in how much they can run: ThreadSanitizer's runtime overhead (roughly 5-15x
-native, worse for HYPRE's AMG setup) rules out reusing valgrind_check.py's
-full model list in any reasonable CI time budget, so this list is
-deliberately small and biased toward models that actually exercise the
-OpenMP/MT engine + wells path, not toward physics coverage.
+model). The two differ in what they check (leaks vs. races). The model list
+is valgrind_check.py's list plus the mechanics/poroelastic models, so every
+model is run for both leaks and races.
 
 Requires a build with -T / ENABLE_TSAN=ON (helper_scripts/build_darts_cmake.sh).
 CI uses -A (Clang + LLVM libomp, no compile-time ignorelist) with TSAN_ARCHER=1;
@@ -24,13 +21,26 @@ import subprocess
 import sys
 import time
 
-# Deliberately short: see the module docstring. nx=100, 1D, dead-oil-with-wells
-# -- small enough to finish under TSan in CI time, while still exercising the
-# MT engine's parallel Jacobian assembly and well-block evaluation (the two
-# call paths whose interaction produced the interpolator cache race this job
-# exists to catch a regression of).
 tsan_models = [
+    '2ph_comp',
+    '2ph_comp_solid',
     '2ph_do',
+    '2ph_geothermal',
+    '2ph_geothermal_mass_flux',
+    '2ph_do_thermal_mpfa',
+    '3ph_comp_w',
+    '3ph_do',
+    '3ph_bo',
+    'Uniform_Brugge',
+    'Chem_benchmark_new',
+    'CCS',
+    'GeoRising',
+    'CoaxWell',
+    'chemistry/carbonated_water',
+    '1ph_1comp_poroelastic_analytics',
+    'THM_vs_geomech_proxy',
+    'displaced_fault_reactivation',
+    'SPE10_mech',
 ]
 
 # if the user passed extra models, append them (comma-separated):
@@ -203,6 +213,8 @@ def run_tsan_for_model(model, libtsan, archer_lib=None, timeout=TSAN_TIMEOUT):
     log_path = os.path.join(abs_log_folder, f'{model}.tsan.log')
     prog_out = os.path.join(abs_log_folder, f'{model}.log')
     summary_file = os.path.join(abs_log_folder, f'{model}.summary.txt')
+    # nested model names (e.g. chemistry/carbonated_water) need their log subfolder
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
 
     py_snippet = (
         'import sys, os; '
