@@ -17,8 +17,8 @@
         OD_CMAKE_ARGS: "-D OPENDARTS_INTERPOLATOR_PROFILE=MINIMAL"
     before_script:
         # Load the MS Build Tools environment into this PowerShell session.
-        # The docker-windows executor bypasses the image ENTRYPOINT, so vcvars
-        # has to be imported explicitly.
+        # The job shell is started by the docker-windows executor and does not
+        # reliably inherit the ENTRYPOINT's vcvars, so import it explicitly.
         - .\helper_scripts\build_vars.ps1
         - if (-not ($env:PATH.Split(';') -contains $env:CONDA_BIN_PATH)) { $env:PATH = "$env:CONDA_BIN_PATH;$env:PATH" }
         - $condaRoot = Split-Path $env:CONDA_BIN_PATH -Parent

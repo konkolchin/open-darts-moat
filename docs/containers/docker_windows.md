@@ -83,8 +83,8 @@ The `-BOS` jobs build and test the proprietary BOS solvers and run only when `RU
   Dockerfile is therefore tested on its own image. When `windows-image-builder` does not run, the jobs use the default
   `.../windows-builder:latest` from `.gitlab-ci.yml`. A `WINDOWS_BUILDER_IMAGE` pipeline variable takes precedence
   over both, which allows pinning a specific tag.
-- **MSVC environment.** The docker-windows executor does not run the image `ENTRYPOINT`, so the jobs call
-  `helper_scripts\build_vars.ps1` to import the MSVC environment. It lives in the repository rather than in the
+- **MSVC environment.** The job shell is started by the docker-windows executor and does not reliably inherit
+  the MSVC environment set up by the image `ENTRYPOINT`, so the jobs call `helper_scripts\build_vars.ps1` to import it. It lives in the repository rather than in the
   image, so editing it does not change the image hash and force a full rebuild.
 - **Python version.** Each job creates its own conda environment from `PY_VER`; the Python used inside the image
   (`GMSH_PY_VER`) only serves to build Gmsh. Right after activating the environment, the jobs check that the

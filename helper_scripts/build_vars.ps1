@@ -12,11 +12,11 @@
 #   a batch file can only set variables inside the cmd.exe process that
 #   executes it -- a PowerShell session cannot inherit them.
 #
-#   The builder image works around this with an ENTRYPOINT that runs
-#   vcvars64.bat first (see .cicd/build-windows/Dockerfile). That covers an
-#   interactive "docker run", but NOT CI: the GitLab docker-windows executor
-#   replaces the ENTRYPOINT with its own shell, so a CI job starts with no
-#   compiler environment at all. Two things then fail in build-windows:
+#   The builder image has an ENTRYPOINT that runs vcvars64.bat first (see
+#   .cicd/build-windows/Dockerfile). That covers an interactive "docker run",
+#   but a CI job's script runs in a shell the GitLab docker-windows executor
+#   starts itself, which cannot be relied on to inherit that environment. Two
+#   things then fail in build-windows:
 #     1. CMake cannot find a C++ compiler, and
 #     2. $env:VCToolsRedistDir is empty, so the commands that copy
 #        msvcp140.dll and the other redist DLLs into the wheel are handed a
