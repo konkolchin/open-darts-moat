@@ -124,6 +124,7 @@ void MechDiscretizer<MODE>::reconstruct_displacement_gradients_per_cell(const TH
 
   // Cells are independent: iteration i writes only u_grads[i] and inner[i] (entries pre-created in init()),
   // so the loop runs in parallel with thread-private scratch matrices.
+  ParallelError par_err;
 #pragma omp parallel
   {
   // thread-private copies of the pre-allocated working matrices
@@ -168,6 +169,8 @@ void MechDiscretizer<MODE>::reconstruct_displacement_gradients_per_cell(const TH
 #pragma omp for schedule(dynamic, 32)
   for (index_t i = 0; i < n_matrix_cells; i++)
   {
+	if (par_err.failed()) continue;
+
 	st.clear();
 
 	// Build the system from the continuity at the interfaces
@@ -588,10 +591,12 @@ void MechDiscretizer<MODE>::reconstruct_displacement_gradients_per_cell(const TH
 	}
 	catch (const std::exception&)
 	{
-	  throw "Matrix is not invertible";
+	  par_err.set("Matrix is not invertible");
+	  continue;
 	}
   }
   } // end of omp parallel
+  par_err.rethrow();
 
   keep_same_stencil_gradients();
 

@@ -377,6 +377,7 @@ void Discretizer::reconstruct_pressure_gradients_per_cell(const BoundaryConditio
 
 	// matrix cells are independent: iteration i writes only p_grads[i],
 	// so the loop runs in parallel with thread-private scratch matrices
+	ParallelError par_err;
 #pragma omp parallel
 	{
 	// thread-private copies of the pre-allocated working matrices
@@ -395,6 +396,8 @@ void Discretizer::reconstruct_pressure_gradients_per_cell(const BoundaryConditio
 #pragma omp for schedule(dynamic, 64)
 	for (int i = 0; i < n_matrix_cells; i++)
 	{
+		if (par_err.failed()) continue;
+
 		// Resize the dims of A and R that depend on the amount of connections
 		conns_num = 0;// mesh->adj_matrix_offset[i + 1] - mesh->adj_matrix_offset[i];
 		for (int j = mesh->adj_matrix_offset[i]; j < mesh->adj_matrix_offset[i + 1]; j++)
@@ -524,7 +527,8 @@ void Discretizer::reconstruct_pressure_gradients_per_cell(const BoundaryConditio
 				if (!all_finite(to_invert))
 				{
 					report_gradient_lsq_failure("pressure", i, mesh, A, to_invert, temp_stencil, stencil_size);
-					throw std::runtime_error("non-finite pressure gradient least-squares inverse");
+					par_err.set("Matrix is not invertible");
+					continue;
 				}
 
 				auto& cur_grad = p_grads[i];
@@ -535,7 +539,8 @@ void Discretizer::reconstruct_pressure_gradients_per_cell(const BoundaryConditio
 			}
 			catch (const std::exception&)
 			{
-				throw std::runtime_error("Matrix is not invertible");
+				par_err.set("Matrix is not invertible");
+				continue;
 			}
 
 #ifdef DEBUG_TRANS
@@ -564,6 +569,7 @@ void Discretizer::reconstruct_pressure_gradients_per_cell(const BoundaryConditio
 		}
 	}
 	} // end of omp parallel
+	par_err.rethrow();
 
 	// loop through the adjacency matrix (fracture cells)
 	// serial: fracture cells are typically few and share the pre-allocated SVD scratch matrices
@@ -771,6 +777,7 @@ void Discretizer::reconstruct_pressure_temperature_gradients_per_cell(const Boun
 
   // matrix cells are independent: iteration i writes only p_grads[i] / t_grads[i],
   // so the loop runs in parallel with thread-private scratch matrices
+  ParallelError par_err;
 #pragma omp parallel
   {
   // thread-private copies of the pre-allocated working matrices
@@ -792,6 +799,8 @@ void Discretizer::reconstruct_pressure_temperature_gradients_per_cell(const Boun
 #pragma omp for schedule(dynamic, 64)
   for (int i = 0; i < n_matrix_cells; i++)
   {
+	if (par_err.failed()) continue;
+
 	// Resize the dims of A and R that depend on the amount of connections
 	conns_num = 0;// mesh->adj_matrix_offset[i + 1] - mesh->adj_matrix_offset[i];
 	for (int j = mesh->adj_matrix_offset[i]; j < mesh->adj_matrix_offset[i + 1]; j++)
@@ -981,7 +990,8 @@ void Discretizer::reconstruct_pressure_temperature_gradients_per_cell(const Boun
 		if (!all_finite(to_invert))
 		{
 		  report_gradient_lsq_failure("pressure", i, mesh, A_p, to_invert, temp_stencil, stencil_size);
-		  throw std::runtime_error("non-finite pressure gradient least-squares inverse");
+		  par_err.set("Pressure gradient matrix is not invertible");
+		  continue;
 		}
 
 		auto& cur_grad = p_grads[i];
@@ -992,7 +1002,8 @@ void Discretizer::reconstruct_pressure_temperature_gradients_per_cell(const Boun
 	  }
 	  catch (const std::exception&)
 	  {
-		throw std::runtime_error("Pressure gradient matrix is not invertible");
+		par_err.set("Pressure gradient matrix is not invertible");
+		continue;
 	  }
 
 	  // computing the least squares solution for nabla \theta = (A^T * A) ^(-1) * (A^T) * R
@@ -1007,7 +1018,8 @@ void Discretizer::reconstruct_pressure_temperature_gradients_per_cell(const Boun
 		if (!all_finite(to_invert))
 		{
 		  report_gradient_lsq_failure("temperature", i, mesh, A_th, to_invert, temp_stencil, stencil_size);
-		  throw std::runtime_error("non-finite temperature gradient least-squares inverse");
+		  par_err.set("Temperature gradient matrix is not invertible");
+		  continue;
 		}
 
 		Matrix tempGrad = to_invert * A_th.transpose() * R_th;
@@ -1019,7 +1031,8 @@ void Discretizer::reconstruct_pressure_temperature_gradients_per_cell(const Boun
 	  }
 	  catch (const std::exception&)
 	  {
-		throw std::runtime_error("Temperature gradient matrix is not invertible");
+		par_err.set("Temperature gradient matrix is not invertible");
+		continue;
 	  }
 
 #ifdef DEBUG_TRANS
@@ -1048,6 +1061,7 @@ void Discretizer::reconstruct_pressure_temperature_gradients_per_cell(const Boun
 	}
   }
   } // end of omp parallel
+  par_err.rethrow();
 
   // loop through the adjacency matrix (fracture cells)
   // serial: fracture cells are typically few and share the pre-allocated SVD scratch matrices
