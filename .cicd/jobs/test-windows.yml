@@ -17,9 +17,9 @@
         - if (Test-Path $condaHookPath) { (& $condaHookPath) | Out-Null }
         # Initialize conda environment
         - conda create --name $env:CONDA_ENV python=$env:PY_VER --yes -q
-        # `conda activate` does not take effect in this executor: put the env on PATH explicitly.
-        - $env:CONDA_PREFIX = Join-Path $condaRoot "envs\$env:CONDA_ENV"
-        - $env:PATH = "$env:CONDA_PREFIX;$env:CONDA_PREFIX\Scripts;$env:CONDA_PREFIX\Library\bin;$env:PATH"
+        - conda activate $env:CONDA_ENV
+        # Fail fast if activation did not put the requested interpreter first on PATH
+        # (the Miniforge base python would make pip resolve wheels for the wrong version).
         - python -c "import sys; v='%d.%d' % sys.version_info[:2]; print('python', v, sys.executable); sys.exit(0 if v == '$env:PY_VER' else 1)"
         # enable unbuffered output so that everything goes to log file in a correct order
         - $env:PYTHONUNBUFFERED = 1
