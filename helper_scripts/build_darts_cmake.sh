@@ -466,7 +466,23 @@ if [[ -n "${OD_CMAKE_ARGS:-}" ]]; then
 fi
 
 echo -e "CMake options: $cmake_options\n" # Report to user the CMake options
-cmake $cmake_options .. 2>&1 | tee ../make_darts.log
+
+# Run a build step with its output going to make_darts.log only (keeps the CI
+# job log short). On failure, print the end of the log so the error is visible
+# without downloading the artifact, then fail the script.
+run_logged() {
+    local rc=0
+    "$@" >> ../make_darts.log 2>&1 || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+        echo "ERROR: '$*' failed (exit $rc); last 200 lines of $(cd .. && pwd)/make_darts.log:" >&2
+        tail -n 200 ../make_darts.log >&2
+        exit "$rc"
+    fi
+}
+
+echo "-- open-DARTS CMake/compiler output is written to $(cd .. && pwd)/make_darts.log"
+: > ../make_darts.log
+run_logged cmake $cmake_options ..
 
 # Build and install openDARTS
 # Under valgrind (-O2 -g) the auto-generated super_part*.cpp / rates_part*.cpp /
@@ -486,9 +502,9 @@ if [[ "$valgrind" == true || "$tsan" == true ]]; then
     if [[ "$NT" -lt "$HEAVY_NT" ]]; then HEAVY_NT="$NT"; fi
     LOAD_LIMIT=$(( NT / 2 > 0 ? NT / 2 : 1 ))
     echo "-- Pre-building interpolators target with -j $HEAVY_NT -l $LOAD_LIMIT (valgrind/tsan OOM mitigation)"
-    make interpolators -j "$HEAVY_NT" -l "$LOAD_LIMIT" 2>&1 | tee -a ../make_darts.log
+    run_logged make interpolators -j "$HEAVY_NT" -l "$LOAD_LIMIT"
 fi
-cmake --build . --target install --parallel "$NT" 2>&1 | tee -a ../make_darts.log
+run_logged cmake --build . --target install --parallel "$NT"
 
 # Test
 if [[ "$testing" == true ]]; then
