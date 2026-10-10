@@ -1030,7 +1030,7 @@ class DartsModel:
         # stream whatever `verbose` is: a redirected run keeps its log on that
         # stream, and the log is what a finished (or crashed) run is read back
         # from, while print() writes to Python's stdout, which no redirect
-        # captures. The console copy stays gated on `verbose`, as before -- in a
+        # captures. The console copy stays gated on `verbose` -- in a
         # redirected run the two land in different places, in an unredirected one
         # both are the terminal, so the line is then said twice.
         self.nonlinear_solver.stats.log()

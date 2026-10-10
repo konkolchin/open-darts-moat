@@ -1311,8 +1311,7 @@ class PhysicsBase:
                 # Older spellings of the same interpolator identity, most recent first.
                 # The untagged-region spelling is only safe for a single-region physics:
                 # with several regions every one of them would fall back onto that one
-                # file, which is exactly the collision the region tag prevents. (It
-                # exists because ElementBasedReactiveFlow used to omit the tag.)
+                # file, which is exactly the collision the region tag prevents.
                 legacy_names = [cache_filename('_adaptive_')]
                 if region and len(getattr(self, 'regions', [0])) <= 1:
                     legacy_names.append(cache_filename('_', region_token=''))

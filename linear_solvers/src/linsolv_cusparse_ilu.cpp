@@ -508,7 +508,7 @@ namespace opendarts
       // step 5: M = L * U. Boost degenerate pivots first so that a singular
       // diagonal block (the exhausted-mineral row) yields a usable, merely
       // under-correcting factorisation instead of aborting the linear solve
-      // and triggering a timestep cut -- see the header for the measurement.
+      // and triggering a timestep cut -- see the header for the rationale.
       if (numeric_boost_enabled && !single_precision && cublas_handle_)
       {
         int imax = 0;
