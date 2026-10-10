@@ -12,14 +12,15 @@ PYTHONPATH=$REPO /oahu/data/avnovikov/mambaforge/envs/skills/bin/python -m unitt
 Status: implementation steps 2-8 of the design are in place. `spec.py` (study document, schema,
 identities, seed ledger), `journal.py` (study directory, atomic manifests, journal, provenance),
 `cost.py` (simulation counts, worker sizing, estimates), `adapter.py` + `adapters/`
-(model lifecycle; Brugge proxy, testbench Egg and Johansen, GeoRising doublet), `members.py` (parameter families, log-perm field),
+(model lifecycle; Brugge proxy, testbench Egg, Johansen and the UNISIM CO2-WAG bed, GeoRising doublet), `members.py` (parameter families, log-perm field),
 `executor.py` (one process per simulation, walltime, retries, rusage), `ensemble.py` (LHS, Sobol,
 Morris, Saltelli; bootstrap percentiles and indices), `esmda.py` (ES-MDA over dageo, diagonal
-noise, spatial localization, twin truths, gates), `optimize.py` (exhaustive well placement),
+noise, spatial localization, twin truths, gates), `optimize.py` (exhaustive well placement; a grid over decisions on common scenarios with constraints),
+`objectives.py` (objectives computed from the observations),
 `gates.py`, `cli.py` (`python -m workflows estimate|run|truth|analyze`), `plotting.py` (style and
 command line of the figure scripts in the study skills), `evals/` (sandboxed,
 brokered agent evaluation with hidden references). Not implemented: adjoint and derivative-free
-drivers, surrogates, robust objectives, full-field Brugge bed, packaging.
+drivers, surrogates, CVaR objectives, full-field Brugge bed, packaging.
 
 ## Run an agent on a prompt
 
@@ -40,8 +41,10 @@ PYTHONPATH=$REPO $PY -m workflows.evals.controller --runner claude --model claud
 # (OPENAI_BASE_URL points it at another OpenAI-compatible server)
 ```
 
-- A prompt may use `{repo}`, `{python}`, `{run_dir}`, `{testbench}` and `{store}`. The two
-  questions of the first weak-model tests are in `workflows/evals/prompts/`.
+- A prompt may use `{repo}`, `{python}`, `{run_dir}`, `{testbench}` and `{store}`. The questions
+  of the agent tests are in `workflows/evals/prompts/`: uncertainty quantification on the doublet and
+  Johansen (`*-uq.md`) and optimization of the doublet NPV, the Johansen injector and the CO2-WAG
+  schedule (`doublet-npv.md`, `johansen-opt.md`, `co2eor-wag.md`).
 - Limits: `--max-turns` (default 200), `--max-usd` (Claude only), `--timeout-s` (wall time).
   `--reasoning-effort` sets the Codex `model_reasoning_effort` (`gpt-6-luna`: none, low, medium,
   high, xhigh, max).

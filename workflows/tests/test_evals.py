@@ -551,6 +551,28 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(unset, {"CLAUDECODE", "CLAUDE_CODE_OAUTH_TOKEN"})
             self.assertNotIn(str(login), cmd)  # the login is not mounted
             self.assertNotIn("s3cr3t", " ".join(cmd))
+            self.assertNotIn("CLAUDE_CODE_MAX_CONTEXT_TOKENS", setenv)
+            # a text-only server ends the session on an image: Read is denied image files
+            denied = cmd[cmd.index("--disallowedTools") + 1 :]
+            self.assertIn("Read(//**/*.png)", denied)
+            # told the server's context, Claude Code compacts within it
+            runner = controller.ClaudeCliRunner("qwen-x", context_window=131072)
+            setenv, _ = bwrap_env(built_command(runner, spec, environ))
+            self.assertEqual(setenv["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "131072")
+
+    def test_a_prompt_naming_the_testbench_needs_it_set(self):
+        from workflows.evals import controller
+
+        case = {
+            "name": "x",
+            "prompt": "model_dir {testbench}/models/johansen, data {store}",
+        }
+        with unittest.mock.patch.dict(os.environ, {"TESTBENCH_STORE": "/data"}):
+            os.environ.pop("WORKFLOWS_TESTBENCH", None)
+            with self.assertRaises(RuntimeError) as caught:
+                controller.run_case(case, runner=None, run_root=tempfile.mkdtemp())
+        self.assertIn("WORKFLOWS_TESTBENCH", str(caught.exception))
+        self.assertNotIn("TESTBENCH_STORE", str(caught.exception))
 
     def test_codex_api_on_another_server_needs_the_context_window(self):
         from workflows.evals import controller

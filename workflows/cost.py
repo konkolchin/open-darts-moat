@@ -86,6 +86,10 @@ def planned_simulations(spec: StudySpec) -> int:
         return 2 * int(d["max_iterations"]) * int(d.get("n_starts", 1))
     if spec.workflow == "optimize":
         driver = d.get("driver", "exhaustive")
+        if driver == "grid":
+            # every candidate and the baseline on every scenario (refused candidates included)
+            n_candidates = math.prod(len(values) for values in d["decisions"].values())
+            return (n_candidates + 1) * int(d.get("n_scenarios", 1))
         if driver in ("exhaustive", "robust"):
             n_candidates = d.get("n_candidates", d.get("max_candidates"))
             if n_candidates is None:

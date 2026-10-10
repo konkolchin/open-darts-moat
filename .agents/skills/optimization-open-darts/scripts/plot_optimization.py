@@ -1,7 +1,8 @@
-"""Figures of an optimization from its candidates: an ``optimize`` study folder (well placement),
-an ensemble study swept over the decision variables (``--objective WELL:QUANTITY`` at ``--time``),
-or a CSV table with one row per candidate (``--objective``, ``--x`` and ``--y`` name its columns;
-optional columns ``name`` and ``feasible``).
+"""Figures of an optimization from its candidates: an ``optimize`` study folder (well placement, or
+a grid study: the scenario mean of each candidate, ``--x`` and ``--y`` naming two decisions; a
+pair such as ``well_ij`` fills both axes), an ensemble study swept over the decision variables
+(``--objective WELL:QUANTITY`` at ``--time``), or a CSV table with one row per candidate
+(``--objective``, ``--x`` and ``--y`` name its columns; optional columns ``name`` and ``feasible``).
 
     PYTHONPATH=<repo> <env>/bin/python plot_optimization.py FIGURE SOURCE [options]
 
@@ -10,7 +11,8 @@ map      the objective over two decision variables (the well position, or ``--x`
 ranking  every feasible candidate sorted by objective against the baseline: how flat the optimum
          is and how many candidates beat the baseline
 compare  a quantity over time for the baseline, the best and the next candidates (study sources;
-         default for placement: cumulative oil of the producers, the objective itself)
+         default for placement: cumulative oil of the producers, the objective itself; a grid
+         study: their members of the first scenario)
 animate  the search in the order the candidates finished: the map filling in and the best value
          so far (MP4, or GIF without ffmpeg; the last frame is also written as PNG)
 
@@ -22,6 +24,7 @@ The objective is maximized unless ``--minimize``. Its name, unit and scaling com
 from __future__ import annotations
 
 import csv
+import json
 import sys
 from pathlib import Path
 
@@ -31,6 +34,10 @@ from workflows import plotting as pl
 from workflows.members import DEFAULT_TARGETS
 
 FIGURES = ("map", "ranking", "compare", "animate")
+
+
+def canonical(decisions: dict) -> str:
+    return json.dumps(decisions, sort_keys=True)
 
 
 def from_optimize(study: Path, args, labels) -> dict:
@@ -71,6 +78,80 @@ def from_optimize(study: Path, args, labels) -> dict:
         "study": study,
         "placement": True,
         "wells": {n: xy for n, xy in wells.items() if n != well},
+        "summary": summary,
+    }
+
+
+def from_grid(study: Path, args, labels) -> dict:
+    from workflows.executor import realization_hash
+
+    candidates = pl.read_json(study / "candidates.json")
+    summary = pl.read_json(study / "optimize_summary.json", {})
+    scenarios = pl.read_json(study / "manifest.json", {}).get("scenarios") or [{}]
+    decisions = candidates[0]["decisions"]
+    pair = next(
+        (k for k, v in decisions.items() if isinstance(v, list) and len(v) == 2), None
+    )
+    scalars = [k for k, v in decisions.items() if isinstance(v, int | float)]
+    if args.x or args.y or (not pair and len(scalars) > 1):
+        keys = (args.x or scalars[0], args.y or scalars[-1])
+        if any(k not in scalars for k in keys) or len(scalars) < 2:
+            sys.exit(f"--x and --y: two of the scalar decisions {scalars}")
+
+        def xy(d):
+            return float(d[keys[0]]), float(d[keys[1]])
+    elif pair:
+        keys = (f"{pair}[0]", f"{pair}[1]")
+
+        def xy(d):
+            return float(d[pair][0]), float(d[pair][1])
+    else:  # fewer than two decisions to draw: candidates in a row (ranking and compare work)
+        keys = ("candidate", "candidate")
+        order = {canonical(c["decisions"]): i for i, c in enumerate(candidates)}
+
+        def xy(d):
+            return float(order.get(canonical(d), np.nan)), 0.0
+
+    rows = []
+    for c in candidates:
+        value = c.get("mean")
+        value = None if value is None else float(labels.values("objective", value))
+        x, y = xy(c["decisions"])
+        members = c.get("members") or [{"member": f"candidate {c['candidate']}"}]
+        rows.append(
+            {
+                "name": members[0]["member"],  # its member of the first scenario
+                "x": x,
+                "y": y,
+                "objective": value,
+                "feasible": bool(c.get("feasible")) and value is not None,
+                "text": ", ".join(f"{k} {v}" for k, v in c["decisions"].items()),
+            }
+        )
+    base = summary.get("baseline", {})
+    position = base.get("decisions", {})
+    known = set(position) >= set(decisions)
+    member = "m" + realization_hash({**scenarios[0], **position})[:12]
+    baseline = {
+        "name": member,
+        "x": xy(position)[0] if known else np.nan,
+        "y": xy(position)[1] if known else np.nan,
+        "objective": None
+        if base.get("mean") is None
+        else float(labels.values("objective", base["mean"])),
+    }
+    name = summary.get("objective", {}).get("name", "objective")
+    return {
+        "rows": rows,
+        "baseline": baseline,
+        "baseline_member": member,
+        "keys": keys,
+        "objective": "objective",
+        "default_names": {"objective": f"{name} (mean over scenarios)"},
+        "default_units": {},
+        "study": study,
+        "placement": False,
+        "wells": {},
         "summary": summary,
     }
 
@@ -176,7 +257,8 @@ def load(args, labels) -> dict:
     if source.suffix == ".csv":
         o = from_table(source, args, labels)
     elif (source / "candidates.json").exists():
-        o = from_optimize(source, args, labels)
+        grid = "decisions" in (pl.read_json(source / "candidates.json") or [{}])[0]
+        o = (from_grid if grid else from_optimize)(source, args, labels)
     elif (source / "manifest.json").exists():
         o = from_ensemble(source, args, labels)
     else:
@@ -433,7 +515,8 @@ def compare(o, args, labels, plt):
         sys.exit("--quantity: one or more WELL:QUANTITY keys of the member results")
     text = {r["name"]: r["text"] for r in o["ranked"]}
     top = [r["name"] for r in o["ranked"][: min(args.top, 3)]]
-    lines = [("baseline", "baseline", pl.INK2, 2.0)] if "baseline" in results else []
+    base = o.get("baseline_member", "baseline")
+    lines = [(base, "baseline", pl.INK2, 2.0)] if base in results else []
     lines.append((top[0], f"best: {text[top[0]]}", pl.ACCENT, 2.4))
     lines += [
         (

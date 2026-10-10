@@ -8,10 +8,24 @@ default 960) and ``azimuth_deg`` (default 0) of the doublet, ``wells`` ({"INJ": 
 wells) and ``inj_temp`` (K).
 The injector and producer sit ``spacing_m`` apart on a line through cell (30, 30) at
 ``azimuth_deg`` from the j axis, which is the channel direction of the Egg fields: 0 places the
-wells along the channels, 90 across them. Wells go to the nearest cells and stay at least 285 m
-from the grid edges. The defaults give the model's wells, INJ (30, 14) and PRD (30, 46).
+wells along the channels, 90 across them. Wells go to the nearest cells; the spacing bounds keep
+them at least 285 m from the grid edges. The defaults give the model's wells, INJ (30, 14) and PRD (30, 46).
 The Egg fields are read from the store and are not part of the input hash. Observed quantities of
 the wells INJ and PRD: ``BHP`` (bar) and ``BHT`` (K).
+
+Objective ``heat_npv`` of optimize studies (observe INJ and PRD, BHP and BHT): net present value in
+million euro at the last report time, with the economic model and parameters of Willems et al. (2017,
+Geothermics 68, Table 1 and Eqs. 2 to 4) as the defaults of ``heat_npv``; every one can be set in
+``design.objective``. Heat ``rho c Q (T_PRD - inj_temp)`` sold at ``heat_price``, pump energy
+``Q (BHP_INJ - BHP_PRD) / pump_efficiency`` bought at ``electricity_price``, both discounted
+continuously at ``discount_rate`` per year; CAPEX: two wells of a vertical section and a deviated
+section to the reservoir depth, half the distance of the well cells apart (Eq. 4) at ``well_cost``
+per km, pump, heat
+exchanger and separator, ``contingency`` on these, insurance; OPEX ``opex_share`` of CAPEX per year;
+a pump work-over every ``workover_years``. Pre-tax: no tax, depreciation or feed-in tariff, and no
+down-time. Reported next to it: CAPEX, the discounted heat, pump and OPEX terms and the lifetime
+(years until the production temperature has fallen ``lifetime_drop_k`` below its first value; the
+horizon when it has not).
 """
 
 from __future__ import annotations
@@ -23,6 +37,7 @@ from pathlib import Path
 import numpy as np
 
 from workflows.adapter import ModelAdapter
+from workflows.objectives import integral
 from workflows.spec import ObservationSpec
 
 # permeability fields of the Egg data set in the testbench store
@@ -31,6 +46,74 @@ EGG_FIELDS = "raw/egg/*/extracted/*/Permeability_Realizations/PERM{}_ECL.INC"
 KEYS = {"realization", "spacing_m", "azimuth_deg", "wells", "rate", "inj_temp"}
 # centre cell of the doublet and the bounds of the well spacing (m) on the 30 m cells
 CENTRE, SPACING_M = np.array([30, 30]), (600.0, 1200.0)
+YEAR_S = 365.25 * 86400.0
+
+
+def heat_npv(
+    observed: dict,
+    realization: dict,
+    *,
+    heat_price: float = 6.0,
+    electricity_price: float = 22.22,
+    discount_rate: float = 0.07,
+    well_cost: float = 1.5,
+    facilities: float = 0.7,
+    contingency: float = 0.1,
+    insurance: float = 0.69,
+    opex_share: float = 0.05,
+    workover: float = 0.25,
+    workover_years: float = 5.0,
+    pump_efficiency: float = 0.6,
+    water_density: float = 1050.0,
+    heat_capacity: float = 4200.0,
+    vertical_m: float = 1500.0,
+    depth_m: float = 2075.0,
+    lifetime_drop_k: float = 7.5,
+) -> dict:
+    """Net present value [million euro] of a doublet member; see the module docstring.
+
+    Defaults from Willems et al. (2017): Table 1 (prices in euro per GJ; well cost per km, pump,
+    heat exchanger and separator (``facilities``), work-over and insurance in million euro), Eq. 3
+    (water density) and Eq. 4 (vertical section). ``depth_m`` is the deepest perforated cell centre
+    of the model; heat capacity and pump efficiency are assumed.
+    """
+    years = np.asarray(observed["time"], dtype=float) / 365.25
+    values = observed["values"]
+    t_prd = np.asarray(values["PRD:BHT"], dtype=float)
+    dp = np.asarray(values["INJ:BHP"], dtype=float) - np.asarray(
+        values["PRD:BHP"], dtype=float
+    )
+    q = realization.get("rate", 8000.0) / 86400.0  # m3/s
+    heat_w = (
+        water_density * heat_capacity * q * (t_prd - realization.get("inj_temp", 300.0))
+    )
+    pump_w = q * dp * 1e5 / pump_efficiency
+    discount = (1.0 + discount_rate) ** -years
+    # W over years -> J (YEAR_S) -> GJ -> euro -> million euro
+    heat = integral(years, heat_w * discount) * YEAR_S / 1e15 * heat_price
+    pump = integral(years, pump_w * discount) * YEAR_S / 1e15 * electricity_price
+    cells = well_cells(realization)  # the cells the wells are placed in
+    (i1, j1), (i2, j2) = cells["INJ"], cells["PRD"]
+    half = 0.5 * 30.0 * float(np.hypot(i1 - i2, j1 - j2))
+    well_m = vertical_m + np.hypot(depth_m - vertical_m, half)
+    capex = (2 * well_m / 1e3 * well_cost + facilities) * (1 + contingency) + insurance
+    horizon = float(years[-1])
+    opex = opex_share * capex * integral(years, discount)
+    overs = np.arange(workover_years, horizon - 1e-9, workover_years)  # none at the end
+    opex += workover * float(np.sum((1.0 + discount_rate) ** -overs))
+    below = np.nonzero(t_prd <= t_prd[0] - lifetime_drop_k)[0]
+    lifetime = float(years[below[0]]) if below.size else horizon
+    return {
+        "value": heat - pump - opex - capex,
+        "capex": capex,
+        "heat": heat,
+        "pump": pump,
+        "opex": opex,
+        "lifetime_years": lifetime,
+    }
+
+
+heat_npv.requires = ("INJ:BHP", "PRD:BHP", "PRD:BHT")
 
 
 def well_cells(r: dict) -> dict:
@@ -100,9 +183,18 @@ class Adapter(ModelAdapter):
 
     input_patterns = ("model.py", "permXVanEssen.in")
     member_seconds = (2.0, 10.0)
+    objectives = {"heat_npv": heat_npv}
 
     def realization_keys(self) -> set:
         return set(KEYS)
+
+    def infeasible(self, realization: dict) -> str | None:
+        """Spacing outside its bounds, or ``wells`` together with the geometry keys."""
+        try:
+            well_cells(realization)
+        except (KeyError, TypeError, ValueError) as exc:
+            return str(exc).strip("'\"")
+        return None
 
     def build(self, paths: dict, realization: dict):
         """Construct the member's model from the staged inputs and initialize on its platform."""

@@ -76,6 +76,11 @@ def openai_api(base_url: str) -> bool:
     return (urlparse(base_url).hostname or "").endswith(".openai.com")
 
 
+def anthropic_api(base_url: str) -> bool:
+    """Whether ``base_url`` is the Anthropic API rather than another compatible server."""
+    return (urlparse(base_url).hostname or "").endswith("anthropic.com")
+
+
 def _timed(
     cmd: list, cwd: Path, timeout_s: float, rusage_file: Path | None = None
 ) -> AgentRun:
@@ -145,10 +150,18 @@ class ClaudeCliRunner:
     turn and kills background tasks then, so commands run in the foreground with a Bash timeout
     as long as the run. Claude Code uses its login; with ``ANTHROPIC_BASE_URL`` (an
     Anthropic-compatible server) it uses ``ANTHROPIC_AUTH_TOKEN`` or ``ANTHROPIC_API_KEY`` and
-    every model alias names ``model_id``.
+    every model alias names ``model_id``. ``context_window`` is the context of a model Claude Code
+    does not know (``CLAUDE_CODE_MAX_CONTEXT_TOKENS``): it compacts within it instead of within the
+    window it assumes, which can exceed the server's and end the run with an API error. On a
+    server other than the Anthropic API, Read is denied image files: llama-server answers an image
+    with an error (HTTP 500) that ends the session, unless it has a vision projector.
     """
 
     ALLOWED_TOOLS = "Bash,Read,Write,Edit,Glob,Grep,Skill"
+    # image files Read would send as images (absolute paths: //)
+    IMAGE_READS = tuple(
+        f"Read(//**/*.{ext})" for ext in ("png", "jpg", "jpeg", "gif", "webp")
+    )
     # the variables through which Claude Code picks a model by itself
     MODEL_VARIABLES = (
         "ANTHROPIC_MODEL",
@@ -160,8 +173,15 @@ class ClaudeCliRunner:
         "CLAUDE_CODE_SUBAGENT_MODEL",
     )
 
-    def __init__(self, model_id: str, max_turns: int = 200, timeout_s: float = 3600.0):
+    def __init__(
+        self,
+        model_id: str,
+        max_turns: int = 200,
+        timeout_s: float = 3600.0,
+        context_window: int | None = None,
+    ):
         self.model_id, self.max_turns, self.timeout_s = model_id, max_turns, timeout_s
+        self.context_window = context_window
 
     def run(
         self, prompt: str, sandbox: SandboxSpec, env: dict, budget: dict
@@ -198,7 +218,12 @@ class ClaudeCliRunner:
         env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] = "1"
         timeout_ms = str(int(self.timeout_s * 1000))
         env["BASH_DEFAULT_TIMEOUT_MS"] = env["BASH_MAX_TIMEOUT_MS"] = timeout_ms
-        if os.environ.get("ANTHROPIC_BASE_URL"):
+        if self.context_window:
+            env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = str(self.context_window)
+        base_url = os.environ.get("ANTHROPIC_BASE_URL")
+        if base_url and not anthropic_api(base_url):
+            argv += ["--disallowedTools", *self.IMAGE_READS]
+        if base_url:
             env.update(dict.fromkeys(self.MODEL_VARIABLES, self.model_id))
             env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
             sandbox.credentials = None  # the login is not sent to another server
@@ -394,7 +419,17 @@ def run_case(
 
     The prompt may use ``{repo}``, ``{python}``, ``{run_dir}``, ``{testbench}`` and ``{store}``;
     the testbench checkout (``WORKFLOWS_TESTBENCH``) and data store (``TESTBENCH_STORE``) are
-    mounted read-only when set."""
+    mounted read-only when set, and a prompt that names one needs it set."""
+    unset = [
+        name
+        for key, name in (
+            ("{testbench}", "WORKFLOWS_TESTBENCH"),
+            ("{store}", "TESTBENCH_STORE"),
+        )
+        if key in case["prompt"] and not os.environ.get(name)
+    ]
+    if unset:  # the agent would get an empty path and search the machine for the data
+        raise RuntimeError(f"the prompt needs {', '.join(unset)} in the environment")
     if not available():
         raise RuntimeError("evaluation runs need a sandbox: bwrap or apptainer")
     run_root = Path(run_root).resolve()
@@ -590,7 +625,7 @@ def main(argv: list | None = None) -> int:
     parser.add_argument(
         "--context-window",
         type=int,
-        help="Codex runners: the context of the model in tokens (needed on another server)",
+        help="the context of the model in tokens (needed on another server)",
     )
     args = parser.parse_args(argv)
     if args.runner == "codex-api" and not os.environ.get("OPENAI_API_KEY"):
@@ -607,7 +642,9 @@ def main(argv: list | None = None) -> int:
         case = {"name": prompt.stem, "prompt": prompt.read_text(), "budget": budget}
         case["git"] = True  # no hidden truth: studies inside record the code revision
     if args.runner == "claude":
-        runner = ClaudeCliRunner(args.model, timeout_s=args.timeout_s)
+        runner = ClaudeCliRunner(
+            args.model, timeout_s=args.timeout_s, context_window=args.context_window
+        )
     else:
         api, effort = args.runner == "codex-api", args.reasoning_effort
         runner = CodexCliRunner(

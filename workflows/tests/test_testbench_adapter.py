@@ -59,6 +59,46 @@ class TestbenchAdapterTests(unittest.TestCase):
         with self.assertRaises(ValueError):  # a limit above the cap
             self.member("johansen", {"bhp_max": 465.0}, wells, ["bhp"], times)
 
+    def test_johansen_fault_columns_and_candidate_rules(self):
+        from workflows.adapters.testbench import Adapter
+
+        times, wells = [182.625, 365.25], ["INJ"]
+        quantities = ["co2_injected_kg", "co2_mass_fault_columns_kg"]
+        values = self.member("johansen", {}, wells, quantities, times)
+        # after one year CO2 has not reached the faults: only the added mass counts, so about zero
+        self.assertLess(
+            abs(values["INJ:co2_mass_fault_columns_kg"][-1]),
+            1e-6 * values["INJ:co2_injected_kg"][-1],
+        )
+        adapter = Adapter(TESTBENCH / "models" / "johansen")
+        self.assertIsNone(adapter.infeasible({"well_ij": [48, 48]}))
+        self.assertIn("fault column", adapter.infeasible({"well_ij": [42, 40]}))
+        self.assertIn("edge", adapter.infeasible({"well_ij": [30, 50]}))
+
+    def test_unisim_co2wag_stores_what_it_injects(self):
+        from workflows.adapters.testbench import Adapter
+
+        times, wells = [45.65625, 91.3125], ["FIELD"]
+        quantities = [
+            "co2_injected_t",
+            "co2_stored_t",
+            "co2_in_place_change_t",
+            "sweep_efficiency",
+        ]
+        values = self.member(
+            "unisim", {"wag_ratio": 0.0, "prod_bhp": 240.0}, wells, quantities, times
+        )
+        stored = values["FIELD:co2_stored_t"][-1]
+        self.assertGreater(values["FIELD:co2_injected_t"][-1], 1e5)
+        self.assertAlmostEqual(
+            values["FIELD:co2_in_place_change_t"][-1] / stored, 1.0, places=3
+        )
+        self.assertGreater(values["FIELD:sweep_efficiency"][-1], 0.0)
+        adapter = Adapter(TESTBENCH / "models" / "unisim")
+        self.assertIn("cap", adapter.infeasible({"inj_bhp": 350.0}))
+        self.assertIn("would inject", adapter.infeasible({"prod_bhp": 343.2}))
+        self.assertIsNone(adapter.infeasible({"prod_bhp": 240.0, "wag_ratio": 0.5}))
+
 
 if __name__ == "__main__":
     unittest.main()

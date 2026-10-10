@@ -6,7 +6,8 @@ A ``ModelAdapter`` is the only code that touches a ``DartsModel``. Its lifecycle
 absolute paths), ``build`` (construct the model in the worker process from those paths),
 ``apply`` (cheap per-realization knobs), ``run`` (report-step segments) and ``observe`` (the
 observation vector). An adapter may declare the rebuild scope of each realization key
-(``rebuild_scope``).
+(``rebuild_scope``); for optimize studies it may add objectives (``objectives``) and refuse decisions
+before they are simulated (``infeasible``).
 
 A realization is a dict from realization keys to values; a parameter of a study reaches a key
 through ``args.target``. An adapter lists its keys and observed quantities in its module docstring
@@ -146,6 +147,8 @@ class ModelAdapter(abc.ABC):
     input_patterns: tuple = ()
     rebuild_scope: dict = {}  # realization key -> "cheap" | "physics" | "geometry"
     member_seconds: tuple = (10.0, 30.0)
+    # objectives of optimize studies beyond workflows.objectives.GENERIC: name -> function
+    objectives: dict = {}
 
     def __init__(self, model_dir: str | Path):
         self.model_dir = Path(model_dir).resolve()
@@ -202,6 +205,11 @@ class ModelAdapter(abc.ABC):
         """Realization keys the adapter accepts, checked against the study's parameter targets
         before any member runs; ``None`` when the adapter does not declare them."""
         return set(self.rebuild_scope) or None
+
+    def infeasible(self, realization: dict) -> str | None:
+        """Why the decisions of ``realization`` break a rule of the model (bounds, placement),
+        checked before an optimize candidate is simulated; ``None`` when they do not."""
+        return None
 
 
 def load_adapter(dotted: str, model_dir: str | Path) -> ModelAdapter:

@@ -1,7 +1,8 @@
 """Command-line entry point: ``python -m workflows <command> --spec study.json`` (the JSON result is the last stdout line).
 
 Exit status: 0 done, 2 invalid study spec (the problems are in the JSON result), 3 an ensemble or
-optimize run that produced no member result. Progress and waiting messages go to stderr.
+optimize run that produced no member result. Progress and waiting messages go to stderr. ``analyze``
+of an optimize study prints its summary again.
 """
 
 from __future__ import annotations
@@ -63,6 +64,23 @@ def cmd_estimate(args) -> dict:
 
         check_targets(Parameterization.from_specs(spec.parameters), adapter)
     low, high = cost.planned_simulation_range(spec)
+    grid = {}
+    if spec.workflow == "optimize" and spec.design.get("driver") == "grid":
+        from workflows.optimize import grid_plan
+
+        plan = grid_plan(spec, adapter)
+        refused = [c for c in plan["candidates"] if c["refused"]]
+        accepted = len(plan["candidates"]) - len(refused)
+        low = high = (accepted + 1) * len(plan["scenarios"])
+        grid = {
+            "n_candidates": len(plan["candidates"]),
+            "n_refused": len(refused),
+            "refused": [
+                {"decisions": c["decisions"], "reason": c["refused"]}
+                for c in refused[:5]
+            ],
+            "n_scenarios": len(plan["scenarios"]),
+        }
     workers = spec.compute.max_workers or cost.usable_workers(
         spec.compute.threads_per_member, spec.compute.memory_per_member_gb
     )
@@ -73,17 +91,25 @@ def cmd_estimate(args) -> dict:
         failure_rate=0.05 if spec.compute.retries else 0.0,
         extra_runs=int(args.extra_runs),
     )
-    return {"command": "estimate", "planned_range": [low, high], **estimate.to_dict()}
+    return {
+        "command": "estimate",
+        "planned_range": [low, high],
+        **grid,
+        **estimate.to_dict(),
+    }
 
 
-def _short(value):
-    """``value`` with every float rounded to five significant digits."""
+def _short(value, digits: int = 5):
+    """``value`` with every float rounded to ``digits`` significant digits, except decision values
+    (a spec written from the printed output must name the same candidates)."""
     if isinstance(value, float):
-        return float(f"{value:.5g}")
+        return float(f"{value:.{digits}g}")
     if isinstance(value, dict):
-        return {k: _short(v) for k, v in value.items()}
+        return {
+            k: v if k == "decisions" else _short(v, digits) for k, v in value.items()
+        }
     if isinstance(value, list):
-        return [_short(v) for v in value]
+        return [_short(v, digits) for v in value]
     return value
 
 
@@ -146,9 +172,13 @@ def cmd_run(args) -> dict:
             "final": summary["steps"][-1],
         }
     if spec.workflow == "optimize":
-        from workflows.optimize import run_exhaustive
+        from workflows.optimize import run_optimize
 
-        summary = run_exhaustive(spec, args.study, resume=not args.no_resume)
+        summary = run_optimize(spec, args.study, resume=not args.no_resume)
+        if (
+            spec.design.get("driver") == "grid"
+        ):  # seven digits: candidates of a flat top differ late
+            return {"command": "run", "study": args.study, **_short(summary, 7)}
         return {
             "command": "run",
             "study": args.study,
@@ -180,7 +210,14 @@ def cmd_truth(args) -> dict:
 
 def cmd_analyze(args) -> dict:
     from workflows.ensemble import analyze
+    from workflows.journal import StudyStore
 
+    if StudyStore(args.study).read_spec().workflow == "optimize":
+        path = Path(args.study) / "optimize_summary.json"
+        if not path.exists():
+            raise SystemExit(f"{path} does not exist: run the study first")
+        summary = json.loads(path.read_text())
+        return {"command": "analyze", "study": args.study, **_short(summary, 7)}
     analysis = analyze(args.study)
     return {
         "command": "analyze",

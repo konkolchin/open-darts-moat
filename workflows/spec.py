@@ -286,7 +286,6 @@ STUDY_SCHEMA: dict = {
         },
         "parameters": {
             "type": "array",
-            "minItems": 1,
             "items": {
                 "type": "object",
                 "required": ["name", "family"],
@@ -356,6 +355,19 @@ ENSEMBLE_DESIGN_KEYS = {
 }
 
 
+# keys of an optimize design per driver: (required, optional); ``driver`` defaults to exhaustive
+OPTIMIZE_DESIGN_KEYS = {
+    "exhaustive": (
+        {"well"},
+        {"objective", "min_spacing_m", "max_candidates", "n_candidates", "producers"},
+    ),
+    "grid": (
+        {"decisions", "objective"},
+        {"n_scenarios", "constraints", "feasible_share", "baseline"},
+    ),
+}
+
+
 class SpecError(ValueError):
     """An invalid study document; ``problems`` lists every problem as ``"<path>: <message>"``."""
 
@@ -365,23 +377,11 @@ class SpecError(ValueError):
 
 
 def _design_problems(design: dict) -> list:
+    problems = _keys_problems(design, ENSEMBLE_DESIGN_KEYS, "method", "lhs")
+    if problems and problems[0].startswith("$.design.method"):
+        return problems
     method = design.get("method", "lhs")
-    if not isinstance(method, str) or method not in ENSEMBLE_DESIGN_KEYS:
-        return [
-            f"$.design.method: {method!r} is not one of {sorted(ENSEMBLE_DESIGN_KEYS)}"
-        ]
-    required, optional = ENSEMBLE_DESIGN_KEYS[method]
-    allowed = ", ".join(sorted({"method"} | required | optional))
-    problems = [
-        f"$.design: {method} needs {key!r}" for key in sorted(required - set(design))
-    ]
-    for key in sorted(set(design) - required - optional - {"method"}):
-        where = (
-            "it belongs at the top level of study.json"
-            if key in STUDY_SCHEMA["properties"]
-            else f"{method} takes {allowed}"
-        )
-        problems.append(f"$.design: unknown key {key!r} ({where})")
+    required, _ = ENSEMBLE_DESIGN_KEYS[method]
     for key in sorted(required & set(design)):
         size = design[key]
         whole = isinstance(size, int | float) and not isinstance(size, bool)
@@ -394,6 +394,77 @@ def _design_problems(design: dict) -> list:
     return problems
 
 
+def _keys_problems(design: dict, table: dict, kind: str, default: str) -> list:
+    """Unknown, missing or misplaced keys of a design whose ``kind`` (method, driver) selects
+    the keys of ``table``."""
+    choice = design.get(kind, default)
+    if not isinstance(choice, str) or choice not in table:
+        return [f"$.design.{kind}: {choice!r} is not one of {sorted(table)}"]
+    required, optional = table[choice]
+    allowed = ", ".join(sorted({kind} | required | optional))
+    problems = [
+        f"$.design: {choice} needs {key!r}" for key in sorted(required - set(design))
+    ]
+    for key in sorted(set(design) - required - optional - {kind}):
+        where = (
+            "it belongs at the top level of study.json"
+            if key in STUDY_SCHEMA["properties"]
+            else f"{choice} takes {allowed}"
+        )
+        problems.append(f"$.design: unknown key {key!r} ({where})")
+    return problems
+
+
+def _grid_problems(design: dict, n_parameters: int) -> list:
+    """Values of a grid design that the schema cannot check."""
+    problems = []
+    decisions = design.get("decisions", {"": [0]})
+    if not isinstance(decisions, dict) or not decisions:
+        problems.append(
+            "$.design.decisions: a non-empty {realization key: [values]} object"
+        )
+    elif "decisions" in design:
+        for key, values in decisions.items():
+            if not isinstance(values, list) or not values:
+                problems.append(f"$.design.decisions.{key}: a non-empty list of values")
+            elif len({canonical_json(v) for v in values}) < len(values):
+                problems.append(f"$.design.decisions.{key}: repeated values")
+    objective = design.get("objective", {"name": ""})
+    if not isinstance(objective, dict) or not isinstance(objective.get("name"), str):
+        problems.append('$.design.objective: {"name": <objective>, ...its parameters}')
+    n = design.get("n_scenarios", 1)
+    if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+        problems.append(f"$.design.n_scenarios: {n!r} is not a positive integer")
+    elif n > 1 and not n_parameters:
+        problems.append("$.design.n_scenarios: scenarios need uncertain parameters")
+    constraints = design.get("constraints", [])
+    for i, c in enumerate(constraints if isinstance(constraints, list) else [None]):
+        bounds = isinstance(c, dict) and set(c) - {"quantity"} <= {"max", "min"}
+        if not (
+            bounds
+            and isinstance(c.get("quantity"), str)
+            and set(c) & {"max", "min"}
+            and all(
+                isinstance(c[k], int | float) and not isinstance(c[k], bool)
+                for k in set(c) & {"max", "min"}
+            )
+        ):
+            problems.append(
+                f'$.design.constraints[{i}]: {{"quantity": "<well>:<quantity>", '
+                '"max" and/or "min": <number>}'
+            )
+    share = design.get("feasible_share", 1.0)
+    if (
+        isinstance(share, bool)
+        or not isinstance(share, int | float)
+        or not 0 < share <= 1
+    ):
+        problems.append(f"$.design.feasible_share: {share!r} is not in (0, 1]")
+    if not isinstance(design.get("baseline", {}), dict):
+        problems.append("$.design.baseline: a {realization key: value} object")
+    return problems
+
+
 def _short_message(message: str) -> str:
     """A schema message cut to its head and tail: the reason follows the offending value."""
     return message if len(message) <= 200 else f"{message[:80]} ... {message[-110:]}"
@@ -401,8 +472,8 @@ def _short_message(message: str) -> str:
 
 def validate(data: dict, rules: bool = True) -> None:
     """Validate a study document against ``STUDY_SCHEMA`` and, with ``rules``, the rules the
-    schema cannot express (report times, ensemble design keys and sizes); a study that already
-    ran is read with the schema only.
+    schema cannot express (report times, design keys and sizes of ensembles and optimizations); a
+    study that already ran is read with the schema only.
 
     Raises ``SpecError`` with the problems found (the schema itself is never printed).
     """
@@ -420,7 +491,23 @@ def validate(data: dict, rules: bool = True) -> None:
                     "$.observations.report_times: must be positive and strictly increasing (days)"
                 )
         design = data.get("design", {})
+        parameters = data.get("parameters")
+        n_parameters = len(parameters) if isinstance(parameters, list) else 0
+        if data.get("workflow") != "optimize" and parameters == []:
+            problems.append(
+                "$.parameters: at least one parameter (only optimize may have none)"
+            )
+        if data.get("workflow") == "optimize" and not data.get("observations"):
+            problems.append(
+                "$.observations: the objective is computed from observations"
+            )
         if data.get("workflow") == "ensemble" and isinstance(design, dict):
             problems += _design_problems(design)
+        if data.get("workflow") == "optimize" and isinstance(design, dict):
+            problems += _keys_problems(
+                design, OPTIMIZE_DESIGN_KEYS, "driver", "exhaustive"
+            )
+            if design.get("driver") == "grid":
+                problems += _grid_problems(design, n_parameters)
     if problems:
         raise SpecError(problems)

@@ -1,6 +1,6 @@
 ---
 name: optimization-open-darts
-description: Optimize open-DARTS well placement and controls (EOR, gas/CO2 injection, geothermal) with the in-repo workflows package; exhaustive placement (implemented), adjoint and derivative-free drivers, GBT surrogates, robust objectives, feasibility rules, regret gates, post-validation. Use for well placement, injection/production strategy, NPV or recovery maximization, or surrogate-assisted search.
+description: Optimize open-DARTS well placement and controls (EOR, gas/CO2 injection, CO2 storage, geothermal) with the in-repo workflows package; a grid driver over any decisions of an adapter (spacing, azimuth, rates, injector column, WAG schedule) evaluated on common uncertainty scenarios with tool-computed objectives (NPV, CO2 stored, cumulatives) and constraints, exhaustive cell placement, feasibility rules, regret, post-validation; adjoint, derivative-free and surrogate drivers are planned. Use for well placement, injection/production strategy, NPV, storage or recovery maximization.
 ---
 
 # Optimization
@@ -11,23 +11,30 @@ Preserve existing file line endings; never make line-ending-only changes.
 ## Invariants
 
 - Invoke only `PYTHONPATH=<repo> <env>/bin/python -m workflows ...` (`workflows/docs/study-substrate.md`).
-- Define the objective, constraints and feasibility rules before any run; report regret
-  against the baseline (and the reference when one exists), not the raw objective alone.
-- Every proposed optimum is re-simulated in the substrate (post-validation); surrogate values
-  are never reported as results.
-- Cumulative quantities are trapezoids of instantaneous rates at report times; make the report
-  grid fine enough (≤ 1/10 of the horizon).
+- Define the objective, constraints and feasibility rules before any run; report the gain over
+  the baseline (and the regret against a reference when one exists), not the raw objective alone.
+- The objective is computed by the tool (`design.objective`), never by your own scripts over
+  member files; every proposed optimum comes from simulations (surrogate values are never results).
+- Cumulative quantities and NPV are integrals over the report times; make the report grid fine
+  enough (yearly, or ≤ 1/10 of the horizon) and identical for all candidates.
 - One process per simulation; `estimate` before `run`; never read `workflows/evals/truth/`.
 
 ## Steps
 
-1. Read `references/problem-formulation.md`; write down objective, decision variables,
-   constraints, horizon, report times, budget.
-2. Placement: read `references/well-placement.md`; `design: {"driver": "exhaustive", ...}` is
-   implemented. Controls, gradients, surrogates, robust objectives: read `references/drivers.md`
-   for status and protocol before promising anything.
-3. Write `study.json` (`workflow: "optimize"`), `estimate`, `run`.
-4. Report best decision, objective, regret of the baseline, feasibility summary, cost.
+1. Read `references/problem-formulation.md`; write down objective, decision variables with their
+   bounds, uncertain parameters, constraints, horizon, report times and the simulation budget.
+2. Decisions that are realization keys of the adapter (spacing and azimuth, rates, an injector
+   column, WAG settings, any control): `design.driver = "grid"`, read `references/grid.md` (keys,
+   objectives, a complete `study.json`). Cell-by-cell placement on the Brugge proxy:
+   `references/well-placement.md`. Gradients, surrogates, CVaR: `references/drivers.md` (planned).
+3. Write `study.json` (`workflow: "optimize"`), `estimate` (simulations against the budget, refused
+   candidates), `run` (it blocks until done and prints the summary).
+4. With budget left, refine around the best: run the study folder again with new decision values
+   (keep the best among them); members already simulated are reused.
+5. Report the best decisions, the objective mean with its standard error and P10/P90 over the
+   scenarios, the margin to the runner-up, the baseline and the gain, constraint violations and
+   refused candidates, the quantities the question asks for (from `details` or the members), the
+   simulations used and the wall time.
 
 ## Commands
 
@@ -36,13 +43,16 @@ PYTHONPATH=<repo> <env>/bin/python -m workflows estimate --spec study.json
 PYTHONPATH=<repo> <env>/bin/python -m workflows run      --spec study.json --study runs/<name>
 ```
 
+Add the environment the adapter's docstring names (the testbench and doublet adapters read
+`TESTBENCH_STORE`).
+
 ## Figures
 
 `scripts/plot_optimization.py` in the folder of this file draws the candidates of an
-`optimize` study, of an ensemble study swept over the decision variables (`--objective
-WELL:QUANTITY`, `--time`, `--x`, `--y`), or of a CSV table (for objectives computed elsewhere, such
-as NPV). It knows no model: give names, units and scalings yourself, for the key `objective`
-(placement), the quantity (ensemble) or the column (table).
+`optimize` study (grid: the scenario means over two decisions, `--x`, `--y`), of an ensemble study
+swept over the decision variables (`--objective WELL:QUANTITY`, `--time`, `--x`, `--y`), or of a CSV
+table. It knows no model: give names, units and scalings yourself, for the key `objective`
+(optimize), the quantity (ensemble) or the column (table).
 
 ```bash
 PYTHONPATH=<repo> <env>/bin/python <skill>/scripts/plot_optimization.py FIGURE runs/<name> \

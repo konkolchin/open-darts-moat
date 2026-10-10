@@ -33,10 +33,10 @@ exit status 2); fix them and run `estimate` again. Progress lines go to stderr.
 |---|---|
 | `name`, `workflow` | `ensemble`, `hm-esmda`, `optimize` are implemented; `hm-adjoint` is reserved (spike only) |
 | `model` | `{"model_dir", "adapter", "module"="model", "cls"="Model", "kwargs"}`; adapter = dotted module exposing `Adapter(ModelAdapter)` |
-| `parameters` | list of `{"name", "family", "args"}`; families in `workflows/members.py`: `ScalarParam(low, high)`, `IndexParam(low, high)` (integers, for supplied realizations), `LogScalarParam`, `MultiplierField(n, sigma_log10, groups)`, `LogPermField(mean_log10, sigma_log10, range_m, n_components)`; `args.target` selects the realization key (Brugge proxy: `tran_multiplier`, `wi_multiplier`, `poro`, `bhp`, `permx`, `well_xyz`; other adapters: module docstring) |
+| `parameters` | list of `{"name", "family", "args"}` (empty only in optimize: one deterministic scenario); families in `workflows/members.py`: `ScalarParam(low, high)`, `IndexParam(low, high)` (integers, for supplied realizations), `LogScalarParam`, `MultiplierField(n, sigma_log10, groups)`, `LogPermField(mean_log10, sigma_log10, range_m, n_components)`; `args.target` selects the realization key (Brugge proxy: `tran_multiplier`, `wi_multiplier`, `poro`, `bhp`, `permx`, `well_xyz`; other adapters: module docstring) |
 | `seed_root` | one integer; all streams derive from it (`SeedLedger`: design, geology, observation_noise, assimilation, optimizer, surrogate, agent) |
 | `observations` | `wells`, `quantities` (Brugge proxy: `oil_rate`, `wat_rate`, `gas_rate`, `bhp`, `bht`; other adapters: module docstring), `report_times` (days), `held_out_fraction`, `sigma_abs`/`sigma_rel`/`sigma_floor` |
-| `design` | workflow-specific (see the skill); `reference` optional; `compute` = `walltime_s`, `max_workers`, `gpu_workers`, `threads_per_member`, `retries`, `memory_per_member_gb` |
+| `design` | workflow-specific (see the skill); optimize: `driver` `grid` (`decisions`, `objective`, `n_scenarios`, `constraints`, `feasible_share`, `baseline`) or `exhaustive`; `reference` optional; `compute` = `walltime_s`, `max_workers`, `gpu_workers`, `threads_per_member`, `retries`, `memory_per_member_gb` |
 
 Identities: `workflow_run_hash` (spec), `truth_generation_hash`
 (adds provenance), `score_version`; all recorded in `manifest.json`.
@@ -45,11 +45,14 @@ Identities: `workflow_run_hash` (spec), `truth_generation_hash`
 
 One `ModelAdapter` per model: `input_patterns`, `rebuild_scope` (which realization keys need a
 fresh build), `member_seconds`, `build(paths, realization)`, `apply(model, realization)`,
-`run(model, report_times)`, `observe(model, observation)`. Shipped: `workflows.adapters.brugge_proxy`
+`run(model, report_times)`, `observe(model, observation)`; for optimize studies `objectives`
+(objectives beyond `workflows/objectives.py`) and `infeasible(realization)` (why a candidate breaks a
+rule of the model; refused candidates are not simulated). Shipped: `workflows.adapters.brugge_proxy`
 for `models/Uniform_Brugge` (431 cells, ~10 s per member, BHP-controlled wells) and
-`workflows.adapters.testbench` for the Egg and Johansen models of an open-DARTS testbench checkout
-(`model_dir` = `<testbench>/models/egg` or `.../johansen`, data from `TESTBENCH_STORE`) and
-`workflows.adapters.georising` for the geothermal doublet `models/GeoRising`. The realization keys
+`workflows.adapters.testbench` for the Egg and Johansen models and the CO2-WAG bed on UNISIM-I-D of
+an open-DARTS testbench checkout (`model_dir` = `<testbench>/models/egg`, `.../johansen` or
+`.../unisim`, data from `TESTBENCH_STORE`) and `workflows.adapters.georising` for the geothermal
+doublet `models/GeoRising` (objective `heat_npv`). The realization keys
 and observed quantities of the last two are listed in their module docstrings, those of the Brugge
 proxy in the table above; `estimate` and `run` refuse an ensemble parameter target that the
 adapter does not declare. For
@@ -58,6 +61,8 @@ any other model write an adapter first and prove it with one member before desig
 ## Execution model (invariants, not tunables)
 
 - One fresh process per simulation (`IsolatedExecutor`): perm/relperm/PVT edits are not safe in-place.
+  `max_workers` members run in parallel processes; `nproc` in a shell with `OMP_NUM_THREADS=1`
+  reports 1, not the cores (`python -c "import os; print(len(os.sched_getaffinity(0)))"`).
 - Inputs are snapshotted read-only once (`inputs/`) and staged per member by symlink; the member
   writes only inside `members/<id>/`.
 - Lean outputs: no VTK, no spreadsheets, `store_well_time_data(save_output_files=False)`.
@@ -85,7 +90,7 @@ any other model write an adapter first and prove it with one member before desig
 | all | `study.json`, `manifest.json`, `journal.jsonl`, `inputs/`, `members/<id>/result.json` |
 | ensemble | `design_points.npy`, `analysis.json` (percentiles with bootstrap CI at every report time, Morris/Sobol indices at the last when designed; failed and not-run members) |
 | hm-esmda | `truth/truth.json` (twin only), `params_step<k>.npy` and `data_step<k>.npy` per step (flat under the study directory), `esmda_summary.json` (per-step chi², held-out RMSE, coverage, spread ratio), `geometry.json` (cell centroids and wells) |
-| optimize | `candidates.json`, `optimize_summary.json` (baseline, best, `regret_of_baseline`), `geometry.json` |
+| optimize | `candidates.json`, `optimize_summary.json`; grid: every candidate's decisions, scenario statistics of the objective and members, the best and top five, the paired margin to the runner-up, baseline and gain, refused candidates; exhaustive: baseline, best, `regret_of_baseline`, `geometry.json` |
 
 Figures: `scripts/plot_ensemble.py`, `plot_history_match.py` and `plot_optimization.py` of the
 three study skills read these files and write `figures/` in the study directory; the shared style

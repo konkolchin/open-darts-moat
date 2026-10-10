@@ -20,7 +20,7 @@ or `codex` CLI installed and logged in; the evaluator additionally needs `bubble
 |---|---|---|---|
 | `ensemble` | `ensemble-study-open-darts` | How uncertain is an output, and which inputs matter? | LHS, Sobol sequence, Morris screening, Saltelli variance decomposition; bootstrap P10/P50/P90 with 90 % intervals; Morris and Sobol indices |
 | `hm-esmda` | `history-matching-open-darts` | Which inputs are consistent with observed well data? | ES-MDA over `dageo` with diagonal noise, full-cell log10-permeability field, Gaspari–Cohn localization on cell-to-well distance, identical-twin truths, validity gates |
-| `optimize` | `optimization-open-darts` | Where should a well go? | Exhaustive discrete placement over feasible cells with a minimum-spacing rule, baseline regret, seeded candidate subsets |
+| `optimize` | `optimization-open-darts` | Which placement or controls are best? | Grid over decision values of an adapter (spacing, azimuth, rates, injector column, WAG schedule) on common uncertainty scenarios, objectives computed by the tool (`final`, `cumulative`, doublet `heat_npv`), constraints on observed quantities, candidates refused by model rules before simulation; exhaustive cell placement with a minimum-spacing rule |
 
 Terms used throughout: P10/P50/P90 are statistical percentiles (P10 is the 10th percentile of
 the value, not the reservoir-engineering exceedance convention; production rates are negative on
@@ -37,8 +37,9 @@ runs in its own process and is journaled, and a model joins through an adapter.
 member); another model needs its own `ModelAdapter` (`build`, `apply`, `run`, `observe`) first.
 
 Not implemented, and stated as such inside the skills: adjoint-gradient history matching (an
-assertive check exists under `workflows/evals/spikes/`, design Appendix C), DiWA, control
-optimization, surrogate, robust and CO2 drivers, the full-field Brugge bed.
+assertive check exists under `workflows/evals/spikes/`, design Appendix C), DiWA, gradient and
+derivative-free control optimization (controls take discrete levels in a grid), surrogate drivers,
+CVaR objectives, the full-field Brugge bed.
 
 ## 2. Running a workflow
 
@@ -91,9 +92,20 @@ Minimal specs (all against the Brugge proxy):
  "design": {"driver": "exhaustive", "well": "I1", "objective": "cumulative_oil", "min_spacing_m": 300.0, "max_candidates": 4}}
 ```
 
+A grid study (Johansen injector column and rate, deterministic base case; objective in Mt):
+
+```json
+{"name": "jopt", "workflow": "optimize", "seed_root": 41, "parameters": [],
+ "model": {"model_dir": "<testbench>/models/johansen", "adapter": "workflows.adapters.testbench"},
+ "observations": {"wells": ["INJ"], "quantities": ["co2_injected_kg", "co2_mass_fault_columns_kg"],
+                  "report_times": [1826.25, 3652.5, 5478.75, 7305.0]},
+ "design": {"driver": "grid", "decisions": {"well_ij": [[48, 48], [56, 60]], "rate_kg_day": [9.58e6, 2.0e7]},
+            "objective": {"name": "final", "terms": {"INJ:co2_injected_kg": 1e-9, "INJ:co2_mass_fault_columns_kg": -1e-9}}}}
+```
+
 Notes on these specs: `estimate` for `hm-esmda` counts assimilation runs only, `truth` adds one
-simulation; in `optimize`, only `cumulative_oil` is implemented and the `parameters` entry names
-the relocated well to satisfy the schema (the driver reads `design.well`). Sizes for production
+simulation; the exhaustive placement driver implements `cumulative_oil` only and its
+`parameters` entry names the relocated well (the driver reads `design.well`). Sizes for production
 use rather than smoke tests: `n_base` a power of two of at least 128 for Saltelli (LHS and Sobol use `n`), `ne` of 50 to 100
 with localization for ES-MDA, and the full feasible set (omit `max_candidates`) for placement.
 Always read the `estimate` line before `run`.

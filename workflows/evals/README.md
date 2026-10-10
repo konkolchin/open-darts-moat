@@ -55,15 +55,18 @@ PYTHONPATH=<repo> <env>/bin/python -m workflows.evals.controller \
 ## Local servers
 
 - Claude Code: `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` (any value for a server without
-  auth) in the controller's environment, `--runner claude --model <served model>`. Every Claude
-  Code model alias then names that model, nonessential traffic is off and the Claude login is not
-  mounted.
+  auth) in the controller's environment, `--runner claude --model <served model> --context-window
+  <tokens>`. Every Claude Code model alias then names that model, nonessential traffic is off and
+  the Claude login is not mounted. Without `--context-window` Claude Code assumes 200K tokens for an
+  unknown model and does not compact before the server refuses a longer request (HTTP 400). Read is
+  denied image files: llama-server without a vision projector answers an image with HTTP 500, which
+  ends a Claude Code session.
 - Codex: `OPENAI_BASE_URL` (e.g. `http://127.0.0.1:8092/v1`) and `OPENAI_API_KEY`,
   `--runner codex-api --model <served model> --context-window <tokens>`. Codex has no metadata
   for a served model: the option gives it the context and auto-compaction at 85 % of it. There is
   no image tool, because llama-server refuses an image as a tool output.
-- The server: one slot per agent and at least 64K tokens of context for Codex (it compacts at
-  85 % of `--context-window`), 128K for Claude Code (it cannot be told a smaller window).
+- The server: one slot per agent and at least 64K tokens of context (Codex compacts at 85 % of
+  `--context-window`, Claude Code within it).
   In the campaign of 8 October 2026 the successful local runs peaked at 40K-72K tokens on 128K
   single-slot llama-server entries; a 16K entry compacted five times in 23 calls, lost the skill
   descriptions and ran no simulation, and at 32K Codex shortened the skill descriptions.

@@ -1,4 +1,8 @@
-# Well placement (`design.driver = "exhaustive"`)
+# Well placement on a cell grid (`design.driver = "exhaustive"`)
+
+This driver relocates a well of the Brugge proxy over its cells. For adapters that take the well
+position as a decision key (the Johansen injector column `well_ij`, the doublet `spacing_m` and
+`azimuth_deg`) use `design.driver = "grid"` (`references/grid.md`).
 
 Design keys: `well` (name to relocate), `objective` (only `cumulative_oil` is implemented; the
 key is echoed, not switched on), `min_spacing_m`, `max_candidates` (seeded subset; omit for all
