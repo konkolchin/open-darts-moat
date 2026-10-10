@@ -9,10 +9,10 @@ from cases.base import (
 
 
 def damage_zone(mesh_dir='damage_zone',
-                      bulk_mesh_size=500.0, fault_dip_degrees=-45.0,
-                      injector_fault_distance=300.0,
-                      well_plane_strike=0, reservoir_block_offset=50,
-                      damage_zone_width=50):
+                      bulk_mesh_size=500.0, fault_dip_degrees=65.0,
+                      injector_fault_distance=500.0,
+                      well_plane_strike=-45, reservoir_block_offset=90,
+                      damage_zone_width=75):
     """
     Build case 5 inputs.
 
@@ -43,7 +43,7 @@ def damage_zone(mesh_dir='damage_zone',
     idata.other.fault_dip_degrees = float(fault_dip_degrees)  # [degrees], used by the mesh and well placement
     idata.other.injector_fault_distance = float(injector_fault_distance)  # [m]
     idata.other.fault_offset = 500.0  # [m], at z_old = 0
-    idata.other.fault_thickness = 15.0  # [m], true thickness normal to fault
+    idata.other.fault_thickness = 20.0  # [m], true thickness normal to fault
     idata.other.well_plane_strike = float(well_plane_strike)  # [degrees] angle of the well pair from the fault strike
     idata.other.reservoir_block_offset = float(reservoir_block_offset)  # [m] vertical shift of the block opposite the wells
     # well placement (overrides defaults: doublet_shift=500, cell_shift=0)
@@ -106,9 +106,9 @@ def damage_zone(mesh_dir='damage_zone',
 
     rsv_poro = 0.2
     rsv_perm = 500.0    # [mD]
-    damage_zone_perm = 600 # [mD]
+    damage_zone_perm = 800 # [mD]
     damage_zone_poro = 0.1
-    fault_perm = 0.1 # [mD]
+    fault_perm = 10 # [mD]
     fault_poro = 0.01
     non_rsv_poro = 0.001
     non_rsv_perm = 0.001  # [mD]
@@ -127,15 +127,19 @@ def damage_zone(mesh_dir='damage_zone',
     idata.rock.thermal_conductivity = np.array([rcond_sand, rcond_shale, rcond_shale, rcond_sand,rcond_sand, rcond_sand])
     # Region order: sandstone, shale, shale, damage zone, damage zone, fault core.
     # Values are regional midpoints rounded to two decimal places.
-    # idata.rock.E = np.array([16.50, 21.00, 21.00, 27.50, 27.50, 5.03]) * 1e4  # [bar] (GPa -> bar)
-    idata.rock.E = np.array([8, 10, 10, 5, 5, 1]) * 1e4  # [bar] (GPa -> bar)
-    # idata.rock.nu = np.array([0.18, 0.28, 0.28, 0.25, 0.25, 0.26])
-    idata.rock.nu = np.array([0.10, 0.20, 0.20, 0.20, 0.20, 0.20])
-    # idata.rock.biot = np.array([0.74, 0.73, 0.73, 0.90, 0.90, 0.95])
-    idata.rock.biot = np.array([0.5, 0.55, 0.55, 0.80, 0.80, 0.90])
+    idata.rock.E = np.array([16.50, 21.00, 21.00, 27.50, 27.50, 5.0]) * 1e4  # [bar] (GPa -> bar)
+    # idata.rock.E = np.array([8, 10, 10, 5, 5, 1]) * 1e4  # [bar] (GPa -> bar)
+    # idata.rock.E = np.array([30, 40, 40, 50, 50, 10]) * 1e4  # [bar] (GPa -> bar)
+    idata.rock.nu = np.array([0.18, 0.28, 0.28, 0.25, 0.25, 0.28])
+    # idata.rock.nu = np.array([0.10, 0.20, 0.20, 0.20, 0.20, 0.20])
+    # idata.rock.nu = np.array([0.25, 0.35, 0.35, 0.30, 0.30, 0.35])
+    idata.rock.biot = np.array([0.74, 0.73, 0.73, 0.90, 0.90, 0.95])
+    # idata.rock.biot = np.array([0.5, 0.55, 0.55, 0.80, 0.80, 0.90])
+    # idata.rock.biot = np.array([0.97, 0.90, 0.90, 1.00, 1.00, 1.00])
     # Preserve original linear thermal expansion coefficients for the proxy [1/K].
-    # idata.rock.th_expn_orig = np.array([30.00, 25.00, 25.00, 17.50, 17.50, 15.50]) * 1e-6
-    idata.rock.th_expn_orig = np.array([10, 10, 10, 8, 8, 1]) * 1e-6
+    idata.rock.th_expn_orig = np.array([30.00, 25.00, 25.00, 17.50, 17.50, 15.50]) * 1e-6
+    # idata.rock.th_expn_orig = np.array([10, 10, 10, 8, 8, 1]) * 1e-6
+    # idata.rock.th_expn_orig = np.array([33, 40, 40, 30, 30, 30]) * 1e-6
 
     # recompute the per-tag derived quantities from the E, nu, biot and th_expn_orig above
     recompute_rock_derived(idata)
