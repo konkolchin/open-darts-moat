@@ -39,7 +39,7 @@ tsan-check:
         - conda create -y -n ${CONDA_ENV} -c conda-forge python=${PY_VER} "llvm-openmp=${TSAN_LLVM_VERSION}" "compiler-rt=${TSAN_LLVM_VERSION}"
         - conda activate ${CONDA_ENV}
         # for gmsh
-        - apt-get update -qq && apt-get install -y -qq libglu1-mesa-dev libxcursor1 libxinerama1
+        - apt-get update -qq && apt-get install -y -qq libglu1-mesa-dev libxcursor1 libxinerama1 libxft2
         - export PYTHONUNBUFFERED=1
         - python -m pip install --upgrade pip
         # remove flash installed by its pipelines, and get one from pip
