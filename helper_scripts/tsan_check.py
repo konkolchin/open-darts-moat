@@ -4,8 +4,9 @@ Mirrors helper_scripts/valgrind_check.py's structure and conventions -- see
 that file for the general pattern this follows (per-model subprocess, log
 parsing rather than trusting the tool's own exit code, one summary file per
 model). The two differ in what they check (leaks vs. races). The model list
-is valgrind_check.py's list plus the mechanics/poroelastic models, so every
-model is run for both leaks and races.
+mirrors valgrind_check.py's, except the geomechanics models: that engine has
+no OpenMP support yet (with >1 thread it exits 0 without running the model,
+a silent false "0 races"), and those models' Model() needs main.py's setup.
 
 Requires a build with -T / ENABLE_TSAN=ON (helper_scripts/build_darts_cmake.sh).
 CI uses -A (Clang + LLVM libomp, no compile-time ignorelist) with TSAN_ARCHER=1;
@@ -37,10 +38,6 @@ tsan_models = [
     'GeoRising',
     'CoaxWell',
     'chemistry/carbonated_water',
-    '1ph_1comp_poroelastic_analytics',
-    'THM_vs_geomech_proxy',
-    'displaced_fault_reactivation',
-    'SPE10_mech',
 ]
 
 # if the user passed extra models, append them (comma-separated):
