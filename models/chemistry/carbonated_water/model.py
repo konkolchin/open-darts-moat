@@ -240,8 +240,10 @@ class Model(DartsModel):
             self.linear_solver.spec = spec
 
         super().set_solver()  # platform default nonlinear solver
+        # roundoff_accept_factor: on fine grids the producer cells (constant-pressure well)
+        # can need pressure corrections below the resolution of a double
         self.nonlinear_solver = NewtonSolver(tolerance=1e-4, max_iterations=15,
-            chop=ChopSpec(mode='local', factor=0.2))
+            chop=ChopSpec(mode='local', factor=0.2), roundoff_accept_factor=10.0)
         self.nonlinear_solver.spec.chop.mode = 'local'
         # self.params.nonlinear_norm_type = sim_params.nonlinear_norm_t.LINF
         self.nonlinear_solver.spec.chop.factor = 0.2

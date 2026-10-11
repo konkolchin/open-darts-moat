@@ -156,6 +156,13 @@ class NonlinearSolverSpec:
         cuts the timestep -- the historical behaviour of MGR. A hard linear
         failure (non-finite or growing residual) always cuts, regardless of
         this policy.
+    :ivar roundoff_accept_factor: accept a timestep whose iteration stalls at a
+        round-off floor -- a stationary point reached while the updates no longer
+        move the state (see :data:`ROUNDOFF_UPDATE`) -- when its residuals are
+        within this factor of the tolerances. Such a floor appears where a stiff
+        coupling (e.g. a constant-pressure well in small cells) needs a pressure
+        correction below the resolution of a double. ``None`` (default): the stall
+        fails the timestep.
     """
 
     tolerance: float = 1e-3
@@ -171,6 +178,7 @@ class NonlinearSolverSpec:
     # positional argument the subclasses inherit (NewtonSpec's `chop` was the
     # 10th), silently rebinding existing call sites.
     on_linear_nonconvergence: str = field(default="accept", kw_only=True)
+    roundoff_accept_factor: float | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
         self.validate()
@@ -204,6 +212,13 @@ class NonlinearSolverSpec:
             raise ValueError(
                 "on_linear_nonconvergence must be 'accept' or 'cut', got "
                 f"{self.on_linear_nonconvergence!r}"
+            )
+        if self.roundoff_accept_factor is not None and not (
+            self.roundoff_accept_factor >= 1.0
+        ):
+            raise ValueError(
+                "roundoff_accept_factor must be None or >= 1, got "
+                f"{self.roundoff_accept_factor}"
             )
 
     def make_solver(self, model) -> "NonlinearSolver":
@@ -258,6 +273,26 @@ class RecoverableEvaluationError(RuntimeError):
     """
 
 
+#: an update that changes no unknown by more than this fraction of its scale (see
+#: :func:`relative_update_size`) leaves the state unchanged to about nine digits; a
+#: residual that stagnates under such updates is a round-off floor
+ROUNDOFF_UPDATE = 1e-9
+
+
+def relative_update_size(x, dx, n_vars: int, coefficient: float = 1.0) -> float:
+    """Largest change of an unknown in the update ``coefficient * dx`` of the state
+    ``x``, relative to the unknown's scale: its largest magnitude over all blocks, at
+    least 1 (fractions count in absolute terms). States hold ``n_vars`` unknowns per
+    block."""
+    x, dx = np.asarray(x), np.asarray(dx)
+    if x.size == 0:
+        return 0.0
+    n = n_vars if x.size % n_vars == 0 else 1
+    change = abs(coefficient) * np.abs(dx.reshape(-1, n)).max(axis=0)
+    scale = np.maximum(np.abs(x.reshape(-1, n)).max(axis=0), 1.0)
+    return float(np.max(change / scale))
+
+
 class NonlinearStatus:
     """Per-timestep nonlinear solve status, replacing the C++ engine's
     ``n_newton_last_dt``/``n_linear_last_dt``/``newton_residual_last_dt``/
@@ -274,6 +309,12 @@ class NonlinearStatus:
         # set by the divergence guard of the Newton driver when it abandons the
         # timestep (see NewtonSpec.max_residual & co.); None otherwise
         self.divergence_reason = None
+        # largest change of the last update relative to the unknown's scale
+        # (relative_update_size; measured at a stationary point when
+        # roundoff_accept_factor is set)
+        self.update_size = np.inf
+        # the iteration stopped at a stationary point with a round-off update
+        self.roundoff_stall = False
 
     def reset(self):
         self.__init__()
@@ -511,10 +552,14 @@ class NonlinearSolver:
             return False
         if status.divergence_reason:
             return False
+        factor = 1.0
+        if status.roundoff_stall and spec.roundoff_accept_factor is not None:
+            factor = spec.roundoff_accept_factor
         return not (
             status.linear_solver_rc != 0
-            or status.newton_residual >= spec.tolerance
-            or status.well_residual > spec.tolerance * spec.well_tolerance_multiplier
+            or status.newton_residual >= factor * spec.tolerance
+            or status.well_residual
+            > factor * spec.tolerance * spec.well_tolerance_multiplier
         )
 
     def _failure_message(self, dt: float) -> str:

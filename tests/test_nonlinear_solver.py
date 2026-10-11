@@ -702,3 +702,41 @@ def test_assembly_failure_aborts_the_step(make_newton):
     )  # the first (healthy) iteration was applied, nothing after
     assert solver.stats.n_timesteps_wasted == 1
     assert solver.stats.n_divergence_aborts == 1
+
+
+# ------------------------------------------------ round-off stall acceptance
+def _stall(make_newton, factor, moves=False, residual=1.5e-4):
+    """A residual stuck slightly above the tolerance (1e-4) after the first update;
+    the updates leave the state unchanged unless ``moves``."""
+    from darts.nonlinear_solvers import NewtonSpec
+
+    spec = NewtonSpec(tolerance=1e-4, max_iterations=10, roundoff_accept_factor=factor)
+    solver, _, engine, _ = make_newton(spec=spec, res_seq=[1e-2] + [residual] * 10)
+    engine.X = np.array([100.0, 0.3, 100.0, 0.2])
+    engine.dX = np.array([1e-15, 1e-12, 0.0, -1e-12]) if not moves else np.full(4, 1e-3)
+    return solver, solver.run_timestep(1.0, 0.0)
+
+
+def test_roundoff_stall_is_accepted_when_enabled(make_newton):
+    """A stationary point whose updates no longer change the state passes within
+    roundoff_accept_factor times the tolerance, and fails without the option."""
+    solver, converged = _stall(make_newton, None)
+    assert converged is False and not solver.status.roundoff_stall
+    solver, converged = _stall(make_newton, 10.0)
+    assert converged is True and solver.status.roundoff_stall
+    assert solver.status.update_size == 1e-12
+    assert solver.stats.n_timesteps_wasted == 0
+
+
+def test_stall_with_a_moving_state_or_a_large_residual_fails(make_newton):
+    solver, converged = _stall(make_newton, 10.0, moves=True)
+    assert converged is False and not solver.status.roundoff_stall
+    solver, converged = _stall(make_newton, 10.0, residual=2e-3)
+    assert converged is False and solver.status.roundoff_stall
+
+
+def test_roundoff_accept_factor_is_validated():
+    from darts.nonlinear_solvers import NewtonSpec
+
+    with pytest.raises(ValueError, match="roundoff_accept_factor"):
+        NewtonSpec(roundoff_accept_factor=0.5)

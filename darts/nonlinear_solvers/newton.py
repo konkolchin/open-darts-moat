@@ -11,11 +11,13 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from darts.nonlinear_solvers.base import (
+    ROUNDOFF_UPDATE,
     ChopSpec,
     NonlinearSolver,
     NonlinearSolverSpec,
     OBLBoundsSpec,
     RecoverableEvaluationError,
+    relative_update_size,
     write_to_log,
 )
 
@@ -335,6 +337,15 @@ class NewtonSolver(NonlinearSolver):
             if counter > 2:
                 if verbose:
                     print("Stationary point detected!")
+                if spec.roundoff_accept_factor is not None:
+                    # dX still holds the (corrected) update of the previous iteration
+                    status.update_size = relative_update_size(
+                        np.array(engine.X, copy=False),
+                        np.array(engine.dX, copy=False),
+                        model.physics.n_vars,
+                        engine.newton_update_coefficient,
+                    )
+                    status.roundoff_stall = status.update_size <= ROUNDOFF_UPDATE
                 break
 
             # well residual (overridable via compute_well_residual)
@@ -395,6 +406,11 @@ class NewtonSolver(NonlinearSolver):
         converged = self.converged()
         if not converged:
             write_to_log(self._failure_message(dt))
+        elif status.roundoff_stall and status.newton_residual >= spec.tolerance:
+            write_to_log(
+                f"ACCEPTED ROUND-OFF STALL WITH DT = {dt:.3f} (residual "
+                f"{status.newton_residual:.2e}, update {status.update_size:.1e}) \n"
+            )
         converged = engine.post_newtonloop(dt, t, converged)
         self.stats.update(converged, status)
         if converged and not engine.opt_history_matching:
