@@ -693,9 +693,6 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
 
 	CFL_max = 0;
 
-	// adjoint method
-	value_t fm = 1.0;  // fluxes multiplier
-
 #ifdef _OPENMP
   //#pragma omp parallel reduction (max: CFL_max)
 #pragma omp parallel
@@ -718,11 +715,18 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
 	value_t CFL_in[NC], CFL_out[NC];
     value_t CFL_max_local = 0;
     int connected_with_well;
+	// adjoint method; fluxes multiplier, per thread (written for every connection)
+	value_t fm = 1.0;
 
-	std::fill_n(Jac, mesh->n_links * N_VARS * N_VARS, 0.0);
-	std::fill(RHS.begin(), RHS.end(), 0.0);
-	std::fill(fluxes.begin(), fluxes.end(), 0.0);
 	std::fill_n(ZEROS, NP * NE, 0.0);
+
+	// each thread zeroes only its own part of RHS and fluxes (Jac is cleared above), as
+	// clearing the whole arrays here would wipe entries already accumulated by other threads;
+	// connections are ordered by block_m, so thread's connections are [conn_id, conn_end)
+	conn_id = std::lower_bound(block_m, block_m + n_conns, start) - block_m;
+	const index_t conn_end = std::lower_bound(block_m, block_m + n_conns, end) - block_m;
+	numa_set(RHS.data(), 0, start * N_VARS, end * N_VARS);
+	numa_set(fluxes.data(), 0, conn_id * N_VARS, conn_end * N_VARS);
 
     for (index_t i = start; i < end; ++i)
     { // loop over grid blocks
