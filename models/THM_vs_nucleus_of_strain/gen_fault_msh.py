@@ -1,8 +1,29 @@
 import gmsh
+import numpy as np
 import math
 import os
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _nearest_fault_wall(well_coords, normal, plane_offsets):
+    """
+    Select the core wall with the smallest mean distance to the doublet.
+
+    :param well_coords: Injector and producer coordinates [x, y, z1, z2].
+    :type well_coords: array-like
+    :param normal: Unit normal to the two parallel core walls.
+    :type normal: numpy.ndarray
+    :param plane_offsets: Signed normal offsets of the two walls.
+    :type plane_offsets: numpy.ndarray
+    :return: Index of the wall nearest the two well-interval midpoints.
+    :rtype: int
+    """
+    wells = np.asarray(well_coords, dtype=float)
+    midpoints = np.column_stack((wells[:, :2], wells[:, 2:4].mean(axis=1)))
+    distances = np.abs(midpoints @ normal[:, None] - np.asarray(plane_offsets)[None, :])
+    return int(np.argmin(distances.mean(axis=0)))
+
 def generate_3d_fault_mesh(
     input_data,
     msh_filename=os.path.join(BASE_DIR, 'meshes', 'damage_zone', "mesh.msh"),
@@ -807,6 +828,31 @@ def generate_3d_fault_mesh(
             f"{empty_well_volumes}"
         )
     gmsh.write(msh_filename)
+
+    # Tag the core wall nearest the doublet using the existing mesh elements.
+    core_boundary = gmsh.model.getBoundary(
+        [(3, volume) for volume in groups[FAULT]], combined=True, oriented=False)
+    fault_surfaces = []
+    normal = np.array([0., math.sin(phi), math.cos(phi)])
+    plane_offsets = np.array([c0, c_fault_right]) * math.sin(phi)
+    wall = _nearest_fault_wall(
+        [input_data.other.inj_well_coords, input_data.other.prod_well_coords],
+        normal, plane_offsets)
+    plane_offset = plane_offsets[wall]
+    print('Fault output uses the %s core wall nearest the doublet' % ('left' if wall == 0 else 'right'))
+    for dim, surface in core_boundary:
+        if dim != 2:
+            continue
+        _, coordinates, _ = gmsh.model.mesh.getNodes(2, surface, includeBoundary=True)
+        points = np.asarray(coordinates).reshape(-1, 3)
+        if len(points) and np.all(np.abs(points @ normal - plane_offset) < 1e-4):
+            fault_surfaces.append(surface)
+    if not fault_surfaces:
+        raise RuntimeError('No fault-core surfaces found on the wall nearest the doublet')
+    gmsh.model.addPhysicalGroup(
+        2, fault_surfaces, tag=input_data.mesh.fault_tag, name='FAULT_SURFACE')
+    base, ext = os.path.splitext(msh_filename)
+    gmsh.write(base + '_fault' + ext)
     gmsh.finalize()
 
 

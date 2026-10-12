@@ -668,7 +668,15 @@ class UnstructReservoirCustom(UnstructReservoirMech):
           normal   (3) unit fault normal
           pressure     pore pressure, mean of both sides of the fault [bar]
           temperature  temperature, mean of both sides of the fault [K] (thermal runs only)
-        and update <output_directory>/fault.pvd.
+          FSP, delta_FSP, sigma_n, sigma_n_eff, tau, mcc, slip
+          tot_stress, eff_stress (6) adjacent-cell mean stress tensors [bar]
+          sigma_xx/yy/zz/xy/xz/yz and sigma_eff_xx/yy/zz/xy/xz/yz [bar]
+          ux, uy, uz and delta_ux, delta_uy, delta_uz [m], when present
+          delta_pressure, delta_temperature and delta stress tensors
+        Effective tensors use matrix Biot coefficients; sigma_n_eff uses full
+        fault pore pressure. Deltas reference the first exported fault state.
+        Write fault_mesh.msh and fault_mesh.vtu on the first export and
+        update <output_directory>/fault.pvd.
         """
         if not hasattr(self, '_fault_ok'):
             base, ext = os.path.splitext(self.mesh_filename)
@@ -687,7 +695,7 @@ class UnstructReservoirCustom(UnstructReservoirMech):
         p_id = self.cell_property.index('pressure')
         pressure = X[self.n_vars * self._fault_cells + p_id].mean(axis=1)
 
-        from fault import split_by_blocks
+        from fault import split_by_blocks, fault_stability
         cells = self._fault['cells']
         cell_data = {'traction': split_by_blocks(traction, cells),
                      'normal': split_by_blocks(self._fault['normals'], cells),
@@ -695,8 +703,53 @@ class UnstructReservoirCustom(UnstructReservoirMech):
         if 'temperature' in self.cell_property:
             t_id = self.cell_property.index('temperature')
             cell_data['temperature'] = split_by_blocks(X[self.n_vars * self._fault_cells + t_id].mean(axis=1), cells)
+        fields = fault_stability(
+            traction, self._fault['normals'], pressure,
+            friction=self.idata.rock.friction, cohesion=self.idata.rock.cohesion)
+        fields['pressure'] = pressure
+        if 'temperature' in self.cell_property:
+            fields['temperature'] = X[self.n_vars * self._fault_cells + t_id].mean(axis=1)
+
+        # Tensor components are xx, yy, zz, xy, xz, yz; compression is positive.
+        # Average the two adjacent cells after applying each cell's Biot coefficient.
+        stress = -np.asarray(engine.total_stresses).reshape(-1, 6)[self._fault_cells]
+        fields['tot_stress'] = stress.mean(axis=1)
+        effective = stress.copy()
+        side_pressure = X[self.n_vars * self._fault_cells + p_id]
+        effective[:, :, :3] -= (self.biot_cell[self._fault_cells] * side_pressure)[:, :, None]
+        fields['eff_stress'] = effective.mean(axis=1)
+        for j, component in enumerate(('xx', 'yy', 'zz', 'xy', 'xz', 'yz')):
+            fields['sigma_' + component] = fields['tot_stress'][:, j]
+            fields['sigma_eff_' + component] = fields['eff_stress'][:, j]
+        for name in ('ux', 'uy', 'uz'):
+            if name in self.cell_property:
+                index = self.cell_property.index(name)
+                fields[name] = X[self.n_vars * self._fault_cells + index].mean(axis=1)
+
+        if not hasattr(self, '_fault_initial_fields'):
+            self._fault_initial_fields = {name: values.copy() for name, values in fields.items()}
+        for name in ('FSP', 'pressure', 'temperature', 'tot_stress', 'eff_stress', 'ux', 'uy', 'uz'):
+            if name in fields:
+                fields['delta_' + name] = fields[name] - self._fault_initial_fields[name]
+        for name, values in fields.items():
+            cell_data[name] = split_by_blocks(values, cells)
+
         meshio.write(os.path.join(output_directory, 'fault%d.vtu' % ith_step),
                      meshio.Mesh(self._fault['points'], cells, cell_data=cell_data))
+
+        if not self._fault_pvd:
+            tags = [np.full(len(faces), self.idata.mesh.fault_tag, dtype=np.int32)
+                    for _, faces in cells]
+            meshio.write(os.path.join(output_directory, 'fault_mesh.msh'),
+                         meshio.Mesh(self._fault['points'], cells,
+                                     cell_data={'gmsh:physical': tags, 'gmsh:geometrical': tags},
+                                     field_data={'FAULT': np.array([self.idata.mesh.fault_tag, 2])}),
+                         file_format='gmsh22', binary=False)
+            meshio.write(os.path.join(output_directory, 'fault_mesh.vtu'),
+                         meshio.Mesh(self._fault['points'], cells,
+                                     cell_data={'normal': split_by_blocks(self._fault['normals'], cells),
+                                                'area': split_by_blocks(self._fault['areas'], cells),
+                                                'tag': tags}))
 
         self._fault_pvd[ith_step] = time
         with open(os.path.join(output_directory, 'fault.pvd'), 'w') as f:

@@ -13,6 +13,8 @@ from cases.base import (
 # Distance levels below use the existing injector-to-fault convention;
 # minimum-level inputs (materials: sandstone, shale, damage zone, fault core):
 # damage_zone(
+#     mesh_dir='damage_zone',
+#     bulk_mesh_size=500.0,  # [m]
 #     fault_dip_degrees=-45.0,  # [degrees] fault dip
 #     well_plane_strike=0.0,  # [degrees] well plane relative to fault strike
 #     reservoir_block_offset=60.0,  # [m]
@@ -26,6 +28,8 @@ from cases.base import (
 # )
 # maximum-level inputs in the same material order:
 # damage_zone(
+#     mesh_dir='damage_zone',
+#     bulk_mesh_size=500.0,  # [m]
 #     fault_dip_degrees=90.0,  # [degrees] fault dip
 #     well_plane_strike=-90.0,  # [degrees] well plane relative to fault strike
 #     reservoir_block_offset=180.0,  # [m]
@@ -39,17 +43,51 @@ from cases.base import (
 # )
 
 
-def damage_zone(mesh_dir='damage_zone',
-                bulk_mesh_size=500.0, fault_dip_degrees=65.0,
-                injector_fault_distance=500.0,
-                well_plane_strike=-45, reservoir_block_offset=90,
-                damage_zone_width=75, *,
-                E=(16.50, 21.00, 27.50, 5.00),
-                nu=(0.18, 0.28, 0.25, 0.28),
-                biot=(0.74, 0.73, 0.90, 0.95),
-                fault_core_thickness=20.0,
-                thermal_expension=(30.00, 25.00, 17.50, 15.50),
-                fault_perm=10.0, damage_zone_perm=800.0):
+# Uniform geomechanical properties with the intermediate (default) geometry.
+# Use the sandstone values for all four materials: sandstone, shale,
+# damage zone, and fault core. Hydraulic and heat-transfer properties retain
+# their defaults; E, nu, biot, and thermal expansion are uniform for THM.
+# damage_zone(
+#     mesh_dir='damage_zone',
+#     bulk_mesh_size=500.0,  # [m]
+#     fault_dip_degrees=65.0,  # [degrees]
+#     well_plane_strike=-45.0,  # [degrees]
+#     reservoir_block_offset=90.0,  # [m]
+#     injector_fault_distance=500.0,  # [m]
+#     fault_core_thickness=20.0, damage_zone_width=75.0,  # [m]
+#     E=(16.50, 16.50, 16.50, 16.50),  # [GPa]
+#     nu=(0.18, 0.18, 0.18, 0.18),
+#     biot=(0.74, 0.74, 0.74, 0.74),
+#     thermal_expension=(30.0, 30.0, 30.0, 30.0),  # [1e-6 K^-1]
+#     fault_perm=10.0, damage_zone_perm=800.0,  # [mD]
+# )
+
+
+# def damage_zone(mesh_dir='damage_zone',
+#                 bulk_mesh_size=500.0, fault_dip_degrees=65.0,
+#                 injector_fault_distance=500.0,
+#                 well_plane_strike=-45, reservoir_block_offset=90,
+#                 damage_zone_width=75, *,
+#                 E=(16.50, 21.00, 27.50, 5.00),
+#                 nu=(0.18, 0.28, 0.25, 0.28),
+#                 biot=(0.74, 0.73, 0.90, 0.95),
+#                 fault_core_thickness=20.0,
+#                 thermal_expension=(30.00, 25.00, 17.50, 15.50),
+#                 fault_perm=10.0, damage_zone_perm=800.0):
+def  damage_zone(
+    mesh_dir='damage_zone',
+    bulk_mesh_size=500.0,  # [m]
+    fault_dip_degrees=65.0,  # [degrees]
+    well_plane_strike=-45.0,  # [degrees]
+    reservoir_block_offset=90.0,  # [m]
+    injector_fault_distance=500.0,  # [m]
+    fault_core_thickness=20.0, damage_zone_width=75.0,  # [m]
+    E=(16.50, 16.50, 16.50, 16.50),  # [GPa]
+    nu=(0.18, 0.18, 0.18, 0.18),
+    biot=(0.74, 0.74, 0.74, 0.74),
+    thermal_expension=(30.0, 30.0, 30.0, 30.0),  # [1e-6 K^-1]
+    fault_perm=10.0, damage_zone_perm=800.0,  # [mD]
+    ):
     """
     Build case 5 inputs.
 
@@ -77,10 +115,8 @@ def damage_zone(mesh_dir='damage_zone',
         Vertical permeability remains one tenth of horizontal permeability.
     :return: Case 5 input data.
     """
-    idata = base_HM()
-
-    # override permeability (default is 10 mD)
-    #idata.rock.permx = idata.rock.permy = idata.rock.permz = 1000.0  # [mD]
+    idata = base_THM()
+    idata.other.runtime_years = 3
 
     # reservoir geometry (overrides defaults: rsv_top=2000, rsv_bottom=2400, rsv_xy=1000)
     idata.other.rsv_top = 2830.0    # [m]
@@ -93,10 +129,7 @@ def damage_zone(mesh_dir='damage_zone',
     idata.other.fault_thickness = float(fault_core_thickness)  # [m], true thickness normal to fault
     idata.other.well_plane_strike = float(well_plane_strike)  # [degrees] angle of the well pair from the fault strike
     idata.other.reservoir_block_offset = float(reservoir_block_offset)  # [m] vertical shift of the block opposite the wells
-    # well placement (overrides defaults: doublet_shift=500, cell_shift=0)
     idata.other.doublet_shift = 500.0  # [m]
-    #idata.other.cell_shift = 500.0     # [m]
-
     # mesh: Gmsh physical tags of the volumes, in the order of gen_fault_msh: reservoir, overburden, underburden,
     # damage zone left, damage zone right, fault
     idata.other.matrix_tags = (1, 2, 3, 4, 5, 99991)
