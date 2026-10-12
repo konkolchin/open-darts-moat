@@ -152,14 +152,16 @@ def generate_unstructured_mesh(case, idata=None, bulk_mesh_size=None, force=Fals
            'prod_well_coords': [float(c) for c in idata.other.prod_well_coords],
            'inj_well_coords': [float(c) for c in idata.other.inj_well_coords],
            'bnd_tags': dict(idata.mesh.bnd_tags), 'matrix_tags': [int(t) for t in idata.mesh.matrix_tags]}
-    if not force and mesh_up_to_date([mesh_filename], key):
+    mesh_files = [mesh_filename, os.path.splitext(mesh_filename)[0] + '_fault.msh']
+    key['fault_tag'] = int(idata.mesh.fault_tag)
+    if not force and mesh_up_to_date(mesh_files, key):
         print(f'Mesh of {mesh_dir} is up to date (bulk={bulk_mesh_size:g} m, well={well_mesh_size:g} m), '
               f'not regenerated')
         return mesh_filename
     print(f'Generating {mesh_dir}: bulk={bulk_mesh_size:g} m, well={well_mesh_size:g} m')
     generator.generate_3d_fault_mesh(idata, msh_filename=mesh_filename,
                                      well_mesh_size=well_mesh_size)
-    store_mesh_key([mesh_filename], key)
+    store_mesh_key(mesh_files, key)
     return mesh_filename
 
 
@@ -848,7 +850,7 @@ if __name__ == '__main__':
 
     # nx ny nz
     #cases += ['rect_17x17x15']  # for debugging
-    #cases += ['thm_rect_17x17x15']
+    # cases += ['thm_rect_17x17x15']
     #cases += ['rect_41x41x66']
     #cases += ['rect_71x71x66']
     #cases += ['rect_83x83x90']  # for isothermal (single well)
@@ -859,19 +861,19 @@ if __name__ == '__main__':
 
     # HM: one injector in the reservoir centre, 10 years, for the poroelastic formula
     #cases += ['rect_17x17x15_check_analytical']
-    cases += ['rect_41x41x66_check_analytical']
+    # cases += ['rect_41x41x66_check_analytical']
     # THM: doublet at (0, +-2 km), 100 years of injection then 5 years shut in (cases/check_analytical.py)
     #cases += ['thm_rect_17x17x15_check_analytical']
     #cases += ['thm_rect_41x41x66_check_analytical']
 
     # thermal cases with unstructured meshes
 
-    #cases += ['damage_zone']
+    cases += ['damage_zone']
 
     #cases += ['homog_offset0']
     #cases += ['heter_offset0']
     #cases += ['homog']
-    #cases += ['heter']
+    # cases += ['heter']
     # same as homog but with the mechanics->flow coupling on
     #cases += ['homog_coupled']
 
