@@ -467,10 +467,16 @@ fi
 
 echo -e "CMake options: $cmake_options\n" # Report to user the CMake options
 
-# Run a build step with its output going to make_darts.log only (keeps the CI
-# job log short). On failure, print the end of the log so the error is visible
-# without downloading the artifact, then fail the script.
+# Run a build step, appending its output to make_darts.log. In a TSan build the
+# output goes to the log only (keeps the CI job log short: Clang emits hundreds
+# of warnings); on failure the end of the log is printed so the error is visible
+# without downloading the artifact, then the script fails. Other builds also
+# stream the output to the console.
 run_logged() {
+    if [[ "$tsan" != true ]]; then
+        "$@" 2>&1 | tee -a ../make_darts.log
+        return
+    fi
     local rc=0
     "$@" >> ../make_darts.log 2>&1 || rc=$?
     if [[ "$rc" -ne 0 ]]; then
@@ -480,7 +486,9 @@ run_logged() {
     fi
 }
 
-echo "-- open-DARTS CMake/compiler output is written to $(cd .. && pwd)/make_darts.log"
+if [[ "$tsan" == true ]]; then
+    echo "-- open-DARTS CMake/compiler output is written to $(cd .. && pwd)/make_darts.log"
+fi
 : > ../make_darts.log
 run_logged cmake $cmake_options ..
 
