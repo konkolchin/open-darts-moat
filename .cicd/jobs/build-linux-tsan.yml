@@ -75,9 +75,10 @@ build-linux-tsan:
         # at all. -A: ThreadSanitizer build for Archer (implies -T, and drops
         # the compile-time ignorelist, which would leave the GMRES kernels
         # uninstrumented). -g: Clang for the main build and for HYPRE/SuperLU,
-        # so HYPRE's OpenMP also runs on libomp. No -p (IPhreeqc/Reaktoro):
-        # tsan_check.py's model list doesn't touch chemistry models.
-        - ./helper_scripts/build_darts_cmake.sh -c -w -m -j 1 -A -g "${CXX}" $ODLS
+        # so HYPRE's OpenMP also runs on libomp. -p: IPhreeqc, needed by the
+        # chemistry models in tsan_check.py's list (chemistry/carbonated_water),
+        # same as build-linux-valgrind.
+        - ./helper_scripts/build_darts_cmake.sh -c -w -m -j 1 -A -g "${CXX}" $ODLS -p
     artifacts:
       paths:
         - './dist/*.whl'

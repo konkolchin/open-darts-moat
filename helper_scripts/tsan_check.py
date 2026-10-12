@@ -266,7 +266,11 @@ def run_tsan_for_model(model, libtsan, archer_lib=None, timeout=TSAN_TIMEOUT):
                     merged.write(pf.read())
                 os.remove(part)
 
-    if archer_lib and not timed_out:
+    # A model that failed before OpenMP started (missing dependency, exception)
+    # never prints the Archer banner; report its exit code and output below
+    # rather than blaming Archer.
+    model_ok = proc is not None and proc.returncode == 0
+    if archer_lib and not timed_out and model_ok:
         # A silent no-op Archer (e.g. build linked against libgomp, which
         # ignores OMP_TOOL_LIBRARIES) would leave every barrier false positive
         # unsuppressed, or worse, hide nothing and mislead: fail loudly.
@@ -299,6 +303,13 @@ def run_tsan_for_model(model, libtsan, archer_lib=None, timeout=TSAN_TIMEOUT):
         print(
             f'[FAIL] {model} returned exit code {proc.returncode},\t\t{elapsed:.2f} s'
         )
+        try:
+            with open(prog_out, errors='replace') as pf:
+                tail = pf.read().splitlines()[-20:]
+            print(f'--- last lines of {prog_out} ---')
+            print('\n'.join(tail))
+        except OSError:
+            pass
         return True  # failed: model itself errored/crashed
     elif n_races != 0:
         print(

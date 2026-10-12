@@ -23,10 +23,39 @@ valgrind_models = [
     'GeoRising',
     'CoaxWell',
     'chemistry/carbonated_water',
+    # geomechanics: Model() needs constructor arguments, so these run through
+    # the model's own main.py, see entry_point_args and run_model below
     'THM_vs_geomech_proxy',
     'displaced_fault_reactivation',
     'SPE10_mech',
 ]
+
+# Models run through their main.py instead of Model().init()/run(). Each value
+# is the keyword arguments of main.run() (THM_vs_geomech_proxy) or the argument
+# of main.run_test() (the others: the smallest case the regression suite,
+# models/run_test_suite2.py, uses). The numerical comparison with the
+# reference is not part of this check, only whether valgrind reports errors;
+# an exception of the run fails the model.
+entry_point_args = {
+    'THM_vs_geomech_proxy': {
+        'model_folder': '17_17_15',
+        'physics_type': 'single_phase',
+        'wells_type': 'inj',
+        'decouple_geomech': True,
+        'generate_mesh': True,
+        'report_step': 30.0,
+        'sim_time': 30.0,
+    },
+    'SPE10_mech': ['data_10_10_10', 'single_phase_thermal', '0'],
+    'displaced_fault_reactivation': {
+        'mode': 'quasi_static',
+        'timesteps': [1.0],
+        'depletion': {'mode': 'uniform', 'value': -250.0},
+        'friction_law': 'static',
+        'mesh_file': 'meshes/new_setup_coarse.geo',
+        'cache_discretizer': False,
+    },
+}
 
 # if the user passed extra models, append them (comma-separated):
 extra = os.environ.get('APPEND_VALGRIND_MODEL')
@@ -62,13 +91,23 @@ def run_model(model):
     # import the model definition and run
     try:
         # assume model.py defines a class Model
-        mod = importlib.import_module('model')
-        m = mod.Model()
-        m.init(platform='cpu')
-        m.set_output()
-        m.run(
-            days=m.ts_control.dt_first, save_well_data=False, save_reservoir_data=False
-        )
+        if model == 'THM_vs_geomech_proxy':
+            main = importlib.import_module('main')
+            main.run(**entry_point_args[model])
+        elif model in entry_point_args:
+            main = importlib.import_module('main')
+            failed, _ = main.run_test(args=entry_point_args[model], platform='cpu')
+            print(f"{model}: run_test finished, reference comparison failed={failed}")
+        else:
+            mod = importlib.import_module('model')
+            m = mod.Model()
+            m.init(platform='cpu')
+            m.set_output()
+            m.run(
+                days=m.ts_control.dt_first,
+                save_well_data=False,
+                save_reservoir_data=False,
+            )
         print(f"[OK] {model}")
         success = True
     except Exception as e:
