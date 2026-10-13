@@ -17,10 +17,13 @@ From:      nvidia/cuda:12.8.1-devel-rockylinux8
     set -euo pipefail
 
     # install base packages
+    # Every dnf call leaves out the cuda repository that the base image preconfigures: nothing in
+    # this recipe comes from it, so the CUDA packages stay those of the base image tag, and the build
+    # does not depend on that repository's metadata being downloadable.
     dnf -y clean all
-    dnf -y upgrade
-    dnf -y install epel-release dnf-plugins-core
-    dnf -y install --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
+    dnf -y --disablerepo=cuda upgrade
+    dnf -y --disablerepo=cuda install epel-release dnf-plugins-core
+    dnf -y --disablerepo=cuda install --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
         jq patchelf wget git ca-certificates which tar xz bzip2 make cmake \
         python3 python3-pip libjpeg-turbo-devel gcc-toolset-13-gcc-c++ mesa-libGLU \
         libXrender libX11 libXext libXi libXfixes libXcursor libXrandr libXinerama \
@@ -40,8 +43,8 @@ From:      nvidia/cuda:12.8.1-devel-rockylinux8
 
 
     # cleanup & size reduction
-    dnf -y remove gmp-devel mpfr-devel libmpc-devel isl-devel zlib-devel || true
-    dnf -y autoremove
+    dnf -y --disablerepo=cuda remove gmp-devel mpfr-devel libmpc-devel isl-devel zlib-devel || true
+    dnf -y --disablerepo=cuda autoremove
     dnf clean all
 
     # capture actual GCC version, build date and CUDA version
@@ -70,7 +73,7 @@ From:      nvidia/cuda:12.8.1-devel-rockylinux8
         conda install -c conda-forge python-gitlab openai-agents -q -y > /dev/null
 
         curl -fsSL https://rpm.nodesource.com/setup_current.x | bash
-        dnf install nodejs -y
+        dnf --disablerepo=cuda install nodejs -y
 
         # install coding agents
         npm install -g @openai/codex@native
