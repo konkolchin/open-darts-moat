@@ -1,4 +1,5 @@
 # #.#.# [Future]
+- **Three-phase physics with OBL history variables now runs** (`history_fields=[HistoryField(...)]`, e.g. Killough hysteresis with `sg_max`, or a velocity-dependent property with a lagged velocity axis). The interpolators for three-phase operator sets with one or two history axes (`*_d_4_48`, `*_d_5_56`, `*_d_6_56`, ...) were not compiled, and the fallback to a wider interpolator deadlocked the first assembly; they are now exposed. Composition extrapolation at the simplex boundary (`OperatorsBase.extrapolate`) treated history values as compositions and dropped them from the reference states, which failed with a shape error; history values are now kept unchanged. Two-phase models and models without history variables are unaffected. ([!361](https://gitlab.com/open-darts/open-darts/-/merge_requests/361))
 - **Super-engine assembly skips the diffusion/conduction block exactly where it is zero (CPU and GPU).** Structured grids hand the engine a geometric `tranD` on every connection, so the block ran on every isothermal model and only produced zeros: per assembly the engines now check whether any reservoir block has a non-zero gradient operator (value or derivative) in the mass rows / the energy row and skip the rows that have none; the flags are sticky, so a model with diffusion or conduction pays one scan. Bit-identical results. Assembly loop per Newton iteration on SPE10: 60 -> 34 ms (66k cells, 1 thread), 174 -> 128 ms (1.1M cells, 8 threads), GPU kernel 2.9 -> 2.2 ms (1.1M cells, A100); Norne (3 components) 87 -> 53 ms; thermal models with diffusion unchanged, conduction-only thermal models -25 %.
 - **The well-control interpolator stays on the CPU on the GPU platform.** Its operators are only ever evaluated on the host one well state at a time (constraints, rates, well-head Jacobian rows), and a device interpolator turned each evaluation into a host-device-host round trip: 0.78 -> 0.11 ms per assembly for the 5 SPE10 wells, identical iteration counts. CPU interpolators evaluate fewer than 64 states without an OpenMP parallel region, so these single-state evaluations stay cheap with many threads and on a busy host.
 - **The output-property interpolators (`physics.property_itor`) also stay on the CPU on the GPU platform**, as do the initialization interpolators (`comp_itor`) of `ElementBasedReactiveFlow`: only host code evaluates them (reporting, VTK output, initialization), so GPU models no longer allocate device memory for them. Report values are unchanged. ([!349](https://gitlab.com/open-darts/open-darts/-/merge_requests/349))
@@ -15,12 +16,36 @@
 - **A failed AMGX setup now fails the linear-solver setup** instead of being ignored: the return code of `AMGX_solver_setup` was discarded, so a failure surfaced only as GMRES reaching its iteration cap. The next setup rebuilds the AMG hierarchy.
 - **`gmres_restart`** (`sim_params` / `GPUSolverSpec`): the restart length of the GPU GMRES was hard-wired to 50 and unreachable from Python.
 - **`block_row_perm`** (`sim_params` / `GPUSolverSpec`): block-local equation reordering for the GPU chain (`linsolv_block_row_perm`). DARTS places local equation 0 on the pressure diagonal; when that equation is a non-flowing mineral balance its `d/dp` vanishes as the mineral is exhausted and the unpivoted cuSPARSE block-ILU(0) divides by it -- GMRES then reported 1e-5 while the TRUE residual was O(1)..1e5. The permutation `[n_vars-1, 0, .., n_vars-2]` re-pairs every balance with the unknown it controls (combines with `schur_elim_count`: the pairs stay in the original numbering). Applied to every block row except the well heads.
+- Solvers:
+  - CPU CPR (block ILU(0) stage): diagonal blocks are inverted after row equilibration and a singular block falls back to a scaled identity instead of the identity, so the strongly row-scaled well-segment blocks of thermal compositional models (e.g. a shut-in multi-segment producer) no longer make GMRES fail with rc -4. Results of CPU CPR runs change at round-off level. ([!357](https://gitlab.com/open-darts/open-darts/-/merge_requests/357))
 - Geomechanical models ([!355](https://gitlab.com/open-darts/open-darts/-/merge_requests/355)):
   - `mech_discretizer`: fixed traction and face displacement where the Biot coefficient or thermal expansion jumps between cells (layered models); the two-layer Terzaghi displacement error drops from 0.213 m to 0.0043 m. Results of such models change; homogeneous cases are unchanged to round-off.
   - `mech_discretizer`: fixed boundary faces on non-orthogonal meshes (loaded no-flow faces were off by up to 30% on hex), the gravity term of the interface pressure, and two crashes/memory corruptions with `neumann_boundaries_grad_reconstruction = False` and `gradients_extended_stencil = True`. `SPE10_mech` thermal runs change by less than 0.1%.
   - `UnstructReservoirMech.init_gravity()` without `gravity_coeff` now uses g instead of Newton's gravitational constant; an unknown direction raises `ValueError`.
   - `pm_discretizer` VTK output now writes E and nu per region.
+- Geomechanical models ([!323](https://gitlab.com/open-darts/open-darts/-/merge_requests/323)):
+  - DARTS:
+    - `mech_discretizer`: boundary rows of the displacement-gradient least squares are equilibrated (no more indefinite diagonal blocks and FS-CPR divergence);
+    - new `check_displacement_diagonal()` in `mech_discretizer` and `pm_discretizer`;
+    - non-finite pressure/temperature gradient inverses are reported (`RuntimeError`);
+    - multi-segment wells in mechanics models: fixed well gravity sign and head depth ([link](https://gitlab.com/open-darts/open-darts/-/work_items/101)), `add_perforation` requires `well_index`; new `idata.mesh.z_axis_direction` (`'downwards'`/`'upwards'`) sets the gravity direction, `SPE10_mech` uses `'upwards'`;
+    - optimization: rock properties evaluated once per mesh tag (faster discretization), stencil arrays sized from the actual stencils (reduced memory allocation);
+    - vtk output: fixed effective stress (shear components) and viscosity;
+    - `darts.physics.geomechanics.nucleus_of_strain`: the C++ nucleus-of-strain solution `_proxygeomech` is built by the open-darts CMake and shipped in the wheel (CUDA path in GPU builds), with a regression test; added thermoelastic stress, fixed total stress;
+    - `darts.tools.vtk_io` / `cicd_tools`: vtk and performance comparison with reference files;
+    - recovered the MshIO version with the mesh memory fix (41x41x66: 52.5 GB to 9.6 GB).
+  - `THM_vs_nucleus_of_strain` model:
+    - rock properties set by mesh tags (`idata.other.set_props_by_tags`), inheritable cases, rock-property checks;
+    - reworked mesh generation, externally generated meshes, mesh checker (`check_mesh.py`);
+    - fault stability analysis and plotting
+    - equilibrium (K0) check;
+    - temperature-dependent water viscosity (`MaoDuan2009Shifted`) and density;
+    - optional discretization cache (`idata.other.cache_discretization`, off by default);
+    - checked in the pipelines (`rect_17x17x15`);
+    - `main_proxy.py` renamed to `main_nucleus_of_strain.py`, hexahedral meshes only;
+    - added README.md.
 - Breaking changes:
+  - Results of `mech_discretizer` models change in boundary cells. Mechanics engines no longer expose `N_VARS`; use `engine.get_n_vars()`. Results of models with multi-segment wells in `mech_discretizer` change. `UnstructReservoirMech.add_well(name, depth)` is now `add_well(well_name)`, and `add_perforation(well, res_cell_idx, well_index)` is now `add_perforation(well_name, res_cell_idx, ..., well_index=...)` (the well name instead of the `ms_well` object; `well_index` is required). [!323](https://gitlab.com/open-darts/open-darts/-/merge_requests/323)
   - Results of `mech_discretizer` models with Biot or thermal-expansion contrasts, and of models using the default `init_gravity()`, change. Layered models that start from non-zero pressure or temperature should be initialized with `set_equilibrium`. ([!355](https://gitlab.com/open-darts/open-darts/-/merge_requests/355))
 
 # 2.0.0 [10-09-2026]
