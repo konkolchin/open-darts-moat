@@ -228,7 +228,7 @@ def damage_zone(mesh_dir='damage_zone',
 
 # Batch helpers are private so set_case.discover_cases only registers case builders.
 _LHS_CSV = Path(__file__).resolve().parents[1] / 'lhs_samples/lhs_parameter_samples.csv'
-_LHS_OUTPUT = Path(__file__).resolve().parents[1] / 'results/single_phase_doublet_damage_zone_hm_nonuniform_inter'
+_LHS_OUTPUT = Path(__file__).resolve().parents[1] / 'results/single_phase_doublet_damage_zone_thm_nonuniform'
 _MATERIALS = ('res', 'sh', 'dz', 'fc')
 _SCALAR_COLUMNS = {
     'fault_dip_degrees': 'fault_dip',
