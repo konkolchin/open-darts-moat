@@ -15,7 +15,7 @@ from set_case import set_input_data
 def run_simulation(idata : InputData, platform : str ='cpu'):
     print('Running simulation for case', idata.geom['case_name'])
 
-    output_directory = 'sol_' + idata.geom['case_name']
+    output_directory = 'sol_' + idata.geom.get('output_name', idata.geom['case_name'])
 
     os.makedirs(output_directory, exist_ok=True)
 

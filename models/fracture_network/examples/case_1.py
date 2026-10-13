@@ -52,3 +52,42 @@ def input_data_case_1():
     #idata.geom['box_data'] = np.array([[0, 0], [0, 1000], [1000, 0], [1000, 1000]])
 
     return idata
+
+
+def input_data_case_1_high_rate():
+    """case_1 with a producer rate target the low-pressure, tight reservoir cannot sustain (mass rate, kg/day).
+
+    The producer depletes the 5 bar reservoir within a fraction of a day. The BHP constraint is attached only after
+    the first run() call, so until then the pressure falls to the range where the water flash is not defined and
+    the run stops with "IAPWS95.V() VAPOUR BRENT not converged".
+    """
+    idata = input_data_case_1()
+
+    # same mesh as case_1, separate output folder
+    idata.geom['output_name'] = 'case_1_high_rate'
+
+    # low-pressure, tight reservoir
+    idata.initial.initial_pressure = 5.  # bar
+    idata.initial.initial_temperature = 330.  # K
+    idata.rock.permx = 0.1  # mD
+    idata.rock.permy = 0.1
+    idata.rock.permz = 0.01
+
+    wctrl = idata.well_data.controls
+    wctrl.prod_rate = 1e3  # kg/day
+    wctrl.inj_rate = None  # injector stays on BHP control
+    wctrl.delta_p_prod = 0.5  # bar
+    wctrl.prod_bhp_constraint = 2.4  # bar
+
+    return idata
+
+
+def input_data_case_1_high_rate_p_min():
+    """case_1_high_rate with the OBL pressure origin and the lower bound of the Newton pressure update at 0 bar."""
+    idata = input_data_case_1_high_rate()
+
+    idata.geom['output_name'] = 'case_1_high_rate_p_min'
+    idata.obl.p_origin = 0.  # bar
+    idata.obl.p_min = 0.  # bar
+
+    return idata

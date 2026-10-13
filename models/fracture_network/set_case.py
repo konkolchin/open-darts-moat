@@ -1,5 +1,5 @@
 
-from examples.case_1 import input_data_case_1
+from examples.case_1 import input_data_case_1, input_data_case_1_high_rate, input_data_case_1_high_rate_p_min
 from examples.case_1_burden import input_data_case_1_burden_O1, input_data_case_1_burden_O2
 from examples.case_1_burden import input_data_case_1_burden_U1, input_data_case_1_burden_U2
 from examples.case_1_burden import input_data_case_1_burden_O1_U1, input_data_case_1_burden_O2_U2
@@ -16,6 +16,10 @@ from examples.case_simple_3d import input_data_case_3D_strike0_dip90, input_data
 def set_input_data(case: str):
     if case == 'case_1':
         input_data = input_data_case_1()
+    elif case == 'case_1_high_rate':
+        input_data = input_data_case_1_high_rate()
+    elif case == 'case_1_high_rate_p_min':
+        input_data = input_data_case_1_high_rate_p_min()
     elif case == 'case_1_burden_O1':
         input_data = input_data_case_1_burden_O1()
     elif case == 'case_1_burden_O2':

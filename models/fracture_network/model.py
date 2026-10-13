@@ -218,6 +218,12 @@ class Model(DartsModel):
         self.nonlinear_solver.spec.tolerance = 1e-4  # historic tol_newton (dropped in a merge resolution)
         self.nonlinear_solver.spec.chop.mode = 'local'  # chopping strategy
         self.nonlinear_solver.spec.chop.factor = 0.2    # chop criterion
+        # Optional lower bound of the Newton pressure update (idata.obl.p_min): a rate-controlled producer can
+        # otherwise push the pressure below the range where the water flash is defined.
+        p_min = getattr(self.idata.obl, 'p_min', None)
+        if p_min is not None:
+            self.nonlinear_solver.spec.obl_bounds.mode = 'obl_axes'
+            self.nonlinear_solver.spec.obl_bounds.axis_min = [p_min, None]  # P [bar], T [K] unbounded
         self.linear_solver.spec.tolerance = 1e-5
 
     def print_range(self, time, part='cells'):
