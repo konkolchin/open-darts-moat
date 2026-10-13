@@ -75,16 +75,16 @@ The image is defined in `.cicd/build-windows/Dockerfile` and contains:
    git clone --branch development --recursive https://gitlab.com/open-darts/open-darts.git
    cd open-darts
    helper_scripts\build_darts_cmake.bat -w -p -t -j 10
-   pip install . --ignore-installed gmsh
    ```
 
-   `-w` builds the Python wheel, `-p` enables Phreeqc support, `-t` runs the solver tests and installs the `test`
-   extra (pytest), `-j` sets the number of build threads.
+   `-w` builds the Python wheel and installs open-DARTS from it into the active conda environment, `-p` enables
+   Phreeqc support, `-t` runs the solver tests and installs the `test` extra (pytest), `-j` sets the number of build
+   threads.
 
-   `pip install . --ignore-installed gmsh` is the installation step used by CI: open-DARTS is installed, and the
-   headless Gmsh from the image (see above) stays ahead of the PyPI one on `PYTHONPATH`, so it is the one that gets
-   imported. A custom Gmsh is only needed in the container. On a regular machine outside the container the Gmsh from
-   PyPI imports fine, and `helper_scripts\install_darts.bat` (which installs the default Gmsh) can be used instead.
+   pip also installs Gmsh from PyPI as a dependency of open-DARTS, but the headless Gmsh from the image (see above)
+   comes first on `PYTHONPATH`, so it is the one that gets imported. A custom Gmsh is only needed in the container. On
+   a regular machine outside the container the Gmsh from PyPI imports fine, and `helper_scripts\install_darts.bat`
+   (which installs the default Gmsh) can be used to install open-DARTS.
 
 5. Run a model, or the whole test suite:
 

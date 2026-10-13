@@ -35,9 +35,10 @@
         # force reinstall of darts wheel only (need to force because darts wheel version is not incremented)
         - pip install --force-reinstall --no-deps .\dist\$WHEEL_NAME
         # force-reinstall of dependencies takes too much time, lets only upgrade (eagerly!) them
-        - pip install --upgrade --upgrade-strategy eager ".\dist\$WHEEL_NAME[test]" --ignore-installed gmsh
-        # check python uses gmsh which is shipped with the docker image
-        - python -c "import gmsh; print('gmsh from', gmsh.__file__)"
+        - pip install --upgrade --upgrade-strategy eager ".\dist\$WHEEL_NAME[test]"
+        # pip also installs the PyPI gmsh as a dependency; the image's headless gmsh (C:\gmsh) comes first
+        # on PYTHONPATH and must be the one imported, so fail if another gmsh is found.
+        - python -c "import gmsh, os, sys; print('gmsh from', gmsh.__file__); sys.exit(0 if os.path.normcase(gmsh.__file__).startswith(os.path.normcase('C:/gmsh/')) else 1)"
     script:
         # run simulation fot test models set
         - cd models

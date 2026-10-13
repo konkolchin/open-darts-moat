@@ -41,11 +41,6 @@
         - echo "ODLS:" $env:ODLS
         # Compile and make the wheel
         - .\helper_scripts\build_darts_cmake.bat $env:ODLS -c -w -t -j 8 -p
-        # Install open-darts, passing gmsh explicitly so it is (re)installed
-        # cleanly alongside the package (see docs/containers/docker.md).
-        # The headless gmsh baked into the image stays ahead of the PyPI one
-        # on PYTHONPATH, so that is the one actually imported at runtime.
-        - python -m pip install . --ignore-installed gmsh
         # Check for warnings
         - .\helper_scripts\check_build_warnings.ps1
     needs:
