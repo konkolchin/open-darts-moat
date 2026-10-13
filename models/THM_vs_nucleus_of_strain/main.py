@@ -471,11 +471,15 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     t_wall_start = time.time()
 
     try:
-        # if compiled with OpenMP, set to run with 1 thread, as mech tests are not working in the multithread version yet
         from darts.engines import set_num_threads
-        set_num_threads(1)
-    except:
+    except ImportError:
         pass
+    else:
+        n_threads = int(os.environ.get('SLURM_CPUS_PER_TASK',
+                                      os.environ.get('OMP_NUM_THREADS', '1')))
+        if n_threads < 1:
+            raise ValueError('Thread count must be positive')
+        set_num_threads(n_threads)
 
     idata = set_input_data(model_folder) if realization is None else realization.idata
     print_idata(idata)
@@ -840,11 +844,15 @@ if __name__ == '__main__':
         sys.exit(0)
 
     try:
-        # if compiled with OpenMP, set to run with 1 thread, as mech tests are not working in the multithread version yet
         from darts.engines import set_num_threads
-        set_num_threads(1)
-    except:
+    except ImportError:
         pass
+    else:
+        n_threads = int(os.environ.get('SLURM_CPUS_PER_TASK',
+                                      os.environ.get('OMP_NUM_THREADS', '1')))
+        if n_threads < 1:
+            raise ValueError('Thread count must be positive')
+        set_num_threads(n_threads)
 
     # if True, ignore the case list below and instead run the CI reference check of this
     # model (run_ref_checks): the suite's cases with its own short settings, each compared

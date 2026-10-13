@@ -289,23 +289,12 @@ class _Realization:
         self.idata.other.cache_discretization = False
         check_rock_props(self.idata)
         self.fsp0 = None
-        self.initial_fields = None
-        self.accepted_steps = 0
         self.initial_saved = False
         self.final_step = None
 
     def configure_output(self, model, sim_time):
         reservoir = model.reservoir
         write_solution = reservoir.write_to_vtk
-        run_timestep = model.nonlinear_solver.run_timestep
-
-        def record_timestep(dt, t, *args, **kwargs):
-            converged = run_timestep(dt, t, *args, **kwargs)
-            engine = model.physics.engine
-            if converged and not engine.find_equilibrium:
-                self.accepted_steps += 1
-                self._record_fault(reservoir, self.accepted_steps, engine, t + dt)
-            return converged
 
         def write_report(output_directory, ith_step, engine, viscosity=None):
             if ith_step == 0:
@@ -318,11 +307,12 @@ class _Realization:
                     self.initial_saved = True
                 finally:
                     engine.t = equilibrium_time
-            elif engine.t >= sim_time:
-                write_solution(output_directory, ith_step, engine, viscosity=viscosity)
-                self.final_step = ith_step
+            else:
+                self._record_fault(reservoir, ith_step, engine, engine.t)
+                if engine.t >= sim_time:
+                    write_solution(output_directory, ith_step, engine, viscosity=viscosity)
+                    self.final_step = ith_step
 
-        model.nonlinear_solver.run_timestep = record_timestep
         reservoir.write_to_vtk = write_report
         reservoir.save_fault_traction = lambda *args, **kwargs: None
         reservoir.write_pvd_file = lambda *args, **kwargs: None
@@ -331,7 +321,7 @@ class _Realization:
     def _record_fault(self, reservoir, step, engine, time_days):
         from fault import SERIES_COLUMNS, fault_stability
 
-        # Refresh derived stresses even when no VTU is written at this timestep.
+        # Refresh fault forces at every report step, independently of VTU output.
         engine.eval_stresses_and_velocities()
         if not hasattr(reservoir, '_fault_ok'):
             mesh = Path(reservoir.mesh_filename)
@@ -363,39 +353,12 @@ class _Realization:
             np.nanmax(delta) if np.isfinite(delta).any() else np.nan,
             fields['mcc'].max(),
         ]
-        fields['pressure'] = pressure
-        side_pressure = state[reservoir.n_vars * reservoir._fault_cells + pressure_index]
-        stress = -np.asarray(engine.total_stresses).reshape(-1, 6)[reservoir._fault_cells]
-        effective = stress.copy()
-        effective[:, :, :3] -= (
-            reservoir.biot_cell[reservoir._fault_cells] * side_pressure
-        )[:, :, None]
-        for j, component in enumerate(('xx', 'yy', 'zz', 'xy', 'xz', 'yz')):
-            fields['sigma_' + component] = stress[:, :, j].mean(axis=1)
-            fields['sigma_eff_' + component] = effective[:, :, j].mean(axis=1)
-        for name in ('temperature', 'ux', 'uy', 'uz'):
-            if name in reservoir.cell_property:
-                index = reservoir.cell_property.index(name)
-                fields[name] = state[reservoir.n_vars * reservoir._fault_cells + index].mean(axis=1)
-        if self.initial_fields is None:
-            self.initial_fields = {name: values.copy() for name, values in fields.items()}
-        for name, initial in self.initial_fields.items():
-            fields['delta_' + name] = fields[name] - initial
-        for j, axis in enumerate(('x', 'y', 'z')):
-            fields['traction_' + axis] = (reservoir._fault_scale * force)[:, j]
-            fields['normal_' + axis] = reservoir._fault['normals'][:, j]
-            fields['center_' + axis] = reservoir._fault['centers'][:, j]
-        fields['area_m2'] = areas
-        # Stream one row per fault face; memory usage is independent of run length.
         filename = self.work_dir / 'fault_slip.csv'
-        with filename.open('w' if step == 0 else 'a', newline='') as stream:
-            writer = csv.writer(stream)
+        with filename.open('w' if step == 0 else 'a') as stream:
             if step == 0:
-                writer.writerow([*SERIES_COLUMNS, 'face_id', *fields])
-            writer.writerows(
-                [*summary, face, *(values[face] for values in fields.values())]
-                for face in range(areas.size)
-            )
+                stream.write(','.join(SERIES_COLUMNS) + '\n')
+            np.savetxt(stream, [summary], delimiter=',',
+                       fmt=['%d', '%.6f', '%.6e', '%.6f', '%.6f', '%.6f', '%.6f', '%.6e'])
 
     def save(self, model, destination):
         import pandas as pd
@@ -425,9 +388,8 @@ def _lhs_cli(ctx, samples, simulation_id, output_root, bulk_mesh_size, dry_run):
     """
     Run damage-zone LHS realizations, retaining two tables and initial/final VTUs.
 
-    fault_slip.csv contains one row per fault face at time zero and every accepted
-    solver timestep. Summary columns repeat for each face at a given timestep;
-    stresses and pressure are in bar, displacement in metres, and temperature in K.
+    fault_slip.csv contains one fault-wide summary row at time zero and every
+    report step, using the same columns and units as fault.postprocess_case.
     """
     rows = _read_samples(samples)
     selected = list(dict.fromkeys(simulation_id)) if simulation_id else list(rows)
