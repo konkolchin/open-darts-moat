@@ -47,8 +47,7 @@ namespace opendarts
       : P_VAR_(_P_VAR),
         Z_VAR_(_Z_VAR),
         U_VAR_(_U_VAR),
-        NC_(_NC),
-        NE_(static_cast<std::uint8_t>(N_BLOCK_SIZE - ND))
+        NC_(_NC)
     {
       // The base linsolv_iface_bos<N> stores a linear_solver_base* pointer
       // for legacy callers. The reference class sets it to `this`; this
@@ -64,19 +63,15 @@ namespace opendarts
       // U matrix is always csr_matrix<1>.
       U_ = std::make_unique<opendarts::linear_solvers::csr_matrix<1>>();
 
-      // P matrix: branch by NE_ (runtime, set in constructor).
-      if (NE_ == 1)
+      // P matrix: scalar PP for NE_ == 1, block-NE_ PPSS (+ its scalar
+      // expansion) otherwise.
+      if constexpr (NE_ == 1)
         P_scalar_ = std::make_unique<opendarts::linear_solvers::csr_matrix<1>>();
-      else if (NE_ == 2)
-        P_block_2_ = std::make_unique<opendarts::linear_solvers::csr_matrix<2>>();
-      else if (NE_ == 3)
-        P_block_3_ = std::make_unique<opendarts::linear_solvers::csr_matrix<3>>();
-      else if (NE_ == 4)
-        P_block_4_ = std::make_unique<opendarts::linear_solvers::csr_matrix<4>>();
-      else if (NE_ == 5)
-        P_block_5_ = std::make_unique<opendarts::linear_solvers::csr_matrix<5>>();
-      if (NE_ > 1)
+      else
+      {
+        P_block_ = std::make_unique<opendarts::linear_solvers::csr_matrix<NE_>>();
         P_scalar_ne_ = std::make_unique<opendarts::linear_solvers::csr_matrix<1>>();
+      }
     }
 
     namespace
@@ -311,7 +306,11 @@ namespace opendarts
       // ------------------------------------------------------------------
       ps_rhs_mults_.assign(static_cast<std::size_t>(NE) * n_rows, 0.0);
 
-      if (NE == 1)
+      // Both flow-stage branches run the preconditioner in preconditioner
+      // mode (see the NE == 1 branch), whatever the outer max_iters.
+      (void) max_iters;
+      (void) tolerance;
+      if constexpr (NE_ == 1)
       {
         // NE == 1: extract PP as scalar (unit-block) matrix.
         P_scalar_->init(PP_.n_rows, PP_.n_rows, 1,
@@ -324,8 +323,6 @@ namespace opendarts
         // FS-CPR convention -- using the outer max_iters (e.g. 5000) here
         // would configure BoomerAMG as a stand-alone solver and BoomerAMGSolve
         // can fail with HYPRE_ERROR_GENERIC on an indefinite Schur subsystem.
-        (void) max_iters;
-        (void) tolerance;
         p_system_preconditioner_->init(P_scalar_.get(),
             static_cast<index_t>(p_amg_max_iters_),
             static_cast<mat_float>(0.0));
@@ -334,55 +331,13 @@ namespace opendarts
       {
         // NE > 1: extract PPSS as a block-NE matrix sharing A's sparsity.
         const index_t nnzb = static_cast<index_t>(PPSS_.nnz);
-        // Allocate the right matrix.
-        opendarts::linear_solvers::csr_matrix_base *P_base = nullptr;
-        index_t *P_rows_ptr = nullptr;
-        index_t *P_cols_ind = nullptr;
-        index_t *P_diag_ind = nullptr;
-        if (NE == 2)
-        {
-          P_block_2_->init(PP_.n_rows, PP_.n_rows, nnzb);
-          P_block_2_->type = MATRIX_TYPE_CSR;
-          P_block_2_->is_square = 1;
-          P_base = P_block_2_.get();
-          P_rows_ptr = P_block_2_->get_rows_ptr();
-          P_cols_ind = P_block_2_->get_cols_ind();
-          P_diag_ind = P_block_2_->get_diag_ind();
-        }
-        else if (NE == 3)
-        {
-          P_block_3_->init(PP_.n_rows, PP_.n_rows, nnzb);
-          P_block_3_->type = MATRIX_TYPE_CSR;
-          P_block_3_->is_square = 1;
-          P_base = P_block_3_.get();
-          P_rows_ptr = P_block_3_->get_rows_ptr();
-          P_cols_ind = P_block_3_->get_cols_ind();
-          P_diag_ind = P_block_3_->get_diag_ind();
-        }
-        else if (NE == 4)
-        {
-          P_block_4_->init(PP_.n_rows, PP_.n_rows, nnzb);
-          P_block_4_->type = MATRIX_TYPE_CSR;
-          P_block_4_->is_square = 1;
-          P_base = P_block_4_.get();
-          P_rows_ptr = P_block_4_->get_rows_ptr();
-          P_cols_ind = P_block_4_->get_cols_ind();
-          P_diag_ind = P_block_4_->get_diag_ind();
-        }
-        else if (NE == 5)
-        {
-          P_block_5_->init(PP_.n_rows, PP_.n_rows, nnzb);
-          P_block_5_->type = MATRIX_TYPE_CSR;
-          P_block_5_->is_square = 1;
-          P_base = P_block_5_.get();
-          P_rows_ptr = P_block_5_->get_rows_ptr();
-          P_cols_ind = P_block_5_->get_cols_ind();
-          P_diag_ind = P_block_5_->get_diag_ind();
-        }
-        else
-        {
-          assert(false && "unsupported NE in linsolv_fs_cpr build_subsystem_matrices_");
-        }
+        P_block_->init(PP_.n_rows, PP_.n_rows, nnzb);
+        P_block_->type = MATRIX_TYPE_CSR;
+        P_block_->is_square = 1;
+        opendarts::linear_solvers::csr_matrix_base *P_base = P_block_.get();
+        index_t *P_rows_ptr = P_block_->get_rows_ptr();
+        index_t *P_cols_ind = P_block_->get_cols_ind();
+        index_t *P_diag_ind = P_block_->get_diag_ind();
 
         // Copy A's sparsity (row_ptr, col_ind, diag_ind) into P. Mirrors
         // reference MEM_*_CPY at lines 260-262.
@@ -570,7 +525,6 @@ namespace opendarts
     void linsolv_fs_cpr<N_BLOCK_SIZE>::approx_schur_complement_(
         const opendarts::linear_solvers::block_csr_matrix &A)
     {
-      const std::uint8_t NE = NE_;
       const std::size_t n_u_scalar =
           static_cast<std::size_t>(UU_.sizes[0]) * UU_.n_rows;
       const std::size_t n_pu_scalar =
@@ -616,53 +570,20 @@ namespace opendarts
       std::fill(x_sch_p_.begin(), x_sch_p_.end(), 0.0);
       block_vector_product(A, PU_, x_sch_u_inv_.data(), x_sch_p_.data());
 
-      if (NE > 1)
+      if constexpr (NE_ > 1)
       {
         std::fill(x_sch_s_.begin(), x_sch_s_.end(), 0.0);
         block_vector_product(A, SU_, x_sch_u_inv_.data(), x_sch_s_.data());
 
         // Flow preconditioner (NE > 1 path): build the PPSS block matrix
         // and augment the diagonal via the apply_ps_relaxation.
-        if (NE == 2)
-        {
-          extract_sub_block_to_block_csr<2>(PPSS_, A, *P_block_2_,
-              ps_rhs_mults_.data());
-          apply_ps_relaxation<2>(*P_block_2_, x_sch_p_.data(),
-              x_sch_s_.data(), ps_rhs_mults_.data());
-          if (p_decouple_block_diag_)
-            decouple_ppss_block_<2>(*P_block_2_);
-          setup_p_prec_from_block_(P_block_2_.get());
-        }
-        else if (NE == 3)
-        {
-          extract_sub_block_to_block_csr<3>(PPSS_, A, *P_block_3_,
-              ps_rhs_mults_.data());
-          apply_ps_relaxation<3>(*P_block_3_, x_sch_p_.data(),
-              x_sch_s_.data(), ps_rhs_mults_.data());
-          if (p_decouple_block_diag_)
-            decouple_ppss_block_<3>(*P_block_3_);
-          setup_p_prec_from_block_(P_block_3_.get());
-        }
-        else if (NE == 4)
-        {
-          extract_sub_block_to_block_csr<4>(PPSS_, A, *P_block_4_,
-              ps_rhs_mults_.data());
-          apply_ps_relaxation<4>(*P_block_4_, x_sch_p_.data(),
-              x_sch_s_.data(), ps_rhs_mults_.data());
-          if (p_decouple_block_diag_)
-            decouple_ppss_block_<4>(*P_block_4_);
-          setup_p_prec_from_block_(P_block_4_.get());
-        }
-        else if (NE == 5)
-        {
-          extract_sub_block_to_block_csr<5>(PPSS_, A, *P_block_5_,
-              ps_rhs_mults_.data());
-          apply_ps_relaxation<5>(*P_block_5_, x_sch_p_.data(),
-              x_sch_s_.data(), ps_rhs_mults_.data());
-          if (p_decouple_block_diag_)
-            decouple_ppss_block_<5>(*P_block_5_);
-          setup_p_prec_from_block_(P_block_5_.get());
-        }
+        extract_sub_block_to_block_csr<NE_>(PPSS_, A, *P_block_,
+            ps_rhs_mults_.data());
+        apply_ps_relaxation<NE_>(*P_block_, x_sch_p_.data(),
+            x_sch_s_.data(), ps_rhs_mults_.data());
+        if (p_decouple_block_diag_)
+          decouple_ppss_block_<NE_>(*P_block_);
+        setup_p_prec_from_block_(P_block_.get());
       }
       else
       {

@@ -210,9 +210,9 @@ endif()
 
 # Auto-generated explicit template instantiations
 # ------------------------------------------------------------------------------
-# Every block-size-templated class in solvers/src drives its
-# `template class <CLASS><N>;` instantiation set from CMake via
-# od_emit_template_instantiations(), instead of hand-maintained walls in the .cpp.
+# Every block-size-templated class (and function-template family) in solvers/src
+# drives its instantiation set from CMake via od_emit_template_instantiations(),
+# instead of hand-maintained walls in the .cpp.
 # The .cpp files #include the generated *_instantiations.inc from inside their
 # namespace. Edit the ranges here, not in the sources.
 #
@@ -220,10 +220,12 @@ endif()
 # consumed via -b / ENABLE_BOS_SOLVERS, which is not part of this repository.)
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/od_emit_template_instantiations.cmake)
 
-# Shared block-size range for the per-N flow solvers. The +1 covers thermal
-# super-engine blocks (N_VARS = NC + 1); the floor of 13 keeps the range stable
-# (and satisfies the solver unit-test contract) regardless of OPENDARTS_MAX_DIMS
-# (default 8 would otherwise leave N=10..13 unbound).
+# OD_LINSOLV_NMAX, the block-size ceiling of the per-N solvers. The +1 covers
+# thermal super-engine blocks (N_VARS = NC + 1); the floor of 13 keeps the range
+# stable (and satisfies the solver unit-test contract) regardless of
+# OPENDARTS_MAX_DIMS (default 8 would otherwise leave N=10..13 unbound). Every
+# range below ends at it, and it is a compile definition of the library (after
+# add_library below) for the runtime dispatchers (linsolv_block_sizes.hpp).
 math(EXPR _od_linsolv_max_n "${OPENDARTS_MAX_DIMS} + 1")
 if(_od_linsolv_max_n LESS 13)
   set(_od_linsolv_max_n 13)
@@ -247,20 +249,6 @@ foreach(_od_solver linsolv_gmres linsolv_cpr linsolv_mgr linsolv_superlu
   )
 endforeach()
 
-# Sources that enumerate block sizes themselves get the same ceiling as the
-# compile define OD_LINSOLV_NMAX, so their range stays in lock-step with the
-# per-N solvers (and thus covers every engine block size, N_VARS up to
-# MAX_NC+1) instead of a hardcoded 13 that would link-fail or fall back for
-# OPENDARTS_MAX_DIMS>=13: the mineral-elimination wrapper, a two-parameter
-# template <N, K> whose explicit instantiations live directly in
-# linsolv_schur_elim.cpp (the single-parameter emitter cannot express the
-# second parameter), its factory switch, and the custom block SpMV kernels.
-set_source_files_properties(
-  ${CMAKE_CURRENT_SOURCE_DIR}/linsolv_schur_elim.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/solver_factories.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/gpu_spmv_custom.cu
-  PROPERTIES COMPILE_DEFINITIONS "OD_LINSOLV_NMAX=${_od_linsolv_max_n}")
-
 # CPR solvers start at block size 2 — the constrained-pressure-residual split is
 # undefined for a 1x1 block (no non-pressure sub-block to decouple).
 foreach(_od_solver linsolv_cpr_gpu)
@@ -272,18 +260,46 @@ foreach(_od_solver linsolv_cpr_gpu)
   )
 endforeach()
 
-# Full-system CPR (super-elastic mechanics) uses a fixed block-size window
-# N_VARS = NC + 1 + ND, i.e. 4..8 — deliberately NOT coupled to OPENDARTS_MAX_DIMS.
+# The mineral-elimination wrapper linsolv_schur_elim<N, K> eliminates K of the N
+# block unknowns: N in 2..OD_LINSOLV_NMAX, K in 1..min(4, N - 1).
+set(_od_schur_elim_nk "")
+foreach(_n RANGE 2 ${_od_linsolv_max_n})
+  math(EXPR _k_max "${_n} - 1")
+  if(_k_max GREATER 4)
+    set(_k_max 4)
+  endif()
+  foreach(_k RANGE 1 ${_k_max})
+    list(APPEND _od_schur_elim_nk "${_n},${_k}")
+  endforeach()
+endforeach()
+od_emit_template_instantiations(
+  CLASS linsolv_schur_elim
+  VALUES "${_od_schur_elim_nk}"
+  OUTPUT_FILE ${_od_linsolv_gen_dir}/linsolv_schur_elim_instantiations.inc
+)
+
+# Full-system CPR (super-elastic mechanics): a block holds the ND = 3
+# displacements and NE = N - 3 >= 1 flow equations (N_VARS = NC + ND, + 1 when
+# thermal), so N starts at 4.
 od_emit_template_instantiations(
   CLASS linsolv_fs_cpr
   MIN_N 4
-  MAX_N 8
+  MAX_N ${_od_linsolv_max_n}
   OUTPUT_FILE ${_od_linsolv_gen_dir}/linsolv_fs_cpr_instantiations.inc
 )
 
-# Compatibility solvers with fixed, domain-specific block sizes (not coupled to
-# OPENDARTS_MAX_DIMS): the HYPRE scalar preconditioners (block size 1 — the
-# reduced pressure system).
+# The matrix_slice function templates FS-CPR extracts its sub-blocks with (block
+# size 1 and NE), through the OD_INSTANTIATE_MATRIX_SLICE_FOR macro of
+# matrix_slice.cpp.
+od_emit_template_instantiations(
+  CLASS matrix_slice
+  MACRO OD_INSTANTIATE_MATRIX_SLICE_FOR
+  MAX_N ${_od_linsolv_max_n}
+  OUTPUT_FILE ${_od_linsolv_gen_dir}/matrix_slice_instantiations.inc
+)
+
+# The HYPRE wrappers are scalar by construction (their CSR -> HYPRE IJ conversion
+# exists for block size 1 only): they precondition the reduced pressure system.
 od_emit_template_instantiations(
   CLASS linsolv_hypre_amg MIN_N 1 MAX_N 1
   OUTPUT_FILE ${_od_linsolv_gen_dir}/linsolv_hypre_amg_instantiations.inc
@@ -296,6 +312,11 @@ od_emit_template_instantiations(
 
 # Define the unified linear_solvers library (STATIC, will be linked into shared opendarts_linear_solvers)
 add_library(linear_solvers STATIC "")
+
+# The block-size ceiling as a usage requirement: the library's dispatchers and
+# every target that links it (the Python module, the unit tests) see the value
+# the instantiations above were generated for.
+target_compile_definitions(linear_solvers PUBLIC OD_LINSOLV_NMAX=${_od_linsolv_max_n})
 
 # Build as PIC so it can link into shared objects (Python extensions, etc.)
 if(NOT WIN32)

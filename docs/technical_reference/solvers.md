@@ -442,3 +442,10 @@ For fine control, a model may build a raw C++ solver object directly into
 this is valid only in the open-source build, so guard it with
 `self.linear_solver.open_source_solvers_available()` and name it via
 `self.linear_solver.label` for the log.
+
+Block sizes: every block-size template of `linear_solvers` is built for block sizes up to
+`OD_LINSOLV_NMAX = max(OPENDARTS_MAX_DIMS + 1, 13)`, the ceiling the linear_solvers CMake
+computes and passes on as a compile definition; the solver factories, the Python
+`MGRSolver_N` / `LinearSolverBOS_N` bindings and `create_mgr_solver_for_block_size` accept the
+same range (the GPU CPR and Schur elimination from 2, FS-CPR from 4). The HYPRE scalar
+preconditioners are built for block size 1 only.

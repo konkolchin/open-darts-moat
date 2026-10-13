@@ -26,12 +26,7 @@
 #include <cuda_runtime.h>
 
 #include "gpu_spmv_custom.hpp"
-
-// Block-size ceiling of the build, passed by the linear_solvers CMake
-// (max(OPENDARTS_MAX_DIMS + 1, 13), the range of the per-N solvers).
-#ifndef OD_LINSOLV_NMAX
-#define OD_LINSOLV_NMAX 13
-#endif
+#include "linsolv_block_sizes.hpp"
 
 namespace opendarts
 {
@@ -155,23 +150,9 @@ namespace opendarts
         }
         return gpu_spmv_custom::ok;
       }
-
-      // Instantiates the kernels for the block sizes N..OD_LINSOLV_NMAX and
-      // launches the one for bs.
-      template <int N>
-      int launch_block_size(int bs, int mb, int n_long, const int *long_rows_d, const int *rows_ptr,
-        const int *cols_ind, const double *vals, double alpha, const double *x, double beta, const double *v, double *y)
-      {
-        if (bs == N)
-          return launch<N>(mb, n_long, long_rows_d, rows_ptr, cols_ind, vals, alpha, x, beta, v, y);
-        if constexpr (N < OD_LINSOLV_NMAX)
-          return launch_block_size<N + 1>(bs, mb, n_long, long_rows_d, rows_ptr, cols_ind, vals, alpha, x, beta, v, y);
-        else
-          return gpu_spmv_custom::unsupported;
-      }
     } // namespace
 
-    int gpu_spmv_custom::max_block_size() { return OD_LINSOLV_NMAX; }
+    int gpu_spmv_custom::max_block_size() { return linsolv_nmax; }
 
     gpu_spmv_custom::~gpu_spmv_custom() { reset(); }
 
@@ -281,8 +262,12 @@ namespace opendarts
         return failed;
       if (beta != 0.0 && v_d == nullptr)
         v_d = y_d;
-      return launch_block_size<1>(bs, mb, n_long_, long_rows_d_, rows_ptr_d, cols_ind_d, vals_d, alpha, x_d, beta, v_d,
-        y_d);
+      // Kernels for every block size 1..OD_LINSOLV_NMAX.
+      return dispatch_block_size<1>(
+        bs,
+        [&]<int N>() -> int
+        { return launch<N>(mb, n_long_, long_rows_d_, rows_ptr_d, cols_ind_d, vals_d, alpha, x_d, beta, v_d, y_d); },
+        []() -> int { return unsupported; });
     }
   } // namespace linear_solvers
 } // namespace opendarts

@@ -580,7 +580,8 @@ class FSCPRSolverSpec(LinearSolverSpec):
     (U) subsystem followed by a second BoomerAMG correction on the flow /
     pressure (P or PPSS) subsystem driven by a Schur-complement approximation.
     The in-tree replacement for the proprietary ``linsolv_bos_fs_cpr``. Block
-    size 4..8 (ND = 3 hard-coded; NE = block_size - 3 in 1..5).
+    size 4 up to the block-size ceiling of the build, max(OPENDARTS_MAX_DIMS + 1,
+    13) (ND = 3 hard-coded; NE = block_size - 3 flow equations).
 
     .. note::
        The ``(n_res, n_fracs, n_wells)`` partition is normally set by the
