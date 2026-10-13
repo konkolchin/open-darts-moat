@@ -29,6 +29,7 @@
 
 #include "csr_matrix.hpp"
 #include "linsolv_block_row_perm.hpp"
+#include "linsolv_block_sizes.hpp"
 #include "linsolv_gmres.hpp"
 #include "solver_configs.hpp"
 #ifdef WITH_GPU
@@ -585,6 +586,21 @@ namespace
 #endif
     return err;
   }
+
+  // run_case for a block size the solvers are built for; a larger one has no
+  // instantiation in this build (OD_LINSOLV_NMAX) and is skipped.
+  template <uint8_t N>
+  int run_case_if_built(index_t nx, index_t ny, index_t n_wells, index_t tile, unsigned seed,
+      const std::vector<int> &file_perm, bool device)
+  {
+    if constexpr (N <= opendarts::linear_solvers::linsolv_nmax)
+      return run_case<N>(nx, ny, n_wells, tile, seed, file_perm, device);
+    else
+    {
+      printf("block size %d: above OD_LINSOLV_NMAX = %d, skipped\n", (int)N, opendarts::linear_solvers::linsolv_nmax);
+      return 0;
+    }
+  }
 } // namespace
 
 int main(int argc, char **argv)
@@ -609,7 +625,7 @@ int main(int argc, char **argv)
 #endif
   int err = 0;
   err += run_case<3>(nx, ny, n_extra, tile, 7u, file_perm, device);
-  err += run_case<8>(nx, ny, n_extra, tile, 8u, file_perm, device);
+  err += run_case_if_built<8>(nx, ny, n_extra, tile, 8u, file_perm, device);
   if (err)
   {
     printf("block_row_perm_cell_perm: %d check(s) FAILED\n", err);

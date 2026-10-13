@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "csr_matrix.hpp"
+#include "linsolv_block_sizes.hpp"
 #include "linsolv_schur_elim.hpp"
 #include "linsolv_gmres.hpp"
 #include "solver_configs.hpp"
@@ -284,6 +285,22 @@ namespace
     printf("  [%s] ok (max rel err %.3e)\n", label, rel);
     return 0;
   }
+
+  // check_exact for a block size the solvers are built for; a larger one has no
+  // instantiation in this build (OD_LINSOLV_NMAX) and is skipped.
+  template <uint8_t N, uint8_t K>
+  int check_exact_if_built(const std::vector<int> &e_rows, const std::vector<int> &e_cols,
+      const std::vector<index_t> &well_cells, unsigned seed, const char *label)
+  {
+    if constexpr (N <= opendarts::linear_solvers::linsolv_nmax)
+      return check_exact<N, K>(e_rows, e_cols, well_cells, seed, label);
+    else
+    {
+      printf("  [%s] skipped: block size %d above OD_LINSOLV_NMAX = %d\n", label, (int)N,
+          opendarts::linear_solvers::linsolv_nmax);
+      return 0;
+    }
+  }
 } // namespace
 
 int main()
@@ -295,7 +312,7 @@ int main()
   err += check_exact<5, 1>({2}, {3}, {}, 12, "K=1 N=5 rows[2] cols[3] (non-default)");
   err += check_exact<7, 2>({0, 1}, {1, 2}, {}, 13, "K=2 N=7 default-map");
   err += check_exact<7, 2>({1, 3}, {4, 2}, {}, 14, "K=2 N=7 shuffled map");
-  err += check_exact<8, 3>({0, 1, 2}, {1, 2, 3}, {}, 15, "K=3 N=8");
+  err += check_exact_if_built<8, 3>({0, 1, 2}, {1, 2, 3}, {}, 15, "K=3 N=8");
 
   // 2) well-style chains (fallback rows + one-level dependencies), incl. K=2
   //    (two chains on one cell)

@@ -1,8 +1,9 @@
 // Unit test of the custom device block SpMV (spmv_kernel_t::custom,
 // gpu_spmv_custom.hpp) against cusparseDbsrmv and a host reference (N = 1 against
 // the host only: cuSPARSE bsrmv needs a block size above 1), on random
-// 2D five-point block matrices (N = 1, 2, 5, 8, 13: the smallest block, the
-// engine's usual sizes and the default block-size ceiling) with three well
+// 2D five-point block matrices (N = 1, 2, 5, 8 and OD_LINSOLV_NMAX: the
+// smallest block, the engine's usual sizes and the block-size ceiling of the
+// build, 8 only where the solvers are built for it) with three well
 // rows of 101, 64 and 65 blocks (the long-row kernel, the thread-per-component
 // kernel at its threshold and the long-row kernel just above it) and the
 // matching well columns:
@@ -35,6 +36,7 @@
 #include "block_csr_matrix.hpp"
 #include "csr_matrix.hpp"
 #include "gpu_spmv_custom.hpp"
+#include "linsolv_block_sizes.hpp"
 #include "gpu_spmv_kernel.hpp"
 #include "linsolv_block_row_perm.hpp"
 #include "linsolv_schur_elim.hpp"
@@ -525,6 +527,21 @@ namespace
     return errors;
   }
 
+  // N = 1, 2, 5, 8 and NMAX, the block-size ceiling of the build; 8 only where
+  // the solvers are built for it.
+  template <int NMAX>
+  int test_block_sizes(std::mt19937 &gen)
+  {
+    int errors = test_block_size<1>(gen);
+    errors += test_block_size<2>(gen);
+    errors += test_block_size<5>(gen);
+    if constexpr (NMAX >= 8)
+      errors += test_block_size<8>(gen);
+    if constexpr (NMAX != 5 && NMAX != 8)
+      errors += test_block_size<NMAX>(gen);
+    return errors;
+  }
+
   // A block size without a kernel instantiation runs cuSPARSE.
   int test_unsupported_block_size(std::mt19937 &gen)
   {
@@ -563,11 +580,7 @@ int main()
   {
     std::mt19937 gen(20261012u);
     int errors = 0;
-    errors += test_block_size<1>(gen);
-    errors += test_block_size<2>(gen);
-    errors += test_block_size<5>(gen);
-    errors += test_block_size<8>(gen);
-    errors += test_block_size<13>(gen);
+    errors += test_block_sizes<opendarts::linear_solvers::linsolv_nmax>(gen);
     errors += test_propagation(gen);
     errors += test_dispatch_bounds(gen);
     errors += test_unsupported_block_size(gen);

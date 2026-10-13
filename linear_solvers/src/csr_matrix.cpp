@@ -1195,19 +1195,10 @@ namespace opendarts
     // Edit the block-size range there, not here.
 #include "csr_matrix_instantiations.inc"
 
-    template int csr_matrix<1>::to_nb_1<1>(const csr_matrix<1>*);
-    template int csr_matrix<1>::to_nb_1<2>(const csr_matrix<2>*);
-    template int csr_matrix<1>::to_nb_1<3>(const csr_matrix<3>*);
-    template int csr_matrix<1>::to_nb_1<4>(const csr_matrix<4>*);
-    template int csr_matrix<1>::to_nb_1<5>(const csr_matrix<5>*);
-    template int csr_matrix<1>::to_nb_1<6>(const csr_matrix<6>*);
-    template int csr_matrix<1>::to_nb_1<7>(const csr_matrix<7>*);
-    template int csr_matrix<1>::to_nb_1<8>(const csr_matrix<8>*);
-    template int csr_matrix<1>::to_nb_1<9>(const csr_matrix<9>*);
-    template int csr_matrix<1>::to_nb_1<10>(const csr_matrix<10>*);
-    template int csr_matrix<1>::to_nb_1<11>(const csr_matrix<11>*);
-    template int csr_matrix<1>::to_nb_1<12>(const csr_matrix<12>*);
-    template int csr_matrix<1>::to_nb_1<13>(const csr_matrix<13>*);
+    // csr_matrix<1>::to_nb_1<N> for the same block sizes, generated likewise.
+#define OD_INSTANTIATE_TO_NB_1_FOR(N) template int csr_matrix<1>::to_nb_1<N>(const csr_matrix<N> *);
+#include "csr_matrix_to_nb_1_instantiations.inc"
+#undef OD_INSTANTIATE_TO_NB_1_FOR
 
   } // namespace linear_solvers
 } // namespace opendarts

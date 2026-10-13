@@ -19,7 +19,9 @@
 //--------------------------------------------------------------------------
 
 // Block sizes of the per-N solvers. OD_LINSOLV_NMAX is a compile definition of
-// the linear_solvers CMake target, max(OPENDARTS_MAX_DIMS + 1, 13). The explicit
+// the linear_solvers CMake target: the largest engine block size,
+// OPENDARTS_MAX_DIMS + 1, or the poromechanics block size
+// min(OPENDARTS_MAX_DIMS, 3) + 4 where that is larger. The explicit
 // instantiations of every block-size template are generated for N up to it, and
 // every runtime dispatch over block sizes goes through dispatch_block_size, so a
 // block size the solvers are built for is also one the factories accept.

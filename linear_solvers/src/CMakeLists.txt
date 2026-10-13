@@ -220,16 +220,10 @@ endif()
 # consumed via -b / ENABLE_BOS_SOLVERS, which is not part of this repository.)
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/od_emit_template_instantiations.cmake)
 
-# OD_LINSOLV_NMAX, the block-size ceiling of the per-N solvers. The +1 covers
-# thermal super-engine blocks (N_VARS = NC + 1); the floor of 13 keeps the range
-# stable (and satisfies the solver unit-test contract) regardless of
-# OPENDARTS_MAX_DIMS (default 8 would otherwise leave N=10..13 unbound). Every
-# range below ends at it, and it is a compile definition of the library (after
-# add_library below) for the runtime dispatchers (linsolv_block_sizes.hpp).
-math(EXPR _od_linsolv_max_n "${OPENDARTS_MAX_DIMS} + 1")
-if(_od_linsolv_max_n LESS 13)
-  set(_od_linsolv_max_n 13)
-endif()
+# OD_LINSOLV_NMAX, the block-size ceiling of the per-N solvers, is set by the
+# top-level CMakeLists.txt (the largest engine block size). Every range below ends
+# at it, and it is a compile definition of the library (after add_library below)
+# for the runtime dispatchers (linsolv_block_sizes.hpp).
 set(_od_linsolv_gen_dir ${CMAKE_CURRENT_BINARY_DIR}/generated)
 file(MAKE_DIRECTORY ${_od_linsolv_gen_dir})
 
@@ -244,7 +238,7 @@ foreach(_od_solver linsolv_gmres linsolv_cpr linsolv_mgr linsolv_superlu
                    linsolv_fsai_gpu linsolv_block_row_perm csr_matrix)
   od_emit_template_instantiations(
     CLASS ${_od_solver}
-    MAX_N ${_od_linsolv_max_n}
+    MAX_N ${OD_LINSOLV_NMAX}
     OUTPUT_FILE ${_od_linsolv_gen_dir}/${_od_solver}_instantiations.inc
   )
 endforeach()
@@ -255,15 +249,24 @@ foreach(_od_solver linsolv_cpr_gpu)
   od_emit_template_instantiations(
     CLASS ${_od_solver}
     MIN_N 2
-    MAX_N ${_od_linsolv_max_n}
+    MAX_N ${OD_LINSOLV_NMAX}
     OUTPUT_FILE ${_od_linsolv_gen_dir}/${_od_solver}_instantiations.inc
   )
 endforeach()
 
+# csr_matrix<1>::to_nb_1<N>, the scalar expansion of a block-N matrix, through the
+# OD_INSTANTIATE_TO_NB_1_FOR macro of csr_matrix.cpp.
+od_emit_template_instantiations(
+  CLASS csr_matrix_to_nb_1
+  MACRO OD_INSTANTIATE_TO_NB_1_FOR
+  MAX_N ${OD_LINSOLV_NMAX}
+  OUTPUT_FILE ${_od_linsolv_gen_dir}/csr_matrix_to_nb_1_instantiations.inc
+)
+
 # The mineral-elimination wrapper linsolv_schur_elim<N, K> eliminates K of the N
 # block unknowns: N in 2..OD_LINSOLV_NMAX, K in 1..min(4, N - 1).
 set(_od_schur_elim_nk "")
-foreach(_n RANGE 2 ${_od_linsolv_max_n})
+foreach(_n RANGE 2 ${OD_LINSOLV_NMAX})
   math(EXPR _k_max "${_n} - 1")
   if(_k_max GREATER 4)
     set(_k_max 4)
@@ -284,7 +287,7 @@ od_emit_template_instantiations(
 od_emit_template_instantiations(
   CLASS linsolv_fs_cpr
   MIN_N 4
-  MAX_N ${_od_linsolv_max_n}
+  MAX_N ${OD_LINSOLV_NMAX}
   OUTPUT_FILE ${_od_linsolv_gen_dir}/linsolv_fs_cpr_instantiations.inc
 )
 
@@ -294,7 +297,7 @@ od_emit_template_instantiations(
 od_emit_template_instantiations(
   CLASS matrix_slice
   MACRO OD_INSTANTIATE_MATRIX_SLICE_FOR
-  MAX_N ${_od_linsolv_max_n}
+  MAX_N ${OD_LINSOLV_NMAX}
   OUTPUT_FILE ${_od_linsolv_gen_dir}/matrix_slice_instantiations.inc
 )
 
@@ -316,7 +319,7 @@ add_library(linear_solvers STATIC "")
 # The block-size ceiling as a usage requirement: the library's dispatchers and
 # every target that links it (the Python module, the unit tests) see the value
 # the instantiations above were generated for.
-target_compile_definitions(linear_solvers PUBLIC OD_LINSOLV_NMAX=${_od_linsolv_max_n})
+target_compile_definitions(linear_solvers PUBLIC OD_LINSOLV_NMAX=${OD_LINSOLV_NMAX})
 
 # Build as PIC so it can link into shared objects (Python extensions, etc.)
 if(NOT WIN32)

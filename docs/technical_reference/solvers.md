@@ -383,7 +383,7 @@ same timestep, Newton and linear iteration counts; per product the custom kernel
 (2x2 blocks), 3.2x (5x5) and 2.3x (8x8) faster on an A100, which is -13 % per linear iteration
 and -8 % wall time at 200^2 cells with 5x5 blocks and -2.5 % of the GMRES solve of the complete
 SPE10 run (2x2 blocks). Kernels exist for every block size up to the block-size ceiling of the
-build, `max(OPENDARTS_MAX_DIMS + 1, 13)`. The setting
+build, `OD_LINSOLV_NMAX` (see Build availability). The setting
 is a property of the Jacobian: the `block_row_perm` / `cell_perm` and `schur_elim_count`
 wrappers copy it onto the permuted and reduced matrices they build, so it applies to every
 chain; the label of the chain carries `+ SPMV_CUSTOM`. `DARTS_SPMV_VERBOSE=1` prints the
@@ -444,8 +444,12 @@ this is valid only in the open-source build, so guard it with
 `self.linear_solver.label` for the log.
 
 Block sizes: every block-size template of `linear_solvers` is built for block sizes up to
-`OD_LINSOLV_NMAX = max(OPENDARTS_MAX_DIMS + 1, 13)`, the ceiling the linear_solvers CMake
-computes and passes on as a compile definition; the solver factories, the Python
-`MGRSolver_N` / `LinearSolverBOS_N` bindings and `create_mgr_solver_for_block_size` accept the
-same range (the GPU CPR and Schur elimination from 2, FS-CPR from 4). The HYPRE scalar
-preconditioners are built for block size 1 only.
+`OD_LINSOLV_NMAX`, the largest block size an engine is compiled for: `OPENDARTS_MAX_DIMS + 1`
+(the thermal flow engines; 9 in the default build), or the poromechanics block size
+`min(OPENDARTS_MAX_DIMS, 3) + 4` (components capped at 3, plus 3 displacements and
+temperature) where that is larger, i.e. when `OPENDARTS_MAX_DIMS < 6`. The
+top-level CMake computes it and linear_solvers passes it on as a compile definition; the solver
+factories, the Python `MGRSolver_N` / `LinearSolverBOS_N` bindings and
+`create_mgr_solver_for_block_size` accept the same range (the GPU CPR and Schur elimination
+from 2, FS-CPR from 4). A solver for a larger block size needs a larger `OPENDARTS_MAX_DIMS`.
+The HYPRE scalar preconditioners are built for block size 1 only.
