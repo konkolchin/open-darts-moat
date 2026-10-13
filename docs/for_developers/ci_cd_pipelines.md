@@ -91,9 +91,12 @@ The `-BOS` jobs build and test the proprietary BOS solvers and run only when `RU
   over both, which allows pinning a specific tag. To check which image a pipeline used, compare the line
   `WINDOWS_BUILDER_IMAGE for downstream jobs => ...` in the `windows-image-builder` log with the image pulled by a
   build job.
-- **MSVC environment.** The job shell is started by the docker-windows executor and does not reliably inherit
-  the MSVC environment set up by the image `ENTRYPOINT`, so the jobs call `helper_scripts\build_vars.ps1` to import it. It lives in the repository rather than in the
-  image, so editing it does not change the image hash and force a full rebuild.
+- **MSVC environment and job result.** The image `ENTRYPOINT` is `cmd /c vcvars64.bat && <command>`: it loads the
+  MSVC environment and then starts the container command, which in a CI job is the job shell. The shell inherits the
+  environment, and its exit code becomes the exit code of the container, which is the result of the job. The build
+  jobs also call `helper_scripts\build_vars.ps1`, which imports the same environment explicitly and stops the job if
+  the Build Tools are not found. The script lives in the repository rather than in the image, so editing it does not
+  change the image hash and force a full rebuild.
 - **Gmsh version.** Linux and local installs get Gmsh from PyPI, limited by the requirement in `pyproject.toml`
   (currently `gmsh<=4.13`). The image compiles Gmsh from source, so `helper_scripts/build_windows_image.ps1` looks up
   the newest PyPI release that satisfies that requirement (4.13.0), checks that the matching git tag
@@ -108,10 +111,9 @@ The `-BOS` jobs build and test the proprietary BOS solvers and run only when `RU
 ### Runner requirements (tag `windows_docker`)
 
 - GitLab Runner with `executor = "docker-windows"`.
-- **`shell = "powershell"`** in the runner's `config.toml`. The job scripts are PowerShell. If the shell is not set and
-  `pwsh` (PowerShell 7) is not in the image, the runner falls back to `cmd`; the script then fails line by line and
-  jobs continue with the wrong Python, which shows up as `CONDA_PREFIX is empty` or pip errors for
-  `open-darts-flash`.
+- **`shell = "powershell"`** in the runner's `config.toml`. The job scripts are Windows PowerShell scripts, and the
+  image has no `pwsh` (PowerShell 7). If the runner uses `pwsh`, for example because `shell` is not set, every job
+  fails at once with exit code 9009 (`'pwsh' is not recognized as an internal or external command`).
 - The Docker daemon is in Windows-container mode, and the host OS build matches the image base
   (`mcr.microsoft.com/windows/servercore:ltsc2022`), otherwise the container does not start.
 - Enough memory per container for the MSVC build, for example:

@@ -127,6 +127,6 @@ RUN setx /M PYTHONPATH "C:\gmsh\lib"
 
 RUN powershell -NoProfile -Command "Write-Host ('[TIMER] 99-image-complete ' + (Get-Date -Format o))"
 
-# Set up the MSVC developer environment on entry
-ENTRYPOINT ["cmd", "/k", "C:\\BuildTools\\VC\\Auxiliary\\Build\\vcvars64.bat", "&&"]
+# Load the MSVC developer environment, then run the container command in it
+ENTRYPOINT ["cmd", "/c", "C:\\BuildTools\\VC\\Auxiliary\\Build\\vcvars64.bat", "&&"]
 CMD ["cmd"]

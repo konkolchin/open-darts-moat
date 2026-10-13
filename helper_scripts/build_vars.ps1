@@ -9,19 +9,20 @@
 # WHY IT IS NEEDED
 #   Installing Build Tools does not by itself make the compiler usable.
 #   cl.exe is not on PATH until the VS environment batch file has run, and
-#   a batch file can only set variables inside the cmd.exe process that
-#   executes it -- a PowerShell session cannot inherit them.
+#   a batch file sets variables only in the cmd.exe process that runs it and
+#   in the processes that cmd.exe starts afterwards. Running the batch file
+#   from PowerShell therefore leaves the PowerShell session unchanged.
 #
-#   The builder image has an ENTRYPOINT that runs vcvars64.bat first (see
-#   .cicd/build-windows/Dockerfile). That covers an interactive "docker run",
-#   but a CI job's script runs in a shell the GitLab docker-windows executor
-#   starts itself, which cannot be relied on to inherit that environment. Two
-#   things then fail in build-windows:
+#   The builder image's ENTRYPOINT runs vcvars64.bat and then starts the
+#   container command, the CI job shell included (see
+#   .cicd/build-windows/Dockerfile), so a job shell in the image already has
+#   the environment. This script imports it explicitly, so that build-windows
+#   does not depend on the entrypoint or on where Build Tools are installed.
+#   Without the MSVC environment two things fail in build-windows:
 #     1. CMake cannot find a C++ compiler, and
 #     2. $env:VCToolsRedistDir is empty, so the commands that copy
 #        msvcp140.dll and the other redist DLLs into the wheel are handed a
 #        malformed path.
-#   Calling this script first is what prevents both.
 #
 # HOW IT WORKS
 #   cmd /c "<batch> && set" runs the batch file and then prints the resulting

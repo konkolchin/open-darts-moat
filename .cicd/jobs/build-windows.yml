@@ -16,9 +16,10 @@
         # build_darts_cmake.bat forwards OD_CMAKE_ARGS to cmake.
         OD_CMAKE_ARGS: "-D OPENDARTS_INTERPOLATOR_PROFILE=MINIMAL"
     before_script:
-        # Load the MS Build Tools environment into this PowerShell session.
-        # The job shell is started by the docker-windows executor and does not
-        # reliably inherit the ENTRYPOINT's vcvars, so import it explicitly.
+        # Load the MS Build Tools environment into this PowerShell session. The image
+        # ENTRYPOINT has already run vcvars64.bat before starting the job shell; importing
+        # it here as well keeps the build independent of the entrypoint and stops the job
+        # early if the Build Tools are missing.
         - .\helper_scripts\build_vars.ps1
         - if (-not ($env:PATH.Split(';') -contains $env:CONDA_BIN_PATH)) { $env:PATH = "$env:CONDA_BIN_PATH;$env:PATH" }
         - $condaRoot = Split-Path $env:CONDA_BIN_PATH -Parent
