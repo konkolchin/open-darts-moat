@@ -1,3 +1,9 @@
+import csv
+import shutil
+import tempfile
+from pathlib import Path
+
+import click
 import numpy as np
 from cases.base import (
     base_THM,
@@ -63,31 +69,31 @@ from cases.base import (
 # )
 
 
-# def damage_zone(mesh_dir='damage_zone',
-#                 bulk_mesh_size=500.0, fault_dip_degrees=65.0,
-#                 injector_fault_distance=500.0,
-#                 well_plane_strike=-45, reservoir_block_offset=90,
-#                 damage_zone_width=75, *,
-#                 E=(16.50, 21.00, 27.50, 5.00),
-#                 nu=(0.18, 0.28, 0.25, 0.28),
-#                 biot=(0.74, 0.73, 0.90, 0.95),
-#                 fault_core_thickness=20.0,
-#                 thermal_expension=(30.00, 25.00, 17.50, 15.50),
-#                 fault_perm=10.0, damage_zone_perm=800.0):
-def  damage_zone(
-    mesh_dir='damage_zone',
-    bulk_mesh_size=500.0,  # [m]
-    fault_dip_degrees=65.0,  # [degrees]
-    well_plane_strike=-45.0,  # [degrees]
-    reservoir_block_offset=90.0,  # [m]
-    injector_fault_distance=500.0,  # [m]
-    fault_core_thickness=20.0, damage_zone_width=75.0,  # [m]
-    E=(16.50, 16.50, 16.50, 16.50),  # [GPa]
-    nu=(0.18, 0.18, 0.18, 0.18),
-    biot=(0.74, 0.74, 0.74, 0.74),
-    thermal_expension=(30.0, 30.0, 30.0, 30.0),  # [1e-6 K^-1]
-    fault_perm=10.0, damage_zone_perm=800.0,  # [mD]
-    ):
+def damage_zone(mesh_dir='damage_zone',
+                bulk_mesh_size=500.0, fault_dip_degrees=65.0,
+                injector_fault_distance=500.0,
+                well_plane_strike=-45, reservoir_block_offset=90,
+                damage_zone_width=75, *,
+                E=(16.50, 21.00, 27.50, 5.00),
+                nu=(0.18, 0.28, 0.25, 0.28),
+                biot=(0.74, 0.73, 0.90, 0.95),
+                fault_core_thickness=20.0,
+                thermal_expension=(30.00, 25.00, 17.50, 15.50),
+                fault_perm=10.0, damage_zone_perm=800.0):
+# def  damage_zone(
+#     mesh_dir='damage_zone',
+#     bulk_mesh_size=500.0,  # [m]
+#     fault_dip_degrees=65.0,  # [degrees]
+#     well_plane_strike=-45.0,  # [degrees]
+#     reservoir_block_offset=90.0,  # [m]
+#     injector_fault_distance=500.0,  # [m]
+#     fault_core_thickness=20.0, damage_zone_width=75.0,  # [m]
+#     E=(16.50, 16.50, 16.50, 16.50),  # [GPa]
+#     nu=(0.18, 0.18, 0.18, 0.18),
+#     biot=(0.74, 0.74, 0.74, 0.74),
+#     thermal_expension=(30.0, 30.0, 30.0, 30.0),  # [1e-6 K^-1]
+#     fault_perm=10.0, damage_zone_perm=800.0,  # [mD]
+#     ):
     """
     Build case 5 inputs.
 
@@ -116,7 +122,8 @@ def  damage_zone(
     :return: Case 5 input data.
     """
     idata = base_THM()
-    idata.other.runtime_years = 3
+    idata.other.runtime_years = 60
+    idata.other.wells_type = 'doublet'
 
     # reservoir geometry (overrides defaults: rsv_top=2000, rsv_bottom=2400, rsv_xy=1000)
     idata.other.rsv_top = 2830.0    # [m]
@@ -217,3 +224,238 @@ def  damage_zone(
     # recompute the per-tag derived quantities from the E, nu, biot and th_expn_orig above
     recompute_rock_derived(idata)
     return idata
+
+
+# Batch helpers are private so set_case.discover_cases only registers case builders.
+_LHS_CSV = Path(__file__).resolve().parents[1] / 'lhs_samples/lhs_parameter_samples.csv'
+_LHS_OUTPUT = Path(__file__).resolve().parents[1] / 'results/single_phase_doublet_damage_zone_hm_nonuniform_inter'
+_MATERIALS = ('res', 'sh', 'dz', 'fc')
+_SCALAR_COLUMNS = {
+    'fault_dip_degrees': 'fault_dip',
+    'well_plane_strike': 'well_plane_angle',
+    'reservoir_block_offset': 'reservoir_offset',
+    'damage_zone_width': 'damage_zone_width',
+    'fault_core_thickness': 'fault_core_thickness',
+    'injector_fault_distance': 'injector_fault_distance',
+    'damage_zone_perm': 'k_dz_parallel',
+    'fault_perm': 'k_fc',
+}
+
+
+def _read_samples(filename):
+    required = {'simulation_id', 'well_spacing', *_SCALAR_COLUMNS.values()}
+    required.update(f'{prefix}_{material}' for prefix in ('E', 'nu', 'biot', 'alpha_T')
+                    for material in _MATERIALS)
+    samples = {}
+    with open(filename, newline='', encoding='utf-8-sig') as stream:
+        reader = csv.DictReader(stream)
+        missing = required - set(reader.fieldnames or ())
+        if missing:
+            raise click.ClickException('Missing CSV columns: ' + ', '.join(sorted(missing)))
+        for line, row in enumerate(reader, 2):
+            try:
+                simulation_id = int(row['simulation_id'])
+                if simulation_id < 0 or simulation_id in samples:
+                    raise ValueError('simulation_id must be unique and nonnegative')
+                values = {name: float(row[name]) for name in required - {'simulation_id'}}
+                if not all(np.isfinite(value) for value in values.values()):
+                    raise ValueError('all parameters must be finite')
+                if values['well_spacing'] != 1000.0:
+                    raise ValueError('this case requires well_spacing=1000 m')
+                kwargs = {name: values[column] for name, column in _SCALAR_COLUMNS.items()}
+                for name in ('E', 'nu', 'biot'):
+                    kwargs[name] = tuple(values[f'{name}_{material}'] for material in _MATERIALS)
+                # CSV alpha_T is in 1/K; damage_zone accepts microstrain/K.
+                kwargs['thermal_expension'] = tuple(values[f'alpha_T_{material}'] * 1e6
+                                                     for material in _MATERIALS)
+                samples[simulation_id] = kwargs
+            except (ValueError, TypeError, KeyError) as exc:
+                raise click.ClickException(f'CSV line {line}: {exc}') from exc
+    if not samples:
+        raise click.ClickException('The sample CSV is empty')
+    return samples
+
+
+class _Realization:
+    def __init__(self, kwargs, work_dir):
+        from cases.base import check_rock_props
+
+        self.work_dir = Path(work_dir)
+        self.idata = damage_zone(**kwargs)
+        self.idata.other.mesh_root = str(self.work_dir)
+        self.idata.other.mesh_dir = 'mesh'
+        self.idata.other.plot_fault = False
+        self.idata.other.check_equil = False
+        self.idata.other.cache_discretization = False
+        check_rock_props(self.idata)
+        self.fsp0 = None
+        self.initial_fields = None
+        self.accepted_steps = 0
+        self.initial_saved = False
+        self.final_step = None
+
+    def configure_output(self, model, sim_time):
+        reservoir = model.reservoir
+        write_solution = reservoir.write_to_vtk
+        run_timestep = model.nonlinear_solver.run_timestep
+
+        def record_timestep(dt, t, *args, **kwargs):
+            converged = run_timestep(dt, t, *args, **kwargs)
+            engine = model.physics.engine
+            if converged and not engine.find_equilibrium:
+                self.accepted_steps += 1
+                self._record_fault(reservoir, self.accepted_steps, engine, t + dt)
+            return converged
+
+        def write_report(output_directory, ith_step, engine, viscosity=None):
+            if ith_step == 0:
+                # reinit calls this before resetting the equilibrium clock.
+                equilibrium_time = engine.t
+                try:
+                    engine.t = 0.0
+                    write_solution(output_directory, 0, engine, viscosity=viscosity)
+                    self._record_fault(reservoir, 0, engine, 0.0)
+                    self.initial_saved = True
+                finally:
+                    engine.t = equilibrium_time
+            elif engine.t >= sim_time:
+                write_solution(output_directory, ith_step, engine, viscosity=viscosity)
+                self.final_step = ith_step
+
+        model.nonlinear_solver.run_timestep = record_timestep
+        reservoir.write_to_vtk = write_report
+        reservoir.save_fault_traction = lambda *args, **kwargs: None
+        reservoir.write_pvd_file = lambda *args, **kwargs: None
+        reservoir.create_vtk_wells = lambda *args, **kwargs: None
+
+    def _record_fault(self, reservoir, step, engine, time_days):
+        from fault import SERIES_COLUMNS, fault_stability
+
+        # Refresh derived stresses even when no VTU is written at this timestep.
+        engine.eval_stresses_and_velocities()
+        if not hasattr(reservoir, '_fault_ok'):
+            mesh = Path(reservoir.mesh_filename)
+            reservoir._setup_fault_mapping(str(mesh.with_name(mesh.stem + '_fault' + mesh.suffix)))
+        if not reservoir._fault_ok:
+            raise RuntimeError('Cannot map fault faces for the slip time series')
+        force = np.zeros((reservoir._fault_conn.size, 3))
+        for name in ('hooke_forces', 'biot_forces', 'thermal_forces'):
+            values = np.asarray(getattr(engine, name))
+            if values.size:
+                force += values.reshape(-1, 3)[reservoir._fault_conn]
+        state = np.asarray(engine.X)
+        pressure_index = reservoir.cell_property.index('pressure')
+        pressure = state[reservoir.n_vars * reservoir._fault_cells + pressure_index].mean(axis=1)
+        fields = fault_stability(
+            reservoir._fault_scale * force, reservoir._fault['normals'], pressure,
+            friction=self.idata.rock.friction, cohesion=self.idata.rock.cohesion)
+        fsp = fields['FSP']
+        if self.fsp0 is None:
+            self.fsp0 = fsp.copy()
+        delta = fsp - self.fsp0
+        areas = reservoir._fault['areas']
+        slip_area = areas[fields['slip'] > 0].sum()
+        ok = np.isfinite(fsp)
+        summary = [
+            step, time_days, slip_area, slip_area / areas.sum(),
+            (fsp[ok] * areas[ok]).sum() / areas[ok].sum() if ok.any() else np.nan,
+            fsp[ok].max() if ok.any() else np.nan,
+            np.nanmax(delta) if np.isfinite(delta).any() else np.nan,
+            fields['mcc'].max(),
+        ]
+        fields['pressure'] = pressure
+        side_pressure = state[reservoir.n_vars * reservoir._fault_cells + pressure_index]
+        stress = -np.asarray(engine.total_stresses).reshape(-1, 6)[reservoir._fault_cells]
+        effective = stress.copy()
+        effective[:, :, :3] -= (
+            reservoir.biot_cell[reservoir._fault_cells] * side_pressure
+        )[:, :, None]
+        for j, component in enumerate(('xx', 'yy', 'zz', 'xy', 'xz', 'yz')):
+            fields['sigma_' + component] = stress[:, :, j].mean(axis=1)
+            fields['sigma_eff_' + component] = effective[:, :, j].mean(axis=1)
+        for name in ('temperature', 'ux', 'uy', 'uz'):
+            if name in reservoir.cell_property:
+                index = reservoir.cell_property.index(name)
+                fields[name] = state[reservoir.n_vars * reservoir._fault_cells + index].mean(axis=1)
+        if self.initial_fields is None:
+            self.initial_fields = {name: values.copy() for name, values in fields.items()}
+        for name, initial in self.initial_fields.items():
+            fields['delta_' + name] = fields[name] - initial
+        for j, axis in enumerate(('x', 'y', 'z')):
+            fields['traction_' + axis] = (reservoir._fault_scale * force)[:, j]
+            fields['normal_' + axis] = reservoir._fault['normals'][:, j]
+            fields['center_' + axis] = reservoir._fault['centers'][:, j]
+        fields['area_m2'] = areas
+        # Stream one row per fault face; memory usage is independent of run length.
+        filename = self.work_dir / 'fault_slip.csv'
+        with filename.open('w' if step == 0 else 'a', newline='') as stream:
+            writer = csv.writer(stream)
+            if step == 0:
+                writer.writerow([*SERIES_COLUMNS, 'face_id', *fields])
+            writer.writerows(
+                [*summary, face, *(values[face] for values in fields.values())]
+                for face in range(areas.size)
+            )
+
+    def save(self, model, destination):
+        import pandas as pd
+
+        if not self.initial_saved or self.final_step is None:
+            raise RuntimeError('Simulation did not produce both initial and final solutions')
+        data = model.output.store_well_time_data(save_output_files=False)
+        pd.DataFrame(data).to_excel(self.work_dir / 'well_time_data.xlsx', index=False)
+        destination.mkdir(parents=True, exist_ok=False)
+        for name in ('fault_slip.csv', 'well_time_data.xlsx', 'solution0.vtu',
+                     f'solution{self.final_step}.vtu'):
+            shutil.copy2(self.work_dir / name, destination / name)
+
+
+@click.command()
+@click.option('--samples', type=click.Path(exists=True, dir_okay=False, path_type=Path),
+              default=_LHS_CSV, show_default=True, help='LHS parameter CSV.')
+@click.option('--simulation-id', type=click.IntRange(min=0), multiple=True,
+              help='Run this ID only; repeat for multiple IDs. Default: every CSV row.')
+@click.option('--output-root', type=click.Path(file_okay=False, path_type=Path),
+              default=_LHS_OUTPUT, show_default=True)
+@click.option('--bulk-mesh-size', type=click.FloatRange(min=0, min_open=True),
+              default=500.0, show_default=True)
+@click.option('--dry-run', is_flag=True, help='Validate selected cases without simulating.')
+@click.pass_context
+def _lhs_cli(ctx, samples, simulation_id, output_root, bulk_mesh_size, dry_run):
+    """
+    Run damage-zone LHS realizations, retaining two tables and initial/final VTUs.
+
+    fault_slip.csv contains one row per fault face at time zero and every accepted
+    solver timestep. Summary columns repeat for each face at a given timestep;
+    stresses and pressure are in bar, displacement in metres, and temperature in K.
+    """
+    rows = _read_samples(samples)
+    selected = list(dict.fromkeys(simulation_id)) if simulation_id else list(rows)
+    missing = set(selected) - rows.keys()
+    if missing:
+        raise click.ClickException(f'Unknown simulation IDs: {sorted(missing)}')
+    output_root = output_root.resolve()
+    # Validate all selected inputs and destinations before starting expensive solves.
+    for ident in selected:
+        rows[ident]['bulk_mesh_size'] = bulk_mesh_size
+        _Realization(rows[ident], output_root / f'simulation_{ident}')
+        destination = output_root / f'simulation_{ident}'
+        if destination.exists() and not dry_run:
+            raise click.ClickException(f'Output already exists: {destination}')
+        click.echo(f'Simulation {ident} -> {destination}')
+    if dry_run:
+        click.echo(f'Validated {len(selected)} realization(s); no simulations run.')
+        return
+    output_root.mkdir(parents=True, exist_ok=True)
+    for ident in selected:
+        # Meshes and HDF5 well history are scratch data, removed after export.
+        with tempfile.TemporaryDirectory(prefix=f'.simulation_{ident}_', dir=output_root) as scratch:
+            realization = _Realization(rows[ident], scratch)
+            try:
+                model, _ = ctx.obj(model_folder='damage_zone', realization=realization,
+                                   generate_mesh=True, cache_discretization=False,
+                                   save_well_time_data=False)
+                realization.save(model, output_root / f'simulation_{ident}')
+            except Exception as exc:
+                raise click.ClickException(f'Simulation {ident} failed: {exc}') from exc
+        click.echo(f'Completed simulation {ident}')

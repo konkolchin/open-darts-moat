@@ -448,7 +448,7 @@ def state_dependent_viscosity(m, n_ops, visc_idx):
 
 def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=None, sim_time=None,
         plot_vtk_timesteps=[], clear_output_dir=False, solver_type='fs_cpr', save_well_time_data=True,
-        cache_discretization=None):
+        cache_discretization=None, realization=None):
     '''
     The physics and the wells are those of the case (idata.other.physics_type, wells_type,
     set by base_HM / base_THM in cases/base.py); the other settings default to the case too.
@@ -464,6 +464,7 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     :param save_well_time_data: if True, write the well time-series files (pkl/xlsx).
     :param cache_discretization: reuse the discretization of an earlier run with the same input;
         None: idata.other.cache_discretization (off by default, see cases/base.py)
+    :param realization: Optional damage-zone LHS realization and output policy.
     :return:
     '''
 
@@ -476,7 +477,7 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     except:
         pass
 
-    idata = set_input_data(model_folder)
+    idata = set_input_data(model_folder) if realization is None else realization.idata
     print_idata(idata)
     physics_type, wells_type = idata.other.physics_type, idata.other.wells_type
     if generate_mesh is None:
@@ -489,7 +490,8 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
 
     # The mesh is written into this run's own output folder, next to its solution*.vtu, so
     # it has to be resolved and cleared before anything meshes into it.
-    output_directory = get_output_directory(model_folder, physics_type, wells_type)
+    output_directory = (get_output_directory(model_folder, physics_type, wells_type)
+                        if realization is None else str(realization.work_dir))
     if clear_output_dir and os.path.exists(output_directory):
         try:
             shutil.rmtree(output_directory)
@@ -542,6 +544,9 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     from darts.engines import ms_well
     m.has_dfm_well = any(well.ms_type == ms_well.MS_Type.DFM for well in m.reservoir.wells)
     m.set_output(output_folder=m.output_directory, all_phase_props=True, save_initial=False)
+
+    if realization is not None:
+        realization.configure_output(m, sim_time)
 
     # Preserve the transient first timestep while equilibrium initialization
     # temporarily replaces it with its intentionally very large timestep.
@@ -828,6 +833,12 @@ def run_ref_checks(cases=REF_CHECK_CASES):
 
 
 if __name__ == '__main__':
+    import sys
+    if len(sys.argv) > 1:
+        from cases.damage_zone import _lhs_cli
+        _lhs_cli(obj=run)
+        sys.exit(0)
+
     try:
         # if compiled with OpenMP, set to run with 1 thread, as mech tests are not working in the multithread version yet
         from darts.engines import set_num_threads
