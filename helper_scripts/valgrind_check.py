@@ -208,14 +208,6 @@ def run_valgrind_for_model(model, timeout=1800):
     env = os.environ.copy()
     env['PYTHONMALLOC'] = 'malloc'
 
-    # numpy's AVX2/AVX512 sort kernels (x86-simd-sort) are huge unrolled functions that exhaust
-    # VEX temporary storage ("vex: the `impossible' happened") when Valgrind JIT-translates them
-    # (numpy >= 2.x names the targets X86_V3/X86_V4/..., older releases AVX2/AVX512_*)
-    env.setdefault(
-        'NPY_DISABLE_CPU_FEATURES',
-        'X86_V3 X86_V4 AVX512_ICL AVX512_SPR AVX2 AVX512F AVX512CD AVX512_SKX AVX512_CLX AVX512_CNL',
-    )
-
     # set single thread for mpfa models
     if 'mpfa' in model.split('_'):
         env['OMP_NUM_THREADS'] = '1'
