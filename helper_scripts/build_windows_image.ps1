@@ -116,11 +116,14 @@ if ($env:UPDATE_DOCKER_IMAGE -ne "1") {
 # Push only from sources that run under a real member's account. Trigger, API and cross-project
 # pipelines may lack registry write access (same rule as docker-image-builder for the Linux image).
 $PUSH_OK = @('push', 'web', 'schedule', 'merge_request_event') -contains $env:CI_PIPELINE_SOURCE
-# Tags besides sha-<hash>: latest and the git tag are published from protected refs and release tags,
-# never from a merge request pipeline.
+# Tags besides sha-<hash>: latest follows development and the default branch only, the git tag is added
+# in release-tag pipelines; neither comes from a merge request pipeline. Jobs that do not receive the
+# sha-<hash> tag through the dotenv hand-off run on latest, so another branch, even a protected one,
+# must not move it.
+$latestBranches = @('development', $env:CI_DEFAULT_BRANCH)
 $extraTags = @()
 if ($env:CI_PIPELINE_SOURCE -ne 'merge_request_event') {
-    if ($env:CI_COMMIT_REF_PROTECTED -eq "true") { $extraTags += "${FULL_IMAGE}:latest" }
+    if ($env:CI_COMMIT_BRANCH -and $latestBranches -contains $env:CI_COMMIT_BRANCH) { $extraTags += "${FULL_IMAGE}:latest" }
     if ($env:CI_COMMIT_TAG) { $extraTags += "${FULL_IMAGE}:$env:CI_COMMIT_TAG" }
 }
 if ($NEEDS_BUILD) {

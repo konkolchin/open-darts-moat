@@ -49,15 +49,24 @@ docker-image-builder:
     # --- build (only when needed) ---
     - |
       if [ "$NEEDS_BUILD" = "1" ]; then
+        # Publish only from development, the default branch and release tags. Every Linux build
+        # job runs on latest, so another branch, even a protected one, must not move it; it must
+        # not push sha-<hash> either, because the pipeline after the merge would then find that
+        # tag, skip the build and leave latest on the previous image.
+        PUBLISH_REF=0
+        if [ -n "${CI_COMMIT_TAG:-}" ] || [ "${CI_COMMIT_BRANCH:-}" = "development" ] || \
+           { [ -n "${CI_COMMIT_BRANCH:-}" ] && [ "${CI_COMMIT_BRANCH}" = "${CI_DEFAULT_BRANCH}" ]; }; then
+          PUBLISH_REF=1
+        fi
         DEST_ARGS="--destination=${FULL_IMAGE}:${IMAGE_TAG}"
-        if [ "${CI_COMMIT_REF_PROTECTED}" = "true" ]; then
+        if [ "$PUBLISH_REF" = "1" ] && [ -n "${CI_COMMIT_BRANCH:-}" ]; then
           DEST_ARGS="${DEST_ARGS} --destination=${FULL_IMAGE}:latest"
         fi
         if [ -n "${CI_COMMIT_TAG:-}" ]; then
           DEST_ARGS="${DEST_ARGS} --destination=${FULL_IMAGE}:${CI_COMMIT_TAG}"
         fi
-        # Push only from protected refs (branches/tags) AND only from pipeline
-        # sources run under a real member's account (push, manual web run, schedule)
+        # Push only from the refs above, when protected (release tags always), AND only from
+        # pipeline sources run under a real member's account (push, manual web run, schedule).
         # Trigger/API/cross-project pipelines run with the trigger owner's permissions
         # even on protected branches and may not have registry write access;
         # kaniko's push preflight would fail the job before building.
@@ -65,7 +74,7 @@ docker-image-builder:
         # Seeding a new image (including UPDATE_DOCKER_IMAGE=1 rebuilds) must
         # run as a push / web / scheduled pipeline on development/main.
         PUSH_OK=0
-        if [ "${CI_COMMIT_REF_PROTECTED}" = "true" ] || [ -n "${CI_COMMIT_TAG:-}" ]; then
+        if [ "$PUBLISH_REF" = "1" ] && { [ "${CI_COMMIT_REF_PROTECTED}" = "true" ] || [ -n "${CI_COMMIT_TAG:-}" ]; }; then
           case "${CI_PIPELINE_SOURCE}" in
             push|web|schedule) PUSH_OK=1 ;;
           esac
