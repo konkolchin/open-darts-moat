@@ -8,6 +8,7 @@
 #endif // OPENDARTS_LINEAR_SOLVERS
 
 #include <fstream>
+#include <string>
 #include <vector>
 
 #include <cstdint>
@@ -125,6 +126,13 @@ public:
     schur_elim_rows.clear();
     schur_elim_cols.clear();
     block_row_perm.clear();
+    cell_perm.clear();
+    ilu0_decouple_rows = 0;
+    cpr_global_stage.clear();
+    fsai_pattern_power = 1;
+    fsai_filter = 0.0;
+    fsai_hub_degree = 0;
+    spmv_kernel.clear();
 
     finalize_mpi = 1;
 
@@ -177,6 +185,39 @@ public:
                                // the original numbering (translated here), the reduced system keeps
                                // the permuted order and the Schur chain then uses the sign-only
                                // pressure scaling of the default chain (see engine_base_gpu.h).
+  std::vector<int> cell_perm;  // Block-row (cell) order handed to the GPU linear solver (empty =
+                               // natural order): cell_perm[k] = ORIGINAL block row placed at
+                               // position k, length n_blocks (reservoir + well blocks). The chain
+                               // then works on the symmetrically permuted system P A P^T (block
+                               // rows AND columns) and scatters the solution back, so the engine
+                               // keeps its own numbering. A tile red-black order (see
+                               // darts.linear_solvers.orderings) shortens the level chain of the
+                               // cuSPARSE triangular solves of the block ILU(0). Combines with
+                               // block_row_perm (equation order inside each block).
+  int ilu0_decouple_rows;      // GPU block ILU(0): block rows with more than this many blocks
+                               // (and the matching columns) keep only their diagonal block in the
+                               // factorised structure (0 = off). Removes the serial level that a
+                               // well row with many perforations adds to the triangular solves.
+  std::string cpr_global_stage; // Full-system ("global") stage of the GPU AMGX-CPR chain. Empty
+                               // (default) honours the DARTS_CPR_STAGE2 environment hook and
+                               // otherwise builds the cuSPARSE block ILU(0); "ilu0" | "fsai" |
+                               // "mcsgs" | "amgx" select the stage explicitly (an unknown name
+                               // fails init). Also the stage of the Schur-reduced chain
+                               // (schur_elim_count > 0). Consumed by the GPU engine solver
+                               // factory (make_gpu_cpr_stage2 in engine_base_gpu.h).
+  int fsai_pattern_power;      // FSAI stage: sparsity pattern of the factors F_L / F_U = block
+                               // pattern of A (1) or of A^2 (2).
+  value_t fsai_filter;         // FSAI stage: value filter relative to the diagonal block of the
+                               // row; blocks below it leave the pattern (0 = keep every block).
+  int fsai_hub_degree;         // FSAI stage: block rows with more than this many neighbours are
+                               // hubs (well rows) that multi-hop pattern paths do not pass
+                               // through; 0 = derived from the degree distribution of the pattern.
+  std::string spmv_kernel;     // Device block SpMV of the GPU Jacobian and of the matrices the
+                               // solver wrappers derive from it: "" or "cusparse" = cusparseDbsrmv
+                               // (default), "custom" = the in-tree thread-per-component kernel with
+                               // a long-row kernel for well rows and a fused linear combination
+                               // (linear_solvers/include/gpu_spmv_custom.hpp); an unknown name
+                               // fails init. Set on the Jacobian by the GPU engine (engine_base_gpu.h).
 
   linear_solver_t linear_type;          // Linear solver type
   int linear_print_level;               // Linear solver verbosity (HYPRE print level)

@@ -356,6 +356,7 @@ namespace opendarts
 
       reduced = new opendarts::linear_solvers::csr_matrix<M>;
       reduced->init(n_rows, n_rows, n_nnz);
+      reduced->set_spmv_kernel(A->spmv_kernel()); // the inner chain's SpMVs run on the reduced matrix
       std::memcpy(reduced->rows_ptr.data(), rows_ptr, sizeof(index_t) * (n_rows + 1));
       std::memcpy(reduced->cols_ind.data(), A->get_cols_ind(), sizeof(index_t) * n_nnz);
       reduced->diag_ind.resize(n_rows);
@@ -1108,19 +1109,19 @@ namespace opendarts
       return rc;
     }
 
-    // Explicit instantiations for (N, K): N in 2..OD_SE_NMAX, K in 1..min(4, N-1).
+    // Explicit instantiations for (N, K): N in 2..OD_LINSOLV_NMAX, K in 1..min(4, N-1).
     //
-    // OD_SE_NMAX must cover the largest full block size the engine can request:
+    // OD_LINSOLV_NMAX must cover the largest full block size the engine can request:
     // for the super engine that is MAX_NC + 1 (thermal), and the CPU factory
-    // dispatches up to 13. The linear_solvers CMake passes -DOD_SE_NMAX =
+    // dispatches up to 13. The linear_solvers CMake passes -DOD_LINSOLV_NMAX =
     // max(OPENDARTS_MAX_DIMS+1, 13) so this stays in lock-step with the single-
-    // parameter solvers (default build: 13). Blocks for N > OD_SE_NMAX are
+    // parameter solvers (default build: 13). Blocks for N > OD_LINSOLV_NMAX are
     // preprocessed out to avoid compiling unused instantiations.
-#ifndef OD_SE_NMAX
-#define OD_SE_NMAX 13
+#ifndef OD_LINSOLV_NMAX
+#define OD_LINSOLV_NMAX 13
 #endif
-#if OD_SE_NMAX > 16
-#error "OD_SE_NMAX exceeds the written instantiation ceiling (16); extend the OD_SE_INST list below."
+#if OD_LINSOLV_NMAX > 16
+#error "OD_LINSOLV_NMAX exceeds the written instantiation ceiling (16); extend the OD_SE_INST list below."
 #endif
 #define OD_SE_INST(N, K) template class linsolv_schur_elim<N, K>;
     OD_SE_INST(2, 1)
@@ -1135,13 +1136,13 @@ namespace opendarts
     OD_SE_INST(11, 1) OD_SE_INST(11, 2) OD_SE_INST(11, 3) OD_SE_INST(11, 4)
     OD_SE_INST(12, 1) OD_SE_INST(12, 2) OD_SE_INST(12, 3) OD_SE_INST(12, 4)
     OD_SE_INST(13, 1) OD_SE_INST(13, 2) OD_SE_INST(13, 3) OD_SE_INST(13, 4)
-#if OD_SE_NMAX >= 14
+#if OD_LINSOLV_NMAX >= 14
     OD_SE_INST(14, 1) OD_SE_INST(14, 2) OD_SE_INST(14, 3) OD_SE_INST(14, 4)
 #endif
-#if OD_SE_NMAX >= 15
+#if OD_LINSOLV_NMAX >= 15
     OD_SE_INST(15, 1) OD_SE_INST(15, 2) OD_SE_INST(15, 3) OD_SE_INST(15, 4)
 #endif
-#if OD_SE_NMAX >= 16
+#if OD_LINSOLV_NMAX >= 16
     OD_SE_INST(16, 1) OD_SE_INST(16, 2) OD_SE_INST(16, 3) OD_SE_INST(16, 4)
 #endif
 #undef OD_SE_INST

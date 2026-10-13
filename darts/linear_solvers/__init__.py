@@ -70,6 +70,10 @@ from .enums import (  # noqa: F401
     ScalingType,
     VariableRole,
 )
+from .orderings import (  # noqa: F401
+    natural_permutation,
+    tile_red_black_permutation,
+)
 from .python_solvers import (  # noqa: F401
     PardisoSolver,
     PETScSolver,

@@ -294,10 +294,10 @@ namespace opendarts
           const opendarts::linear_solvers::schur_elim_solver_config &config)
       {
         // The case range must stay in lock-step with the explicit (N, K)
-        // instantiations in linsolv_schur_elim.cpp, both driven by OD_SE_NMAX
+        // instantiations in linsolv_schur_elim.cpp, both driven by OD_LINSOLV_NMAX
         // (= max(OPENDARTS_MAX_DIMS+1, 13), set by linear_solvers CMake).
-#ifndef OD_SE_NMAX
-#define OD_SE_NMAX 13
+#ifndef OD_LINSOLV_NMAX
+#define OD_LINSOLV_NMAX 13
 #endif
         switch (block_size)
         {
@@ -313,18 +313,18 @@ namespace opendarts
           case 11: return build_schur_elim_k<11>(k, config);
           case 12: return build_schur_elim_k<12>(k, config);
           case 13: return build_schur_elim_k<13>(k, config);
-#if OD_SE_NMAX >= 14
+#if OD_LINSOLV_NMAX >= 14
           case 14: return build_schur_elim_k<14>(k, config);
 #endif
-#if OD_SE_NMAX >= 15
+#if OD_LINSOLV_NMAX >= 15
           case 15: return build_schur_elim_k<15>(k, config);
 #endif
-#if OD_SE_NMAX >= 16
+#if OD_LINSOLV_NMAX >= 16
           case 16: return build_schur_elim_k<16>(k, config);
 #endif
           default:
             throw std::runtime_error("Schur elimination wrapper: unsupported block size " +
-                std::to_string(block_size) + " (supported: 2.." + std::to_string(OD_SE_NMAX) + ").");
+                std::to_string(block_size) + " (supported: 2.." + std::to_string(OD_LINSOLV_NMAX) + ").");
         }
       }
 

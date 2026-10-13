@@ -18,13 +18,14 @@
 #define OPENDARTS_LINEAR_SOLVERS_GPU_BSR_SPMV_HPP
 //--------------------------------------------------------------------------
 
-// gpu_bsr_spmv -- cuSPARSE block-CSR sparse matrix-vector products over a
+// gpu_bsr_spmv -- block-CSR sparse matrix-vector products over a
 // block_csr_matrix (see SOLVER_REFACTORING_PLAN.md section 12.10, phase A3).
 //
 // It is the device-SpMV adapter the GPU solver wrappers use; it replaces the
 // per-matrix device layer that was bolted onto the legacy csr_matrix<N>. The
 // block_csr_matrix already owns the device storage (dual_array); this adapter
-// adds only the cuSPARSE handle and descriptor and the BSR SpMV calls.
+// adds only the cuSPARSE handle and descriptor and the BSR SpMV calls, plus
+// the in-tree kernel the matrix selects with spmv_kernel_t::custom.
 
 #ifdef WITH_GPU
 
@@ -32,6 +33,7 @@
 
 #include "block_csr_matrix.hpp"
 #include "data_types.hpp"
+#include "gpu_spmv_custom.hpp"
 
 namespace opendarts
 {
@@ -67,7 +69,8 @@ namespace opendarts
       /** r_d = A * v_d (result overwritten). Returns 0 on success. */
       int matrix_vector_product_d0(const double *v_d, double *r_d) const;
 
-      /** r_d = alpha * A * u_d + beta * v_d. Returns 0 on success. */
+      /** r_d = alpha * A * u_d + beta * v_d (one fused kernel with the custom
+          SpMV kernel, a copy of v_d plus bsrmv with cuSPARSE). Returns 0 on success. */
       int calc_lin_comb_d(double alpha, double beta, const double *u_d,
         const double *v_d, double *r_d) const;
 
@@ -84,6 +87,11 @@ namespace opendarts
         const double *v_d, double *r_d);
 
       [[nodiscard]] cusparseHandle_t handle() const noexcept { return handle_; }
+
+      /** Drops the structure cache of the custom kernel; the next product
+          rebuilds it from the device row pointers. block_csr_matrix calls it
+          when it re-uploads its structure. */
+      void invalidate_custom() noexcept { custom_.reset(); }
 
       /** Build a scalar-CSR (point CSR) device view of the bound block
        *  matrix, via cusparseDbsr2csr. Called by GPU solvers that consume
@@ -110,6 +118,9 @@ namespace opendarts
       block_csr_matrix *matrix_;
       cusparseHandle_t handle_ = nullptr;
       cusparseMatDescr_t descr_ = nullptr;
+      // kernel of spmv_kernel_t::custom with its structure cache (long-row
+      // list); mutable because the SpMV entry points are const
+      mutable gpu_spmv_custom custom_;
 
       // Lazily allocated scalar-CSR device buffers + their cuSPARSE descriptor.
       // Built by build_scalar_csr_device() and freed in the destructor.

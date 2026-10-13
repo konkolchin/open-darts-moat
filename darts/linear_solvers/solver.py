@@ -53,7 +53,7 @@ import warnings
 import numpy as np
 
 from darts.engines import sim_params
-from darts.linear_solvers.specs import LinearSolverSpec
+from darts.linear_solvers.specs import GPUSolverSpec, LinearSolverSpec
 
 # Open-source linear-solver registry (the darts.linear_solvers package). It is absent
 # in proprietary (-a / -b) builds, where the engine's built-in factory selects
@@ -466,6 +466,18 @@ class LinearSolver:
                         f"of 0..{n_vars - 1} (block size {n_vars}), got {row_perm}."
                     )
             model.params.block_row_perm = index_vector(row_perm or [])
+        # Cell order and ILU(0) well-row decoupling of the GPU chain. ALWAYS
+        # written (empty / 0 = off) so a solver re-selection cannot inherit them.
+        self._apply_gpu_cell_perm(spec)
+        self._apply_gpu_ilu0_decouple_rows(spec)
+        # Full-system ("global") stage of the AMGX-CPR chain and its FSAI
+        # parameters. ALWAYS written (None -> "" = engine default, which keeps
+        # the DARTS_CPR_STAGE2 environment hook as the fallback) so a solver
+        # re-selection cannot inherit them. See GPUSolverSpec.cpr_global_stage.
+        self._apply_gpu_cpr_global_stage(spec)
+        # Device block SpMV kernel of the Jacobian. ALWAYS written (None -> "" =
+        # engine default = cuSPARSE) so a solver re-selection cannot inherit it.
+        self._apply_gpu_spmv_kernel(spec)
         # Local (block-Schur) elimination: the GPU engine factory wraps the
         # selected chain in linsolv_schur_elim<N,K> when this counter is set. The
         # explicit eliminated (row, column) pairs are passed through params.
@@ -498,9 +510,131 @@ class LinearSolver:
                 model.params.schur_elim_rows = index_vector([])
                 model.params.schur_elim_cols = index_vector([])
 
+    def _require_gpu_factory_param(self, spec, name: str, requested: bool):
+        """Fail an explicit request for a ``sim_params`` field this build lacks.
+
+        A request must not be dropped silently; without one the field is simply
+        not written (older engine builds)."""
+        if requested and not hasattr(self.model.params, name):
+            raise ValueError(
+                f"{type(spec).__name__}: {name} was requested but this darts.engines "
+                f"build has no sim_params.{name} -- rebuild open-darts."
+            )
+
+    def _mesh_n_blocks(self) -> int | None:
+        """Total number of block rows (reservoir cells + well blocks) when the
+        mesh is already built, else ``None``."""
+        mesh = getattr(getattr(self.model, "reservoir", None), "mesh", None)
+        n_blocks = getattr(mesh, "n_blocks", None)
+        return int(n_blocks) if n_blocks else None
+
+    def _apply_gpu_cell_perm(self, spec):
+        """Validate and write ``spec.cell_perm`` (block-row order) to ``params``.
+
+        The permutation must cover every block of the mesh; when the mesh size is
+        not known yet it is validated as a permutation of its own length and the
+        engine rejects a wrong length at init. An empty sequence is the natural
+        order, like ``None``."""
+        cell_perm = getattr(spec, "cell_perm", None)
+        if cell_perm is not None and len(cell_perm) == 0:
+            cell_perm = None
+        self._require_gpu_factory_param(spec, "cell_perm", cell_perm is not None)
+        if not hasattr(self.model.params, "cell_perm"):
+            return
+        from darts.engines import index_vector
+
+        perm = []
+        if cell_perm is not None:
+            perm = np.asarray(cell_perm, dtype=np.int64).ravel()
+            n_blocks = self._mesh_n_blocks()
+            if n_blocks is not None and perm.size != n_blocks:
+                raise ValueError(
+                    f"{type(spec).__name__}: cell_perm must have one entry per block "
+                    f"of the mesh ({n_blocks}), got {perm.size}."
+                )
+            if not np.array_equal(np.sort(perm), np.arange(perm.size)):
+                raise ValueError(
+                    f"{type(spec).__name__}: cell_perm must be a permutation of "
+                    f"0..{perm.size - 1}."
+                )
+            perm = perm.astype(np.int32).tolist()
+        self.model.params.cell_perm = index_vector(perm)
+
+    def _apply_gpu_ilu0_decouple_rows(self, spec):
+        """Validate and write ``spec.ilu0_decouple_rows`` to ``params``."""
+        rows = int(getattr(spec, "ilu0_decouple_rows", 0) or 0)
+        if rows < 0:
+            raise ValueError(
+                f"{type(spec).__name__}: ilu0_decouple_rows must be >= 0 (0 = off), "
+                f"got {rows}."
+            )
+        self._require_gpu_factory_param(spec, "ilu0_decouple_rows", rows > 0)
+        if hasattr(self.model.params, "ilu0_decouple_rows"):
+            self.model.params.ilu0_decouple_rows = rows
+
+    def _apply_gpu_cpr_global_stage(self, spec):
+        """Validate and write ``spec.cpr_global_stage`` and the ``fsai_*`` fields."""
+        params = self.model.params
+        stage = getattr(spec, "cpr_global_stage", None)
+        if stage is not None:
+            stage = str(stage).lower()
+            allowed = GPUSolverSpec.CPR_GLOBAL_STAGES
+            if stage not in allowed:
+                raise ValueError(
+                    f"{type(spec).__name__}: cpr_global_stage must be one of "
+                    f"{list(allowed)} or None (engine default), got {stage!r}."
+                )
+        self._require_gpu_factory_param(spec, "cpr_global_stage", stage is not None)
+        if not hasattr(params, "cpr_global_stage"):
+            return
+        # `type(params)()` rather than literals: the engine owns the defaults
+        # (sim_params' constructor) and this must not drift from them.
+        defaults = type(params)()
+        pattern_power = int(
+            getattr(spec, "fsai_pattern_power", defaults.fsai_pattern_power)
+        )
+        if pattern_power not in (1, 2):
+            raise ValueError(
+                f"{type(spec).__name__}: fsai_pattern_power must be 1 or 2, "
+                f"got {pattern_power}."
+            )
+        fsai_filter = float(getattr(spec, "fsai_filter", defaults.fsai_filter))
+        if fsai_filter < 0.0:
+            raise ValueError(
+                f"{type(spec).__name__}: fsai_filter must be >= 0, got {fsai_filter}."
+            )
+        hub_degree = int(getattr(spec, "fsai_hub_degree", defaults.fsai_hub_degree))
+        if hub_degree < 0:
+            raise ValueError(
+                f"{type(spec).__name__}: fsai_hub_degree must be >= 0 (0 = derived "
+                f"from the pattern), got {hub_degree}."
+            )
+        params.cpr_global_stage = stage or defaults.cpr_global_stage
+        params.fsai_pattern_power = pattern_power
+        params.fsai_filter = fsai_filter
+        params.fsai_hub_degree = hub_degree
+
+    def _apply_gpu_spmv_kernel(self, spec):
+        """Validate and write ``spec.spmv_kernel`` to ``params``."""
+        kernel = getattr(spec, "spmv_kernel", None)
+        if kernel is not None:
+            kernel = str(kernel).lower()
+            allowed = GPUSolverSpec.SPMV_KERNELS
+            if kernel not in allowed:
+                raise ValueError(
+                    f"{type(spec).__name__}: spmv_kernel must be one of {list(allowed)} "
+                    f"or None (engine default), got {kernel!r}."
+                )
+        self._require_gpu_factory_param(spec, "spmv_kernel", kernel is not None)
+        if hasattr(self.model.params, "spmv_kernel"):
+            self.model.params.spmv_kernel = (
+                kernel or type(self.model.params)().spmv_kernel
+            )
+
     def _clear_gpu_factory_params(self):
         """Reset the GPU engine-factory inputs to their defaults (restart length,
-        block-local equation order, local Schur elimination)."""
+        block-local equation order, cell order, ILU(0) well-row decoupling, local
+        Schur elimination, CPR global stage and its FSAI parameters, SpMV kernel)."""
         params = self.model.params
         from darts.engines import index_vector
 
@@ -508,10 +642,22 @@ class LinearSolver:
             params.gmres_restart = type(params)().gmres_restart
         if hasattr(params, "block_row_perm"):
             params.block_row_perm = index_vector([])
+        if hasattr(params, "cell_perm"):
+            params.cell_perm = index_vector([])
+        if hasattr(params, "ilu0_decouple_rows"):
+            params.ilu0_decouple_rows = 0
         if hasattr(params, "schur_elim_count"):
             params.schur_elim_count = 0
             params.schur_elim_rows = index_vector([])
             params.schur_elim_cols = index_vector([])
+        if hasattr(params, "cpr_global_stage"):
+            defaults = type(params)()
+            params.cpr_global_stage = defaults.cpr_global_stage
+            params.fsai_pattern_power = defaults.fsai_pattern_power
+            params.fsai_filter = defaults.fsai_filter
+            params.fsai_hub_degree = defaults.fsai_hub_degree
+        if hasattr(params, "spmv_kernel"):
+            params.spmv_kernel = type(params)().spmv_kernel
 
     @staticmethod
     def open_source_solvers_available() -> bool:

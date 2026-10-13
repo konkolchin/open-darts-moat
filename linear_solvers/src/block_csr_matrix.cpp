@@ -277,6 +277,9 @@ namespace opendarts
       // first-time !device_populated_ path.
       structure_->mark_structure_modified();
       structure_->sync_structure_to_device();
+      // the custom SpMV kernel's long-row list describes the structure being replaced
+      if (gpu_spmv_)
+        gpu_spmv_->invalidate_custom();
       return 0;
     }
 

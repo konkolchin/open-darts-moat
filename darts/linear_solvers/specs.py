@@ -923,6 +923,75 @@ class GPUSolverSpec(LinearSolverSpec):
     #: the full chain at less cost per solve.
     block_row_perm: list[int] | None = None
 
+    #: Block-row (cell) order handed to the GPU chain (``None`` or empty =
+    #: natural order): entry k is the ORIGINAL block row placed at position k,
+    #: one entry per block of the mesh (reservoir cells and well blocks). The
+    #: chain works on the symmetrically permuted system P A P^T and the wrapper
+    #: scatters the solution back, so the engine keeps its own numbering. The
+    #: level-scheduled cuSPARSE triangular solves of the block ILU(0) stage are
+    #: latency-bound on a structured grid (nx + ny + nz - 2 levels in natural
+    #: order); the tile red-black order of
+    #: :func:`darts.linear_solvers.orderings.tile_red_black_permutation` cuts the
+    #: chain to 3 T - 1 levels on one layer (3 T - 2 + min(nz, T) on nz layers)
+    #: for a few percent more iterations. Combines with :attr:`block_row_perm`
+    #: (equation order inside each block). Like :attr:`ilu0_decouple_rows` and
+    #: :attr:`cpr_global_stage`, honoured by the AMGX-enabled open-source GPU
+    #: build for block sizes > 1; the engine prints a notice when a set option
+    #: cannot be applied to the chain it built.
+    cell_perm: list[int] | None = None
+
+    #: Block ILU(0) stage: block rows with more than this many blocks (and the
+    #: matching columns) keep only their diagonal block in the factorised
+    #: structure (``0`` = off). A well with many perforations is otherwise one
+    #: serial level of the triangular solves.
+    ilu0_decouple_rows: int = 0
+
+    #: Full-system ("global") stage of the AMGX-CPR chain (:class:`AMGXCPRSolverSpec`
+    #: and :class:`GPUBiCGStabCPRSolverSpec`, with or without :attr:`schur_elim_count`;
+    #: the other GPU chains ignore it). ``None`` keeps the engine default: the
+    #: cuSPARSE block ILU(0), unless the ``DARTS_CPR_STAGE2`` environment variable
+    #: names another stage (diagnostic hook). ``'ilu0'`` forces the block ILU(0);
+    #: ``'fsai'`` the block factorised sparse approximate inverse (M^-1 = F_U D^-1
+    #: F_L applied as two block SpMVs -- no triangular solves), configured by the
+    #: ``fsai_*`` fields; ``'mcsgs'`` the multicolour symmetric block Gauss-Seidel;
+    #: ``'amgx'`` a second AMGX instance on the full system. FSAI needs 1.5-3x the
+    #: iterations of the block ILU(0) on transport-dominated OBL systems.
+    cpr_global_stage: str | None = None
+    #: FSAI stage: sparsity pattern of the factors F_L / F_U -- the block pattern
+    #: of A (1) or of A^2 (2). The ``fsai_*`` fields are validated whatever the
+    #: stage and used only by the FSAI stage (also when ``DARTS_CPR_STAGE2``
+    #: selects it).
+    fsai_pattern_power: int = 1
+    #: FSAI stage: value filter relative to the diagonal block of the row; blocks
+    #: below it leave the pattern (0 = keep every block).
+    fsai_filter: float = 0.0
+    #: FSAI stage: block rows with more than this many neighbours are hubs (well
+    #: rows) that multi-hop pattern paths do not pass through; ``0`` derives the
+    #: threshold from the degree distribution of the pattern.
+    fsai_hub_degree: int = 0
+
+    #: Device block SpMV of the Jacobian, i.e. of the Krylov matvec and the CPR
+    #: residual update of every GPU chain (``None`` = engine default, the cuSPARSE
+    #: ``bsrmv``): ``'cusparse'`` or ``'custom'``, an in-tree fp64 kernel with one
+    #: thread per (block row, component), a separate kernel for block rows with
+    #: more than 64 blocks (wells) and the linear combination fused in. Its
+    #: products agree with cuSPARSE to round-off (the iteration counts do not
+    #: change) and it is faster per product at block sizes 5-8. Applies to the
+    #: matrices the :attr:`block_row_perm` / :attr:`cell_perm` and
+    #: :attr:`schur_elim_count` wrappers derive from the Jacobian as well.
+    spmv_kernel: str | None = None
+
+    #: names :attr:`cpr_global_stage` accepts (``None`` = engine default)
+    CPR_GLOBAL_STAGES: ClassVar[tuple[str, ...]] = ("ilu0", "fsai", "mcsgs", "amgx")
+    #: names :attr:`spmv_kernel` accepts (``None`` = engine default = cusparse)
+    SPMV_KERNELS: ClassVar[tuple[str, ...]] = ("cusparse", "custom")
+
+    def __post_init__(self):
+        # keep the declared list form: an array (tile_red_black_permutation)
+        # would break the dataclass equality and to_dict() of the spec
+        if self.cell_perm is not None:
+            self.cell_perm = [int(k) for k in self.cell_perm]
+
     def build(self, block_size: int):
         raise NotImplementedError(
             f"{type(self).__name__} is a GPU spec; it is selected via "
@@ -936,7 +1005,8 @@ class AMGXCPRSolverSpec(GPUSolverSpec):
     """GPU GMRES + AMGX-CPR -- the default GPU solver.
 
     NVIDIA AMGX algebraic multigrid on the pressure subsystem + ILU on the full
-    system, wrapped in GMRES. Maps to ``linear_solver_t.gpu_gmres_cpr_amgx_ilu``.
+    system (or the stage :attr:`cpr_global_stage` names, e.g. ``'fsai'``), wrapped
+    in GMRES. Maps to ``linear_solver_t.gpu_gmres_cpr_amgx_ilu``.
     """
 
     linear_type_name: ClassVar[str] = "gpu_gmres_cpr_amgx_ilu"

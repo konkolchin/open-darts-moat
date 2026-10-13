@@ -120,6 +120,7 @@ set(OD_LINEAR_SOLVERS_PUBLIC_HEADER_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/../include/scalar_csr_adapter.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../include/block_csr_io.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../include/gpu_bsr_spmv.hpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../include/gpu_spmv_kernel.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../include/csr_matrix.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../include/csr_matrix_base.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../include/linsolv_iface.hpp
@@ -163,15 +164,19 @@ if(CUDA)
     ${CMAKE_CURRENT_SOURCE_DIR}/linsolv_cusolv.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/linsolv_cpr_gpu.cu
     ${CMAKE_CURRENT_SOURCE_DIR}/linsolv_mcsgs.cu
+    ${CMAKE_CURRENT_SOURCE_DIR}/linsolv_fsai_gpu.cu
+    ${CMAKE_CURRENT_SOURCE_DIR}/gpu_spmv_custom.cu
   )
   set(OD_GPU_SOLVERS_HEADER_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/../include/gpu_tools.hpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../include/gpu_spmv_custom.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../include/linsolv_bicgstab.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../include/linsolv_gmres_gpu.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../include/linsolv_cusparse_ilu.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../include/linsolv_cusolv.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../include/linsolv_cpr_gpu.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../include/linsolv_mcsgs.hpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../include/linsolv_fsai_gpu.hpp
   )
   # csr_matrix.cpp and the .cpp GPU wrappers must be compiled as CUDA.
   # linsolv_schur_elim.cpp carries CUDA kernels behind WITH_GPU and is listed in
@@ -234,7 +239,7 @@ file(MAKE_DIRECTORY ${_od_linsolv_gen_dir})
 foreach(_od_solver linsolv_gmres linsolv_cpr linsolv_mgr linsolv_superlu
                    linsolv_bicgstab linsolv_gmres_gpu linsolv_cusolv
                    linsolv_cusparse_ilu linsolv_cudss linsolv_amgx linsolv_mcsgs
-                   linsolv_block_row_perm csr_matrix)
+                   linsolv_fsai_gpu linsolv_block_row_perm csr_matrix)
   od_emit_template_instantiations(
     CLASS ${_od_solver}
     MAX_N ${_od_linsolv_max_n}
@@ -242,16 +247,19 @@ foreach(_od_solver linsolv_gmres linsolv_cpr linsolv_mgr linsolv_superlu
   )
 endforeach()
 
-# The mineral-elimination wrapper is a two-parameter template <N, K>; its
-# explicit instantiations live directly in linsolv_schur_elim.cpp (the single-
-# parameter emitter cannot express the second parameter). Pass the same block-
-# size ceiling as a compile define so its instantiation range stays in lock-step
-# with the per-N solvers (and thus covers every engine block size, N_VARS up to
-# MAX_NC+1) instead of a hardcoded 13 that would link-fail for OPENDARTS_MAX_DIMS>=13.
+# Sources that enumerate block sizes themselves get the same ceiling as the
+# compile define OD_LINSOLV_NMAX, so their range stays in lock-step with the
+# per-N solvers (and thus covers every engine block size, N_VARS up to
+# MAX_NC+1) instead of a hardcoded 13 that would link-fail or fall back for
+# OPENDARTS_MAX_DIMS>=13: the mineral-elimination wrapper, a two-parameter
+# template <N, K> whose explicit instantiations live directly in
+# linsolv_schur_elim.cpp (the single-parameter emitter cannot express the
+# second parameter), its factory switch, and the custom block SpMV kernels.
 set_source_files_properties(
   ${CMAKE_CURRENT_SOURCE_DIR}/linsolv_schur_elim.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/solver_factories.cpp
-  PROPERTIES COMPILE_DEFINITIONS "OD_SE_NMAX=${_od_linsolv_max_n}")
+  ${CMAKE_CURRENT_SOURCE_DIR}/gpu_spmv_custom.cu
+  PROPERTIES COMPILE_DEFINITIONS "OD_LINSOLV_NMAX=${_od_linsolv_max_n}")
 
 # CPR solvers start at block size 2 — the constrained-pressure-residual split is
 # undefined for a 1x1 block (no non-pressure sub-block to decouple).

@@ -123,6 +123,29 @@ void pybind_globals(py::module &m)
         "original local equation placed in local row r. The solver works on P A x = P b. "
         "Natural order for a model whose first equation is a non-flowing mineral balance: "
         "[n_vars-1, 0, .., n_vars-2]. Combines with schur_elim_count (pairs in the original numbering).")
+    .def_readwrite("cell_perm", &sim_params::cell_perm,
+        "Block-row (cell) order for the GPU linear solver (empty = natural): cell_perm[k] is the original "
+        "block row placed at position k, length n_blocks. The chain works on P A P^T (rows and columns) and "
+        "scatters the solution back; see darts.linear_solvers.orderings.tile_red_black_permutation.")
+    .def_readwrite("ilu0_decouple_rows", &sim_params::ilu0_decouple_rows,
+        "GPU block ILU(0): block rows with more than this many blocks (and the matching columns) keep only "
+        "their diagonal block in the factorised structure (0 = off); removes the serial level of a well row "
+        "with many perforations.")
+    .def_readwrite("cpr_global_stage", &sim_params::cpr_global_stage,
+        "Full-system (global) stage of the GPU AMGX-CPR chain: '' = engine default (the DARTS_CPR_STAGE2 "
+        "environment hook, else the cuSPARSE block ILU(0)); 'ilu0' | 'fsai' | 'mcsgs' | 'amgx' select it "
+        "explicitly. Also the stage of the Schur-reduced chain (schur_elim_count > 0).")
+    .def_readwrite("fsai_pattern_power", &sim_params::fsai_pattern_power,
+        "FSAI global stage: sparsity pattern of the factors, the block pattern of A (1) or of A^2 (2)")
+    .def_readwrite("fsai_filter", &sim_params::fsai_filter,
+        "FSAI global stage: value filter relative to the diagonal block of the row (0 = keep every block)")
+    .def_readwrite("fsai_hub_degree", &sim_params::fsai_hub_degree,
+        "FSAI global stage: block rows with more than this many neighbours are hubs that multi-hop pattern "
+        "paths do not pass through (0 = derived from the pattern)")
+    .def_readwrite("spmv_kernel", &sim_params::spmv_kernel,
+        "Device block SpMV of the GPU Jacobian (and of the matrices the solver wrappers derive from it): "
+        "'' or 'cusparse' = cusparseDbsrmv (default), 'custom' = the in-tree kernel (fp64, long-row kernel "
+        "for well rows, fused linear combination). An unknown name fails the engine init.")
     .def_readwrite("finalize_mpi", &sim_params::finalize_mpi)
     .def_readwrite("phase_existence_tolerance", &sim_params::phase_existence_tolerance)
     .def_readwrite("linear_print_level", &sim_params::linear_print_level);
