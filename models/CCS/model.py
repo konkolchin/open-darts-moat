@@ -89,6 +89,12 @@ class Model(DartsModel):
         self.ts_control.runtime = 1  #   # Type of newton method (related to chopping strategy?) #   # Probably chop-criteria(?)
         super().set_solver()  # platform default nonlinear + linear solvers
         self.nonlinear_solver = NewtonSolver(tolerance=1e-6, max_iterations=8)
+        if self.physics.is_ph:
+            # Enthalpy-change target for timestep adaptation [kJ/kmol].
+            self.ts_control.eta[-1] = 100.
+            # Reject a timestep attempt if any block's proposed Newton enthalpy
+            # update exceeds 10 times this target (1000 kJ/kmol), before OBL evaluation.
+            self.nonlinear_solver.spec.max_update_ratio = [None, None, 10.]
         self.linear_solver.spec.tolerance = 1e-6
         self.linear_solver.spec.max_iterations = 50
         # self.params.nonlinear_norm_type = self.params.L1
@@ -135,9 +141,12 @@ class Model(DartsModel):
         nz = len(components) - 1
         ax_step = [0.399] + [1e-3] * nz
         ax_origin = [1.0] + [epsilon] * nz
-        if state_spec >= PhysicsBase.StateSpecification.PT:
+        if state_spec == PhysicsBase.StateSpecification.PT:
             ax_step.append(0.1)
             ax_origin.append(273.15)
+        elif state_spec == PhysicsBase.StateSpecification.PH:
+            ax_step.append(10.)  # Enthalpy cell size [kJ/kmol].
+            ax_origin.append(-40000.)  # Grid origin near the initial aqueous enthalpy [kJ/kmol].
         self.physics = EoSPhysics(components, phases, self.timer,
                                   axes_step=ax_step, axes_origin=ax_origin,
                                   epsilon_z=epsilon, state_spec=state_spec, cache=False,
