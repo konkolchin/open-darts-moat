@@ -332,29 +332,33 @@ class PropertyContainer:
         evaluate_pt: bool | None = None,
     ) -> Any:
         """
-        Evaluate a property against the active PT or PH/PS flash result.
-
-        Flash-backed property evaluators keep their own ``evaluate_PT_bool`` flag.
-        Keep it synchronized with the container for PT-parametrized PH/PS
-        initialization, while leaving evaluators without that flag unchanged.
+        Evaluate a property using the selected PT evaluation flag, if the evaluator supports it.
 
         :param evaluator: Property evaluator to call.
-        :param args: Positional arguments forwarded to ``evaluator.evaluate``.
-        :param evaluate_pt: Explicit flash-result mode, or the container mode when
-                            omitted.
+        :type evaluator: Any
+        :param args: Positional arguments forwarded to the evaluator. Current
+                     calls pass ``(pressure, temperature, composition)`` for
+                     fluid density and fluid/solid enthalpy, or
+                     ``(pressure, temperature)`` for solid density. Arguments
+                     must match the selected evaluator's ``evaluate`` signature.
+        :type args: tuple
+        :param evaluate_pt: Keyword-only PT evaluation flag: ``True`` selects
+                            the PT flash result; ``False`` selects the configured
+                            flash result (e.g. PH/PS); ``None`` (default) uses
+                            ``self.evaluate_PT_bool``. Evaluators without
+                            ``evaluate_with_mode`` are called directly and do
+                            not receive this flag.
+        :type evaluate_pt: bool or None
         :return: Value returned by the property evaluator.
+        :rtype: Any
         """
-        if not hasattr(evaluator, "evaluate_PT_bool"):
+        evaluate_with_mode = getattr(evaluator, "evaluate_with_mode", None)
+        if evaluate_with_mode is None:
             return evaluator.evaluate(*args)
-
-        previous_mode = evaluator.evaluate_PT_bool
-        evaluator.evaluate_PT_bool = (
-            self.evaluate_PT_bool if evaluate_pt is None else evaluate_pt
+        return evaluate_with_mode(
+            *args,
+            evaluate_pt=self.evaluate_PT_bool if evaluate_pt is None else evaluate_pt,
         )
-        try:
-            return evaluator.evaluate(*args)
-        finally:
-            evaluator.evaluate_PT_bool = previous_mode
 
     def compute_saturation(self, state_pt=None, evaluate_PT_from_PHflash: bool = False):
         """
