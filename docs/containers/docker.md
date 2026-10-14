@@ -81,10 +81,11 @@ The image is defined in `.cicd/build-windows/Dockerfile` and contains:
    Phreeqc support, `-t` runs the solver tests and installs the `test` extra (pytest), `-j` sets the number of build
    threads.
 
-   pip also installs Gmsh from PyPI as a dependency of open-DARTS, but the headless Gmsh from the image (see above)
-   comes first on `PYTHONPATH`, so it is the one that gets imported. A custom Gmsh is only needed in the container. On
-   a regular machine outside the container the Gmsh from PyPI imports fine, and `helper_scripts\install_darts.bat`
-   (which installs the default Gmsh) can be used to install open-DARTS.
+   The headless Gmsh from the image (see above) is on `PYTHONPATH`, so it is the one that gets imported, and pip counts
+   it as the installed Gmsh instead of installing the PyPI one. Do not add `--upgrade` when you install open-DARTS with
+   pip in the container: pip would then try to replace that Gmsh and fail, because the image's Gmsh has no RECORD file.
+   A custom Gmsh is only needed in the container. On a regular machine outside the container the Gmsh from PyPI imports
+   fine, and `helper_scripts\install_darts.bat` (which installs the default Gmsh) can be used to install open-DARTS.
 
 5. Run a model, or the whole test suite:
 

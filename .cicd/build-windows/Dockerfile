@@ -121,8 +121,9 @@ RUN powershell -NoProfile -Command `
     "$new = 'C:\gmsh\bin;C:\gmsh\lib;' + [Environment]::GetEnvironmentVariable('PATH','Machine'); `
     [Environment]::SetEnvironmentVariable('PATH', $new, 'Machine'); `
     Write-Host \"PATH length: $($new.Length)\""
-# PYTHONPATH puts this headless Gmsh ahead of the PyPI gmsh that pip installs as a dependency of
-# open-darts; the PyPI build needs graphical libraries that Server Core does not have.
+# PYTHONPATH makes this headless Gmsh the one that is imported; the PyPI build needs graphical libraries that
+# Server Core does not have. pip also finds it there and counts it as the installed gmsh, but cannot replace it
+# (no RECORD file): install open-darts in this image without pip --upgrade.
 RUN setx /M PYTHONPATH "C:\gmsh\lib"
 
 RUN powershell -NoProfile -Command "Write-Host ('[TIMER] 99-image-complete ' + (Get-Date -Format o))"

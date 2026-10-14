@@ -34,10 +34,11 @@
         - pip uninstall open-darts-flash  --yes
         # force reinstall of darts wheel only (need to force because darts wheel version is not incremented)
         - pip install --force-reinstall --no-deps .\dist\$WHEEL_NAME
-        # force-reinstall of dependencies takes too much time, lets only upgrade (eagerly!) them
-        - pip install --upgrade --upgrade-strategy eager ".\dist\$WHEEL_NAME[test]"
-        # pip also installs the PyPI gmsh as a dependency; the image's headless gmsh (C:\gmsh) comes first
-        # on PYTHONPATH and must be the one imported, so fail if another gmsh is found.
+        # install the dependencies into the fresh env. No --upgrade: pip counts the image's headless gmsh
+        # (C:\gmsh\lib, on PYTHONPATH) as the installed gmsh, and upgrading it fails because that install
+        # has no RECORD file.
+        - pip install ".\dist\$WHEEL_NAME[test]"
+        # the image's headless gmsh must be the one imported (the PyPI build needs a desktop GUI stack)
         - python -c "import gmsh, os, sys; print('gmsh from', gmsh.__file__); sys.exit(0 if os.path.normcase(gmsh.__file__).startswith(os.path.normcase('C:/gmsh/')) else 1)"
     script:
         # run simulation fot test models set
