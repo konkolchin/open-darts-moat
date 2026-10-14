@@ -35,6 +35,7 @@ from darts.engines import (
 from darts.engines import Stiffness as engine_stiffness
 from darts.engines import matrix33 as engine_matrix33
 from darts.input.input_data import InputData
+from darts.reservoirs.reservoir_base import ReservoirBase
 
 
 class bound_cond:
@@ -1272,6 +1273,28 @@ class UnstructReservoirMech:
         for w in self.wells:
             if w.name == well_name:
                 return w
+
+    def create_vtk_wells(self, output_directory: str, prolongation: float = 1000.0):
+        '''
+        Writes wells.vtu, see ReservoirBase.create_vtk_wells
+
+        :param output_directory: Path for output
+        :param prolongation: Length of the line above the first perforation
+        '''
+        # this class does not derive from ReservoirBase (see the TODOs above), so the implementation
+        # there is called directly; it uses _vtk_cell_center and _vtk_z_up of this class
+        ReservoirBase.create_vtk_wells(self, output_directory, prolongation)
+
+    def _vtk_cell_center(self, cell_index: int) -> np.ndarray:
+        # solution*.vtu keeps the mesh coordinates
+        return np.array(self.centroids[cell_index].values, dtype=np.float64)
+
+    def _vtk_z_up(self) -> bool:
+        # up is against gravity; without gravity (or with pm_discretizer) the z axis is taken to point
+        # downwards, the default z_axis_direction of InputData
+        if self.discretizer_name == 'mech_discretizer':
+            return bool(self.discr.grav_vec.values[2] < 0)
+        return False
 
     def add_perforation(
         self,

@@ -1,7 +1,9 @@
 import abc
 import atexit
+import os
 from math import pi
 
+import meshio
 import numpy as np
 
 from darts.engines import conn_mesh, ms_well, ms_well_vector, timer_node, value_vector
@@ -272,6 +274,64 @@ class ReservoirBase:
         :type data: dict
         """
         pass
+
+    def create_vtk_wells(self, output_directory: str, prolongation: float = 1000.0):
+        """
+        Writes wells.vtu with a polyline per well, in the coordinates of the reservoir's VTK output, so
+        that the wells can be shown together with it. A polyline starts at `prolongation` above the first
+        perforation and passes through the centres of the perforated cells in perforation order. The cell
+        data 'well' is the index of the well in self.wells. Wells without perforations are skipped.
+
+        :param output_directory: Path for output
+        :type output_directory: str
+        :param prolongation: Length of the line above the first perforation
+        :type prolongation: float
+        """
+        up = 1.0 if self._vtk_z_up() else -1.0
+        points, lines, well_ids = [], [], []
+        for well_id, well in enumerate(self.wells):
+            # a perforation is (well_block, res_block_local, well_index, well_indexD)
+            centers = [
+                np.asarray(self._vtk_cell_center(perf[1]), dtype=np.float64)
+                for perf in well.perforations
+            ]
+            if not centers:
+                continue
+            head = centers[0].copy()
+            head[2] += up * prolongation
+            first = len(points)
+            points.append(head)
+            points.extend(centers)
+            for i in range(first, len(points) - 1):
+                lines.append([i, i + 1])
+                well_ids.append(well_id)
+        if not lines:
+            return
+        mesh = meshio.Mesh(
+            points=np.array(points, dtype=np.float64),
+            cells=[("line", np.array(lines, dtype=np.int64))],
+            cell_data={"well": [np.array(well_ids, dtype=np.int64)]},
+        )
+        meshio.write(os.path.join(output_directory, "wells.vtu"), mesh)
+
+    def _vtk_cell_center(self, cell_index: int) -> np.ndarray:
+        """
+        Centre of a reservoir cell in the coordinates of the VTK output, used by create_vtk_wells.
+
+        :param cell_index: Local index of the cell, as stored in the well perforations
+        :type cell_index: int
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not provide the cell centres for create_vtk_wells"
+        )
+
+    def _vtk_z_up(self) -> bool:
+        """
+        Whether the z axis of the VTK output points upwards, used by create_vtk_wells.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not provide the z direction for create_vtk_wells"
+        )
 
     def write_cache(self):
         return

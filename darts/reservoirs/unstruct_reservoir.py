@@ -233,6 +233,17 @@ class UnstructReservoir(ReservoirBase):
             )
         return
 
+    def _vtk_cell_center(self, cell_index: int) -> np.ndarray:
+        # the VTK output keeps the mesh coordinates
+        return np.array(
+            self.discretizer.centroids_all_cells[cell_index], dtype=np.float64
+        )
+
+    def _vtk_z_up(self) -> bool:
+        # the depth of a cell is |z| (ControlVolume.calculate_depth), so the surface is at z = 0 and the
+        # z axis points upwards for a mesh that lies below it
+        return bool(np.mean(self.discretizer.centroids_all_cells[:, 2]) < 0)
+
     def find_cell_index(self, coord: list | np.ndarray) -> int:
         """
         Function to find nearest cell to specified coordinate

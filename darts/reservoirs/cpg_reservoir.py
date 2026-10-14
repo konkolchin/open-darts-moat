@@ -855,33 +855,14 @@ class CPG_Reservoir(ReservoirBase):
         self.depth[:] = self.depth_all_cells
         self.volume[:] = self.volume_all_cells
 
-    def create_vtk_wells(self, output_directory: str):
-        """
-        Creates wells.vtu with a polyline per well based on its first perforation.
-        :param output_directory:
-        :return:
-        """
-        well_vtk_filename = os.path.join(output_directory, "wells.vtu")
-        points = []
-        lines = []
-        pt_idx = 0
-        prolongation = 1000
-        for w in self.wells:
-            for p in w.perforations:
-                well_block, res_block_local, well_index, well_indexD = p
-                c = self.centroids_all_cells[res_block_local].values
-                x, y, z = c[0], c[1], -c[2]
-                points.append([x, y, z + prolongation])
-                points.append([x, y, z])
-                lines.append([pt_idx, pt_idx + 1])
-                pt_idx += 2
-                break  # use only the first perf
-        if points:
-            mesh = meshio.Mesh(
-                points=np.array(points, dtype=np.float64),
-                cells=[("line", np.array(lines, dtype=np.int64))],
-            )
-            meshio.write(well_vtk_filename, mesh)
+    def _vtk_cell_center(self, cell_index: int) -> np.ndarray:
+        # the centroids hold the depth, output_to_vtk inverts the z-coordinate
+        c = np.array(self.centroids_all_cells[cell_index].values, dtype=np.float64)
+        c[2] = -c[2]
+        return c
+
+    def _vtk_z_up(self) -> bool:
+        return True
 
     def get_ijk_from_xyz(self, x, y, z):
         """

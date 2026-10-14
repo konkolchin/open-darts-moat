@@ -636,7 +636,7 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     if m.decouple_geomech:
         m.reservoir.decouple_geomech()
 
-    m.reservoir.create_vtk_wells(output_directory=m.output_directory)
+    m.reservoir.create_vtk_wells(output_directory=m.output_directory, prolongation=3000)
 
 
     visc_key = f'mu_{m.physics.phases[0]}'  # state-dependent viscosity property key, e.g. 'mu_wat'

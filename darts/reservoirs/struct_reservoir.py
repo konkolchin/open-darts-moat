@@ -344,6 +344,18 @@ class StructReservoir(ReservoirBase):
 
         return
 
+    def _vtk_cell_center(self, cell_index: int) -> np.ndarray:
+        # the centroids hold the depth, the VTK grid inverts the z-coordinate (generate_vtk_grid)
+        global_index = self.discretizer.local_to_global[cell_index]
+        c = np.array(
+            self.discretizer.centroids_all_cells[global_index], dtype=np.float64
+        )
+        c[2] = -c[2]
+        return c
+
+    def _vtk_z_up(self) -> bool:
+        return True
+
     def find_cell_index(self, coord: list | np.ndarray) -> int:
         """
         Function to find nearest cell to specified coordinate
