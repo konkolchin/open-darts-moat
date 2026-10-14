@@ -258,6 +258,86 @@ class OperatorsBase(operator_set_evaluator_iface):
         else:
             return False
 
+    def _candidate_supports(self, z, nonzero_comp_idxs, dz_axis, dims, base):
+        """Candidate supporting points of an extrapolation: grid nodes reached from ``z`` by
+        stepping -offset_i * dz_axis[i] along each active composition axis, with INDEPENDENT
+        per-axis offsets 0..n_steps_max added to the per-axis ``base`` offsets (None: no base,
+        the all-zero offset, i.e. the incoming point, is then excluded). Independent offsets are
+        required on a non-uniform grid: a valid *physical* support can need a mixed move such as
+        (1·dz0, 2·dz1) that a single shared multiplier never produces.
+
+        :returns: list of (dist2_index, offsets, zp, admissible); the distance is in grid-index
+            units relative to the base, so the selection geometry is independent of the per-axis
+            cell sizes.
+        """
+        # n_steps_max gives reach 2 per axis, enough to recover `dims + 1` physical supports for
+        # boundary nodes (which sit within one cell of the surface)
+        n_steps_max = max(2, dims + 1 - (2**dims - 1))
+        base = (
+            np.zeros(dims, dtype=int) if base is None else np.asarray(base, dtype=int)
+        )
+        skip_origin = not base.any()
+        candidates = []
+        for local in product(range(n_steps_max + 1), repeat=dims):
+            if skip_origin and not any(local):
+                continue
+            offsets = tuple(int(b + o) for b, o in zip(base, local, strict=True))
+            zp = z.copy()
+            for i, axis in enumerate(nonzero_comp_idxs):
+                zp[axis] -= offsets[i] * dz_axis[axis]
+            dist2 = float(sum(o * o for o in local))
+            # Admissible = physical AND not extrapolated again when evaluated: the implicit
+            # composition passes the apply_extrapolation threshold and every explicit
+            # composition is non-negative (the small tolerance absorbs round-off on
+            # exactly-on-axis grid nodes).
+            last_z = 1.0 - np.sum(zp)
+            admissible = (last_z >= 0.99 * self.eps_z) and bool(np.all(zp >= -1e-12))
+            candidates.append((dist2, offsets, zp, admissible))
+        return candidates
+
+    @staticmethod
+    def _select_supports(candidates, n_supporting_points):
+        """Rank-revealing selection of up to ``n_supporting_points`` admissible, affinely
+        independent supports: walk the admissible candidates nearest-first and keep a point only
+        if it adds a NEW affine direction (modified Gram-Schmidt on the offset vectors; zp - z is a
+        fixed positive per-axis scaling of the offsets, so offset-space rank equals zp-space rank).
+        Non-admissible candidates are never selected, so evaluating the supports cannot recurse."""
+        admissible_sorted = sorted((c for c in candidates if c[3]), key=lambda c: c[0])
+        selected = []
+        anchor = None
+        basis = []
+        for c in admissible_sorted:
+            ov = np.asarray(c[1], dtype=float)
+            if anchor is None:
+                anchor = ov
+                selected.append(c)
+            else:
+                v = ov - anchor
+                for b in basis:
+                    v = v - np.dot(v, b) * b
+                nv = np.linalg.norm(v)
+                if nv > 1e-9:
+                    basis.append(v / nv)
+                    selected.append(c)
+            if len(selected) == n_supporting_points:
+                break
+        return selected
+
+    def _inward_base_offsets(self, z, nonzero_comp_idxs, dz_axis):
+        """Per-axis base offsets that move ``z`` onto the first grid node inside the simplex,
+        taking each step from the active composition with the most room, so no composition is
+        driven negative. Returns None when no such node exists."""
+        zb = z.copy()
+        base = np.zeros(len(nonzero_comp_idxs), dtype=int)
+        while 1.0 - np.sum(zb) < 0.99 * self.eps_z:
+            room = [zb[axis] - dz_axis[axis] for axis in nonzero_comp_idxs]
+            i = int(np.argmax(room))
+            if room[i] < -1e-12:
+                return None
+            zb[nonzero_comp_idxs[i]] -= dz_axis[nonzero_comp_idxs[i]]
+            base[i] += 1
+        return base
+
     def extrapolate(self, state, values):
         """
         When composition lies outside the simplex (∑ z_i ≠ 1 or some z_i < 0), perform exact hyperplane extrapolation:
@@ -298,83 +378,32 @@ class OperatorsBase(operator_set_evaluator_iface):
         )
 
         # --- Candidate supporting points --------------------------------------
-        # Step −offset_i · dz_axis[i] along each active composition axis using
-        # INDEPENDENT per-axis offsets (0..n_steps_max), excluding the all-zero
-        # offset (the incoming point). Independent offsets are required on a
-        # non-uniform grid: a valid *physical* support can need a mixed move such
-        # as (1·dz0, 2·dz1) that a single shared multiplier never produces. Each
-        # candidate lands on a real OBL grid node.
-        #
-        # n_steps_max gives reach 2 per axis, enough to recover `dims + 1` physical
-        # supports for boundary nodes (which sit within one cell of the surface).
-        n_steps_max = max(2, dims + 1 - (2**dims - 1))
-        candidates = []  # (dist2_index, offsets, zp, admissible)
-        for offsets in product(range(n_steps_max + 1), repeat=dims):
-            if not any(offsets):
-                continue
-            zp = z.copy()
-            for i, axis in enumerate(nonzero_comp_idxs):
-                if offsets[i]:
-                    zp[axis] -= offsets[i] * dz_axis[axis]
-            # Distance in grid-index units (the offset magnitude), so the selection
-            # geometry is independent of the per-axis cell sizes and not biased
-            # toward coarser axes.
-            dist2 = float(sum(o * o for o in offsets))
-            last_z = 1.0 - np.sum(zp)
-            # Admissible = the support is physical: it must lie inside the simplex
-            # on BOTH the normalization constraint (last_z = 1 − Σz ≥ 0) AND the
-            # axis-aligned constraints (every explicit composition ≥ 0). Checking
-            # last_z alone would accept a support with a negative component and
-            # flash it as physical (the paper requires *physical* supporting
-            # points). The small tolerance absorbs round-off on exactly-on-axis
-            # grid nodes. This per-node half-space test needs no explicit
-            # hypercube/normalization-surface intersection.
-            admissible = (last_z >= 0.0) and bool(np.all(zp >= -1e-12))
-            candidates.append((dist2, offsets, zp, admissible))
-
-        # --- Rank-revealing selection of d+1 physical, independent supports ----
-        # Walk the admissible candidates nearest-first and greedily keep a point
-        # only if it adds a NEW affine direction (raises the rank). This guarantees
-        # the selected d+1 supports are affinely independent (so B is non-singular)
-        # AND physical — closing the gap where a distance-only "furthest+closest"
-        # rule can pick collinear or non-physical points. Independence is tracked by
-        # modified Gram–Schmidt on the offset vectors; because zp − z = −offset·dz
-        # (a fixed positive per-axis scaling), offset-space rank equals zp-space
-        # rank, so this is exact and scale-free.
-        admissible_sorted = sorted((c for c in candidates if c[3]), key=lambda c: c[0])
+        # Supports are OBL grid nodes inside the simplex. Only supports that will
+        # not be extrapolated themselves are admissible (same threshold as
+        # apply_extrapolation), so evaluating a support never recurses.
+        # First try the local stencil around the state; a state many cells
+        # outside the simplex (e.g. after a large Newton update) has no physical
+        # node within reach of it, so the stencil is then moved inward onto the
+        # boundary first (see _inward_base_offsets).
         n_supporting_points = dims + 1
-        selected = []
-        anchor = None
-        basis = []  # orthonormal directions already spanned (offset/index units)
-        for c in admissible_sorted:
-            ov = np.asarray(c[1], dtype=float)
-            if anchor is None:
-                anchor = ov
-                selected.append(c)
-                continue
-            v = ov - anchor
-            for b in basis:
-                v = v - np.dot(v, b) * b
-            nv = np.linalg.norm(v)
-            if nv > 1e-9:
-                basis.append(v / nv)
-                selected.append(c)
-            if len(selected) == n_supporting_points:
-                break
-
-        # Fallback: the admissible set genuinely spans fewer than `dims` directions
-        # (the physical neighbourhood of this node is lower-dimensional than dims).
-        # Top up nearest-first from the remaining candidates so the fit can still
-        # proceed; evaluating a non-physical top-up node recurses into another
-        # extrapolation rather than flashing it.
+        selected = self._select_supports(
+            self._candidate_supports(z, nonzero_comp_idxs, dz_axis, dims, base=None),
+            n_supporting_points,
+        )
         if len(selected) < n_supporting_points:
-            chosen = {c[1] for c in selected}
-            for c in sorted(
-                (c for c in candidates if c[1] not in chosen), key=lambda c: c[0]
-            ):
-                selected.append(c)
-                if len(selected) == n_supporting_points:
-                    break
+            base = self._inward_base_offsets(z, nonzero_comp_idxs, dz_axis)
+            if base is not None:
+                selected = self._select_supports(
+                    self._candidate_supports(z, nonzero_comp_idxs, dz_axis, dims, base),
+                    n_supporting_points,
+                )
+
+        if not selected:
+            # No physical grid node reachable at all: use the state projected onto
+            # the simplex (constant extrapolation) instead of recursing.
+            zp = np.clip(z, 0.0, None)
+            zp *= (1.0 - self.eps_z) / max(np.sum(zp), 1.0 - self.eps_z)
+            selected = [(0.0, None, zp, True)]
 
         supporting_points = [c[2] for c in selected]
 
@@ -390,6 +419,20 @@ class OperatorsBase(operator_set_evaluator_iface):
             self.evaluate(ref_state, ref_vals)
             zps_list.append(zp)
             vals_list.append(ref_vals.to_numpy())
+
+        if len(selected) < n_supporting_points:
+            # The physical neighbourhood spans fewer than `dims` directions: fit the
+            # hyperplane in the least-squares (minimum-norm) sense through the
+            # physical supports that exist.
+            zps = np.stack(zps_list)
+            vals = np.stack(vals_list)
+            B = np.delete(np.hstack((zps, np.ones((len(zps), 1)))), zero_comps, axis=1)
+            X = np.linalg.lstsq(B, vals, rcond=None)[0]
+            a, c = X[:-1, :], X[-1, :]
+            ext = a.T.dot(z[nonzero_comp_idxs]) + c
+            out = np.array(values, copy=False)
+            out[: self.n_ops] = ext
+            return out
 
         # Use the first d+1 valid points to define hyperplane implicitly via val = a·z + c
         zps = np.stack(zps_list[: dims + 1])  # shape (dims+1, dims)
