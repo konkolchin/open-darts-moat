@@ -560,7 +560,7 @@ class geomech:
                 * kronecker
             )
 
-            # compute total stress from effective
+            # compute total stress from effective; the pore pressure acts on the normal components only
             delta_pressure_points = gd(
                 (self.centroids[:, 1], self.centroids[:, 0], self.centroids[:, 2]),
                 delta_pressure,
@@ -568,7 +568,7 @@ class geomech:
                 method='nearest',
                 fill_value=0.0,
             )
-            stress_total = stress + self.biot * delta_pressure_points
+            stress_total = stress + self.biot * delta_pressure_points * kronecker
 
             if ui == 0:
                 stress_p, strain_p, stress_total_p = (
@@ -701,8 +701,9 @@ class geomech:
                     * kronecker
                 )
             stress_total = stress.copy()
+            # the pore pressure acts on the normal components only
             if field_index in (0, 2):
-                stress_total += self.biot * delta_pressure_points
+                stress_total += self.biot * delta_pressure_points * kronecker
             output.extend((stress, strain, stress_total))
 
         return tuple(output)
