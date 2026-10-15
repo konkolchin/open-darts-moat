@@ -621,14 +621,15 @@ def _convert_rates_to_standard_conditions(
     return result
 
 
-def _calculate_initial_inventory(
+def _calculate_reservoir_inventory(
     self,
     standard_pressure: float = 1.013235,
     standard_temperature: float = 288.15,
     oil_phase: str | None = "oil",
+    ts_idx: int = 0,
 ) -> dict:
     """
-    Calculate regional initial phase volumes, component masses, and STOIIP.
+    Calculate regional phase volumes, component masses, and standard oil volume.
 
     :param standard_pressure: Reference pressure [bar].
     :type standard_pressure: float
@@ -637,7 +638,11 @@ def _calculate_initial_inventory(
     :param oil_phase: Phase treated as stock-tank oil, or None to calculate
         only pore volume, reservoir phase volumes, and component masses.
     :type oil_phase: str, optional
-    :return: Initial reservoir inventory.
+    :param ts_idx: Saved reservoir timestep index; zero selects the initial state
+        and -1 selects the last saved state. Inventories include the regional
+        pressure-dependent rock-compaction factor used in fluid accumulation.
+    :type ts_idx: int
+    :return: Inventory and its saved reporting time [day].
     :rtype: dict
     """
     components, phases = _fluid_definition(self)
@@ -646,8 +651,8 @@ def _calculate_initial_inventory(
     pore_volumes = _pore_volumes(self)
     region_ids = _region_ids(self)
     variable_names = list(self.physics.vars)
-    _, properties = self.output_properties(
-        output_properties=variable_names, ts_idx=0, engine=False
+    times, properties = self.output_properties(
+        output_properties=variable_names, ts_idx=ts_idx, engine=False
     )
     states = np.column_stack(
         [
@@ -659,11 +664,12 @@ def _calculate_initial_inventory(
         np.isfinite(states)
     ):
         raise ValueError(
-            "Saved initial state must contain finite values for every reservoir cell."
+            "Saved reservoir state must contain finite values for every reservoir cell."
         )
     phase_volumes = dict.fromkeys(phases, 0.0)
     component_masses = dict.fromkeys(components, 0.0)
     oil_volume_standard = np.nan if oil_phase is None else 0.0
+    total_pore_volume = 0.0
 
     for region in np.unique(region_ids):
         container = self.physics.property_containers[int(region)]
@@ -671,6 +677,16 @@ def _calculate_initial_inventory(
         oil_index = phases.index(oil_phase) if oil_phase is not None else None
         for cell in np.flatnonzero(region_ids == region):
             container.evaluate(states[cell].copy())
+            rock_compaction = getattr(container, "rock_compr_ev", None)
+            compaction = (
+                float(rock_compaction.evaluate(float(states[cell, 0])))
+                if rock_compaction is not None
+                else 1.0
+            )
+            if not np.isfinite(compaction) or compaction <= 0.0:
+                raise ValueError(f"Invalid rock-compaction factor in cell {cell}.")
+            cell_pore_volume = pore_volumes[cell] * compaction
+            total_pore_volume += cell_pore_volume
             saturation = np.asarray(
                 container.sat[: container.np_fl], dtype=float
             ).copy()
@@ -686,7 +702,7 @@ def _calculate_initial_inventory(
                 )
 
             for phase_index, phase in enumerate(phases):
-                phase_volume = pore_volumes[cell] * max(saturation[phase_index], 0.0)
+                phase_volume = cell_pore_volume * max(saturation[phase_index], 0.0)
                 phase_volumes[phase] += phase_volume
                 if phase_volume == 0.0:
                     continue
@@ -704,7 +720,7 @@ def _calculate_initial_inventory(
             if oil_index is None:
                 continue
             reservoir_oil_moles = (
-                pore_volumes[cell] * saturation[oil_index] * dens_m[oil_index]
+                cell_pore_volume * saturation[oil_index] * dens_m[oil_index]
             )
             if reservoir_oil_moles <= 0.0:
                 continue
@@ -721,7 +737,8 @@ def _calculate_initial_inventory(
                 )
 
     return {
-        "pore_volume": float(np.sum(pore_volumes)),
+        "time": float(np.asarray(times).reshape(-1)[0]),
+        "pore_volume": float(total_pore_volume),
         "phase_volumes_reservoir": {
             key: float(value) for key, value in phase_volumes.items()
         },
@@ -743,6 +760,31 @@ def _prepare_accounting_data(
 ) -> dict:
     """
     Add accounting inputs as equal-length columns for storage with well time data.
+
+    Calculates and adds:
+
+    * Standard-condition phase volumetric rates [m3/day] in
+      ``well_{well}_volumetric_rate_{phase}_at_wh_sc`` by flashing the signed
+      component molar well streams at ``standard_pressure`` and
+      ``standard_temperature``, using the well's property-container region.
+      Existing standard-condition rates are reused when all required columns
+      are present. When conversion runs, it also adds dimensionless stream
+      compositions in ``well_{well}_molar_fraction_{component}``.
+    * Initial reservoir pore volume [m3] in ``initial_pore_volume``, component
+      masses [kg] in ``initial_mass_{component}``, and reservoir-condition phase
+      volumes [m3] in ``initial_volume_{phase}_rc``, using saved initial cell
+      states and each cell's property-container region.
+    * Initial oil volume at standard conditions [m3] in
+      ``STOIIP_compositional`` when an ``oil`` phase exists. If
+      ``oil_formation_volume_factor`` is supplied, also adds ``STOIIP_simple``
+      [m3] as initial reservoir-condition oil volume divided by that factor.
+
+    Also records ``molecular_weight_{component}`` [kg/kmol],
+    ``well_{well}_role``, ``standard_pressure`` [bar], and
+    ``standard_temperature`` [K]. Initial inventories and metadata repeat at
+    every reporting time so the returned dictionary forms a rectangular table.
+    Field totals, cumulative quantities, injected PV, GOR, and recovery factors
+    are calculated subsequently by :func:`calculate_production_accounting`.
 
     :param output: Output object supplying reservoir data and fluid evaluators.
     :type output: darts.models.output.Output
@@ -782,7 +824,7 @@ def _prepare_accounting_data(
         well_regions,
         inplace=True,
     )
-    inventory = _calculate_initial_inventory(
+    inventory = _calculate_reservoir_inventory(
         output,
         standard_pressure=standard_pressure,
         standard_temperature=standard_temperature,

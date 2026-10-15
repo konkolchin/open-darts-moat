@@ -1,5 +1,6 @@
 # #.#.# [Future]
 - Output:
+  - Reservoir inventories can be evaluated at any saved timestep and include regional pressure-dependent rock compaction.
   - `Output.store_well_time_data(production_accounting=True)` saves the inputs for `calculate_production_accounting()`, which produces field totals, injected PV, recovery factors, and applicable GOR from a dictionary, DataFrame, or CSV without model objects.
   - Component mass recovery accepts a user-selected component list; `components=None` selects the heaviest fluid component using property container zero.
 - GPU runtime container image ([!352](https://gitlab.com/open-darts/open-darts/-/merge_requests/352)):
@@ -53,7 +54,6 @@
     - `main_proxy.py` renamed to `main_nucleus_of_strain.py`, hexahedral meshes only;
     - added README.md.
 - Breaking changes:
-  - Production accounting uses two steps: prepare inputs with `Output.store_well_time_data(production_accounting=True)`, then call `calculate_production_accounting(time_data)`. The individual accounting methods on `Output` are removed. Preparation uses saved cellwise initial states; pass an explicit component list to report more than the heaviest component.
   - Results of `mech_discretizer` models change in boundary cells. Mechanics engines no longer expose `N_VARS`; use `engine.get_n_vars()`. Results of models with multi-segment wells in `mech_discretizer` change. `UnstructReservoirMech.add_well(name, depth)` is now `add_well(well_name)`, and `add_perforation(well, res_cell_idx, well_index)` is now `add_perforation(well_name, res_cell_idx, ..., well_index=...)` (the well name instead of the `ms_well` object; `well_index` is required). [!323](https://gitlab.com/open-darts/open-darts/-/merge_requests/323)
   - Results of `mech_discretizer` models with Biot or thermal-expansion contrasts, and of models using the default `init_gravity()`, change. Layered models that start from non-zero pressure or temperature should be initialized with `set_equilibrium`. ([!355](https://gitlab.com/open-darts/open-darts/-/merge_requests/355))
 

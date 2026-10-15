@@ -9,11 +9,6 @@ from darts.tools.production_accounting import (
     _calculate_field_totals as calculate_field_totals,
 )
 from darts.tools.production_accounting import (
-    _calculate_initial_inventory,
-    _convert_rates_to_standard_conditions,
-    calculate_production_accounting,
-)
-from darts.tools.production_accounting import (
     _calculate_injected_pore_volumes as calculate_injected_pore_volumes,
 )
 from darts.tools.production_accounting import (
@@ -21,6 +16,11 @@ from darts.tools.production_accounting import (
 )
 from darts.tools.production_accounting import (
     _calculate_production_gor as calculate_production_gor,
+)
+from darts.tools.production_accounting import (
+    _calculate_reservoir_inventory,
+    _convert_rates_to_standard_conditions,
+    calculate_production_accounting,
 )
 from darts.tools.production_accounting import (
     _calculate_volume_recovery_factors as calculate_volume_recovery_factors,
@@ -152,7 +152,7 @@ def make_output():
 
 def test_output_inventory_uses_cell_regions_and_saved_state():
     output = make_output()
-    inventory = _calculate_initial_inventory(
+    inventory = _calculate_reservoir_inventory(
         output,
         standard_pressure=1.0,
         standard_temperature=288.15,
@@ -266,7 +266,7 @@ def test_component_rf_selects_requested_or_heaviest_components(components, expec
     output = make_output()
     output.physics.property_containers[0].Mw = np.array([30.0, 20.0, 1000.0])
     raw = make_time_data()
-    inventory = _calculate_initial_inventory(
+    inventory = _calculate_reservoir_inventory(
         output,
     )
 
@@ -458,3 +458,29 @@ def test_standalone_report_rejects_incomplete_or_inconsistent_inputs(
         components = ["unknown"]
     with pytest.raises(error, match=message):
         calculate_production_accounting(data, components=components)
+
+
+def test_reservoir_inventory_selects_saved_time_and_rock_compaction():
+    output = make_output()
+    for container in output.physics.property_containers.values():
+        container.rock_compr_ev = SimpleNamespace(
+            evaluate=lambda pressure: 1 + pressure / 1000
+        )
+
+    def saved_properties(output_properties, ts_idx, engine):
+        assert not engine
+        pressures = [200.0, 300.0] if ts_idx == 0 else [400.0, 500.0]
+        return np.array([0.0 if ts_idx == 0 else 5.0]), {
+            "pressure": np.array([pressures]),
+            "C1": np.array([[0.4, 0.2]]),
+        }
+
+    output.output_properties = saved_properties
+    initial = _calculate_reservoir_inventory(output, oil_phase=None, ts_idx=0)
+    final = _calculate_reservoir_inventory(output, oil_phase=None, ts_idx=-1)
+    assert initial["time"] == 0.0
+    assert final["time"] == 5.0
+    assert initial["pore_volume"] == pytest.approx(50.0)
+    assert final["pore_volume"] == pytest.approx(58.0)
+    assert initial["component_masses"] == pytest.approx({"C1": 120.0, "C7-C80": 760.0})
+    assert final["component_masses"] == pytest.approx({"C1": 140.0, "C7-C80": 880.0})
