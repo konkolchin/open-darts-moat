@@ -15,11 +15,10 @@ from darts.engines import *
 from darts.interpolators import *
 from darts.physics.base.history_extension import HistoryField, HistoryStateSupport
 from darts.physics.base.operator_evaluator import (
+    FlowOperators,
     PropertyOperators,
-    ReservoirOperators,
     ThermalVarOperator,
     WellCtrlOperators,
-    WellOperators,
 )
 from darts.tools.interpolation import linear_interp_extrapolate
 from darts.tools.obl_cache import OblCacheCodec
@@ -39,21 +38,23 @@ class PhysicsBase:
     interpolator caches cells on demand wherever the solver lands; there is no fixed
     grid window.
 
-    The Physics object is composed of :class:`PropertyContainer` objects for each of the regions and a set of operators.
-    The operators consist of :class:`ReservoirOperators` objects for each of the regions, a :class:`WellOperators`,
-    a :class:`WellCtrlOperators`, a :class:`ThermalVarOperator` and a :class:`PropertyOperators` object.
+    The Physics object contains a property container and :class:`FlowOperators` evaluator for each reservoir region.
+    A separate :class:`FlowOperators` evaluator with ``well=True`` evaluates well cells using the first region's
+    property container, without rock compaction or capillarity and with a permeability multiplier of one.
+    Additional evaluators provide well controls (:class:`WellCtrlOperators`), thermal variable conversion
+    (:class:`ThermalVarOperator`), and output properties (:class:`PropertyOperators`, one per region).
     For each set of operators (evaluators, etor), an interpolator (itor) object is created for use in the :class:`engine`.
 
     :ivar engine: Engine object
     :type engine: :class:`engine_base`
     :ivar property_containers: Set of :class:`PropertyContainer` objects for each of the regions for evaluation of reservoir cell properties
     :type property_containers: dict
-    :ivar reservoir_operators: Set of :class:`ReservoirOperators` objects for each of the regions for evaluation of reservoir cell states
+    :ivar reservoir_operators: Set of :class:`FlowOperators` objects for each of the regions for evaluation of reservoir cell states
     :type reservoir_operators: dict
-    :ivar property_operators: :class:`PropertyOperators` object for evaluation and interpolation of properties
+    :ivar property_operators: Dictionary of :class:`PropertyOperators` evaluators keyed by region
     :type property_operators: dict
-    :ivar well_operators: :class:`WellOperators` object for evaluation of well cell states
-    :type well_operators: dict
+    :ivar well_operators: Single :class:`FlowOperators` evaluator configured with ``well=True`` for well cell states
+    :type well_operators: FlowOperators
     :ivar well_ctrl_operators: :class:`WellCtrlOperators` object for well controls
     :type well_ctrl_operators: WellCtrlOperators
     :ivar thermal_var_operator: :class:`ThermalVarOperator` object for generic state specification
@@ -468,12 +469,12 @@ class PhysicsBase:
 
     def set_operators(self) -> None:
         """
-        Build :class:`ReservoirOperators` for each region, :class:`WellOperators` for the well cells,
+        Build :class:`FlowOperators` for each region and for well cells (``well=True``),
         :class:`WellCtrlOperators` for well controls, :class:`ThermalVarOperator` for the thermal
         state variable, and :class:`PropertyOperators` for property evaluation.
         """
         for region in self.regions:
-            self.reservoir_operators[region] = ReservoirOperators(
+            self.reservoir_operators[region] = FlowOperators(
                 self.property_containers[region],
                 self.thermal,
                 extrapolation_flag=self.extrapolation_flag,
@@ -486,11 +487,12 @@ class PhysicsBase:
                 dz=self.dz,
             )
 
-        self.well_operators = WellOperators(
+        self.well_operators = FlowOperators(
             self.property_containers[self.regions[0]],
             self.thermal,
             extrapolation_flag=self.extrapolation_flag,
             dz=self.dz,
+            well=True,
         )
 
         self.well_ctrl_operators = WellCtrlOperators(

@@ -535,7 +535,7 @@ class PropertyContainer:
         """
         Evaluate the phase properties of many states at once (optional batch protocol).
 
-        The operator sets with a vectorised assembly (:class:`ReservoirOperators`, :class:`WellOperators`,
+        The operator sets with a vectorised assembly (:class:`FlowOperators`,
         :class:`WellCtrlOperators`) call it when an OBL interpolator asks for many new supporting points, and evaluate
         with :meth:`evaluate`, one point at a time, the points it leaves out (``PropertyBatch.evaluated`` False) or
         all points when it returns ``None``. An implementation must give for every evaluated point the values

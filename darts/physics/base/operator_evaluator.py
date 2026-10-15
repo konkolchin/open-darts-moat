@@ -774,7 +774,26 @@ class FlowOperators(OperatorsSuper):
     Shared reservoir and well operators.
     """
 
-    _well = False
+    def __init__(
+        self,
+        property_container: PropertyContainer,
+        thermal: bool,
+        extrapolation_flag: bool = True,
+        dz: float = None,
+        *,
+        well: bool = False,
+    ):
+        """
+        Configure reservoir or well conservation operators.
+
+        :param property_container: Phase and rock property evaluators.
+        :param thermal: Include energy conservation operators.
+        :param extrapolation_flag: Extrapolate states outside the composition simplex.
+        :param dz: Composition grid spacing for extrapolation.
+        :param well: Omit rock compaction and capillarity and use a permeability multiplier of one.
+        """
+        super().__init__(property_container, thermal, extrapolation_flag, dz)
+        self._well = well
 
     def evaluate(self, state, values):
         """
@@ -1048,22 +1067,7 @@ class FlowOperators(OperatorsSuper):
         return 0
 
 
-class ReservoirOperators(FlowOperators):
-    """
-    Reservoir flow operators for the property container of one region.
-    """
-
-
-class WellOperators(FlowOperators):
-    """
-    Well conservation operators including molecular diffusion and heat conduction,
-    with no rock compaction or capillarity and a permeability multiplier of one.
-    """
-
-    _well = True
-
-
-class GeomechanicsReservoirOperators(ReservoirOperators):
+class GeomechanicsReservoirOperators(FlowOperators):
     def __init__(
         self,
         property_container: PropertyContainer,

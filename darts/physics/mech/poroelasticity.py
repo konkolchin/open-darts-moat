@@ -143,8 +143,8 @@ class Poroelasticity(PhysicsBase):
 
     def set_operators(self):
         """
-        Function to set operator objects: :class:`ReservoirOperators` for each of the reservoir regions,
-        :class:`WellOperators` for the well segments, :class:`WellCtrlOperators` for well controls
+        Set geomechanical operators for reservoir regions and well segments,
+        :class:`WellCtrlOperators` for well controls
         and a :class:`PropertyOperator` for the evaluation of properties.
         """
         if self.discretizer_name == "pm_discretizer":

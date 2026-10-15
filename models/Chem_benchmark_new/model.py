@@ -11,7 +11,7 @@ from darts.physics.properties.flash import ConstantK
 from darts.physics.properties.density import DensityBasic
 from darts.physics.properties.kinetics import KineticBasic
 
-from darts.physics.base.operator_evaluator import ReservoirOperators
+from darts.physics.base.operator_evaluator import FlowOperators
 from darts.nonlinear_solvers import NewtonSolver, ChopSpec
 
 import matplotlib.pyplot as plt
@@ -523,7 +523,7 @@ class CustomPhysics(PhysicsBase):
         return
 
 
-class ReservoirWithSourceOperators(ReservoirOperators):
+class ReservoirWithSourceOperators(FlowOperators):
     def __init__(self, property_container, comp_inj_id, thermal: bool = False,
                  extrapolation_flag: bool = False, dz: float = None,
                  delta_volume=1000, num_well_blocks=12):
