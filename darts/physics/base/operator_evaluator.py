@@ -769,12 +769,16 @@ class OperatorsSuper(OperatorsBase):
         return
 
 
-class ReservoirOperators(OperatorsSuper):
-    """Reservoir operators of the super engine for the property container of one region."""
+class FlowOperators(OperatorsSuper):
+    """
+    Shared reservoir and well operators.
+    """
+
+    _well = False
 
     def evaluate(self, state, values):
         """
-        Evaluate the non-thermal reservoir operators for the super engine
+        Evaluate mass conservation operators and, when enabled, energy conservation operators.
 
         :param state: state variables [pres, comp_0, ..., comp_N-1, temp]
         :type state: value_vector in open-darts, pylvarray.Array in GEOS
@@ -793,7 +797,9 @@ class ReservoirOperators(OperatorsSuper):
 
         # Evaluate properties at current state
         self.property.evaluate(state_np)
-        self.compr = self.property.rock_compr_ev.evaluate(state_np[0])
+        self.compr = (
+            1.0 if self._well else self.property.rock_compr_ev.evaluate(state_np[0])
+        )
 
         density_tot = np.sum(
             self.property.sat[: self.np_fl] * self.property.dens_m[: self.np_fl]
@@ -832,6 +838,8 @@ class ReservoirOperators(OperatorsSuper):
         ]
 
         """ Gamma operator for diffusion (for heat conduction and molecular diffusion) """
+        # Both well and reservoir expose molecular diffusion and heat conduction operators. The flow
+        # engines currently apply these terms only on reservoir-reservoir connections.
         # fluid diffusive flux sat: c_r [1/bar] phi_f s_j (1/bar)
         values_np[self.UPSAT_OP + self.property.ph] = (
             self.compr * self.phi_f * self.property.sat[self.property.ph]
@@ -860,11 +868,14 @@ class ReservoirOperators(OperatorsSuper):
         ]
 
         # E4-> capillarity
-        values_np[self.PC_OP : self.PC_OP + self.property.np_fl] = self.property.pc
+        if not self._well:
+            values_np[self.PC_OP : self.PC_OP + self.property.np_fl] = self.property.pc
 
         """ Permeability multiplier k/kmax """
         # E5_> permeability multiplier due to permporo relationship
-        values_np[self.MULT_OP] = self.property.permporo_mult_ev.evaluate(self.phi_f)
+        values_np[self.MULT_OP] = (
+            1.0 if self._well else self.property.permporo_mult_ev.evaluate(self.phi_f)
+        )
 
         """ Lambda operator (phase mobility) """
         # phase mobility: k_rj [-] / mu_j [cP ∝ bar.day] (1/(bar.day))
@@ -903,7 +914,9 @@ class ReservoirOperators(OperatorsSuper):
         if values.shape[1] < self.n_ops:
             return None
         found = self._property_batch(
-            states, ReservoirOperators, ('evaluate', 'apply_extrapolation')
+            states,
+            FlowOperators,
+            ('evaluate', 'apply_extrapolation', '_batch_permporo_mult'),
         )
         if found is None:
             return None
@@ -911,7 +924,7 @@ class ReservoirOperators(OperatorsSuper):
         st = states[rows]
         zc = self._batch_compositions(st)
         nc_fl, np_fl, ns, ne = self.nc_fl, self.np_fl, self.ns, self.ne
-        compr = b.rock_compr
+        compr = np.ones(rows.size) if self._well else b.rock_compr
         density_tot = _sum_rows(b.sat[:, :np_fl] * b.dens_m[:, :np_fl])
         phi_f = 1.0 - _sum_rows(zc[:, nc_fl:])
         z_s = zc[:, nc_fl : nc_fl + ns]
@@ -951,8 +964,9 @@ class ReservoirOperators(OperatorsSuper):
                 compr[:, None] * z_s
             )
         v[:, self.KIN_OP : self.KIN_OP + self.nc] = b.mass_source
-        v[:, self.PC_OP : self.PC_OP + np_fl] = b.pc
-        v[:, self.MULT_OP] = self._batch_permporo_mult(phi_f)
+        if not self._well:
+            v[:, self.PC_OP : self.PC_OP + np_fl] = b.pc
+        v[:, self.MULT_OP] = 1.0 if self._well else self._batch_permporo_mult(phi_f)
         v[:, self.PRES_OP] = st[:, 0]
         return self._write_batch(values, rows, b, v)
 
@@ -971,7 +985,7 @@ class ReservoirOperators(OperatorsSuper):
 
     def evaluate_thermal(self, state, values):
         """
-        Evaluate the thermal reservoir operators for the super engine
+        Evaluate the thermal operators.
 
         :param state: state variables [pres, comp_0, ..., comp_N-1, temp]
         :param values: values of the operators (used for storing the operator values)
@@ -1034,216 +1048,19 @@ class ReservoirOperators(OperatorsSuper):
         return 0
 
 
-class WellOperators(OperatorsSuper):
+class ReservoirOperators(FlowOperators):
     """
-    Well-segment operators of the super engine, in the layout of :class:`ReservoirOperators`: no rock compaction,
-    diffusion or capillary pressure, and a permeability-porosity multiplier of 1.
+    Reservoir flow operators for the property container of one region.
     """
 
-    def evaluate(self, state, values):
-        """
-        Evaluate the non-thermal well operators for the super engine
 
-        :param state: state variables [pres, comp_0, ..., comp_N-1, temp]
-        :type state: value_vector in open-darts, pylvarray.Array in GEOS
-        :param values: values of the operators (used for storing the operator values)
-        :type state: value_vector in open-darts, pylvarray.Array in GEOS
-        :return: updated value for operators, stored in values
-        """
-        # Check if extrapolation needs to be applied
-        if super().apply_extrapolation(state, values):
-            return 0
+class WellOperators(FlowOperators):
+    """
+    Well conservation operators including molecular diffusion and heat conduction,
+    with no rock compaction or capillarity and a permeability multiplier of one.
+    """
 
-        # Composition vector and pressure from state:
-        state_np = state.to_numpy()
-        values_np = values.to_numpy()
-        values_np[:] = 0
-
-        # Evaluate properties at current state
-        self.property.evaluate(state_np)
-
-        density_tot = np.sum(
-            self.property.sat[: self.np_fl] * self.property.dens_m[: self.np_fl]
-        )
-        zc = np.append(state_np[1 : self.nc], 1 - np.sum(state_np[1 : self.nc]))
-        self.phi_s = np.sum(zc[self.nc_fl :])
-        self.phi_f = 1.0 - self.phi_s
-
-        """ CONSTRUCT OPERATORS HERE """
-
-        """ Alpha operator represents accumulation term """
-        # fluid mass accumulation: z_c* [-] rho_m^T [kmol/m3]
-        values_np[self.ACC_OP : self.ACC_OP + self.nc_fl] = (
-            density_tot * zc[: self.nc_fl]
-        )
-
-        """ and alpha for mineral components """
-        # solid mass accumulation: z_s* [-] rho_ms [kmol/m3]
-        values_np[self.ACC_OP + self.nc_fl : self.ACC_OP + self.nc_fl + self.ns] = (
-            self.property.dens_m[self.np_fl : self.np_fl + self.ns]
-            * zc[self.nc_fl : self.nc_fl + self.ns]
-        )
-
-        """ Beta operator """
-        for j in self.property.ph:
-            # fluid convective mass flux: x_cj [-] rho_mj [kmol/m3] (kmol/m3)
-            values_np[
-                self.FLUX_OP + j * self.ne : self.FLUX_OP + j * self.ne + self.nc_fl
-            ] = self.property.x[j][: self.nc_fl] * self.property.dens_m[j]
-
-        """ Molar density operator """
-        # molar density: rho_mj [kmol/m3]
-        values_np[self.DENS_OP + self.property.ph] = self.property.dens_m[
-            self.property.ph
-        ]
-
-        """ Gamma operator for diffusion (for heat conduction and molecular diffusion) """
-
-        """ Chi operator for diffusion """
-
-        """ Delta operator for reaction """
-        # fluid/solid mass source: n_c [kmol/m3/day] (kmol/m3/day)
-        values_np[self.KIN_OP : self.KIN_OP + self.nc] = self.property.mass_source
-
-        """ Gravity and capillarity operators """
-        # E3-> gravity
-        values_np[self.GRAV_OP + self.property.ph] = self.property.dens[
-            self.property.ph
-        ]
-
-        # E4-> capillarity
-
-        """ Permeability multiplier k/kmax """
-        # E5_> permeability multiplier due to permporo relationship
-        values_np[self.MULT_OP] = 1.0
-
-        """ Lambda operator (phase mobility) """
-        # phase mobility: k_rj [-] / mu_j [cP ∝ bar.day] (1/(bar.day))
-        values_np[self.LAMBDA_OP + self.property.ph] = (
-            self.property.kr[self.property.ph] / self.property.mu[self.property.ph]
-        )
-
-        """ Saturation operator for phase volumetric calculations in the wellbore """
-        # phase saturation: s_j [-]
-        values_np[self.SAT_OP + self.property.ph] = self.property.sat[self.property.ph]
-
-        """ Pressure operator """
-        # Pressure operator (for generic state specification where no pressure in the state, for instance V,T)
-        values_np[self.PRES_OP] = state_np[0]
-
-        if self.thermal:
-            self.evaluate_thermal(state_np, values_np)
-
-        # self.print_operators(state, values)
-
-        return 0
-
-    def _evaluate_batch_vectorised(self, states, values):
-        """
-        :meth:`evaluate` for all points whose properties the container evaluates as a batch, with numpy arrays.
-        Each operator repeats the arithmetic of :meth:`evaluate` term by term and in the same order, so the values
-        are bitwise identical to the scalar ones.
-
-        :param states: states, one per row (n_points, n_dims)
-        :type states: np.ndarray
-        :param values: operator values, one row per state (n_points, n_ops), written in place
-        :type values: np.ndarray
-        :returns: mask of the points written, or None if none were
-        :rtype: np.ndarray | None
-        """
-        if values.shape[1] < self.n_ops:
-            return None
-        found = self._property_batch(
-            states, WellOperators, ('evaluate', 'apply_extrapolation')
-        )
-        if found is None:
-            return None
-        rows, b = found
-        st = states[rows]
-        zc = self._batch_compositions(st)
-        nc_fl, np_fl, ns, ne = self.nc_fl, self.np_fl, self.ns, self.ne
-        density_tot = _sum_rows(b.sat[:, :np_fl] * b.dens_m[:, :np_fl])
-
-        # an interpolator may hold more operators than this set; they stay 0, as in evaluate()
-        v = np.zeros((rows.size, values.shape[1]))
-        with np.errstate(all='ignore'):
-            v[:, self.ACC_OP : self.ACC_OP + nc_fl] = (
-                density_tot[:, None] * zc[:, :nc_fl]
-            )
-            v[:, self.ACC_OP + nc_fl : self.ACC_OP + nc_fl + ns] = (
-                b.dens_m[:, np_fl : np_fl + ns] * zc[:, nc_fl : nc_fl + ns]
-            )
-            for j in range(np_fl):
-                on = b.present[:, j]
-                flux = self.FLUX_OP + j * ne
-                v[:, flux : flux + nc_fl] = np.where(
-                    on[:, None], b.x[:, j, :nc_fl] * b.dens_m[:, j : j + 1], 0.0
-                )
-                v[:, self.DENS_OP + j] = np.where(on, b.dens_m[:, j], 0.0)
-                v[:, self.GRAV_OP + j] = np.where(on, b.dens[:, j], 0.0)
-                v[:, self.LAMBDA_OP + j] = np.where(on, b.kr[:, j] / b.mu[:, j], 0.0)
-                v[:, self.SAT_OP + j] = np.where(on, b.sat[:, j], 0.0)
-        v[:, self.KIN_OP : self.KIN_OP + self.nc] = b.mass_source
-        v[:, self.MULT_OP] = 1.0
-        v[:, self.PRES_OP] = st[:, 0]
-        return self._write_batch(values, rows, b, v)
-
-    def evaluate_thermal(self, state, values):
-        """
-        Evaluate the thermal well operators for the super engine
-
-        :param state: state variables [pres, comp_0, ..., comp_N-1, temp]
-        :param values: values of the operators (used for storing the operator values)
-        :return: updated value for operators, stored in values
-        """
-        pressure = state[0]
-
-        # Evaluate thermal properties at current state
-        self.property.evaluate_thermal(state)
-
-        """ Alpha operator represents accumulation term """
-        # fluid enthalpy: s_j [-] rho_mj [kmol/m3] H_j [kJ/kmol] (kJ/m3)
-        values[self.ACC_OP + self.nc] += self.phi_f * np.sum(
-            self.property.sat[self.property.ph]
-            * self.property.dens_m[self.property.ph]
-            * self.property.enthalpy[self.property.ph]
-        )  # fluid enthalpy (kJ/m3)
-        # solid enthalpy: s_j [-] rho_mj [kmol/m3] H_j [kJ/kmol] (kJ/m3)
-        values[self.ACC_OP + self.nc] += self.phi_s * np.sum(
-            self.property.sat[self.np_fl : self.np_fl + self.ns]
-            * self.property.dens_m[self.np_fl : self.np_fl + self.ns]
-            * self.property.enthalpy[self.np_fl : self.np_fl + self.ns]
-        )
-
-        # Enthalpy to internal energy conversion
-        values[self.ACC_OP + self.nc] -= 100 * pressure
-
-        """ Beta operator """
-        # fluid convective energy flux: H_j [kJ/kmol] rho_mj [kmol/m3] (kJ/m3)
-        values[self.FLUX_OP + self.property.ph * self.ne + self.nc] = (
-            self.property.enthalpy[self.property.ph]
-            * self.property.dens_m[self.property.ph]
-        )
-
-        """ Chi operator for temperature in conduction """
-        # fluid/solid conductive flux: kappa_j [kJ/m.K.day] T [K] (kJ/m.day)
-        values[self.GRAD_OP + self.property.ph * self.ne + self.nc] = (
-            self.property.temperature * self.property.cond[self.property.ph]
-        )
-
-        """ Delta operator for reaction """
-        # energy source: V [m3] dt [day] c_r phi^T Q [kJ/m3.days] (kJ/m3)
-        values[self.KIN_OP + self.nc] = self.property.energy_source
-
-        """ Phase enthalpy operator """
-        for j in range(self.nph):
-            values[self.ENTH_OP + j] = self.property.enthalpy[j]
-
-        """ Additional energy operators """
-        # Temperature operator
-        values[self.TEMP_OP] = self.property.temperature
-
-        return 0
+    _well = True
 
 
 class GeomechanicsReservoirOperators(ReservoirOperators):
