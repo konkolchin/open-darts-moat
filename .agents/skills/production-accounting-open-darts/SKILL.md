@@ -27,6 +27,13 @@ Use the model-workflow skill when simulation setup or execution is also requeste
 
 ## Plot and explain
 
+- For routine plots, use [scripts/plot_accounting.py](scripts/plot_accounting.py)
+  instead of regenerating plotting code. Read [helper usage and examples](references/plotting.md)
+  for column selection, exports, multiple runs, and numerical summaries.
+- Report relevant final values or peak rates from the helper's summary. Mention
+  gross/net overlap when detected. Multiple runs use separate panels with shared
+  axes and the same phase/component colors.
+
 - Follow the requested axes and continue the current plot convention in follow-ups.
   Otherwise prefer `injected_pv` when available, then `time`.
 - Use red for oil, green for gas, and blue for water (including aqueous/wat
