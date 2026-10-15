@@ -1,0 +1,1001 @@
+simulation_id,accepted,reason
+0,False,missing or empty well_time_data.xlsx
+1,False,missing or empty well_time_data.xlsx
+2,True,accepted
+3,False,missing or empty well_time_data.xlsx
+4,False,missing or empty well_time_data.xlsx
+5,True,accepted
+6,True,accepted
+7,True,accepted
+8,False,missing or empty well_time_data.xlsx
+9,True,accepted
+10,False,missing or empty well_time_data.xlsx
+11,False,missing or empty well_time_data.xlsx
+12,False,missing or empty well_time_data.xlsx
+13,False,missing or empty well_time_data.xlsx
+14,False,missing or empty well_time_data.xlsx
+15,False,missing or empty well_time_data.xlsx
+16,True,accepted
+17,False,missing or empty well_time_data.xlsx
+18,False,missing or empty well_time_data.xlsx
+19,False,missing or empty well_time_data.xlsx
+20,False,missing or empty well_time_data.xlsx
+21,False,missing or empty well_time_data.xlsx
+22,True,accepted
+23,False,missing or empty well_time_data.xlsx
+24,False,missing or empty well_time_data.xlsx
+25,False,missing or empty well_time_data.xlsx
+26,False,missing or empty well_time_data.xlsx
+27,True,accepted
+28,True,accepted
+29,False,missing or empty well_time_data.xlsx
+30,False,missing or empty well_time_data.xlsx
+31,True,accepted
+32,False,missing or empty well_time_data.xlsx
+33,False,missing or empty well_time_data.xlsx
+34,False,missing or empty well_time_data.xlsx
+35,False,missing or empty well_time_data.xlsx
+36,False,missing or empty well_time_data.xlsx
+37,True,accepted
+38,True,accepted
+39,True,accepted
+40,True,accepted
+41,True,accepted
+42,False,missing or empty well_time_data.xlsx
+43,False,missing or empty well_time_data.xlsx
+44,False,missing or empty well_time_data.xlsx
+45,False,missing or empty well_time_data.xlsx
+46,False,missing or empty well_time_data.xlsx
+47,False,missing or empty well_time_data.xlsx
+48,False,missing or empty well_time_data.xlsx
+49,True,accepted
+50,False,missing or empty well_time_data.xlsx
+51,True,accepted
+52,False,missing or empty well_time_data.xlsx
+53,False,missing or empty well_time_data.xlsx
+54,False,missing or empty well_time_data.xlsx
+55,False,missing or empty well_time_data.xlsx
+56,False,missing or empty well_time_data.xlsx
+57,False,missing or empty well_time_data.xlsx
+58,True,accepted
+59,False,missing or empty well_time_data.xlsx
+60,False,missing or empty well_time_data.xlsx
+61,True,accepted
+62,False,missing or empty well_time_data.xlsx
+63,False,missing or empty well_time_data.xlsx
+64,False,missing or empty well_time_data.xlsx
+65,True,accepted
+66,False,missing or empty well_time_data.xlsx
+67,False,missing or empty well_time_data.xlsx
+68,True,accepted
+69,False,missing or empty well_time_data.xlsx
+70,False,missing or empty well_time_data.xlsx
+71,False,missing or empty well_time_data.xlsx
+72,True,accepted
+73,False,missing or empty well_time_data.xlsx
+74,True,accepted
+75,False,missing or empty well_time_data.xlsx
+76,True,accepted
+77,False,missing or empty well_time_data.xlsx
+78,False,missing or empty well_time_data.xlsx
+79,False,missing or empty well_time_data.xlsx
+80,False,missing or empty well_time_data.xlsx
+81,True,accepted
+82,False,missing or empty well_time_data.xlsx
+83,False,missing or empty well_time_data.xlsx
+84,True,accepted
+85,False,missing or empty well_time_data.xlsx
+86,False,missing or empty well_time_data.xlsx
+87,False,missing or empty well_time_data.xlsx
+88,False,missing or empty well_time_data.xlsx
+89,False,missing or empty well_time_data.xlsx
+90,False,missing or empty well_time_data.xlsx
+91,False,missing or empty well_time_data.xlsx
+92,False,missing or empty well_time_data.xlsx
+93,False,missing or empty well_time_data.xlsx
+94,False,missing or empty well_time_data.xlsx
+95,False,missing or empty well_time_data.xlsx
+96,True,accepted
+97,True,accepted
+98,False,missing or empty well_time_data.xlsx
+99,False,missing or empty well_time_data.xlsx
+100,True,accepted
+101,False,missing or empty well_time_data.xlsx
+102,True,accepted
+103,True,accepted
+104,True,accepted
+105,False,missing or empty well_time_data.xlsx
+106,False,missing or empty well_time_data.xlsx
+107,True,accepted
+108,False,missing or empty well_time_data.xlsx
+109,True,accepted
+110,True,accepted
+111,False,missing or empty well_time_data.xlsx
+112,False,missing or empty well_time_data.xlsx
+113,True,accepted
+114,True,accepted
+115,True,accepted
+116,True,accepted
+117,False,missing or empty well_time_data.xlsx
+118,True,accepted
+119,False,missing or empty well_time_data.xlsx
+120,False,missing or empty well_time_data.xlsx
+121,False,missing or empty well_time_data.xlsx
+122,False,missing or empty well_time_data.xlsx
+123,True,accepted
+124,False,missing or empty well_time_data.xlsx
+125,False,missing or empty well_time_data.xlsx
+126,True,accepted
+127,False,missing or empty well_time_data.xlsx
+128,False,missing or empty well_time_data.xlsx
+129,False,missing or empty well_time_data.xlsx
+130,False,missing or empty well_time_data.xlsx
+131,True,accepted
+132,True,accepted
+133,True,accepted
+134,False,missing or empty well_time_data.xlsx
+135,True,accepted
+136,False,missing or empty well_time_data.xlsx
+137,False,missing or empty well_time_data.xlsx
+138,False,missing or empty well_time_data.xlsx
+139,False,missing or empty well_time_data.xlsx
+140,False,missing or empty well_time_data.xlsx
+141,True,accepted
+142,True,accepted
+143,True,accepted
+144,False,missing or empty well_time_data.xlsx
+145,False,missing or empty well_time_data.xlsx
+146,True,accepted
+147,False,missing or empty well_time_data.xlsx
+148,False,missing or empty well_time_data.xlsx
+149,True,accepted
+150,True,accepted
+151,False,missing or empty well_time_data.xlsx
+152,False,missing or empty well_time_data.xlsx
+153,False,missing or empty well_time_data.xlsx
+154,False,missing or empty well_time_data.xlsx
+155,False,missing or empty well_time_data.xlsx
+156,True,accepted
+157,False,missing or empty well_time_data.xlsx
+158,False,missing or empty well_time_data.xlsx
+159,True,accepted
+160,True,accepted
+161,False,missing or empty well_time_data.xlsx
+162,False,missing or empty well_time_data.xlsx
+163,False,missing or empty well_time_data.xlsx
+164,False,missing or empty well_time_data.xlsx
+165,False,missing or empty well_time_data.xlsx
+166,False,missing or empty well_time_data.xlsx
+167,False,missing or empty well_time_data.xlsx
+168,False,missing or empty well_time_data.xlsx
+169,False,missing or empty well_time_data.xlsx
+170,True,accepted
+171,False,missing or empty well_time_data.xlsx
+172,False,missing or empty well_time_data.xlsx
+173,True,accepted
+174,False,missing or empty well_time_data.xlsx
+175,False,missing or empty well_time_data.xlsx
+176,False,missing or empty well_time_data.xlsx
+177,False,missing or empty well_time_data.xlsx
+178,True,accepted
+179,False,missing or empty well_time_data.xlsx
+180,False,missing or empty well_time_data.xlsx
+181,False,missing or empty well_time_data.xlsx
+182,False,missing or empty well_time_data.xlsx
+183,True,accepted
+184,False,missing or empty well_time_data.xlsx
+185,True,accepted
+186,False,missing or empty well_time_data.xlsx
+187,False,missing or empty well_time_data.xlsx
+188,False,missing or empty well_time_data.xlsx
+189,True,accepted
+190,False,missing or empty well_time_data.xlsx
+191,True,accepted
+192,False,missing or empty well_time_data.xlsx
+193,True,accepted
+194,False,missing or empty well_time_data.xlsx
+195,True,accepted
+196,False,missing or empty well_time_data.xlsx
+197,False,missing or empty well_time_data.xlsx
+198,False,missing or empty well_time_data.xlsx
+199,True,accepted
+200,False,missing or empty well_time_data.xlsx
+201,False,missing or empty well_time_data.xlsx
+202,True,accepted
+203,False,missing or empty well_time_data.xlsx
+204,False,missing or empty well_time_data.xlsx
+205,True,accepted
+206,False,missing or empty well_time_data.xlsx
+207,False,missing or empty well_time_data.xlsx
+208,False,missing or empty well_time_data.xlsx
+209,True,accepted
+210,False,missing or empty well_time_data.xlsx
+211,False,missing or empty well_time_data.xlsx
+212,True,accepted
+213,True,accepted
+214,False,missing or empty well_time_data.xlsx
+215,False,missing or empty well_time_data.xlsx
+216,True,accepted
+217,True,accepted
+218,False,missing or empty well_time_data.xlsx
+219,False,missing or empty well_time_data.xlsx
+220,False,missing or empty well_time_data.xlsx
+221,False,missing or empty well_time_data.xlsx
+222,True,accepted
+223,True,accepted
+224,True,accepted
+225,True,accepted
+226,True,accepted
+227,True,accepted
+228,True,accepted
+229,True,accepted
+230,False,missing or empty well_time_data.xlsx
+231,True,accepted
+232,True,accepted
+233,True,accepted
+234,True,accepted
+235,False,missing or empty well_time_data.xlsx
+236,False,missing or empty well_time_data.xlsx
+237,False,missing or empty well_time_data.xlsx
+238,False,missing or empty well_time_data.xlsx
+239,True,accepted
+240,False,missing or empty well_time_data.xlsx
+241,True,accepted
+242,False,missing or empty well_time_data.xlsx
+243,True,accepted
+244,True,accepted
+245,True,accepted
+246,True,accepted
+247,False,missing or empty well_time_data.xlsx
+248,True,accepted
+249,False,missing or empty well_time_data.xlsx
+250,False,missing or empty well_time_data.xlsx
+251,False,missing or empty well_time_data.xlsx
+252,False,missing or empty well_time_data.xlsx
+253,False,missing or empty well_time_data.xlsx
+254,True,accepted
+255,False,missing or empty well_time_data.xlsx
+256,True,accepted
+257,True,accepted
+258,False,missing or empty well_time_data.xlsx
+259,True,accepted
+260,True,accepted
+261,False,missing or empty well_time_data.xlsx
+262,True,accepted
+263,True,accepted
+264,True,accepted
+265,True,accepted
+266,True,accepted
+267,False,missing or empty well_time_data.xlsx
+268,True,accepted
+269,True,accepted
+270,False,missing or empty well_time_data.xlsx
+271,True,accepted
+272,False,missing or empty well_time_data.xlsx
+273,True,accepted
+274,False,missing or empty well_time_data.xlsx
+275,False,missing or empty well_time_data.xlsx
+276,True,accepted
+277,False,missing or empty well_time_data.xlsx
+278,True,accepted
+279,False,missing or empty well_time_data.xlsx
+280,False,missing or empty well_time_data.xlsx
+281,False,missing or empty well_time_data.xlsx
+282,False,missing or empty well_time_data.xlsx
+283,True,accepted
+284,False,missing or empty well_time_data.xlsx
+285,True,accepted
+286,False,missing or empty well_time_data.xlsx
+287,True,accepted
+288,True,accepted
+289,False,missing or empty well_time_data.xlsx
+290,False,missing or empty well_time_data.xlsx
+291,True,accepted
+292,True,accepted
+293,True,accepted
+294,False,missing or empty well_time_data.xlsx
+295,True,accepted
+296,True,accepted
+297,False,missing or empty well_time_data.xlsx
+298,False,missing or empty well_time_data.xlsx
+299,True,accepted
+300,True,accepted
+301,True,accepted
+302,False,missing or empty well_time_data.xlsx
+303,False,missing or empty well_time_data.xlsx
+304,False,missing or empty well_time_data.xlsx
+305,False,missing or empty well_time_data.xlsx
+306,True,accepted
+307,False,missing or empty well_time_data.xlsx
+308,False,missing or empty well_time_data.xlsx
+309,True,accepted
+310,True,accepted
+311,False,missing or empty well_time_data.xlsx
+312,True,accepted
+313,True,accepted
+314,True,accepted
+315,False,missing or empty well_time_data.xlsx
+316,True,accepted
+317,True,accepted
+318,True,accepted
+319,False,missing or empty well_time_data.xlsx
+320,True,accepted
+321,True,accepted
+322,True,accepted
+323,True,accepted
+324,False,missing or empty well_time_data.xlsx
+325,True,accepted
+326,True,accepted
+327,False,missing or empty well_time_data.xlsx
+328,False,missing or empty well_time_data.xlsx
+329,True,accepted
+330,False,missing or empty well_time_data.xlsx
+331,False,missing or empty well_time_data.xlsx
+332,False,missing or empty well_time_data.xlsx
+333,False,missing or empty well_time_data.xlsx
+334,False,missing or empty well_time_data.xlsx
+335,False,missing or empty well_time_data.xlsx
+336,True,accepted
+337,True,accepted
+338,False,missing or empty well_time_data.xlsx
+339,False,missing or empty well_time_data.xlsx
+340,False,missing or empty well_time_data.xlsx
+341,False,missing or empty well_time_data.xlsx
+342,False,missing or empty well_time_data.xlsx
+343,False,missing or empty well_time_data.xlsx
+344,False,missing or empty well_time_data.xlsx
+345,True,accepted
+346,False,missing or empty well_time_data.xlsx
+347,False,missing or empty well_time_data.xlsx
+348,True,accepted
+349,True,accepted
+350,False,missing or empty well_time_data.xlsx
+351,False,missing or empty well_time_data.xlsx
+352,False,missing or empty well_time_data.xlsx
+353,False,missing or empty well_time_data.xlsx
+354,False,missing or empty well_time_data.xlsx
+355,False,missing or empty well_time_data.xlsx
+356,False,missing or empty well_time_data.xlsx
+357,False,missing or empty well_time_data.xlsx
+358,False,missing or empty well_time_data.xlsx
+359,False,missing or empty well_time_data.xlsx
+360,False,missing or empty well_time_data.xlsx
+361,False,missing or empty well_time_data.xlsx
+362,False,missing or empty well_time_data.xlsx
+363,False,missing or empty well_time_data.xlsx
+364,False,missing or empty well_time_data.xlsx
+365,False,missing or empty well_time_data.xlsx
+366,False,missing or empty well_time_data.xlsx
+367,False,missing or empty well_time_data.xlsx
+368,False,missing or empty well_time_data.xlsx
+369,False,missing or empty well_time_data.xlsx
+370,False,missing or empty well_time_data.xlsx
+371,False,missing or empty well_time_data.xlsx
+372,False,missing or empty well_time_data.xlsx
+373,False,missing or empty well_time_data.xlsx
+374,False,missing or empty well_time_data.xlsx
+375,False,missing or empty well_time_data.xlsx
+376,False,missing or empty well_time_data.xlsx
+377,False,missing or empty well_time_data.xlsx
+378,False,missing or empty well_time_data.xlsx
+379,False,missing or empty well_time_data.xlsx
+380,False,missing or empty well_time_data.xlsx
+381,False,missing or empty well_time_data.xlsx
+382,False,missing or empty well_time_data.xlsx
+383,False,missing or empty well_time_data.xlsx
+384,False,missing or empty well_time_data.xlsx
+385,False,missing or empty well_time_data.xlsx
+386,False,missing or empty well_time_data.xlsx
+387,False,missing or empty well_time_data.xlsx
+388,False,missing or empty well_time_data.xlsx
+389,False,missing or empty well_time_data.xlsx
+390,False,missing or empty well_time_data.xlsx
+391,False,missing or empty well_time_data.xlsx
+392,False,missing or empty well_time_data.xlsx
+393,False,missing or empty well_time_data.xlsx
+394,False,missing or empty well_time_data.xlsx
+395,False,missing or empty well_time_data.xlsx
+396,False,missing or empty well_time_data.xlsx
+397,False,missing or empty well_time_data.xlsx
+398,False,missing or empty well_time_data.xlsx
+399,False,missing or empty well_time_data.xlsx
+400,False,missing or empty well_time_data.xlsx
+401,False,missing or empty well_time_data.xlsx
+402,False,missing or empty well_time_data.xlsx
+403,False,missing or empty well_time_data.xlsx
+404,False,missing or empty well_time_data.xlsx
+405,False,missing or empty well_time_data.xlsx
+406,False,missing or empty well_time_data.xlsx
+407,False,missing or empty well_time_data.xlsx
+408,False,missing or empty well_time_data.xlsx
+409,False,missing or empty well_time_data.xlsx
+410,False,missing or empty well_time_data.xlsx
+411,False,missing or empty well_time_data.xlsx
+412,False,missing or empty well_time_data.xlsx
+413,False,missing or empty well_time_data.xlsx
+414,False,missing or empty well_time_data.xlsx
+415,False,missing or empty well_time_data.xlsx
+416,False,missing or empty well_time_data.xlsx
+417,False,missing or empty well_time_data.xlsx
+418,False,missing or empty well_time_data.xlsx
+419,False,missing or empty well_time_data.xlsx
+420,False,missing or empty well_time_data.xlsx
+421,False,missing or empty well_time_data.xlsx
+422,False,missing or empty well_time_data.xlsx
+423,False,missing or empty well_time_data.xlsx
+424,False,missing or empty well_time_data.xlsx
+425,False,missing or empty well_time_data.xlsx
+426,False,missing or empty well_time_data.xlsx
+427,False,missing or empty well_time_data.xlsx
+428,False,missing or empty well_time_data.xlsx
+429,False,missing or empty well_time_data.xlsx
+430,False,missing or empty well_time_data.xlsx
+431,False,missing or empty well_time_data.xlsx
+432,False,missing or empty well_time_data.xlsx
+433,False,missing or empty well_time_data.xlsx
+434,False,missing or empty well_time_data.xlsx
+435,False,missing or empty well_time_data.xlsx
+436,False,missing or empty well_time_data.xlsx
+437,False,missing or empty well_time_data.xlsx
+438,False,missing or empty well_time_data.xlsx
+439,False,missing or empty well_time_data.xlsx
+440,False,missing or empty well_time_data.xlsx
+441,False,missing or empty well_time_data.xlsx
+442,False,missing or empty well_time_data.xlsx
+443,False,missing or empty well_time_data.xlsx
+444,False,missing or empty well_time_data.xlsx
+445,False,missing or empty well_time_data.xlsx
+446,False,missing or empty well_time_data.xlsx
+447,False,missing or empty well_time_data.xlsx
+448,False,missing or empty well_time_data.xlsx
+449,False,missing or empty well_time_data.xlsx
+450,False,missing or empty well_time_data.xlsx
+451,False,missing or empty well_time_data.xlsx
+452,False,missing or empty well_time_data.xlsx
+453,False,missing or empty well_time_data.xlsx
+454,False,missing or empty well_time_data.xlsx
+455,False,missing or empty well_time_data.xlsx
+456,False,missing or empty well_time_data.xlsx
+457,False,missing or empty well_time_data.xlsx
+458,False,missing or empty well_time_data.xlsx
+459,False,missing or empty well_time_data.xlsx
+460,False,missing or empty well_time_data.xlsx
+461,False,missing or empty well_time_data.xlsx
+462,False,missing or empty well_time_data.xlsx
+463,False,missing or empty well_time_data.xlsx
+464,False,missing or empty well_time_data.xlsx
+465,False,missing or empty well_time_data.xlsx
+466,False,missing or empty well_time_data.xlsx
+467,False,missing or empty well_time_data.xlsx
+468,False,missing or empty well_time_data.xlsx
+469,False,missing or empty well_time_data.xlsx
+470,False,missing or empty well_time_data.xlsx
+471,False,missing or empty well_time_data.xlsx
+472,False,missing or empty well_time_data.xlsx
+473,False,missing or empty well_time_data.xlsx
+474,False,missing or empty well_time_data.xlsx
+475,False,missing or empty well_time_data.xlsx
+476,False,missing or empty well_time_data.xlsx
+477,False,missing or empty well_time_data.xlsx
+478,False,missing or empty well_time_data.xlsx
+479,False,missing or empty well_time_data.xlsx
+480,False,missing or empty well_time_data.xlsx
+481,False,missing or empty well_time_data.xlsx
+482,False,missing or empty well_time_data.xlsx
+483,False,missing or empty well_time_data.xlsx
+484,False,missing or empty well_time_data.xlsx
+485,False,missing or empty well_time_data.xlsx
+486,False,missing or empty well_time_data.xlsx
+487,False,missing or empty well_time_data.xlsx
+488,False,missing or empty well_time_data.xlsx
+489,False,missing or empty well_time_data.xlsx
+490,False,missing or empty well_time_data.xlsx
+491,False,missing or empty well_time_data.xlsx
+492,False,missing or empty well_time_data.xlsx
+493,False,missing or empty well_time_data.xlsx
+494,False,missing or empty well_time_data.xlsx
+495,False,missing or empty well_time_data.xlsx
+496,False,missing or empty well_time_data.xlsx
+497,False,missing or empty well_time_data.xlsx
+498,False,missing or empty well_time_data.xlsx
+499,False,missing or empty well_time_data.xlsx
+500,False,missing or empty well_time_data.xlsx
+501,False,missing or empty well_time_data.xlsx
+502,False,missing or empty well_time_data.xlsx
+503,False,missing or empty well_time_data.xlsx
+504,False,missing or empty well_time_data.xlsx
+505,False,missing or empty well_time_data.xlsx
+506,False,missing or empty well_time_data.xlsx
+507,False,missing or empty well_time_data.xlsx
+508,False,missing or empty well_time_data.xlsx
+509,False,missing or empty well_time_data.xlsx
+510,False,missing or empty well_time_data.xlsx
+511,False,missing or empty well_time_data.xlsx
+512,False,missing or empty well_time_data.xlsx
+513,False,missing or empty well_time_data.xlsx
+514,False,missing or empty well_time_data.xlsx
+515,False,missing or empty well_time_data.xlsx
+516,False,missing or empty well_time_data.xlsx
+517,False,missing or empty well_time_data.xlsx
+518,False,missing or empty well_time_data.xlsx
+519,False,missing or empty well_time_data.xlsx
+520,False,missing or empty well_time_data.xlsx
+521,False,missing or empty well_time_data.xlsx
+522,False,missing or empty well_time_data.xlsx
+523,False,missing or empty well_time_data.xlsx
+524,False,missing or empty well_time_data.xlsx
+525,False,missing or empty well_time_data.xlsx
+526,False,missing or empty well_time_data.xlsx
+527,False,missing or empty well_time_data.xlsx
+528,False,missing or empty well_time_data.xlsx
+529,False,missing or empty well_time_data.xlsx
+530,False,missing or empty well_time_data.xlsx
+531,False,missing or empty well_time_data.xlsx
+532,False,missing or empty well_time_data.xlsx
+533,False,missing or empty well_time_data.xlsx
+534,False,missing or empty well_time_data.xlsx
+535,False,missing or empty well_time_data.xlsx
+536,False,missing or empty well_time_data.xlsx
+537,False,missing or empty well_time_data.xlsx
+538,False,missing or empty well_time_data.xlsx
+539,False,missing or empty well_time_data.xlsx
+540,False,missing or empty well_time_data.xlsx
+541,False,missing or empty well_time_data.xlsx
+542,False,missing or empty well_time_data.xlsx
+543,False,missing or empty well_time_data.xlsx
+544,False,missing or empty well_time_data.xlsx
+545,False,missing or empty well_time_data.xlsx
+546,False,missing or empty well_time_data.xlsx
+547,False,missing or empty well_time_data.xlsx
+548,False,missing or empty well_time_data.xlsx
+549,False,missing or empty well_time_data.xlsx
+550,False,missing or empty well_time_data.xlsx
+551,False,missing or empty well_time_data.xlsx
+552,False,missing or empty well_time_data.xlsx
+553,False,missing or empty well_time_data.xlsx
+554,False,missing or empty well_time_data.xlsx
+555,False,missing or empty well_time_data.xlsx
+556,False,missing or empty well_time_data.xlsx
+557,False,missing or empty well_time_data.xlsx
+558,False,missing or empty well_time_data.xlsx
+559,False,missing or empty well_time_data.xlsx
+560,False,missing or empty well_time_data.xlsx
+561,False,missing or empty well_time_data.xlsx
+562,False,missing or empty well_time_data.xlsx
+563,False,missing or empty well_time_data.xlsx
+564,False,missing or empty well_time_data.xlsx
+565,False,missing or empty well_time_data.xlsx
+566,False,missing or empty well_time_data.xlsx
+567,False,missing or empty well_time_data.xlsx
+568,False,missing or empty well_time_data.xlsx
+569,False,missing or empty well_time_data.xlsx
+570,False,missing or empty well_time_data.xlsx
+571,False,missing or empty well_time_data.xlsx
+572,False,missing or empty well_time_data.xlsx
+573,False,missing or empty well_time_data.xlsx
+574,False,missing or empty well_time_data.xlsx
+575,False,missing or empty well_time_data.xlsx
+576,False,missing or empty well_time_data.xlsx
+577,False,missing or empty well_time_data.xlsx
+578,False,missing or empty well_time_data.xlsx
+579,False,missing or empty well_time_data.xlsx
+580,False,missing or empty well_time_data.xlsx
+581,False,missing or empty well_time_data.xlsx
+582,False,missing or empty well_time_data.xlsx
+583,False,missing or empty well_time_data.xlsx
+584,False,missing or empty well_time_data.xlsx
+585,False,missing or empty well_time_data.xlsx
+586,False,missing or empty well_time_data.xlsx
+587,False,missing or empty well_time_data.xlsx
+588,False,missing or empty well_time_data.xlsx
+589,False,missing or empty well_time_data.xlsx
+590,False,missing or empty well_time_data.xlsx
+591,False,missing or empty well_time_data.xlsx
+592,False,missing or empty well_time_data.xlsx
+593,False,missing or empty well_time_data.xlsx
+594,False,missing or empty well_time_data.xlsx
+595,False,missing or empty well_time_data.xlsx
+596,False,missing or empty well_time_data.xlsx
+597,False,missing or empty well_time_data.xlsx
+598,False,missing or empty well_time_data.xlsx
+599,False,missing or empty well_time_data.xlsx
+600,False,missing or empty well_time_data.xlsx
+601,False,missing or empty well_time_data.xlsx
+602,False,missing or empty well_time_data.xlsx
+603,False,missing or empty well_time_data.xlsx
+604,False,missing or empty well_time_data.xlsx
+605,False,missing or empty well_time_data.xlsx
+606,False,missing or empty well_time_data.xlsx
+607,False,missing or empty well_time_data.xlsx
+608,False,missing or empty well_time_data.xlsx
+609,False,missing or empty well_time_data.xlsx
+610,False,missing or empty well_time_data.xlsx
+611,False,missing or empty well_time_data.xlsx
+612,False,missing or empty well_time_data.xlsx
+613,False,missing or empty well_time_data.xlsx
+614,False,missing or empty well_time_data.xlsx
+615,False,missing or empty well_time_data.xlsx
+616,False,missing or empty well_time_data.xlsx
+617,False,missing or empty well_time_data.xlsx
+618,False,missing or empty well_time_data.xlsx
+619,False,missing or empty well_time_data.xlsx
+620,False,missing or empty well_time_data.xlsx
+621,False,missing or empty well_time_data.xlsx
+622,False,missing or empty well_time_data.xlsx
+623,False,missing or empty well_time_data.xlsx
+624,False,missing or empty well_time_data.xlsx
+625,False,missing or empty well_time_data.xlsx
+626,False,missing or empty well_time_data.xlsx
+627,False,missing or empty well_time_data.xlsx
+628,False,missing or empty well_time_data.xlsx
+629,False,missing or empty well_time_data.xlsx
+630,False,missing or empty well_time_data.xlsx
+631,False,missing or empty well_time_data.xlsx
+632,False,missing or empty well_time_data.xlsx
+633,False,missing or empty well_time_data.xlsx
+634,False,missing or empty well_time_data.xlsx
+635,False,missing or empty well_time_data.xlsx
+636,False,missing or empty well_time_data.xlsx
+637,False,missing or empty well_time_data.xlsx
+638,False,missing or empty well_time_data.xlsx
+639,False,missing or empty well_time_data.xlsx
+640,False,missing or empty well_time_data.xlsx
+641,False,missing or empty well_time_data.xlsx
+642,False,missing or empty well_time_data.xlsx
+643,False,missing or empty well_time_data.xlsx
+644,False,missing or empty well_time_data.xlsx
+645,False,missing or empty well_time_data.xlsx
+646,False,missing or empty well_time_data.xlsx
+647,False,missing or empty well_time_data.xlsx
+648,False,missing or empty well_time_data.xlsx
+649,False,missing or empty well_time_data.xlsx
+650,False,missing or empty well_time_data.xlsx
+651,False,missing or empty well_time_data.xlsx
+652,False,missing or empty well_time_data.xlsx
+653,False,missing or empty well_time_data.xlsx
+654,False,missing or empty well_time_data.xlsx
+655,False,missing or empty well_time_data.xlsx
+656,False,missing or empty well_time_data.xlsx
+657,False,missing or empty well_time_data.xlsx
+658,False,missing or empty well_time_data.xlsx
+659,False,missing or empty well_time_data.xlsx
+660,False,missing or empty well_time_data.xlsx
+661,False,missing or empty well_time_data.xlsx
+662,False,missing or empty well_time_data.xlsx
+663,False,missing or empty well_time_data.xlsx
+664,False,missing or empty well_time_data.xlsx
+665,False,missing or empty well_time_data.xlsx
+666,False,missing or empty well_time_data.xlsx
+667,False,missing or empty well_time_data.xlsx
+668,False,missing or empty well_time_data.xlsx
+669,False,missing or empty well_time_data.xlsx
+670,False,missing or empty well_time_data.xlsx
+671,False,missing or empty well_time_data.xlsx
+672,False,missing or empty well_time_data.xlsx
+673,False,missing or empty well_time_data.xlsx
+674,False,missing or empty well_time_data.xlsx
+675,False,missing or empty well_time_data.xlsx
+676,False,missing or empty well_time_data.xlsx
+677,False,missing or empty well_time_data.xlsx
+678,False,missing or empty well_time_data.xlsx
+679,False,missing or empty well_time_data.xlsx
+680,False,missing or empty well_time_data.xlsx
+681,False,missing or empty well_time_data.xlsx
+682,False,missing or empty well_time_data.xlsx
+683,False,missing or empty well_time_data.xlsx
+684,False,missing or empty well_time_data.xlsx
+685,False,missing or empty well_time_data.xlsx
+686,False,missing or empty well_time_data.xlsx
+687,False,missing or empty well_time_data.xlsx
+688,False,missing or empty well_time_data.xlsx
+689,False,missing or empty well_time_data.xlsx
+690,False,missing or empty well_time_data.xlsx
+691,False,missing or empty well_time_data.xlsx
+692,False,missing or empty well_time_data.xlsx
+693,False,missing or empty well_time_data.xlsx
+694,False,missing or empty well_time_data.xlsx
+695,False,missing or empty well_time_data.xlsx
+696,False,missing or empty well_time_data.xlsx
+697,False,missing or empty well_time_data.xlsx
+698,False,missing or empty well_time_data.xlsx
+699,False,missing or empty well_time_data.xlsx
+700,False,missing or empty well_time_data.xlsx
+701,False,missing or empty well_time_data.xlsx
+702,False,missing or empty well_time_data.xlsx
+703,False,missing or empty well_time_data.xlsx
+704,False,missing or empty well_time_data.xlsx
+705,False,missing or empty well_time_data.xlsx
+706,False,missing or empty well_time_data.xlsx
+707,False,missing or empty well_time_data.xlsx
+708,False,missing or empty well_time_data.xlsx
+709,False,missing or empty well_time_data.xlsx
+710,False,missing or empty well_time_data.xlsx
+711,False,missing or empty well_time_data.xlsx
+712,False,missing or empty well_time_data.xlsx
+713,False,missing or empty well_time_data.xlsx
+714,False,missing or empty well_time_data.xlsx
+715,False,missing or empty well_time_data.xlsx
+716,False,missing or empty well_time_data.xlsx
+717,False,missing or empty well_time_data.xlsx
+718,False,missing or empty well_time_data.xlsx
+719,False,missing or empty well_time_data.xlsx
+720,False,missing or empty well_time_data.xlsx
+721,False,missing or empty well_time_data.xlsx
+722,False,missing or empty well_time_data.xlsx
+723,False,missing or empty well_time_data.xlsx
+724,False,missing or empty well_time_data.xlsx
+725,False,missing or empty well_time_data.xlsx
+726,False,missing or empty well_time_data.xlsx
+727,False,missing or empty well_time_data.xlsx
+728,False,missing or empty well_time_data.xlsx
+729,False,missing or empty well_time_data.xlsx
+730,False,missing or empty well_time_data.xlsx
+731,False,missing or empty well_time_data.xlsx
+732,False,missing or empty well_time_data.xlsx
+733,False,missing or empty well_time_data.xlsx
+734,False,missing or empty well_time_data.xlsx
+735,False,missing or empty well_time_data.xlsx
+736,False,missing or empty well_time_data.xlsx
+737,False,missing or empty well_time_data.xlsx
+738,False,missing or empty well_time_data.xlsx
+739,False,missing or empty well_time_data.xlsx
+740,False,missing or empty well_time_data.xlsx
+741,False,missing or empty well_time_data.xlsx
+742,False,missing or empty well_time_data.xlsx
+743,False,missing or empty well_time_data.xlsx
+744,False,missing or empty well_time_data.xlsx
+745,False,missing or empty well_time_data.xlsx
+746,False,missing or empty well_time_data.xlsx
+747,False,missing or empty well_time_data.xlsx
+748,False,missing or empty well_time_data.xlsx
+749,False,missing or empty well_time_data.xlsx
+750,False,missing or empty well_time_data.xlsx
+751,False,missing or empty well_time_data.xlsx
+752,False,missing or empty well_time_data.xlsx
+753,False,missing or empty well_time_data.xlsx
+754,False,missing or empty well_time_data.xlsx
+755,False,missing or empty well_time_data.xlsx
+756,False,missing or empty well_time_data.xlsx
+757,False,missing or empty well_time_data.xlsx
+758,False,missing or empty well_time_data.xlsx
+759,False,missing or empty well_time_data.xlsx
+760,False,missing or empty well_time_data.xlsx
+761,False,missing or empty well_time_data.xlsx
+762,False,missing or empty well_time_data.xlsx
+763,False,missing or empty well_time_data.xlsx
+764,False,missing or empty well_time_data.xlsx
+765,False,missing or empty well_time_data.xlsx
+766,False,missing or empty well_time_data.xlsx
+767,False,missing or empty well_time_data.xlsx
+768,False,missing or empty well_time_data.xlsx
+769,False,missing or empty well_time_data.xlsx
+770,False,missing or empty well_time_data.xlsx
+771,False,missing or empty well_time_data.xlsx
+772,False,missing or empty well_time_data.xlsx
+773,False,missing or empty well_time_data.xlsx
+774,False,missing or empty well_time_data.xlsx
+775,False,missing or empty well_time_data.xlsx
+776,False,missing or empty well_time_data.xlsx
+777,False,missing or empty well_time_data.xlsx
+778,False,missing or empty well_time_data.xlsx
+779,False,missing or empty well_time_data.xlsx
+780,False,missing or empty well_time_data.xlsx
+781,False,missing or empty well_time_data.xlsx
+782,False,missing or empty well_time_data.xlsx
+783,False,missing or empty well_time_data.xlsx
+784,False,missing or empty well_time_data.xlsx
+785,False,missing or empty well_time_data.xlsx
+786,False,missing or empty well_time_data.xlsx
+787,False,missing or empty well_time_data.xlsx
+788,False,missing or empty well_time_data.xlsx
+789,False,missing or empty well_time_data.xlsx
+790,False,missing or empty well_time_data.xlsx
+791,False,missing or empty well_time_data.xlsx
+792,False,missing or empty well_time_data.xlsx
+793,False,missing or empty well_time_data.xlsx
+794,False,missing or empty well_time_data.xlsx
+795,False,missing or empty well_time_data.xlsx
+796,False,missing or empty well_time_data.xlsx
+797,False,missing or empty well_time_data.xlsx
+798,False,missing or empty well_time_data.xlsx
+799,False,missing or empty well_time_data.xlsx
+800,False,missing or empty well_time_data.xlsx
+801,False,missing or empty well_time_data.xlsx
+802,False,missing or empty well_time_data.xlsx
+803,False,missing or empty well_time_data.xlsx
+804,False,missing or empty well_time_data.xlsx
+805,False,missing or empty well_time_data.xlsx
+806,False,missing or empty well_time_data.xlsx
+807,False,missing or empty well_time_data.xlsx
+808,False,missing or empty well_time_data.xlsx
+809,False,missing or empty well_time_data.xlsx
+810,False,missing or empty well_time_data.xlsx
+811,False,missing or empty well_time_data.xlsx
+812,False,missing or empty well_time_data.xlsx
+813,False,missing or empty well_time_data.xlsx
+814,False,missing or empty well_time_data.xlsx
+815,False,missing or empty well_time_data.xlsx
+816,False,missing or empty well_time_data.xlsx
+817,False,missing or empty well_time_data.xlsx
+818,False,missing or empty well_time_data.xlsx
+819,False,missing or empty well_time_data.xlsx
+820,False,missing or empty well_time_data.xlsx
+821,False,missing or empty well_time_data.xlsx
+822,False,missing or empty well_time_data.xlsx
+823,False,missing or empty well_time_data.xlsx
+824,False,missing or empty well_time_data.xlsx
+825,False,missing or empty well_time_data.xlsx
+826,False,missing or empty well_time_data.xlsx
+827,False,missing or empty well_time_data.xlsx
+828,False,missing or empty well_time_data.xlsx
+829,False,missing or empty well_time_data.xlsx
+830,False,missing or empty well_time_data.xlsx
+831,False,missing or empty well_time_data.xlsx
+832,False,missing or empty well_time_data.xlsx
+833,False,missing or empty well_time_data.xlsx
+834,False,missing or empty well_time_data.xlsx
+835,False,missing or empty well_time_data.xlsx
+836,False,missing or empty well_time_data.xlsx
+837,False,missing or empty well_time_data.xlsx
+838,False,missing or empty well_time_data.xlsx
+839,False,missing or empty well_time_data.xlsx
+840,False,missing or empty well_time_data.xlsx
+841,False,missing or empty well_time_data.xlsx
+842,False,missing or empty well_time_data.xlsx
+843,False,missing or empty well_time_data.xlsx
+844,False,missing or empty well_time_data.xlsx
+845,False,missing or empty well_time_data.xlsx
+846,False,missing or empty well_time_data.xlsx
+847,False,missing or empty well_time_data.xlsx
+848,False,missing or empty well_time_data.xlsx
+849,False,missing or empty well_time_data.xlsx
+850,False,missing or empty well_time_data.xlsx
+851,False,missing or empty well_time_data.xlsx
+852,False,missing or empty well_time_data.xlsx
+853,False,missing or empty well_time_data.xlsx
+854,False,missing or empty well_time_data.xlsx
+855,False,missing or empty well_time_data.xlsx
+856,False,missing or empty well_time_data.xlsx
+857,False,missing or empty well_time_data.xlsx
+858,False,missing or empty well_time_data.xlsx
+859,False,missing or empty well_time_data.xlsx
+860,False,missing or empty well_time_data.xlsx
+861,False,missing or empty well_time_data.xlsx
+862,False,missing or empty well_time_data.xlsx
+863,False,missing or empty well_time_data.xlsx
+864,False,missing or empty well_time_data.xlsx
+865,False,missing or empty well_time_data.xlsx
+866,False,missing or empty well_time_data.xlsx
+867,False,missing or empty well_time_data.xlsx
+868,False,missing or empty well_time_data.xlsx
+869,False,missing or empty well_time_data.xlsx
+870,False,missing or empty well_time_data.xlsx
+871,False,missing or empty well_time_data.xlsx
+872,False,missing or empty well_time_data.xlsx
+873,False,missing or empty well_time_data.xlsx
+874,False,missing or empty well_time_data.xlsx
+875,False,missing or empty well_time_data.xlsx
+876,False,missing or empty well_time_data.xlsx
+877,False,missing or empty well_time_data.xlsx
+878,False,missing or empty well_time_data.xlsx
+879,False,missing or empty well_time_data.xlsx
+880,False,missing or empty well_time_data.xlsx
+881,False,missing or empty well_time_data.xlsx
+882,False,missing or empty well_time_data.xlsx
+883,False,missing or empty well_time_data.xlsx
+884,False,missing or empty well_time_data.xlsx
+885,False,missing or empty well_time_data.xlsx
+886,False,missing or empty well_time_data.xlsx
+887,False,missing or empty well_time_data.xlsx
+888,False,missing or empty well_time_data.xlsx
+889,False,missing or empty well_time_data.xlsx
+890,False,missing or empty well_time_data.xlsx
+891,False,missing or empty well_time_data.xlsx
+892,False,missing or empty well_time_data.xlsx
+893,False,missing or empty well_time_data.xlsx
+894,False,missing or empty well_time_data.xlsx
+895,False,missing or empty well_time_data.xlsx
+896,False,missing or empty well_time_data.xlsx
+897,False,missing or empty well_time_data.xlsx
+898,False,missing or empty well_time_data.xlsx
+899,False,missing or empty well_time_data.xlsx
+900,False,missing or empty well_time_data.xlsx
+901,False,missing or empty well_time_data.xlsx
+902,False,missing or empty well_time_data.xlsx
+903,False,missing or empty well_time_data.xlsx
+904,False,missing or empty well_time_data.xlsx
+905,False,missing or empty well_time_data.xlsx
+906,False,missing or empty well_time_data.xlsx
+907,False,missing or empty well_time_data.xlsx
+908,False,missing or empty well_time_data.xlsx
+909,False,missing or empty well_time_data.xlsx
+910,False,missing or empty well_time_data.xlsx
+911,False,missing or empty well_time_data.xlsx
+912,False,missing or empty well_time_data.xlsx
+913,False,missing or empty well_time_data.xlsx
+914,False,missing or empty well_time_data.xlsx
+915,False,missing or empty well_time_data.xlsx
+916,False,missing or empty well_time_data.xlsx
+917,False,missing or empty well_time_data.xlsx
+918,False,missing or empty well_time_data.xlsx
+919,False,missing or empty well_time_data.xlsx
+920,False,missing or empty well_time_data.xlsx
+921,False,missing or empty well_time_data.xlsx
+922,False,missing or empty well_time_data.xlsx
+923,False,missing or empty well_time_data.xlsx
+924,False,missing or empty well_time_data.xlsx
+925,False,missing or empty well_time_data.xlsx
+926,False,missing or empty well_time_data.xlsx
+927,False,missing or empty well_time_data.xlsx
+928,False,missing or empty well_time_data.xlsx
+929,False,missing or empty well_time_data.xlsx
+930,False,missing or empty well_time_data.xlsx
+931,False,missing or empty well_time_data.xlsx
+932,False,missing or empty well_time_data.xlsx
+933,False,missing or empty well_time_data.xlsx
+934,False,missing or empty well_time_data.xlsx
+935,False,missing or empty well_time_data.xlsx
+936,False,missing or empty well_time_data.xlsx
+937,False,missing or empty well_time_data.xlsx
+938,False,missing or empty well_time_data.xlsx
+939,False,missing or empty well_time_data.xlsx
+940,False,missing or empty well_time_data.xlsx
+941,False,missing or empty well_time_data.xlsx
+942,False,missing or empty well_time_data.xlsx
+943,False,missing or empty well_time_data.xlsx
+944,False,missing or empty well_time_data.xlsx
+945,False,missing or empty well_time_data.xlsx
+946,False,missing or empty well_time_data.xlsx
+947,False,missing or empty well_time_data.xlsx
+948,False,missing or empty well_time_data.xlsx
+949,False,missing or empty well_time_data.xlsx
+950,False,missing or empty well_time_data.xlsx
+951,False,missing or empty well_time_data.xlsx
+952,False,missing or empty well_time_data.xlsx
+953,False,missing or empty well_time_data.xlsx
+954,False,missing or empty well_time_data.xlsx
+955,False,missing or empty well_time_data.xlsx
+956,False,missing or empty well_time_data.xlsx
+957,False,missing or empty well_time_data.xlsx
+958,False,missing or empty well_time_data.xlsx
+959,False,missing or empty well_time_data.xlsx
+960,False,missing or empty well_time_data.xlsx
+961,False,missing or empty well_time_data.xlsx
+962,False,missing or empty well_time_data.xlsx
+963,False,missing or empty well_time_data.xlsx
+964,False,missing or empty well_time_data.xlsx
+965,False,missing or empty well_time_data.xlsx
+966,False,missing or empty well_time_data.xlsx
+967,False,missing or empty well_time_data.xlsx
+968,False,missing or empty well_time_data.xlsx
+969,False,missing or empty well_time_data.xlsx
+970,False,missing or empty well_time_data.xlsx
+971,False,missing or empty well_time_data.xlsx
+972,False,missing or empty well_time_data.xlsx
+973,False,missing or empty well_time_data.xlsx
+974,False,missing or empty well_time_data.xlsx
+975,False,missing or empty well_time_data.xlsx
+976,False,missing or empty well_time_data.xlsx
+977,False,missing or empty well_time_data.xlsx
+978,False,missing or empty well_time_data.xlsx
+979,False,missing or empty well_time_data.xlsx
+980,False,missing or empty well_time_data.xlsx
+981,False,missing or empty well_time_data.xlsx
+982,False,missing or empty well_time_data.xlsx
+983,False,missing or empty well_time_data.xlsx
+984,False,missing or empty well_time_data.xlsx
+985,False,missing or empty well_time_data.xlsx
+986,False,missing or empty well_time_data.xlsx
+987,False,missing or empty well_time_data.xlsx
+988,False,missing or empty well_time_data.xlsx
+989,False,missing or empty well_time_data.xlsx
+990,False,missing or empty well_time_data.xlsx
+991,False,missing or empty well_time_data.xlsx
+992,False,missing or empty well_time_data.xlsx
+993,False,missing or empty well_time_data.xlsx
+994,False,missing or empty well_time_data.xlsx
+995,False,missing or empty well_time_data.xlsx
+996,False,missing or empty well_time_data.xlsx
+997,False,missing or empty well_time_data.xlsx
+998,False,missing or empty well_time_data.xlsx
+999,False,missing or empty well_time_data.xlsx
