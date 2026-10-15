@@ -2,6 +2,13 @@ workflow:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_MESSAGE =~ /(\[skip ci\]|\[ci skip\]|\[skip pipeline\]|\[skip-cicd\]|\[skip cicd\]|\[skip-cd\]|\[skip cd\])/i'
       when: never
+    # Reference regeneration (UPLOAD_PKL=1) runs the full model set on the current branch:
+    # force TEST_ALL_MODELS and TEST_CUSTOM_BRANCH so the user does not have to set them too.
+    - if: '$UPLOAD_PKL == "1"'
+      variables:
+        TEST_ALL_MODELS: "1"
+        TEST_CUSTOM_BRANCH: "1"
+      when: always
     # Draft MR pipeline -> MR_NON_DRAFT stays "0" (fast checks only).
     # CI_MERGE_REQUEST_DRAFT is the authoritative flag; the title regex is a fallback for the cases when variable is not defined.
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && ($CI_MERGE_REQUEST_DRAFT == "true" || $CI_MERGE_REQUEST_TITLE =~ /^\s*(\[draft\]|\(draft\)|draft:)/i)'
@@ -36,6 +43,23 @@ variables:
   # Marking an MR ready does not start a pipeline by itself: play the manual build-linux-valgrind job
   # in the existing pipeline, or push a commit / run a new pipeline to also get test_all_models.
   MR_NON_DRAFT: "0"
+  # Model testbench (https://gitlab.com/open-darts/testbench) in the GPU runtime image, see .cicd/jobs/testbench.yml.
+  #   "0" (default) -> not run
+  #   "1" -> trigger-testbench starts a testbench pipeline that runs the variants of TESTBENCH_MODELS (empty: all
+  #          models) in the tiers of TESTBENCH_TIER (both space-separated), on tahiti inside this pipeline's runtime
+  #          image, all on the GPU
+  # Set RUN_TESTBENCH=1 in a scheduled, manual or API pipeline to run it.
+  # On its own the testbench runs the full models of spe10 (tiers nightly and weekly without the smoke tests) without
+  # VTK; the values below run them for all models, with VTK. Other variables of its gpu job, such as
+  # TESTBENCH_EXCLUDE_VARIANTS, can be set for a pipeline and are forwarded as well.
+  RUN_TESTBENCH: "0"
+  TESTBENCH_MODELS: ""
+  # all but the smoke tests (tier mr), the hours-long full tier and the unvalidated manual variants, licence-restricted
+  # ones included (about 1 h 40 min with TESTBENCH_VTK)
+  TESTBENCH_TIER: "nightly weekly"
+  # "1": a VTK snapshot of every DartsModel.run() call and an animation (video) per variant, kept as testbench
+  # artefacts. The runs get slower, but not the open-DARTS simulation timer, so their performance is still tested
+  TESTBENCH_VTK: "1"
 
 stages:
     - pre_commit
@@ -74,6 +98,9 @@ include:
     rules:
       - if: $MCP_TRIGGER_TAHITI_GPU != "1"
   - local: '.cicd/jobs/test-linux-gpu.yml'
+    rules:
+      - if: $MCP_TRIGGER_TAHITI_GPU != "1"
+  - local: '.cicd/jobs/testbench.yml'
     rules:
       - if: $MCP_TRIGGER_TAHITI_GPU != "1"
   - local: '.cicd/jobs/valgrind-check.yml'

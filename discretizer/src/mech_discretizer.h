@@ -432,6 +432,24 @@ namespace dis
 	  * @brief Calculates the approximations of stress tensor and Darcy velocities at cells' centers
 	*/
 	void calc_cell_centered_stress_velocity_approximations();
+
+	/**
+	  * @brief Checks the displacement-displacement (U-U) diagonal blocks of the momentum balance, i.e. per matrix cell
+	  * the sum of the ND x ND hooke blocks of its own displacement over its fluxes, as they enter the engine Jacobian.
+	  * AMG-based preconditioners (e.g. FS-CPR) can diverge where such a block is not positive definite. A block with a
+	  * non-finite entry is flagged in both lists. Called at the end of calc_interface_approximations().
+	  *
+	  * @param verbose Print a summary line and a warning if any cell is flagged.
+	  * @return The number of cells with an indefinite block (stored in u_diag_indefinite_cells), or -1 if there is no
+	  * consistent discretization to check (e.g. before calc_interface_approximations()); both lists are then empty.
+	  */
+	index_t check_displacement_diagonal(bool verbose = true);
+
+	// Results of check_displacement_diagonal(). They are empty until the check has run (a fresh object, or a discretization
+	// restored from a cache that skips calc_interface_approximations()), and every call refills them. From numpy, copy them
+	// (np.array(...)) rather than keeping a view (np.asarray(...)): a later call can reallocate the storage under the view.
+	std::vector<index_t> u_diag_nonpositive_cells; ///< Matrix cells with a non-positive diagonal entry of the U-U block
+	std::vector<index_t> u_diag_indefinite_cells; ///< Matrix cells whose U-U block has a symmetric part that is not positive definite
 	};
 }
 
