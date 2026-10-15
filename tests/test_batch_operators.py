@@ -8,7 +8,7 @@ import pytest
 
 from darts.engines import value_vector
 from darts.physics.base.operator_evaluator import (
-    FlowOperators,
+    ConservationOperators,
     WellCtrlOperators,
 )
 from darts.physics.base.property_container import PropertyBatch, PropertyContainer
@@ -217,7 +217,11 @@ def assert_bitwise_equal(a, b):
 
 @pytest.mark.parametrize(
     'cls, kwargs',
-    [(FlowOperators, {}), (FlowOperators, {'well': True}), (WellCtrlOperators, {})],
+    [
+        (ConservationOperators, {}),
+        (ConservationOperators, {'well': True}),
+        (WellCtrlOperators, {}),
+    ],
 )
 @pytest.mark.parametrize('extra_ops', [0, 3])
 def test_batch_matches_scalar_bitwise(cls, kwargs, extra_ops):
@@ -242,7 +246,9 @@ def test_batch_matches_scalar_bitwise(cls, kwargs, extra_ops):
 
 def test_container_without_batch_support_uses_evaluate():
     """A container without the protocol keeps the per-point loop."""
-    ops = FlowOperators(ImmiscibleBatchContainer(with_batch=False), False, dz=0.01)
+    ops = ConservationOperators(
+        ImmiscibleBatchContainer(with_batch=False), False, dz=0.01
+    )
     states = random_states(50, seed=1)
     assert ops._evaluate_batch_vectorised(states, np.zeros((50, ops.n_ops))) is None
     assert_bitwise_equal(
@@ -253,7 +259,7 @@ def test_container_without_batch_support_uses_evaluate():
 def test_overridden_evaluate_uses_evaluate():
     """A subclass that overrides evaluate() and a container whose evaluate is replaced on the instance fall back."""
 
-    class ScaledOperators(FlowOperators):
+    class ScaledOperators(ConservationOperators):
         """Reservoir operators with doubled mobilities."""
 
         def evaluate(self, state, values):
@@ -293,13 +299,13 @@ def test_overridden_evaluate_uses_evaluate():
         container.kr *= 0.5
 
     container.evaluate = evaluate
-    ops = FlowOperators(container, False, dz=0.01)
+    ops = ConservationOperators(container, False, dz=0.01)
     assert ops._evaluate_batch_vectorised(states, np.zeros((40, ops.n_ops))) is None
     assert_bitwise_equal(
         batch_values(ops, states, ops.n_ops), scalar_values(ops, states, ops.n_ops)
     )
 
-    ops = FlowOperators(ImmiscibleBatchContainer(), False, dz=0.01)
+    ops = ConservationOperators(ImmiscibleBatchContainer(), False, dz=0.01)
     base_ops_evaluate = ops.evaluate
 
     def ops_evaluate(state, values):
@@ -363,7 +369,7 @@ def test_container_subclass_overriding_evaluate():
         (HalvedKrContainer(), False),
         (HalvedKrBatchContainer(), True),
     ):
-        ops = FlowOperators(container, False, dz=0.01)
+        ops = ConservationOperators(container, False, dz=0.01)
         mask = ops._evaluate_batch_vectorised(states, np.zeros((60, ops.n_ops)))
         assert (mask is not None) == vectorised
         assert_bitwise_equal(
@@ -373,7 +379,7 @@ def test_container_subclass_overriding_evaluate():
 
 def test_thermal_operators_use_evaluate():
     """Thermal operator sets keep the per-point loop."""
-    ops = FlowOperators(ImmiscibleBatchContainer(), thermal=True, dz=0.01)
+    ops = ConservationOperators(ImmiscibleBatchContainer(), thermal=True, dz=0.01)
     states = np.column_stack([random_states(10, seed=3), np.full(10, 350.0)])
     assert ops._evaluate_batch_vectorised(states, np.zeros((10, ops.n_ops))) is None
 
@@ -407,9 +413,9 @@ def make_reservoir_operators():
     Worker factory of the ParallelEvaluator tests: reservoir operators over the batch container.
 
     :returns: reservoir operators
-    :rtype: FlowOperators
+    :rtype: ConservationOperators
     """
-    return FlowOperators(ImmiscibleBatchContainer(), False, dz=0.01)
+    return ConservationOperators(ImmiscibleBatchContainer(), False, dz=0.01)
 
 
 def make_batch_only_operators():
@@ -417,9 +423,9 @@ def make_batch_only_operators():
     Worker factory of the ParallelEvaluator tests: reservoir operators that only the vectorised path can evaluate.
 
     :returns: reservoir operators
-    :rtype: FlowOperators
+    :rtype: ConservationOperators
     """
-    return FlowOperators(BatchOnlyContainer(), False, dz=0.01)
+    return ConservationOperators(BatchOnlyContainer(), False, dz=0.01)
 
 
 def vectorisable_states(n, seed):

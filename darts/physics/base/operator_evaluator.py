@@ -769,7 +769,7 @@ class OperatorsSuper(OperatorsBase):
         return
 
 
-class FlowOperators(OperatorsSuper):
+class ConservationOperators(OperatorsSuper):
     """
     Shared reservoir and well operators.
     """
@@ -934,7 +934,7 @@ class FlowOperators(OperatorsSuper):
             return None
         found = self._property_batch(
             states,
-            FlowOperators,
+            ConservationOperators,
             ('evaluate', 'apply_extrapolation', '_batch_permporo_mult'),
         )
         if found is None:
@@ -1067,7 +1067,7 @@ class FlowOperators(OperatorsSuper):
         return 0
 
 
-class GeomechanicsReservoirOperators(FlowOperators):
+class GeomechanicsReservoirOperators(ConservationOperators):
     def __init__(
         self,
         property_container: PropertyContainer,

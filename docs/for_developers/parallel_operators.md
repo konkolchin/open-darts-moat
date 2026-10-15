@@ -167,7 +167,7 @@ functions are likewise module-level.
 
 `OperatorsBase.evaluate_batch(states, n_points, values, n_ops)` is what the adaptive
 interpolators call with all missing supporting points of one interpolation. By
-default it evaluates the points one by one with `evaluate()`. `FlowOperators`
+default it evaluates the points one by one with `evaluate()`. `ConservationOperators`
 (for reservoirs and, with `well=True`, wells) and `WellCtrlOperators` also have a vectorised assembly: when their
 property container implements the optional batch protocol, they evaluate the
 properties of all points in one call and build every operator with numpy arrays,
