@@ -15,7 +15,13 @@ import typing
 import subprocess
 import itertools
 
-import gmsh
+try:
+    import gmsh
+except (ImportError, OSError) as exc:
+    raise ImportError(
+        "Could not import gmsh. If libGLU is missing for the gmsh UI, install it with "
+        "conda install -c conda-forge libglu."
+    ) from exc
 
 from make_spe11c_geo import z_offset_at
 

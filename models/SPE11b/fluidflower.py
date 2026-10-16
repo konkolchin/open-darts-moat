@@ -736,7 +736,13 @@ class FluidFlower(Shape):
         """
         Function to convert spe11b 2D geometry to spe11c 3D geometry
         """
-        import gmsh
+        try:
+            import gmsh
+        except (ImportError, OSError) as exc:
+            raise ImportError(
+                "Could not import gmsh. If libGLU is missing for the gmsh UI, install it with "
+                "conda install -c conda-forge libglu."
+            ) from exc
         from math import pi
 
         SIZE_DOMAIN_Y = 5000.0

@@ -2,7 +2,13 @@ from darts.tools.keyword_file_tools import load_single_keyword
 import math
 import numpy as np
 import pandas as pd
-import gmsh
+try:
+    import gmsh
+except (ImportError, OSError) as exc:
+    raise ImportError(
+        "Could not import gmsh. If libGLU is missing for the gmsh UI, install it with "
+        "conda install -c conda-forge libglu."
+    ) from exc
 import meshio
 import random
 

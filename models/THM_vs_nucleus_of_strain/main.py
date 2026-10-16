@@ -94,7 +94,13 @@ def generate_unstructured_mesh(case, idata=None, bulk_mesh_size=None, force=Fals
     if not is_unstructured_generated_case(base):
         return None
 
-    import gmsh
+    try:
+        import gmsh
+    except (ImportError, OSError) as exc:
+        raise ImportError(
+            "Could not import gmsh. If libGLU is missing for the gmsh UI, install it with "
+            "conda install -c conda-forge libglu."
+        ) from exc
     if idata is None:
         idata = set_input_data(base)
     # several cases share one mesh (heter reuses

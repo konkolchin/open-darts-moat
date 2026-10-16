@@ -3,7 +3,13 @@
 # SPDX-License-Identifier: MIT
 from math import pi
 from argparse import ArgumentParser
-import gmsh
+try:
+    import gmsh
+except (ImportError, OSError) as exc:
+    raise ImportError(
+        "Could not import gmsh. If libGLU is missing for the gmsh UI, install it with "
+        "conda install -c conda-forge libglu."
+    ) from exc
 
 SIZE_DOMAIN_Y = 5000.0
 
