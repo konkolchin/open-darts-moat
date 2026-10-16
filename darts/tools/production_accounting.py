@@ -15,6 +15,104 @@ import numpy as np
 import pandas as pd
 
 VALID_WELL_ROLES = {"producer", "injector"}
+_PHASE_TYPES = {
+    "oil": "oil",
+    "gas": "gas",
+    "v": "gas",
+    "vapor": "gas",
+    "vapour": "gas",
+    "wat": "water",
+    "water": "water",
+    "aqueous": "water",
+    "aq": "water",
+}
+
+
+def _accounting_configuration(output, phases, mode, factors, rs=None, rv=None):
+    if mode == "auto":
+        from darts.physics.black_oil import BlackOilProperties
+        from darts.physics.dead_oil import DeadOilProperties
+
+        modes = {
+            "dead_oil"
+            if isinstance(container, DeadOilProperties)
+            else "black_oil"
+            if isinstance(container, BlackOilProperties)
+            else "compositional"
+            for container in output.physics.property_containers.values()
+        }
+        if len(modes) != 1:
+            raise ValueError(
+                "Mixed accounting models across regions; specify accounting_mode explicitly"
+            )
+        mode = modes.pop()
+    if mode not in {"compositional", "dead_oil", "black_oil"}:
+        raise ValueError(
+            "accounting_mode must be 'auto', 'compositional', 'dead_oil', or 'black_oil'"
+        )
+    if factors is not None and not isinstance(factors, Mapping):
+        raise ValueError(
+            "formation_volume_factors must be a mapping keyed by exact physics phase names"
+        )
+    if mode == "compositional":
+        if factors or rs is not None or rv is not None:
+            raise ValueError(
+                "Compositional accounting uses flashes; formation-volume factors and Rs/Rv must be omitted"
+            )
+        return mode, {}, None, None
+    factors = {} if factors is None else factors
+    missing = sorted(set(phases) - set(factors))
+    unknown = sorted(set(factors) - set(phases), key=str)
+    if missing or unknown:
+        raise ValueError(
+            "formation_volume_factors must match physics phases exactly: "
+            f"missing={missing}, unknown={unknown}"
+        )
+    fvf = {}
+    for phase in phases:
+        value = factors[phase]
+        if (
+            value is None
+            or not np.isscalar(value)
+            or isinstance(value, str | bytes | bool | np.bool_)
+            or not np.isfinite(value)
+            or value <= 0.0
+        ):
+            raise ValueError(
+                f"formation_volume_factors[{phase!r}] must be a finite positive constant"
+            )
+        fvf[phase] = float(value)
+    if mode == "dead_oil":
+        if rs is not None or rv is not None:
+            raise ValueError(
+                "Dead-oil accounting has no dissolved gas or vaporized oil; omit Rs/Rv"
+            )
+        return mode, fvf, None, None
+    phase_types = {phase: _PHASE_TYPES.get(phase.lower()) for phase in phases}
+    recognized = [kind for kind in phase_types.values() if kind is not None]
+    if len(recognized) != len(set(recognized)):
+        raise ValueError(
+            "Black-oil accounting requires unambiguous oil and gas phase names"
+        )
+    if not {"oil", "gas"} <= set(phase_types.values()):
+        raise ValueError("Black-oil accounting requires oil and gas phases")
+    if rs is None:
+        raise ValueError(
+            "solution_gas_oil_ratio (Rs) is required for black_oil accounting"
+        )
+    rv = 0.0 if rv is None else rv
+    for name, value in (
+        ("solution_gas_oil_ratio", rs),
+        ("vaporized_oil_gas_ratio", rv),
+    ):
+        if (
+            not np.isscalar(value)
+            or isinstance(value, str | bytes | bool | np.bool_)
+            or not np.isfinite(value)
+            or value < 0.0
+        ):
+            raise ValueError(f"{name} must be a finite nonnegative constant")
+    return mode, fvf, float(rs), float(rv)
 
 
 def _working_frame(time_data, inplace: bool) -> pd.DataFrame:
@@ -313,13 +411,12 @@ def _calculate_production_gor(
 
 def _calculate_volume_recovery_factors(
     field_totals: pd.DataFrame,
-    simple_stoiip: float | None,
-    compositional_stoiip: float,
+    stoiip: float,
     oil_phase: str = "oil",
     inplace: bool = False,
 ) -> pd.DataFrame:
     """
-    Add gross/net simple and compositional volume-based oil RFs.
+    Add gross/net volume-based oil RFs using the selected accounting route.
 
     :return: Enriched field-total data.
     :rtype: pandas.DataFrame
@@ -330,18 +427,12 @@ def _calculate_volume_recovery_factors(
     _require_columns(result, [produced_column, injected_column])
     produced = result[produced_column].to_numpy(dtype=float)
     injected = result[injected_column].to_numpy(dtype=float)
-    for method, stoiip in (
-        ("simple", simple_stoiip),
-        ("compositional", compositional_stoiip),
-    ):
-        if stoiip is None:
-            continue
-        stoiip = float(stoiip)
-        if not np.isfinite(stoiip) or stoiip <= 0.0:
-            raise ValueError(f"{method}_stoiip must be finite and positive")
-        result[f"RF_volume_gross_{method}"] = produced / stoiip
-        result[f"RF_volume_net_{method}"] = (produced - injected) / stoiip
-        result[f"STOIIP_{method}"] = stoiip
+    stoiip = float(stoiip)
+    if not np.isfinite(stoiip) or stoiip <= 0.0:
+        raise ValueError("STOIIP must be finite and positive")
+    result["RF_volume_gross"] = produced / stoiip
+    result["RF_volume_net"] = (produced - injected) / stoiip
+    result["STOIIP"] = stoiip
     return result
 
 
@@ -490,13 +581,19 @@ def _standard_phase_state(
     previous_temperature = container.temperature
     previous_x, previous_nu = container.x, container.nu
     saved_x, saved_nu = previous_x.copy(), previous_nu.copy()
+    flash_type = getattr(getattr(container, "flash_ev", None), "flash_type", 0)
+    flash_type_value = getattr(flash_type, "value", flash_type)
+    # PH/PS evaluators expose their PT sub-flash for prescribed surface P and T.
+    evaluate_PT = (
+        bool(getattr(container, "evaluate_PT_bool", False)) or flash_type_value > 0
+    )
     try:
         active = np.asarray(
             container.run_flash(
                 pressure,
                 temperature,
                 composition,
-                evaluate_PT=bool(getattr(container, "evaluate_PT_bool", False)),
+                evaluate_PT=evaluate_PT,
             ),
             dtype=int,
         )
@@ -511,11 +608,17 @@ def _standard_phase_state(
                     "standard-condition phase molecular weight is invalid."
                 )
             phase = container.phases_name[phase_index]
-            density = float(
-                container.density_ev[phase].evaluate(
-                    pressure, temperature, x[phase_index]
+            density_evaluator = container.density_ev[phase]
+            density_mode = getattr(density_evaluator, "evaluate_PT_bool", None)
+            try:
+                if evaluate_PT and density_mode is not None:
+                    density_evaluator.evaluate_PT_bool = True
+                density = float(
+                    density_evaluator.evaluate(pressure, temperature, x[phase_index])
                 )
-            )
+            finally:
+                if density_mode is not None:
+                    density_evaluator.evaluate_PT_bool = density_mode
             dens_m[phase_index] = density / mixture_mw
             if not np.isfinite(dens_m[phase_index]) or dens_m[phase_index] <= 0.0:
                 raise ValueError(
@@ -536,9 +639,15 @@ def _convert_rates_to_standard_conditions(
     standard_temperature: float = 288.15,
     well_regions: Mapping[str, int] | None = None,
     inplace: bool = False,
+    formation_volume_factors: Mapping[str, float] | None = None,
+    solution_gas_oil_ratio: float = 0.0,
+    vaporized_oil_gas_ratio: float = 0.0,
 ) -> pd.DataFrame:
     """
-    Flash signed component molar well rates to phase volumes at standard conditions.
+    Convert well streams by a compositional flash or supplied phase-volume factors.
+
+    PH/PS flash evaluators use their PT override so ``standard_temperature`` is
+    interpreted as temperature. Flash-backed densities use the same PT result.
 
     :param time_data: Well time-series data containing component molar rates.
     :type time_data: pandas.DataFrame or Mapping
@@ -550,18 +659,42 @@ def _convert_rates_to_standard_conditions(
     :type well_regions: Mapping[str, int], optional
     :param inplace: Modify an input DataFrame when True.
     :type inplace: bool
+    :param formation_volume_factors: Validated phase-name to constant FVF mapping
+        [reservoir m3/standard m3]. None selects the compositional flash route.
+    :type formation_volume_factors: Mapping[str, float], optional
+    :param solution_gas_oil_ratio: Rs [standard gas m3/stock-tank oil m3].
+    :type solution_gas_oil_ratio: float
+    :param vaporized_oil_gas_ratio: Rv [stock-tank oil m3/standard gas m3].
+    :type vaporized_oil_gas_ratio: float
     :return: Time data with standard-condition phase-volume rates.
     :rtype: pandas.DataFrame
     """
     components, phases = _fluid_definition(self)
-    standard_columns = [
-        f"well_{well}_volumetric_rate_{phase}_at_wh_sc"
-        for well in [well.name for well in self.reservoir.wells]
-        for phase in phases
-    ]
     result = _working_frame(time_data, inplace)
-    if all(column in result for column in standard_columns):
+    if formation_volume_factors is not None:
+        for well in self.reservoir.wells:
+            standard = {}
+            for phase in phases:
+                column = f"well_{well.name}_volumetric_rate_{phase}_at_wh"
+                _require_columns(result, [column])
+                rate = result[column].to_numpy(dtype=float)
+                if not np.all(np.isfinite(rate)):
+                    raise ValueError(f"Column {column!r} contains non-finite values")
+                standard[phase] = rate / formation_volume_factors[phase]
+            oil = next(
+                (p for p in phases if _PHASE_TYPES.get(p.lower()) == "oil"), None
+            )
+            gas = next(
+                (p for p in phases if _PHASE_TYPES.get(p.lower()) == "gas"), None
+            )
+            if oil is not None and gas is not None:
+                oil_rate, gas_rate = standard[oil].copy(), standard[gas].copy()
+                standard[oil] = oil_rate + vaporized_oil_gas_ratio * gas_rate
+                standard[gas] = gas_rate + solution_gas_oil_ratio * oil_rate
+            for phase, rate in standard.items():
+                result[f"well_{well.name}_volumetric_rate_{phase}_at_wh_sc"] = rate
         return result
+    # Recompute with the requested conditions rather than reuse stale SC columns.
     regions = _resolve_well_regions(self, well_regions)
     n_times = len(result)
 
@@ -756,39 +889,33 @@ def _prepare_accounting_data(
     standard_temperature: float = 288.15,
     well_roles: Mapping[str, str] | None = None,
     well_regions: Mapping[str, int] | None = None,
-    oil_formation_volume_factor: float | None = None,
+    formation_volume_factors: Mapping[str, float] | None = None,
+    accounting_mode: str = "auto",
+    solution_gas_oil_ratio: float | None = None,
+    vaporized_oil_gas_ratio: float | None = None,
 ) -> dict:
     """
-    Add accounting inputs as equal-length columns for storage with well time data.
+    Add standard-condition rates, inventories, and repeated reporting metadata.
 
-    Calculates and adds:
+    Compositional accounting flashes well streams at standard P/T and the initial
+    oil phase for STOIIP. Dead-oil accounting divides RC phase rates and initial
+    oil volume by user-supplied FVFs. Black-oil accounting also adds Rs times
+    stock-tank oil flow to gas flow and Rv times standard gas-phase flow to oil.
+    Initial STOIIP includes vaporized oil in initial gas when Rv is supplied.
 
-    * Standard-condition phase volumetric rates [m3/day] in
-      ``well_{well}_volumetric_rate_{phase}_at_wh_sc`` by flashing the signed
-      component molar well streams at ``standard_pressure`` and
-      ``standard_temperature``, using the well's property-container region.
-      Existing standard-condition rates are reused when all required columns
-      are present. When conversion runs, it also adds dimensionless stream
-      compositions in ``well_{well}_molar_fraction_{component}``.
-    * Initial reservoir pore volume [m3] in ``initial_pore_volume``, component
-      masses [kg] in ``initial_mass_{component}``, and reservoir-condition phase
-      volumes [m3] in ``initial_volume_{phase}_rc``, using saved initial cell
-      states and each cell's property-container region.
-    * Initial oil volume at standard conditions [m3] in
-      ``STOIIP_compositional`` when an ``oil`` phase exists. If
-      ``oil_formation_volume_factor`` is supplied, also adds ``STOIIP_simple``
-      [m3] as initial reservoir-condition oil volume divided by that factor.
+    Adds well_{well}_volumetric_rate_{phase}_at_wh_sc [m3/day],
+    initial_pore_volume [m3], initial_mass_{component} [kg],
+    initial_volume_{phase}_rc [m3], and STOIIP [standard m3] for oil.
+    Inventories include rock compaction at the saved initial state. Repeated
+    metadata include molecular weights [kg/kmol], well roles, standard P/T
+    [bar/K], accounting_mode, formation_volume_factor_{phase}
+    [reservoir m3/standard m3], and
+    black-oil Rs/Rv [standard m3/standard m3]. The standalone report calculates
+    field totals, cumulatives, GOR, injected PV, and RF from these inputs.
 
-    Also records ``molecular_weight_{component}`` [kg/kmol],
-    ``well_{well}_role``, ``standard_pressure`` [bar], and
-    ``standard_temperature`` [K]. Initial inventories and metadata repeat at
-    every reporting time so the returned dictionary forms a rectangular table.
-    Field totals, cumulative quantities, injected PV, GOR, and recovery factors
-    are calculated subsequently by :func:`calculate_production_accounting`.
-
-    :param output: Output object supplying reservoir data and fluid evaluators.
+    :param output: Output supplying reservoir data and fluid evaluators.
     :type output: darts.models.output.Output
-    :param time_data: Well rate columns and reporting times.
+    :param time_data: Well rates and reporting times.
     :type time_data: pandas.DataFrame or Mapping
     :param standard_pressure: Standard pressure [bar].
     :type standard_pressure: float
@@ -796,23 +923,41 @@ def _prepare_accounting_data(
     :type standard_temperature: float
     :param well_roles: Optional producer/injector mapping.
     :type well_roles: Mapping[str, str], optional
-    :param well_regions: Optional property-container region for each well.
+    :param well_regions: Optional property region per compositional well flash.
     :type well_regions: Mapping[str, int], optional
-    :param oil_formation_volume_factor: Positive formation-volume factor for simple STOIIP.
-    :type oil_formation_volume_factor: float, optional
-    :return: Well data and repeated initial inventory and reporting metadata.
+    :param formation_volume_factors: Constants keyed by exact physics phase names,
+        e.g. {"oil": 1.2, "wat": 1.01}. All defined phases must be supplied in FVF
+        modes, with no extra keys. Values are reservoir m3/standard m3. Omit for
+        compositional accounting.
+    :type formation_volume_factors: Mapping[str, float], optional
+    :param accounting_mode: auto, compositional, dead_oil, or black_oil. Auto
+        recognizes DeadOilProperties and BlackOilProperties; other containers
+        use compositional accounting. Override for custom containers.
+    :type accounting_mode: str
+    :param solution_gas_oil_ratio: Rs, required for black oil; zero is allowed.
+    :type solution_gas_oil_ratio: float, optional
+    :param vaporized_oil_gas_ratio: Rv for black oil; defaults to zero.
+    :type vaporized_oil_gas_ratio: float, optional
+    :return: Equal-length columns for DataFrame/CSV storage.
     :rtype: dict
     """
     for name, value in (
         ("standard_pressure", standard_pressure),
         ("standard_temperature", standard_temperature),
-        ("oil_formation_volume_factor", oil_formation_volume_factor),
     ):
-        if value is not None and (not np.isfinite(value) or value <= 0.0):
+        if not np.isscalar(value) or not np.isfinite(value) or value <= 0.0:
             raise ValueError(f"{name} must be finite and positive")
     result = _working_frame(time_data, False)
     _validate_time(result)
     components, phases = _fluid_definition(output)
+    mode, factors, rs, rv = _accounting_configuration(
+        output,
+        phases,
+        accounting_mode,
+        formation_volume_factors,
+        solution_gas_oil_ratio,
+        vaporized_oil_gas_ratio,
+    )
     roles = _resolve_well_roles(
         result, [well.name for well in output.reservoir.wells], components, well_roles
     )
@@ -823,12 +968,17 @@ def _prepare_accounting_data(
         standard_temperature,
         well_regions,
         inplace=True,
+        formation_volume_factors=factors if mode != "compositional" else None,
+        solution_gas_oil_ratio=rs or 0.0,
+        vaporized_oil_gas_ratio=rv or 0.0,
     )
+    oil = next((p for p in phases if _PHASE_TYPES.get(p.lower()) == "oil"), None)
+    gas = next((p for p in phases if _PHASE_TYPES.get(p.lower()) == "gas"), None)
     inventory = _calculate_reservoir_inventory(
         output,
         standard_pressure=standard_pressure,
         standard_temperature=standard_temperature,
-        oil_phase="oil" if "oil" in phases else None,
+        oil_phase=oil if mode == "compositional" else None,
     )
     result["initial_pore_volume"] = inventory["pore_volume"]
     for component, mass in inventory["component_masses"].items():
@@ -842,13 +992,21 @@ def _prepare_accounting_data(
         result[f"well_{well}_role"] = role
     result["standard_pressure"] = standard_pressure
     result["standard_temperature"] = standard_temperature
-    if "oil" in phases:
-        result["STOIIP_compositional"] = inventory["oil_volume_standard"]
-        if oil_formation_volume_factor is not None:
-            result["STOIIP_simple"] = (
-                inventory["phase_volumes_reservoir"]["oil"]
-                / oil_formation_volume_factor
-            )
+    result["accounting_mode"] = mode
+    for phase, factor in factors.items():
+        result[f"formation_volume_factor_{phase}"] = factor
+    if mode == "black_oil":
+        result["solution_gas_oil_ratio"] = rs
+        result["vaporized_oil_gas_ratio"] = rv
+    if oil is not None:
+        if mode == "compositional":
+            result["STOIIP"] = inventory["oil_volume_standard"]
+        else:
+            result["STOIIP"] = inventory["phase_volumes_reservoir"][oil] / factors[oil]
+            if mode == "black_oil" and rv:
+                result["STOIIP"] += (
+                    rv * inventory["phase_volumes_reservoir"][gas] / factors[gas]
+                )
     return {column: result[column].to_numpy() for column in result}
 
 
@@ -874,19 +1032,21 @@ def calculate_production_accounting(
     Generate inputs with ``Output.store_well_time_data(production_accounting=True)``.
     Required metadata includes ``initial_pore_volume``, ``initial_mass_{component}``,
     ``initial_volume_{phase}_rc``, ``well_{well}_role``, ``standard_pressure`` and
-    ``standard_temperature``. Metadata must remain constant throughout the table.
+    ``standard_temperature`` and ``accounting_mode``. Metadata must remain constant
+    throughout the table. FVF modes also require their saved conversion constants.
     Well phase volumetric rates at reservoir and standard conditions and component
     mass rates must be present; this function does not perform flashes.
 
     Returns the input columns plus field rates/cumulative volumes at both conditions,
     ``VRR``, ``injected_pv``, and gross/net component mass RF. For an ``oil`` phase,
-    adds compositional volume RF using ``STOIIP_compositional`` and, when supplied,
-    simple volume RF using ``STOIIP_simple``. Producer and field GOR are added when
+    adds volume RF using ``STOIIP`` from the selected accounting route.
+    Producer and field GOR are added when
     both ``gas`` and ``oil`` phases and at least one producer are present.
     Rate/volume column patterns follow :func:`_calculate_field_totals`.
     Component RF columns are ``RF_mass_gross_{component}`` and
-    ``RF_mass_net_{component}``; volume RF columns are ``RF_volume_gross_{basis}``
-    and ``RF_volume_net_{basis}``, where basis is ``simple`` or ``compositional``.
+    ``RF_mass_net_{component}``; volume RF columns are ``RF_volume_gross``
+    and ``RF_volume_net``. Legacy simple/compositional column variants require
+    regeneration with the current input-preparation API.
     All RFs, VRR and injected PV are dimensionless; GOR is reported in m3/m3 and scf/bbl.
     Cumulatives start at zero at the first reporting time. File writing and plotting
     are left to the caller.
@@ -931,6 +1091,40 @@ def calculate_production_accounting(
         value = float(_constant_column_value(result, column))
         if not np.isfinite(value) or value <= 0.0:
             raise ValueError(f"{column} must be finite and positive")
+    legacy = [
+        column
+        for column in result
+        if column in {"STOIIP_simple", "STOIIP_compositional"}
+        or column.startswith(("RF_volume_gross_", "RF_volume_net_"))
+    ]
+    if legacy:
+        raise ValueError(
+            "Legacy STOIIP/RF columns found; regenerate accounting inputs with the current API"
+        )
+    mode = str(_constant_column_value(result, "accounting_mode"))
+    if mode == "auto":
+        raise ValueError("Saved accounting_mode must be resolved, not 'auto'")
+    if mode == "black_oil":
+        _require_columns(result, ["solution_gas_oil_ratio", "vaporized_oil_gas_ratio"])
+    factors = {
+        column.removeprefix("formation_volume_factor_"): _constant_column_value(
+            result, column
+        )
+        for column in result
+        if column.startswith("formation_volume_factor_")
+    }
+    _accounting_configuration(
+        None,
+        phases,
+        mode,
+        factors,
+        _constant_column_value(result, "solution_gas_oil_ratio")
+        if "solution_gas_oil_ratio" in result
+        else None,
+        _constant_column_value(result, "vaporized_oil_gas_ratio")
+        if "vaporized_oil_gas_ratio" in result
+        else None,
+    )
     roles = {
         column.removeprefix("well_").removesuffix("_role"): str(
             _constant_column_value(result, column)
@@ -970,16 +1164,18 @@ def calculate_production_accounting(
     for column in mass:
         if column != "time":
             result[column] = mass[column].to_numpy()
-    if "oil" in phases:
+    oil = next((p for p in phases if _PHASE_TYPES.get(p.lower()) == "oil"), None)
+    gas = next((p for p in phases if _PHASE_TYPES.get(p.lower()) == "gas"), None)
+    if oil is not None:
         result = _calculate_volume_recovery_factors(
             result,
-            float(_constant_column_value(result, "STOIIP_simple"))
-            if "STOIIP_simple" in result
-            else None,
-            float(_constant_column_value(result, "STOIIP_compositional")),
+            float(_constant_column_value(result, "STOIIP")),
+            oil_phase=oil,
             inplace=True,
         )
         producers = [well for well, role in roles.items() if role == "producer"]
-        if "gas" in phases and producers:
-            result = _calculate_production_gor(result, producers, inplace=True)
+        if gas is not None and producers:
+            result = _calculate_production_gor(
+                result, producers, gas_phase=gas, oil_phase=oil, inplace=True
+            )
     return result

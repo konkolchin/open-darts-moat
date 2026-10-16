@@ -6,6 +6,13 @@ import pytest
 
 from darts.models.output import Output
 from darts.tools.production_accounting import (
+    _accounting_configuration,
+    _calculate_reservoir_inventory,
+    _convert_rates_to_standard_conditions,
+    _standard_phase_state,
+    calculate_production_accounting,
+)
+from darts.tools.production_accounting import (
     _calculate_field_totals as calculate_field_totals,
 )
 from darts.tools.production_accounting import (
@@ -16,11 +23,6 @@ from darts.tools.production_accounting import (
 )
 from darts.tools.production_accounting import (
     _calculate_production_gor as calculate_production_gor,
-)
-from darts.tools.production_accounting import (
-    _calculate_reservoir_inventory,
-    _convert_rates_to_standard_conditions,
-    calculate_production_accounting,
 )
 from darts.tools.production_accounting import (
     _calculate_volume_recovery_factors as calculate_volume_recovery_factors,
@@ -61,14 +63,14 @@ def test_pure_accounting_calculates_gross_and_net_recovery():
     roles = resolve_well_roles(raw, ["PROD", "INJ"], ["C1", "C7-C80"])
     totals = calculate_field_totals(raw, roles, ["oil", "gas"])
     totals = calculate_injected_pore_volumes(totals, 100.0, ["oil", "gas"])
-    volume = calculate_volume_recovery_factors(totals, 100.0, 80.0)
+    volume = calculate_volume_recovery_factors(totals, 80.0)
     mass = calculate_mass_recovery_factors(raw, {"C7-C80": 1000.0}, roles, ["C7-C80"])
 
     np.testing.assert_allclose(cumulative_integral([0, 10, 20], [0, 1, 2]), [0, 5, 20])
     assert raw.columns.equals(make_time_data().columns)
     assert totals["injected_pv"].iloc[-1] == pytest.approx(0.10)
-    assert volume["RF_volume_gross_simple"].iloc[-1] == pytest.approx(0.20)
-    assert volume["RF_volume_net_compositional"].iloc[-1] == pytest.approx(0.20)
+    assert volume["RF_volume_gross"].iloc[-1] == pytest.approx(0.25)
+    assert volume["RF_volume_net"].iloc[-1] == pytest.approx(0.20)
     assert mass["RF_mass_gross_C7-C80"].iloc[-1] == pytest.approx(0.20)
     assert mass["RF_mass_net_C7-C80"].iloc[-1] == pytest.approx(0.16)
 
@@ -186,26 +188,22 @@ def test_standard_rate_flash_selects_region_per_well():
     )
 
 
-def test_output_full_accounting_returns_all_rf_bases():
+def test_compositional_accounting_returns_unified_volume_recovery():
     output = make_output()
     result = calculate_production_accounting(
-        prepare_accounting_data(
-            output, make_time_data(), oil_formation_volume_factor=1.5
-        )
+        prepare_accounting_data(output, make_time_data())
     )
 
     expected = {
         "injected_pv",
-        "RF_volume_gross_simple",
-        "RF_volume_net_simple",
-        "RF_volume_gross_compositional",
-        "RF_volume_net_compositional",
+        "RF_volume_gross",
+        "RF_volume_net",
         "RF_mass_gross_C7-C80",
         "RF_mass_net_C7-C80",
         "field_GOR_m3_m3",
     }
     assert expected <= set(result.columns)
-    assert result["STOIIP_simple"].iloc[0] == pytest.approx(20.0)
+    assert result["STOIIP"].iloc[0] == pytest.approx(30.0)
 
 
 def test_standard_flash_restores_temperature_and_phase_arrays_on_failure():
@@ -249,11 +247,7 @@ def test_standard_flash_does_not_cool_later_reservoir_evaluations():
             return original_flash(pressure, temperature, composition, evaluate_PT)
 
         container.run_flash = mutating_flash
-    calculate_production_accounting(
-        prepare_accounting_data(
-            output, make_time_data(), oil_formation_volume_factor=1.5
-        )
-    )
+    calculate_production_accounting(prepare_accounting_data(output, make_time_data()))
     for container in output.physics.property_containers.values():
         assert container.temperature == 350.0
 
@@ -339,7 +333,6 @@ def test_store_well_time_data_accounting_inputs(
         production_accounting=enabled,
         standard_pressure=1.0,
         standard_temperature=290.0,
-        oil_formation_volume_factor=1.5,
     )
     table = pd.DataFrame(data)
     if not enabled:
@@ -363,10 +356,9 @@ def test_store_well_time_data_accounting_inputs(
         table[f"well_PROD_volumetric_rate_{phase}_at_wh_sc"], [0.0, -5.0, -10.0]
     )
     if has_oil:
-        np.testing.assert_allclose(table["STOIIP_compositional"], 30.0)
-        np.testing.assert_allclose(table["STOIIP_simple"], 20.0)
+        np.testing.assert_allclose(table["STOIIP"], 30.0)
     else:
-        assert "STOIIP_compositional" not in table
+        assert "STOIIP" not in table
         assert "STOIIP_simple" not in table
     pd.testing.assert_frame_equal(
         pd.read_pickle(tmp_path / "well_time_data.pkl"), table
@@ -389,7 +381,7 @@ def test_standalone_report_from_saved_inputs(tmp_path, has_oil, input_kind):
         for container in output.physics.property_containers.values():
             container.phases_name = ["gas", "aqueous"]
             container.density_ev["aqueous"] = container.density_ev["oil"]
-    data = prepare_accounting_data(output, raw, oil_formation_volume_factor=1.5)
+    data = prepare_accounting_data(output, raw)
     frame = pd.DataFrame(data)
     if input_kind == "dataframe":
         data = frame
@@ -403,10 +395,8 @@ def test_standalone_report_from_saved_inputs(tmp_path, has_oil, input_kind):
     assert "RF_mass_gross_C1" not in result
     assert result["field_gas_production_rate_sc"].iloc[-1] == pytest.approx(10.0)
     if has_oil:
-        assert result["RF_volume_gross_simple"].iloc[-1] == pytest.approx(0.5)
-        assert result["RF_volume_net_compositional"].iloc[-1] == pytest.approx(
-            8.0 / 30.0
-        )
+        assert result["RF_volume_gross"].iloc[-1] == pytest.approx(10.0 / 30.0)
+        assert result["RF_volume_net"].iloc[-1] == pytest.approx(8.0 / 30.0)
         assert result["field_GOR_m3_m3"].iloc[-1] == pytest.approx(1.0)
     else:
         assert not any(column.startswith("RF_volume_") for column in result)
@@ -414,7 +404,7 @@ def test_standalone_report_from_saved_inputs(tmp_path, has_oil, input_kind):
     assert "injected_pv" not in frame
 
 
-def test_standalone_report_selection_integration_and_optional_simple_stoiip():
+def test_standalone_report_selection_integration_and_inplace():
     data = pd.DataFrame(prepare_accounting_data(make_output(), make_time_data()))
     result = calculate_production_accounting(
         data, components=["C1"], integration="right"
@@ -423,7 +413,7 @@ def test_standalone_report_selection_integration_and_optional_simple_stoiip():
     assert result["RF_mass_net_C1"].iloc[-1] == pytest.approx(2.4)
     assert "RF_mass_gross_C7-C80" not in result
     assert "RF_volume_gross_simple" not in result
-    assert "RF_volume_gross_compositional" in result
+    assert "RF_volume_gross" in result
     result = calculate_production_accounting(
         data, components=["C1", "C7-C80"], inplace=True
     )
@@ -484,3 +474,288 @@ def test_reservoir_inventory_selects_saved_time_and_rock_compaction():
     assert final["pore_volume"] == pytest.approx(58.0)
     assert initial["component_masses"] == pytest.approx({"C1": 120.0, "C7-C80": 760.0})
     assert final["component_masses"] == pytest.approx({"C1": 140.0, "C7-C80": 880.0})
+
+
+@pytest.mark.parametrize(
+    "flash_type", [1, 2, SimpleNamespace(value=1), SimpleNamespace(value=2)]
+)
+@pytest.mark.parametrize("fail_density", [False, True])
+def test_standard_conditions_force_pt_for_ph_ps_and_restore_density_mode(
+    flash_type, fail_density
+):
+    container = PropertyContainer(0.5)
+    container.flash_ev = SimpleNamespace(flash_type=flash_type)
+    original_flash = container.run_flash
+    original_x, original_nu = container.x.copy(), container.nu.copy()
+
+    def flash(pressure, temperature, composition, evaluate_PT=False):
+        assert evaluate_PT
+        assert pressure == 1.01325 and temperature == 288.15
+        container.temperature = temperature
+        return original_flash(pressure, temperature, composition, evaluate_PT)
+
+    density = SimpleNamespace(evaluate_PT_bool=False)
+
+    def evaluate_density(pressure, temperature, composition):
+        assert density.evaluate_PT_bool
+        if fail_density:
+            raise RuntimeError("density failed")
+        return 20.0
+
+    density.evaluate = evaluate_density
+    container.run_flash = flash
+    container.density_ev["oil"] = density
+    if fail_density:
+        with pytest.raises(RuntimeError, match="density failed"):
+            _standard_phase_state(container, 1.01325, 288.15, np.array([0.0, 1.0]))
+    else:
+        active, nu, x, dens_m = _standard_phase_state(
+            container, 1.01325, 288.15, np.array([0.0, 1.0])
+        )
+        np.testing.assert_array_equal(active, [1])
+        assert dens_m[1] == pytest.approx(1.0)
+    assert not container.evaluate_PT_bool
+    assert not density.evaluate_PT_bool
+    assert container.temperature == 350.0
+    np.testing.assert_array_equal(container.x, original_x)
+    np.testing.assert_array_equal(container.nu, original_nu)
+
+
+@pytest.mark.parametrize("flash_name", ["PHFlash", "PSFlash"])
+@pytest.mark.parametrize("density_source", ["eos", "flash"])
+def test_real_ph_ps_standard_flash_matches_pt(flash_name, density_source):
+    mixtures = pytest.importorskip("dartsflash.mixtures")
+    from darts.physics.base.property_container import PropertyContainer as Fluid
+    from darts.physics.properties.eos_properties import EoSDensity
+
+    def make_container(name):
+        mixture = mixtures.IAPWS(iapws_ideal=True, ice_phase=False)
+        mixture.init_flash(
+            flash_type=getattr(mixtures.DARTSFlash.FlashType, name),
+            t_min=273.15,
+            t_max=575.0,
+            t_init=350.0,
+        )
+        container = Fluid(
+            phases_name=["V", "L"], components_name=["H2O"], Mw=mixture.comp_data.Mw
+        )
+        container.flash_ev = mixture
+        if density_source == "flash":
+            container.density_ev = {
+                phase: EoSDensity(flash_ev=mixture, phase_idx=i)
+                for i, phase in enumerate(["V", "L"])
+            }
+        else:
+            container.density_ev = {
+                "V": EoSDensity(
+                    eos=mixture.eos["IAPWS"], root_flag=mixtures.EoS.RootFlag.MAX
+                ),
+                "L": EoSDensity(
+                    eos=mixture.eos["IAPWS"], root_flag=mixtures.EoS.RootFlag.MIN
+                ),
+            }
+        return container
+
+    reference = _standard_phase_state(
+        make_container("PTFlash"), 1.01325, 288.15, np.array([1.0])
+    )
+    candidate = make_container(flash_name)
+    result = _standard_phase_state(candidate, 1.01325, 288.15, np.array([1.0]))
+    for actual, expected in zip(result, reference, strict=True):
+        np.testing.assert_allclose(actual, expected, rtol=1e-8, atol=1e-10)
+    assert candidate.flash_ev.flash_type.name == flash_name
+    assert not candidate.evaluate_PT_bool
+    assert all(
+        not getattr(density, "evaluate_PT_bool", False)
+        for density in candidate.density_ev.values()
+    )
+
+
+@pytest.mark.parametrize(
+    "mode, rs, rv, expected_oil, expected_gas, stoiip",
+    [
+        ("dead_oil", None, None, 10.0, 400.0, 15.0),
+        ("black_oil", 3.0, None, 10.0, 430.0, 15.0),
+        ("black_oil", 3.0, 0.02, 18.0, 430.0, 17.0),
+        ("black_oil", 0.0, 0.0, 10.0, 400.0, 15.0),
+    ],
+)
+def test_fvf_accounting_converts_rates_and_inventory_without_surface_flash(
+    tmp_path, mode, rs, rv, expected_oil, expected_gas, stoiip
+):
+    output = make_output()
+
+    def forbidden_flash(*args, **kwargs):
+        raise AssertionError("FVF accounting must not perform a surface flash")
+
+    for container in output.physics.property_containers.values():
+        container.run_flash = forbidden_flash
+    prepared = prepare_accounting_data(
+        output,
+        make_time_data(),
+        accounting_mode=mode,
+        formation_volume_factors={"oil": 2.0, "gas": 0.1},
+        solution_gas_oil_ratio=rs,
+        vaporized_oil_gas_ratio=rv,
+    )
+    frame = pd.DataFrame(prepared)
+    result = calculate_production_accounting(frame, components=["C1", "C7-C80"])
+    assert result["field_oil_production_rate_sc"].iloc[-1] == pytest.approx(
+        expected_oil
+    )
+    assert result["field_gas_production_rate_sc"].iloc[-1] == pytest.approx(
+        expected_gas
+    )
+    assert result["STOIIP"].iloc[0] == pytest.approx(stoiip)
+    assert result["RF_volume_gross"].iloc[-1] == pytest.approx(expected_oil / stoiip)
+    assert result["RF_volume_net"].iloc[-1] == pytest.approx(
+        result["cumulative_oil_net_production_sc"].iloc[-1] / stoiip
+    )
+    assert result["well_PROD_volumetric_rate_oil_at_wh_sc"].iloc[-1] < 0
+    assert result["well_INJ_volumetric_rate_oil_at_wh_sc"].iloc[-1] > 0
+    assert result["field_GOR_m3_m3"].iloc[-1] == pytest.approx(
+        expected_gas / expected_oil
+    )
+    assert result["accounting_mode"].iloc[0] == mode
+    assert result["formation_volume_factor_oil"].iloc[0] == 2.0
+    assert result["formation_volume_factor_gas"].iloc[0] == 0.1
+    assert not any(
+        c.startswith(("RF_volume_gross_", "RF_volume_net_", "STOIIP_")) for c in result
+    )
+    path = tmp_path / "fvf.csv"
+    frame.to_csv(path, index=False)
+    pd.testing.assert_frame_equal(
+        calculate_production_accounting(path, components=["C1", "C7-C80"]), result
+    )
+
+
+def test_dead_oil_water_factor_uses_exact_phase_name():
+    output = make_output()
+    raw = make_time_data().rename(columns=lambda c: c.replace("_gas_", "_wat_"))
+    for container in output.physics.property_containers.values():
+        container.phases_name = ["wat", "oil"]
+    prepared = prepare_accounting_data(
+        output,
+        raw,
+        accounting_mode="dead_oil",
+        formation_volume_factors={"oil": 2.0, "wat": 1.25},
+    )
+    result = calculate_production_accounting(prepared)
+    assert result["field_wat_production_rate_sc"].iloc[-1] == pytest.approx(32.0)
+    assert result["formation_volume_factor_wat"].iloc[0] == 1.25
+    assert "field_GOR_m3_m3" not in result
+    with pytest.raises(ValueError, match="missing=.*wat.*unknown=.*water"):
+        prepare_accounting_data(
+            output,
+            raw,
+            accounting_mode="dead_oil",
+            formation_volume_factors={"oil": 2.0, "water": 1.25},
+        )
+
+
+@pytest.mark.parametrize("mode", ["dead_oil", "black_oil"])
+def test_accounting_mode_detects_known_property_containers(mode):
+    from darts.physics.black_oil import BlackOilProperties
+    from darts.physics.dead_oil import DeadOilProperties
+
+    output = make_output()
+    cls = DeadOilProperties if mode == "dead_oil" else BlackOilProperties
+    output.physics.property_containers = {0: cls.__new__(cls)}
+    actual, factors, rs, rv = _accounting_configuration(
+        output,
+        ["oil", "gas"],
+        "auto",
+        {"oil": 1.2, "gas": 0.01},
+        rs=10.0 if mode == "black_oil" else None,
+    )
+    assert actual == mode
+    assert factors == {"oil": 1.2, "gas": 0.01}
+
+
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        ({"formation_volume_factors": None}, "missing="),
+        ({"formation_volume_factors": {"gas": 0.01}}, "missing=.*oil"),
+        ({"formation_volume_factors": {"oil": 1.2}}, "missing=.*gas"),
+        (
+            {"formation_volume_factors": {"oil": 0.0, "gas": 0.01}},
+            "finite positive constant",
+        ),
+        (
+            {"formation_volume_factors": {"oil": 1.2, "gas": -1.0}},
+            "finite positive constant",
+        ),
+        (
+            {"formation_volume_factors": {"oil": np.nan, "gas": 0.01}},
+            "finite positive constant",
+        ),
+        (
+            {"formation_volume_factors": {"oil": [1.2], "gas": 0.01}},
+            "finite positive constant",
+        ),
+        (
+            {"formation_volume_factors": {"oil": "1.2", "gas": 0.01}},
+            "finite positive constant",
+        ),
+        (
+            {"formation_volume_factors": {"oil": None, "gas": 0.01}},
+            "finite positive constant",
+        ),
+        (
+            {"formation_volume_factors": {"oil": 1.2, "gas": 0.01, "water": 1.0}},
+            "unknown=.*water",
+        ),
+        (
+            {"formation_volume_factors": {"Oil": 1.2, "gas": 0.01}},
+            "missing=.*oil.*unknown=.*Oil",
+        ),
+        ({"formation_volume_factors": [1.2, 0.01]}, "must be a mapping"),
+        ({"solution_gas_oil_ratio": 0.0}, "omit Rs/Rv"),
+        ({"accounting_mode": "compositional"}, "Compositional accounting uses flashes"),
+        ({"accounting_mode": "black_oil"}, "solution_gas_oil_ratio .*required"),
+        (
+            {"accounting_mode": "black_oil", "solution_gas_oil_ratio": -1.0},
+            "nonnegative constant",
+        ),
+        (
+            {
+                "accounting_mode": "black_oil",
+                "solution_gas_oil_ratio": 1.0,
+                "vaporized_oil_gas_ratio": np.inf,
+            },
+            "nonnegative constant",
+        ),
+        ({"accounting_mode": "unknown"}, "accounting_mode must be"),
+    ],
+)
+def test_accounting_route_rejects_missing_or_invalid_conversion_inputs(
+    options, message
+):
+    inputs = dict(
+        accounting_mode="dead_oil",
+        formation_volume_factors={"oil": 1.2, "gas": 0.01},
+    )
+    inputs.update(options)
+    with pytest.raises(ValueError, match=message):
+        prepare_accounting_data(make_output(), make_time_data(), **inputs)
+
+
+def test_saved_conversion_metadata_is_required_and_constant():
+    data = pd.DataFrame(
+        prepare_accounting_data(
+            make_output(),
+            make_time_data(),
+            accounting_mode="dead_oil",
+            formation_volume_factors={"oil": 1.2, "gas": 0.01},
+        )
+    )
+    with pytest.raises(KeyError, match="accounting_mode"):
+        calculate_production_accounting(data.drop(columns=["accounting_mode"]))
+    with pytest.raises(ValueError, match="missing=.*oil"):
+        calculate_production_accounting(
+            data.drop(columns=["formation_volume_factor_oil"])
+        )
+    data.loc[1, "formation_volume_factor_oil"] = 1.3
+    with pytest.raises(ValueError, match="must be constant"):
+        calculate_production_accounting(data)

@@ -2094,7 +2094,10 @@ class Output:
         standard_temperature: float = 288.15,
         well_roles: dict[str, str] | None = None,
         well_regions: dict[str, int] | None = None,
-        oil_formation_volume_factor: float | None = None,
+        formation_volume_factors: dict[str, float] | None = None,
+        accounting_mode: str = "auto",
+        solution_gas_oil_ratio: float | None = None,
+        vaporized_oil_gas_ratio: float | None = None,
     ):
         """
         Compute and store well time data including rates and bottom-hole pressure and temperature (BHT and BHP)
@@ -2125,8 +2128,8 @@ class Output:
             ``initial_mass_{component}`` [kg], ``initial_volume_{phase}_rc`` [m3],
             ``molecular_weight_{component}`` [kg/kmol], ``well_{well}_role``,
             ``standard_pressure`` [bar], and ``standard_temperature`` [K].
-            Adds ``STOIIP_compositional`` [m3] for an oil phase and
-            ``STOIIP_simple`` [m3] when an oil formation-volume factor is supplied.
+            Adds ``STOIIP`` [standard m3] for an oil phase using the selected route.
+            Saves ``accounting_mode`` and supplied conversion constants as metadata.
             Initial inventory uses the saved cellwise initial state.
         :type production_accounting: bool
         :param standard_pressure: Standard pressure for accounting [bar].
@@ -2138,9 +2141,25 @@ class Output:
         :type well_roles: dict[str, str], optional
         :param well_regions: Optional property-container region for each well flash.
         :type well_regions: dict[str, int], optional
-        :param oil_formation_volume_factor: Positive oil formation-volume factor
-            used to calculate simple STOIIP for accounting.
-        :type oil_formation_volume_factor: float, optional
+        :param formation_volume_factors: Constant FVFs [reservoir m3/standard m3]
+            keyed by the exact phase names defined in physics, e.g.
+            {"oil": 1.2, "wat": 1.01}. Required for every phase in dead-oil/black-oil
+            accounting; missing or extra keys are rejected. Used for rates and
+            STOIIP, and saved as formation_volume_factor_{phase} columns.
+            Omit for compositional accounting.
+        :type formation_volume_factors: dict[str, float], optional
+        :param accounting_mode: auto (detect known property containers),
+            compositional (standard-condition flashes), dead_oil (fixed phases),
+            or black_oil (FVFs plus dissolved gas and optional vaporized oil).
+            Compositional is the automatic route for other/custom containers;
+            use an explicit mode if the container type does not identify the fluid.
+        :type accounting_mode: str
+        :param solution_gas_oil_ratio: Nonnegative Rs [standard gas m3/stock-tank oil m3],
+            required for black-oil accounting. Producing GOR is calculated separately.
+        :type solution_gas_oil_ratio: float, optional
+        :param vaporized_oil_gas_ratio: Nonnegative Rv [stock-tank oil m3/standard gas m3]
+            for black-oil accounting; defaults to zero.
+        :type vaporized_oil_gas_ratio: float, optional
         :return: Time-series columns, including accounting inputs when requested.
         :rtype: dict
         """
@@ -2212,7 +2231,10 @@ class Output:
                 standard_temperature=standard_temperature,
                 well_roles=well_roles,
                 well_regions=well_regions,
-                oil_formation_volume_factor=oil_formation_volume_factor,
+                formation_volume_factors=formation_volume_factors,
+                accounting_mode=accounting_mode,
+                solution_gas_oil_ratio=solution_gas_oil_ratio,
+                vaporized_oil_gas_ratio=vaporized_oil_gas_ratio,
             )
 
         # Export the dict

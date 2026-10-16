@@ -17,5 +17,5 @@ Use this skill for end-to-end model work.
 
 Read `references/model-workflow.md` for the shortcut template and fill in the repo-specific practices manually.
 
-For saved production-accounting CSV analysis and plots, use
-[production-accounting-open-darts](../production-accounting-open-darts/SKILL.md).
+For saved well output and production-accounting CSV analysis and plots, use
+[well-output-open-darts](../well-output-open-darts/SKILL.md).
