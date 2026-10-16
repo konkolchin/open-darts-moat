@@ -1421,23 +1421,13 @@ class PhysicsBase:
         :param timer_name: Timer name to be used for the given interpolator
         :type timer_name: str
         """
-        try:
-            # in case this is a subsequent call, create only timer node for the given timer
-            self.timer.node["jacobian assembly"].node["interpolation"].node[
-                timer_name
-            ] = timer_node()
-        except:
-            # in case this is first call, create first only timer nodes for jacobian assembly and interpolation
-            self.timer.node["jacobian assembly"] = timer_node()
-            self.timer.node["jacobian assembly"].node["interpolation"] = timer_node()
-            self.timer.node["jacobian assembly"].node["interpolation"].node[
-                timer_name
-            ] = timer_node()
-
-        # assign created timer to interpolator
-        itor.init_timer_node(
-            self.timer.node["jacobian assembly"].node["interpolation"].node[timer_name]
-        )
+        # An interpolator has one timer for all its evaluations -- the assembly, the
+        # thermal correction of a PH Newton update (which generates most supporting
+        # points there), the well-control checks, the output -- so its node sits next
+        # to those callers and overlaps them. Below "jacobian assembly ->
+        # interpolation" it showed the callers' time as part of the assembly.
+        self.timer.node[timer_name] = timer_node()
+        itor.init_timer_node(self.timer.node[timer_name])
 
     def write_cache(self) -> None:
         """
