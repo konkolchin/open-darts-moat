@@ -227,6 +227,19 @@ class Output:
         self.compression_level = compression_level
         self.precision_map = {"d": np.float64, "s": np.float32}
 
+        self.n_engine_vars = self.physics.engine.get_n_vars()
+        self.engine_var_labels = list(
+            self.physics.vars
+            if self.n_engine_vars == self.physics.n_vars
+            else self.reservoir.cell_property
+        )
+        if len(self.engine_var_labels) != self.n_engine_vars:
+            raise ValueError("Engine state labels do not match the engine state width")
+        self.var_labels = self.engine_var_labels.copy()
+        if self.physics.has_history:
+            self.var_labels.extend(h.label for h in self.physics.history.fields)
+        self.n_state = len(self.var_labels)
+
         self.thermal = self.physics.state_spec >= PhysicsBase.StateSpecification.PT
         self.properties = list(self.physics.property_containers[0].output_props.keys())
         if len(self.properties) < self.physics.n_ops:
@@ -261,7 +274,7 @@ class Output:
         """
 
         self.variable_units = {}
-        for name in self.physics.vars:
+        for name in self.var_labels:
             try:
                 self.variable_units[name] = self.unit_dictionary[name]
             except:
@@ -749,7 +762,7 @@ class Output:
                 f.write(f"{self.physics.phases}\n")
 
                 f.write("-- Numerical variables:\n")
-                f.write(f"{self.physics.vars}\n")
+                f.write(f"{self.var_labels}\n")
 
                 f.write("-- Thermal:\n")
                 f.write(f"{self.thermal}\n")
@@ -919,15 +932,9 @@ class Output:
                 )
                 cell_ids_dataset[:] = cell_ids
 
-            # Reservoir H5 stores extended state [X | Xhistory] so restart preserves history;
-            # well H5 accumulates only primary Newton state (n_vars-wide), so it stays
-            # primary-width regardless of history_fields.
-            if extended_state and self.physics.has_history:
-                n_state = self.physics.n_state
-                var_labels = self.physics.get_interpolator_state_labels()
-            else:
-                n_state = self.physics.n_vars
-                var_labels = list(self.physics.vars)
+            # Well files contain flow variables without displacement or history columns.
+            n_state = self.n_state if extended_state else self.physics.n_vars
+            var_labels = self.var_labels if extended_state else list(self.physics.vars)
 
             dynamic_group.create_dataset(
                 "X",
@@ -1025,11 +1032,11 @@ class Output:
                 # Dataset width drives whether we write the extended state [X | Xhistory] (reservoir
                 # H5, used for restart) or just the primary Newton state (well H5).
                 dataset_width = x_dataset.shape[2]
-                if dataset_width > self.physics.n_vars and self.physics.has_history:
+                if dataset_width > self.n_engine_vars and self.physics.has_history:
                     full = np.asarray(
                         self.physics.history.get_interpolator_state(
                             self.physics.engine,
-                            self.physics.n_vars,
+                            self.n_engine_vars,
                             n_blocks=self.reservoir.mesh.n_blocks,
                         ),
                         dtype=float,
@@ -1044,12 +1051,15 @@ class Output:
                         (self.reservoir.mesh.n_blocks, engine_width)
                     )
                     if engine_width != dataset_width:
-                        flow_start = getattr(self.physics.engine, "P_VAR", 0)
-                        reshaped = reshaped[:, flow_start : flow_start + dataset_width]
+                        labels = f["dynamic/variable_names"].asstr()[:]
+                        columns = [
+                            self.engine_var_labels.index(name) for name in labels
+                        ]
+                        reshaped = reshaped[:, columns]
                     reshaped = reshaped[cell_id]
                 data_array = np.expand_dims(
                     reshaped, axis=0
-                )  # shape (1, n_cells, n_state)
+                )  # shape (1, n_cells, dataset_width)
                 cfl_values = np.array([self.physics.engine.CFL_max])
                 n_new = 1
 
@@ -1290,25 +1300,25 @@ class Output:
             if self.physics.has_history:
                 X = self.physics.history.get_interpolator_state(
                     self.physics.engine,
-                    self.physics.n_vars,
+                    self.n_engine_vars,
                     n_blocks=self.reservoir.mesh.n_res_blocks,
                 )
-                var_names = self.physics.get_interpolator_state_labels()
+                var_names = self.var_labels
             else:
                 X = np.array(
                     self.physics.engine.X[
-                        : self.physics.n_vars * self.reservoir.mesh.n_res_blocks
+                        : self.n_engine_vars * self.reservoir.mesh.n_res_blocks
                     ],
                     copy=True,
                 )
-                var_names = self.physics.vars
+                var_names = self.engine_var_labels
 
         n_vars = len(var_names)  # number of primary variables
         nb = self.reservoir.mesh.n_res_blocks  # number of reservoir blocks
         output_properties = (
             output_properties
             if output_properties is not None
-            else list(self.physics.vars)
+            else list(self.engine_var_labels)
         )  # complete list of properties
 
         # List of primary variables i.e. state variables
@@ -1320,6 +1330,9 @@ class Output:
         # List of secondary properties
         secondary_props = [prop for prop in output_properties if prop not in var_names]
         secondary_prop_idxs = self._secondary_property_indices(secondary_props)
+        if secondary_props:
+            interpolator_labels = self.physics.get_interpolator_state_labels()
+            state_idxs = [list(var_names).index(name) for name in interpolator_labels]
 
         # define property array dictionary
         property_array = {
@@ -1340,19 +1353,19 @@ class Output:
             if secondary_props:  # if empty this part is skipped
                 if engine is False:
                     state = value_vector(
-                        np.stack([X[k, :nb, j] for j in range(n_vars)])
+                        np.stack([X[k, :nb, j] for j in state_idxs])
                         .T.flatten()
                         .astype(np.float64)
                     )
                 else:
                     state = value_vector(
-                        np.stack([X[j::n_vars] for j in range(n_vars)]).T.flatten()
+                        np.stack([X[j::n_vars] for j in state_idxs]).T.flatten()
                     )
 
                 n_prop_ops = self._property_itor_stride()
                 values = value_vector(np.zeros(n_prop_ops * nb))
                 values_numpy = np.array(values, copy=False)
-                dvalues = value_vector(np.zeros(n_prop_ops * nb * n_vars))
+                dvalues = value_vector(np.zeros(n_prop_ops * nb * len(state_idxs)))
 
                 # Prefer the output-only property interpolators (built by
                 # set_phase_properties/filter_phase_props) when they exist.
@@ -1423,16 +1436,13 @@ class Output:
         else:
             timesteps, property_array = output_data[0], output_data[1]
 
-        non_conform = (
-            1
-            if hasattr(self.reservoir.discretizer, "frac_cells_tot")
-            and self.reservoir.discretizer.frac_cells_tot > 0
-            else 0
-        )
+        discretizer = getattr(self.reservoir, "discretizer", None)
+        n_frac = getattr(discretizer, "frac_cells_tot", 0)
+        non_conform = n_frac > 0
 
         if non_conform:
             n = int(self.reservoir.mesh.n_res_blocks)
-            n_frac = int(self.reservoir.discretizer.frac_cells_tot)
+            n_frac = int(n_frac)
 
             frac_property_array = {}
             to_drop = []
@@ -1463,7 +1473,7 @@ class Output:
         self.set_units()
         prop_names = {}
         for _i, name in enumerate(property_array.keys()):
-            if name in self.properties + self.physics.vars:
+            if name in self.properties + self.var_labels:
                 prop_names[name] = name + self.variable_units[name]
             else:
                 prop_names[name] = name
@@ -1988,9 +1998,14 @@ class Output:
         time = self.physics.engine.t
         # Get well solution at current time
         n_vars = self.physics.n_vars
-        X = np.array(
-            self.physics.engine.X[n_vars * self.reservoir.mesh.n_res_blocks :],
-            copy=True,
+        flow_idxs = [self.engine_var_labels.index(name) for name in self.physics.vars]
+        X = (
+            np.asarray(self.physics.engine.X)
+            .reshape(-1, self.n_engine_vars)[
+                self.reservoir.mesh.n_res_blocks :, flow_idxs
+            ]
+            .copy()
+            .reshape(-1)
         )
         # number of well blocks
         nb = self.reservoir.mesh.n_blocks - self.reservoir.mesh.n_res_blocks
@@ -2001,7 +2016,7 @@ class Output:
         )  # complete list of properties
 
         # List of primary variables
-        var_names = self.physics.vars  # primary variable names
+        var_names = list(self.physics.vars)
         primary_props = [prop for prop in output_properties if prop in var_names]
         primary_prop_idxs = {
             prop: list(var_names).index(prop) for prop in primary_props
@@ -2022,14 +2037,17 @@ class Output:
 
         # Interpolate secondary properties
         if secondary_props:  # if empty this part is skipped
-            state = value_vector(
-                np.stack([X[j::n_vars] for j in range(n_vars)]).T.flatten()
-            )
+            flow_idxs = [var_names.index(name) for name in self.physics.vars]
+            flow_state = np.stack([X[j::n_vars] for j in flow_idxs]).T
+            if self.physics.has_history:
+                defaults = [h.default for h in self.physics.history.fields]
+                flow_state = np.column_stack([flow_state, np.tile(defaults, (nb, 1))])
+            state = value_vector(flow_state.flatten())
 
             n_prop_ops = self._property_itor_stride()
             values = value_vector(np.zeros(n_prop_ops * nb))
             values_numpy = np.array(values, copy=False)
-            dvalues = value_vector(np.zeros(n_prop_ops * nb * n_vars))
+            dvalues = value_vector(np.zeros(n_prop_ops * nb * flow_state.shape[1]))
 
             # Prefer the output-only property interpolators (built by
             # set_phase_properties/filter_phase_props) when they exist.

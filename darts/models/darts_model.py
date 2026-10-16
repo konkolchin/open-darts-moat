@@ -966,11 +966,15 @@ class DartsModel:
                     # store well data to save later
                     self.output.well_time_labels.append(self.physics.engine.t)
                     X = np.array(self.physics.engine.X, copy=False)
+                    flow_columns = [
+                        self.output.engine_var_labels.index(name)
+                        for name in self.physics.vars
+                    ]
 
                     self.output.well_data.append(
-                        X.reshape(self.reservoir.mesh.n_blocks, self.physics.n_vars)[
-                            self.output.id_well_data
-                        ]
+                        X.reshape(
+                            self.reservoir.mesh.n_blocks, self.output.n_engine_vars
+                        )[self.output.id_well_data][:, flow_columns].copy()
                     )
                     self.output.well_cfl.append(self.physics.engine.CFL_max)
 
