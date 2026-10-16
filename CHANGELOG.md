@@ -55,6 +55,7 @@
   - Run log: `print_stat()` shows the Newton update time (`simulation -> newton update`, read 0 before), including the `thermal correction` of PH/PS models with more than one component, which generates OBL supporting points; interpolator nodes count all evaluations of their interpolator and overlap the other nodes. ([!372](https://gitlab.com/open-darts/open-darts/-/merge_requests/372))
   - Run log: `FAILED TO CONVERGE WITH DT = ...` shows the timestep with 6 significant digits instead of 3 decimals, which printed steps below 5e-4 days as `0.000`. ([!372](https://gitlab.com/open-darts/open-darts/-/merge_requests/372))
 - Breaking changes:
+  - Default model pressure bound: Before, the default `DartsModel` Newton solver left pressure unbounded. Now, it enables OBL update bounds with a pressure floor of `1e-6` bar; other state variables remain unbounded.
   - The `advective_heat_rates` argument of `store_well_time_data()` and `plot_well_time_data()` is replaced by two arguments, and every rate selection argument is now singular, matching the keys it produces:\
   {- Before: m.output.store_well_time_data(phase_molar_rates=True, advective_heat_rates=True) -}\
   {+ Now:    m.output.store_well_time_data(phase_molar_rate=True, energy_rate=True, energy_rate_relative_to_ref_state=False) +}
