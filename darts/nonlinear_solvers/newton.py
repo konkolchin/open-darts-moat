@@ -255,8 +255,37 @@ class NewtonSolver(NonlinearSolver):
             # 'obl_axes' without explicit bounds: reuse the engine's op_axis box
             steps.append(engine.correct_obl_axes)
         # obl.mode is None -> append nothing (disabled; never touches engine state)
-        steps.append(engine.correct_thermal)
+        steps.append(self._timed_thermal_correction())
         return steps
+
+    def _timed_thermal_correction(self):
+        """``engine.correct_thermal``, timed as ``newton update -> thermal
+        correction`` where the engine applies it (PH formulation with more than one
+        component): it evaluates the operators at the trial state and so generates
+        most of the OBL supporting points of such a model. Elsewhere it is a no-op
+        and is returned untimed, so no empty node appears in the report."""
+        engine = self.engine
+        physics = self.model.physics
+        state_spec = getattr(physics, "state_spec", None)
+        if state_spec is None or not (
+            state_spec >= type(state_spec).PH and physics.n_vars > 2
+        ):
+            return engine.correct_thermal
+        from darts.engines import timer_node
+
+        update_timer = self.update_timer
+        if "thermal correction" not in update_timer.node:
+            update_timer.node["thermal correction"] = timer_node()
+        node = update_timer.node["thermal correction"]
+
+        def correct_thermal():
+            node.start()
+            try:
+                engine.correct_thermal()
+            finally:
+                node.stop()
+
+        return correct_thermal
 
     def run_timestep(self, dt: float, t: float, verbose: int | None = None) -> bool:
         """
@@ -420,16 +449,13 @@ class NewtonSolver(NonlinearSolver):
 
     def _stop_timers_after_abort(self):
         """Stop the timers an exception unwound past before their ``stop()``:
-        engine/interpolator nodes of an aborted assembly (below "simulation",
-        which itself keeps running until the end of ``run_timestep``) and the
-        "newton update" node, whose ``engine.correct_thermal`` step also
-        generates OBL supporting points (and can therefore raise)."""
+        engine/interpolator nodes of an aborted assembly and the "newton update"
+        node, whose ``engine.correct_thermal`` step also generates OBL supporting
+        points (and can therefore raise). All of them sit below "simulation",
+        which itself keeps running until the end of ``run_timestep``."""
         timers = self.timer.node
         if "simulation" in timers:
             self._stop_dangling_timers(timers["simulation"])
-        if "newton update" in timers:
-            self._stop_if_running(timers["newton update"])
-            self._stop_dangling_timers(timers["newton update"])
 
     @staticmethod
     def _stop_if_running(timer, probe_seconds: float = 2e-5):

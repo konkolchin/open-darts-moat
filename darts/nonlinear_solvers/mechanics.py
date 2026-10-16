@@ -130,9 +130,9 @@ class MechanicsNewtonSolver(NewtonSolver):
                 model._linear_solver_rc_last = rc
                 converged = 0
                 break
-            self.timer.node["newton update"].start()
+            self.update_timer.start()
             engine.apply_newton_update(dt)
-            self.timer.node["newton update"].stop()
+            self.update_timer.stop()
             if i < max_newt:
                 converged = 1
 

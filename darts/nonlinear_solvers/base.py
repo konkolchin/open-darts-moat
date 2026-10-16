@@ -396,6 +396,22 @@ class NonlinearSolver:
     def timer(self):
         return self.model.timer
 
+    @property
+    def update_timer(self):
+        """Timer of the Newton update: ``simulation -> newton update``.
+
+        The update is part of the simulation, so it is timed in the engine's tree
+        -- the one the run log shows -- next to the ``composition correction`` the
+        engine records there. A root-level node left the update outside that tree:
+        with a PH formulation its thermal correction generates most OBL supporting
+        points, and that time was missing from the log."""
+        from darts.engines import timer_node
+
+        simulation = self.timer.node["simulation"]
+        if "newton update" not in simulation.node:
+            simulation.node["newton update"] = timer_node()
+        return simulation.node["newton update"]
+
     def run_timestep(self, dt: float, t: float, verbose: int | None = None) -> bool:
         raise NotImplementedError
 
@@ -452,10 +468,10 @@ class NonlinearSolver:
         """Nonlinear update: apply the spec-assembled dX corrections, then the
         plain step ``X -= newton_update_coefficient * dX``. Used by both the
         main loop and every line-search trial."""
-        self.timer.node["newton update"].start()
+        self.update_timer.start()
         self.apply_corrections()
         self.engine.apply_update(dt)
-        self.timer.node["newton update"].stop()
+        self.update_timer.stop()
 
     def post_iteration(self, dt: float, t: float, iteration: int):
         """Hook run after the update of every nonlinear iteration: the user/
@@ -529,7 +545,7 @@ class NonlinearSolver:
         elif status.linear_solver_rc == 2:
             reason = "linear solver solve failed"
         elif status.linear_solver_rc == 3:
-            reason = "linear solver did not converge (on_linear_nonconvergence='cut')"
+            reason = "linear solver did not converge"
         elif not (
             np.isfinite(status.newton_residual) and np.isfinite(status.well_residual)
         ):

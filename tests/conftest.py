@@ -14,6 +14,10 @@ import pytest
 
 
 class _FakeTimerNode:
+    # a tree like timer_node: the Newton update is timed under "simulation"
+    def __init__(self):
+        self.node = defaultdict(_FakeTimerNode)
+
     def start(self):
         pass
 

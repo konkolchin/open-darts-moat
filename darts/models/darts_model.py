@@ -122,7 +122,6 @@ class DartsModel:
         # Create timer.node called "simulation" to record simulation time
         self.timer.node["simulation"] = timer_node()
 
-        self.timer.node["newton update"] = timer_node()
         self.timer.node["output"] = timer_node()
 
         # Previously-untimed wall-clock now gets its own root-level nodes so print_timers
