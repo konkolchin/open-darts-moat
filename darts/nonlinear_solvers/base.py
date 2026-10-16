@@ -521,7 +521,7 @@ class NonlinearSolver:
         status = self.status
         if status.divergence_reason:
             return (
-                f"FAILED TO CONVERGE WITH DT = {dt:.3f} "
+                f"FAILED TO CONVERGE WITH DT = {dt:.6g} "
                 f"(divergence guard: {status.divergence_reason}) \n"
             )
         if status.linear_solver_rc == 1:
@@ -538,7 +538,7 @@ class NonlinearSolver:
             reason = "newton residual reservoir"
         else:
             reason = "newton residual wells"
-        return f"FAILED TO CONVERGE WITH DT = {dt:.3f} ({reason}) \n"
+        return f"FAILED TO CONVERGE WITH DT = {dt:.6g} ({reason}) \n"
 
     def _solve_linear(self) -> int:
         """Solve the linearized system via the model's backend-neutral dispatch

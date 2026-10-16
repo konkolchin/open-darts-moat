@@ -20,7 +20,7 @@ from darts.linear_solvers import (
     LinearSolver,
 )
 from darts.models.output import Output
-from darts.nonlinear_solvers import ChopSpec, NewtonSolver, Norm, OBLBoundsSpec
+from darts.nonlinear_solvers import ChopSpec, NewtonSolver, Norm, OBLBoundsSpec, write_to_log
 from darts.print_build_info import print_build_info as package_pbi
 from darts.timestep_control import TimestepControl
 
@@ -977,6 +977,8 @@ class DartsModel:
             else:
                 dt /= ts_control.dt_mult
                 clipped = False
+                # the run log always records the cut, next to the FAILED TO CONVERGE line
+                write_to_log(f"Cut timestep to {dt:.6g}\n")
                 if verbose:
                     print(f"Cut timestep to {dt:2.10f}")
                     if ts_control.regrowth_hold_steps > 0:
