@@ -126,8 +126,9 @@ def damage_zone(mesh_dir='damage_zone',
     idata.other.wells_type = 'doublet'
 
     # reservoir geometry (overrides defaults: rsv_top=2000, rsv_bottom=2400, rsv_xy=1000)
-    idata.other.rsv_top = 2830.0    # [m]
-    idata.other.rsv_bottom = 3030.0  # [m]
+    # Midpoint: 80.3 degC at 2010 m for a 20 degC surface and a 30 K/km gradient.
+    idata.other.rsv_top = 1950.0    # [m]
+    idata.other.rsv_bottom = 2070.0  # [m]
     idata.other.rsv_xy = 10000. # 4500.0      # [m]
     idata.other.well_rate_m3_day = 8000  # [m3/day]
     idata.other.fault_dip_degrees = float(fault_dip_degrees)  # [degrees], used by the mesh and well placement
@@ -158,7 +159,8 @@ def damage_zone(mesh_dir='damage_zone',
     # reference point at the reservoir midpoint so that the injector-to-fault distance is
     # independent of fault dip.  The mesh generator uses the same convention.
     middle_depth = 0.5 * (idata.other.rsv_top + idata.other.rsv_bottom)
-    middle_z_old = 2800.0 - middle_depth
+    depth_origin = idata.other.rsv_top - 80.0
+    middle_z_old = depth_origin - middle_depth
     fault_middle_y_old = (
         idata.other.fault_offset
         + middle_z_old / np.tan(np.deg2rad(idata.other.fault_dip_degrees))

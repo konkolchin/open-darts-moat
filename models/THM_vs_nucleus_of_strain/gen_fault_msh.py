@@ -38,8 +38,9 @@ def generate_3d_fault_mesh(
     # ---- Parameters ----
     #W = H =  4500.0
     W = H = 10000.0  # [m]
-    a, b = 30.0, 230.0
-    Lplus = b + 150
+    a, b = 80.0, 200.0
+    Lplus = 380.0
+    depth_origin = input_data.other.rsv_top - a
     # Case 5 stores the dip used to place the wells.  Reuse it here so the
     # injector remains at the requested distance from the fault core when the
     # dip is changed.
@@ -114,7 +115,7 @@ def generate_3d_fault_mesh(
     BOTTOMBOUNDARY = bnd_tags['BND_Z+']
 
     # ---- Coordinate transforms ----
-    def z_new(z_old): return 2800.0 - z_old
+    def z_new(z_old): return depth_origin - z_old
     def x_new(x_old): return x_old + W / 2
     def y_new(y_old): return y_old + H / 2
 
@@ -133,7 +134,7 @@ def generate_3d_fault_mesh(
     # Translating a plane by dy changes its normal separation by
     # dy*sin(phi), hence this conversion from true thickness to y offset.
     fault_dy = fault_thickness / abs(math.sin(phi))
-    c0 = (fault_offset + H / 2.0) + (2800.0 / tanphi)
+    c0 = (fault_offset + H / 2.0) + (depth_origin / tanphi)
     c_left = c0 - damage_left                     # shift -y
     c_fault_right = c0 + fault_dy
     c_right = c_fault_right + damage_right
@@ -425,10 +426,10 @@ def generate_3d_fault_mesh(
     x_min = x_new(-W / 2); x_max = x_new(W / 2)
     y_min = y_new(-H / 2); y_max = y_new(H / 2)
 
-    # The central fault geometry spans z=2400..3200 m. Extend it to the
+    # Extend the central fault geometry to the
     # ground surface with a non-overlapping shallow overburden box.
     z_top0 = 0.0
-    z_top1 = z_new(400.0)       # 2400 m
+    z_top1 = z_new(400.0)
     zmin_top = min(z_top0, z_top1); zmax_top = max(z_top0, z_top1)
     top_box = geo.addBox(
         x_min, y_min, zmin_top,
@@ -437,7 +438,7 @@ def generate_3d_fault_mesh(
 
     # Extend from the bottom of the central geometry to 5 km depth with a
     # non-overlapping underburden box.
-    z_bot0 = z_new(-400.0)      # 3200 m
+    z_bot0 = z_new(-400.0)
     z_bot1 = 5000.0
     zmin_bot = min(z_bot0, z_bot1); zmax_bot = max(z_bot0, z_bot1)
     bottom_box = geo.addBox(
