@@ -575,17 +575,16 @@ def test_performance(params, n_repeat: int = 1):
             output['total_time'][i].append(timer.get_timer())
             output['interpolation_time'][i].append(timer.node['simulation'].node['jacobian assembly']\
                                                    .node['interpolation'].get_timer())
-            output['reservoir_interpolation_time'][i].append(timer.node['simulation'].node['jacobian assembly']\
-                                                   .node['interpolation'].node['reservoir 0 interpolation'].get_timer())
-            nodes1 = [nd for nd in timer.node['simulation'].node['jacobian assembly'].node['interpolation'].\
-                node['reservoir 0 interpolation'].node]
+            output['reservoir_interpolation_time'][i].append(timer.node['simulation']\
+                                                   .node['reservoir 0 interpolation'].get_timer())
+            nodes1 = [nd for nd in timer.node['simulation'].node['reservoir 0 interpolation'].node]
             if 'point generation' in nodes1:
-                output['point_generation_time'][i].append(timer.node['simulation'].node['jacobian assembly'] \
-                                                    .node['interpolation'].node['reservoir 0 interpolation'].\
+                output['point_generation_time'][i].append(timer.node['simulation']\
+                                                    .node['reservoir 0 interpolation'].\
                                                           node['point generation'].get_timer())
             elif 'body generation' in nodes1:
-                output['point_generation_time'][i].append(timer.node['simulation'].node['jacobian assembly'] \
-                                                    .node['interpolation'].node['reservoir 0 interpolation'].\
+                output['point_generation_time'][i].append(timer.node['simulation']\
+                                                    .node['reservoir 0 interpolation'].\
                                                           node['body generation'].node['point generation'].get_timer())
             else:
                 output['point_generation_time'][i].append(0.0)

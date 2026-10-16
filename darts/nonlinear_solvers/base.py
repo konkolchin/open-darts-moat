@@ -398,17 +398,13 @@ class NonlinearSolver:
 
     @property
     def update_timer(self):
-        """Timer of the Newton update: ``simulation -> newton update``.
-
-        The update is part of the simulation, so it is timed in the engine's tree
-        -- the one the run log shows -- next to the ``composition correction`` the
-        engine records there. A root-level node left the update outside that tree:
-        with a PH formulation its thermal correction generates most OBL supporting
-        points, and that time was missing from the log."""
-        from darts.engines import timer_node
-
+        """Timer of the Newton update: ``simulation -> newton update``, the node
+        below which the engine times its ``composition correction``. It is part of
+        the ``simulation`` tree, which the run log prints (``print_stat()``)."""
         simulation = self.timer.node["simulation"]
         if "newton update" not in simulation.node:
+            from darts.engines import timer_node
+
             simulation.node["newton update"] = timer_node()
         return simulation.node["newton update"]
 

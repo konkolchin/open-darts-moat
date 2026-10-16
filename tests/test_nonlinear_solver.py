@@ -114,6 +114,59 @@ def test_stop_dangling_timers_stops_only_running_timers():
     assert root.node["once"].node["child"].get_timer() == frozen["child"] >= 0.0
 
 
+def _real_simulation_timer(model):
+    from darts.engines import timer_node
+
+    model.timer = timer_node()
+    model.timer.node["simulation"] = timer_node()
+    return model.timer.node["simulation"]
+
+
+@pytest.mark.parametrize(
+    "state_spec, n_vars, thermal_child",
+    [("PT", 3, False), ("PH", 2, False), ("PH", 3, True), ("PS", 3, True)],
+)
+def test_newton_update_timed_in_simulation_tree(
+    make_newton, state_spec, n_vars, thermal_child
+):
+    # the update is timed in the tree the run log prints; the thermal correction
+    # is its child only where the engine applies it (PH/PS, more than one component)
+    from darts.physics.base.physics import PhysicsBase
+
+    solver, model, engine, log = make_newton(res_seq=[1.0, 1e-9], n_vars=n_vars)
+    model.physics.state_spec = PhysicsBase.StateSpecification[state_spec]
+    simulation = _real_simulation_timer(model)
+    assert solver.run_timestep(1.0, 0.0) is True
+    assert "correct_thermal" in log
+    update = simulation.node["newton update"]
+    assert update.get_timer() >= 0.0
+    assert ("thermal correction" in update.node) is thermal_child
+
+
+def test_newton_update_timers_stopped_after_recoverable_error(make_newton):
+    # a failure inside the timed thermal correction unwinds past the stop() of
+    # "newton update"; the abort path must leave neither node running
+    import time
+
+    from darts.physics.base.physics import PhysicsBase
+
+    solver, model, engine, log = make_newton(res_seq=[1.0, 1e-9], n_vars=3)
+    model.physics.state_spec = PhysicsBase.StateSpecification.PH
+    simulation = _real_simulation_timer(model)
+
+    def failing_correct_thermal():
+        raise RecoverableEvaluationError("thermal correction flash failure")
+
+    engine.correct_thermal = failing_correct_thermal
+    assert solver.run_timestep(1.0, 0.0) is False
+    update = simulation.node["newton update"]
+    nodes = (update, update.node["thermal correction"])
+    frozen = [node.get_timer() for node in nodes]
+    time.sleep(0.01)
+    assert [node.get_timer() for node in nodes] == frozen
+    assert min(frozen) >= 0.0
+
+
 def test_other_exceptions_still_propagate(make_newton):
     spec = NewtonSpec()
 

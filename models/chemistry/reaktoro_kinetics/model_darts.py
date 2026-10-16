@@ -367,9 +367,9 @@ class Model(DartsModel):
                 break
 
             status.n_linear += n_lin
-            self.timer.node["newton update"].start()
+            self.nonlinear_solver.update_timer.start()
             self.physics.engine.apply_newton_update(dt)
-            self.timer.node["newton update"].stop()
+            self.nonlinear_solver.update_timer.stop()
         # End of newton loop: convergence verdict previously made by the C++
         # post_newtonloop (linear solver rc + residual re-check), now in Python.
         converged = not (status.linear_solver_rc != 0 or

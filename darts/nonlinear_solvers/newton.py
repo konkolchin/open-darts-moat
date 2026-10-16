@@ -260,10 +260,12 @@ class NewtonSolver(NonlinearSolver):
 
     def _timed_thermal_correction(self):
         """``engine.correct_thermal``, timed as ``newton update -> thermal
-        correction`` where the engine applies it (PH formulation with more than one
-        component): it evaluates the operators at the trial state and so generates
-        most of the OBL supporting points of such a model. Elsewhere it is a no-op
-        and is returned untimed, so no empty node appears in the report."""
+        correction`` under the condition of ``engine_base::correct_thermal`` (PH or
+        PS formulation with more than one component): it evaluates the operators at
+        the trial state and so generates OBL supporting points. Otherwise the step
+        is a no-op and is returned untimed, so no empty node appears in the report;
+        an engine without ``apply_thermal_var_correction`` (e.g. the GPU super
+        engine) still shows a near-zero node."""
         engine = self.engine
         physics = self.model.physics
         state_spec = getattr(physics, "state_spec", None)
