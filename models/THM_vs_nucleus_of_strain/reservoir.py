@@ -151,6 +151,17 @@ class UnstructReservoirCustom(UnstructReservoirMech):
             self.timer.node["initialization"].node["mesh_generation"].stop()
             print('Mesh generation finished')
 
+        # box meshes: a vertical fault made of existing faces, in the mesh_fault.msh companion read by
+        # save_fault_traction; mesh.msh itself has no fault group
+        fault_x = getattr(idata.other, 'fault_x', None) if hasattr(idata.other, 'nx') else None
+        if fault_x is not None:
+            base, ext = os.path.splitext(self.mesh_filename)
+            fault_filename = base + '_fault' + ext
+            if (generate_structured_mesh or not os.path.exists(fault_filename)
+                    or os.path.getmtime(fault_filename) < os.path.getmtime(self.mesh_filename)):
+                from fault import write_fault_plane_mesh
+                write_fault_plane_mesh(self.mesh_filename, idata.mesh.fault_tag, x_fault=fault_x)
+
         print('Mesh reading...')
         self.timer.node["initialization"].node["mesh_reading"] = timer_node()
         self.timer.node["initialization"].node["mesh_reading"].start()
@@ -656,9 +667,23 @@ class UnstructReservoirCustom(UnstructReservoirMech):
         n_out = conn_n * np.sign(np.einsum('ij,ij->i', np.array([c.c.values for c in conns]) - c1, conn_n))[:, None]
         sign = np.sign(np.einsum('ij,ij->i', n_out, fault['normals']))
 
+        # weights of the two cells of every fault face in its pressure and temperature: the mean of
+        # both sides, or with idata.other.fault_pressure = 'permeable_side' the cell with the larger
+        # permeability (k_xx) alone - the reservoir where the fault juxtaposes it against a seal -
+        # and the mean where both sides have the same permeability
+        k = np.array([[self.discr.perms[int(i)].values[0] for i in pair] for pair in cells])
+        weights = np.full(cells.shape, 0.5)
+        if getattr(self.idata.other, 'fault_pressure', 'mean') == 'permeable_side':
+            differ = ~np.isclose(k[:, 0], k[:, 1])
+            weights[differ] = np.where(k[differ, :1] > k[differ, 1:], [1., 0.], [0., 1.])
+        # how many sides of a face are reservoir (0, 1, 2): permeability within 10x of the largest one
+        # on the fault; the dip profiles of fault.py shade the depths with reservoir on one or both sides
+        self._fault_reservoir_sides = (k >= 0.1 * k.max()).sum(axis=1).astype(np.int32)
+
         self._fault = fault
         self._fault_conn = order[pos]
         self._fault_cells = cells
+        self._fault_weights = weights
         self._fault_scale = (sign / np.array([c.area for c in conns]))[:, None]
         self._fault_pvd = {}
         self._fault_ok = True
@@ -669,9 +694,11 @@ class UnstructReservoirCustom(UnstructReservoirMech):
         Write <output_directory>/fault<ith_step>.vtu: the fault surface with cell data
           traction (3) total-stress traction [bar], compression positive
           normal   (3) unit fault normal
-          pressure     pore pressure, mean of both sides of the fault [bar]
-          temperature  temperature, mean of both sides of the fault [K] (thermal runs only)
-        and update <output_directory>/fault.pvd.
+          pressure     pore pressure of the two sides of the fault [bar]
+          temperature  temperature of the two sides of the fault [K] (thermal runs only)
+          reservoir_sides  number of sides with reservoir permeability (0, 1, 2)
+        and update <output_directory>/fault.pvd. Pressure and temperature are the mean of both
+        sides, or the more permeable side (idata.other.fault_pressure, see _setup_fault_mapping).
         """
         if not hasattr(self, '_fault_ok'):
             base, ext = os.path.splitext(self.mesh_filename)
@@ -688,16 +715,18 @@ class UnstructReservoirCustom(UnstructReservoirMech):
 
         X = np.array(engine.X, copy=False)
         p_id = self.cell_property.index('pressure')
-        pressure = X[self.n_vars * self._fault_cells + p_id].mean(axis=1)
+        pressure = (X[self.n_vars * self._fault_cells + p_id] * self._fault_weights).sum(axis=1)
 
         from fault import split_by_blocks
         cells = self._fault['cells']
         cell_data = {'traction': split_by_blocks(traction, cells),
                      'normal': split_by_blocks(self._fault['normals'], cells),
-                     'pressure': split_by_blocks(pressure, cells)}
+                     'pressure': split_by_blocks(pressure, cells),
+                     'reservoir_sides': split_by_blocks(self._fault_reservoir_sides, cells)}
         if 'temperature' in self.cell_property:
             t_id = self.cell_property.index('temperature')
-            cell_data['temperature'] = split_by_blocks(X[self.n_vars * self._fault_cells + t_id].mean(axis=1), cells)
+            temperature = (X[self.n_vars * self._fault_cells + t_id] * self._fault_weights).sum(axis=1)
+            cell_data['temperature'] = split_by_blocks(temperature, cells)
         meshio.write(os.path.join(output_directory, 'fault%d.vtu' % ith_step),
                      meshio.Mesh(self._fault['points'], cells, cell_data=cell_data))
 

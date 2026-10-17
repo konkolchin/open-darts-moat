@@ -157,6 +157,11 @@ def input_data_base(thermal=True):
     # if True, run() post-processes the fault vtu files (FSP, Coulomb) and writes the
     # fault_plots; cases without a fault in the mesh have nothing to post-process
     idata.other.plot_fault = True
+    # pore pressure (and temperature) of a fault face in the fault output: 'permeable_side', the cell
+    # with the larger permeability (the reservoir where the fault juxtaposes it against a seal, whose
+    # mean with the seal would halve the depletion; the mean where both sides have the same
+    # permeability), or 'mean' of the cells on its two sides
+    idata.other.fault_pressure = 'permeable_side'
 
     # if True, the mechanics does not feed back into the flow: the porosity update is
     # switched off (reservoir.decouple_geomech), so pressure is unaffected by deformation.
@@ -625,5 +630,9 @@ def input_data_struct_like(model_folder, thermal):
     idata.other.nx, idata.other.ny, idata.other.nz = parse_structured_dims(model_folder)
     # [m] node coordinates of the generated box mesh along x, y, z (sizes nx+1, ny+1, nz+1)
     idata.other.Xc, idata.other.Yc, idata.other.Zc = get_structured_mesh_coordinates(idata)
+    # [m] vertical fault in the YZ plane for the fault output (mesh_fault.msh, fault<N>.vtu); it is
+    # made of existing faces, so it lies on the node plane of Xc nearest to this x on its -x side
+    # (Xc has no plane at 0: the wells there sit in the middle of a cell); None: no fault
+    idata.other.fault_x = 0.0
 
     return idata

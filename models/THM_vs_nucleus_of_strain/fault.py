@@ -9,8 +9,9 @@ Workflow
    idata.mesh.fault_tag, see gen_fault_msh_no_damage_zone.py) with the cell data
      traction  (3)  total-stress traction on the fault [bar], compression positive
      normal    (3)  unit fault normal the traction refers to
-     pressure       pore pressure at the fault, mean of both sides [bar]
-     temperature    temperature at the fault, mean of both sides [K] (thermal runs only)
+     pressure       pore pressure at the fault [bar]: mean of both sides, or the more
+                    permeable side with idata.other.fault_pressure = 'permeable_side'
+     temperature    temperature at the fault, from the same side(s) [K] (thermal runs only)
    and the time series `results/<case>/fault.pvd`.
 
 2. This script reads those files, evaluates the Mohr-Coulomb criterion and the
@@ -91,6 +92,48 @@ def read_fault_mesh(mesh_filename, frac_tag):
         ref = -ref
     normals *= np.where(normals @ ref < 0, -1.0, 1.0)[:, None]
     return {'points': points, 'cells': cells, 'centers': centers, 'areas': areas, 'normals': normals}
+
+
+HEX_FACES = np.array([[0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]])
+
+
+def write_fault_plane_mesh(mesh_filename, fault_tag, x_fault=0.):
+    """
+    Write the `*_fault.msh` companion of a hexahedral box mesh (generate_box_3d): the same
+    mesh plus a vertical fault in the YZ plane, a block of quad faces tagged `fault_tag`.
+    The fault is made of existing faces, so the simulation mesh is unchanged: it lies on
+    the node plane x = const nearest to `x_fault` on its -x side, inside the box.
+
+    :return: (companion mesh file name, x of the fault plane)
+    """
+    msh = meshio.read(mesh_filename)
+    x = msh.points[:, 0]
+    tol = 1e-6 * (x.max() - x.min())
+    planes = np.unique(np.round(x / tol) * tol)
+    planes = planes[(planes <= x_fault + tol) & (planes > x.min() + tol)]  # not the model side x = min
+    if planes.size == 0:
+        raise ValueError(f'no interior node plane at x <= {x_fault} in {mesh_filename}')
+    x_plane = planes.max()
+
+    faces = {}
+    for block in msh.cells:
+        if block.type != 'hexahedron':
+            continue
+        quads = block.data[:, HEX_FACES].reshape(-1, 4)
+        for quad in quads[np.all(np.abs(x[quads] - x_plane) < tol, axis=1)]:
+            # a face inside the box belongs to two cells: keep it once
+            faces.setdefault(tuple(sorted(quad)), quad)
+    quads = np.array(list(faces.values()), dtype=msh.cells[0].data.dtype)
+
+    cells = [(block.type, block.data) for block in msh.cells] + [('quad', quads)]
+    cell_data = {name: list(arrays) + [np.full(len(quads), fault_tag, dtype=arrays[0].dtype)]
+                 for name, arrays in msh.cell_data.items() if name in ('gmsh:physical', 'gmsh:geometrical')}
+    base, ext = os.path.splitext(mesh_filename)
+    fault_filename = base + '_fault' + ext
+    meshio.write(fault_filename, meshio.Mesh(msh.points, cells, cell_data=cell_data),
+                 file_format='gmsh22', binary=False)
+    print('fault plane x = %g m: %d faces tagged %d in %s' % (x_plane, len(quads), fault_tag, fault_filename))
+    return fault_filename, x_plane
 
 
 def split_by_blocks(values, cells):
@@ -451,6 +494,30 @@ def plot_fault_case(case_dir, fields=('FSP',), same_scale=True, out_dir=None, ve
 # 1D profiles along the fault dip
 # ---------------------------------------------------------------------------
 DIP_PROFILE_FIELDS = ['pressure', 'temperature', 'sigma_n', 'sigma_n_eff', 'tau', 'mcc', 'FSP']
+# background of the dip profiles by the reservoir_sides of the fault faces, as in
+# models/displaced_fault_reactivation: reservoir on one side, on both sides (the juxtaposition window)
+RESERVOIR_SIDE_BANDS = {1: ('olive', 'reservoir on one side'), 2: ('palegoldenrod', 'reservoir on both sides')}
+
+
+def shade_reservoir_sides(axes, z_top, z_bottom, sides, alpha=0.3):
+    """
+    Shade the depths of a column of fault faces (sorted by depth) on every axis of a dip
+    profile by how many sides of the fault are reservoir (RESERVOIR_SIDE_BANDS; no shading
+    where neither is), with dashed lines where that number changes.
+
+    :param z_top, z_bottom: depth range of every face [m]
+    :param sides: reservoir_sides of every face (0, 1, 2)
+    :return: legend handles of the bands drawn
+    """
+    from matplotlib.patches import Patch
+    for ax in axes:
+        for top, bottom, n in zip(z_top, z_bottom, sides):
+            if n in RESERVOIR_SIDE_BANDS:
+                ax.axhspan(top, bottom, color=RESERVOIR_SIDE_BANDS[n][0], alpha=alpha, lw=0, zorder=0)
+        for k in np.flatnonzero(np.diff(sides)) + 1:
+            ax.axhline(0.5 * (z_bottom[k - 1] + z_top[k]), color='k', ls='--', lw=1, zorder=1)
+    return [Patch(color=color, alpha=alpha, label=label)
+            for n, (color, label) in RESERVOIR_SIDE_BANDS.items() if n in set(np.asarray(sides).tolist())]
 
 
 def plot_fault_dip_profiles(case_dir, strike=None, steps=None, friction=0.6, cohesion=0.,
@@ -544,12 +611,18 @@ def plot_fault_dip_profiles(case_dir, strike=None, steps=None, friction=0.6, coh
 
     axes[panel_of['mcc']].axvline(0., color='k', lw=1, ls=':')
     axes[panel_of['FSP']].axvline(friction, color='k', lw=1, ls='--', label='friction %g' % friction)
+    band_handles = []
+    if 'reservoir_sides' in data:  # fault files written before the field existed have no bands
+        z_faces = [m.points[faces[i], 2] for i in column]
+        band_handles = shade_reservoir_sides(axes, np.array([zf.min() for zf in z_faces]),
+                                             np.array([zf.max() for zf in z_faces]), data['reservoir_sides'][column])
     axes[0].invert_yaxis()
     axes[0].set_ylabel('depth [m]')
     for ax, (_, xlabel) in zip(axes, panels):
         ax.set_xlabel(xlabel)
         ax.grid(True, alpha=0.3)
-    axes[-1].legend(fontsize=8, loc='best')
+    handles, labels = axes[-1].get_legend_handles_labels()
+    axes[-1].legend(handles + band_handles, labels + [h.get_label() for h in band_handles], fontsize=8, loc='best')
     fig.suptitle('%s: fault dip profile at along strike %.0f m (friction %g, cohesion %g bar)'
                  % (os.path.basename(os.path.normpath(case_dir)), strike, friction, cohesion))
     fig.tight_layout()
