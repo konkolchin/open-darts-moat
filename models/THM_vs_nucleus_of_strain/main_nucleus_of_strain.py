@@ -143,9 +143,32 @@ def get_volume_cell_data(mesh_data, name):
     return np.concatenate(arrays, axis=0)
 
 
-def read_thm_solution_from_vtk(m, folder : str, timestep: int):
+def read_flow_changes(flow_folder, timestep, centroids, time_days=None):
+    """
+    Pressure [MPa] and temperature [K] changes from timestep 0 of the flow solution in flow_folder (the TH
+    run, main_TH.run_TH) at the cells with the given centres: the TH discretizer may number the cells
+    differently, so they are matched by their centres.
+    :param time_days: time of the THM step the changes replace; a TH step at another time is an error
+    """
+    from compare_TH_THM import read_cells, cell_map
+    if time_days is not None:
+        th_time = vtk_step_time_days(flow_folder, timestep)
+        if abs(th_time - time_days) > 1e-6 * max(1.0, time_days):
+            raise ValueError(f'{flow_folder}/solution{timestep}.vtu is at t={th_time:g} days, '
+                             f'the THM step at t={time_days:g} days')
+    c0, sol0 = read_cells(os.path.join(flow_folder, 'solution0.vtu'))
+    _, sol = read_cells(os.path.join(flow_folder, f'solution{timestep}.vtu'))
+    idx = cell_map(c0, centroids)
+    dp = (sol['pressure'] - sol0['pressure'])[idx] * bars2mpa
+    dt = (sol['temperature'] - sol0['temperature'])[idx]
+    return dp, dt
+
+
+def read_thm_solution_from_vtk(m, folder : str, timestep: int, flow_folder=None):
     # THM solution at `timestep` and its change from timestep 0 (p, T, displacements, strains, stresses),
-    # plus the prisms of the reservoir cells that are the sources of the nucleus-of-strain solution
+    # plus the prisms of the reservoir cells that are the sources of the nucleus-of-strain solution.
+    # flow_folder: take the p, T changes (the sources) from the TH run there instead (read_flow_changes);
+    # displacements and stresses stay the THM ones, which the nucleus-of-strain solution is compared with
     thm_sol = thm_solution()
 
     msh_initial = read_vtk_darts_solution(folder=folder, timestep=0)
@@ -187,6 +210,14 @@ def read_thm_solution_from_vtk(m, folder : str, timestep: int):
 
     prisms, centroids, quadrature_prisms, cell_sizes = geomech_init_geometry(msh_initial)
     print('\tprisms all', prisms.shape[0])
+
+    if flow_folder is not None:
+        # geomech_init_geometry returns the centres as Y, X, Z
+        dp, dt = read_flow_changes(flow_folder, timestep, centroids[:, [1, 0, 2]],
+                                   time_days=vtk_step_time_days(folder, timestep))
+        print('\tp, T changes from the TH run %s: max |dp(TH) - dp(THM)| = %.3g MPa, max |dT(TH) - dT(THM)| = %.3g K'
+              % (flow_folder, np.abs(dp - thm_sol.delta_pressure).max(), np.abs(dt - thm_sol.delta_temperature).max()))
+        thm_sol.delta_pressure, thm_sol.delta_temperature = dp, dt
 
     #perm_threshold_for_prisms = 1e-6
     perm_threshold_for_prisms = 0 # do not use [rsv] filtering
@@ -339,10 +370,141 @@ def plot_plan_view(thm_sol, idata, wells_type, thermal, output_folder):
         plt.close(fig)
         print(f'Saving {fname}, min={v.min():.4g}, max={v.max():.4g}')
 
-def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_gpu=False, read_from_cache=False):
+def nucleus_total_stress(g, thm_sol, points, use_adaptive):
+    """
+    Total stress change [MPa] of the nucleus-of-strain solution at `points` (rows Y, X, Z), as a
+    (n, 3, 3) tensor in the X, Y, Z frame, compression positive, pore pressure and temperature together.
+    The solution returns Voigt rows xx, yy, zz, yz, xz, xy.
+    """
+    # native byte order: the C++ binding rejects the explicit little-endian floats meshio reads
+    points = np.ascontiguousarray(points, dtype=np.dtype('=f8'))
+    if use_adaptive:
+        res = g.calc_strain_stress_adaptive_cpp(points, thm_sol.delta_pressure_rsv, thm_sol.delta_temperature_rsv)
+    else:
+        res = g.calc_strain_stress_cpp(points, thm_sol.prisms_rsv, thm_sol.delta_pressure_rsv,
+                                       thm_sol.delta_temperature_rsv)
+    xx, yy, zz, yz, xz, xy = res[8]  # total stress, pore pressure + temperature
+    return np.stack([np.stack([xx, xy, xz], axis=-1),
+                     np.stack([xy, yy, yz], axis=-1),
+                     np.stack([xz, yz, zz], axis=-1)], axis=1)
+
+
+def compare_fault_stability(g, thm_sol, folder, timestep, output_folder, use_adaptive, friction, cohesion,
+                            point=None):
+    """
+    Fault stability from the nucleus-of-strain stresses against THM, at the faces of the THM fault
+    output (fault<N>.vtu, reservoir.save_fault_traction).
+
+    The nucleus-of-strain stress change is evaluated on both sides of every face, a quarter of its
+    shortest edge off it (inside the two cells: the pore-pressure term of the total stress differs
+    across a fault that juxtaposes reservoir and seal), and the two traction changes are averaged.
+    Added to the THM traction of step 0 (the equilibrium state), and with the THM fault pore pressure,
+    they give sigma_n, sigma_n_eff, tau, mcc and FSP (fault.fault_stability), compared with the THM
+    values of step `timestep`. Writes into output_folder fault_thm_vs_nos.vtu (both, and THM - nucleus
+    of strain), FSP maps and a dip profile through `point` (default: the THM face with the largest FSP).
+    """
+    import fault as fault_pp
+    files = {fault_pp._step_of(f): f for f in fault_pp._fault_files(folder)}
+    if timestep not in files or 0 not in files:
+        print(f'fault comparison skipped: no fault0.vtu / fault{timestep}.vtu in {folder}')
+        return
+    m0, mt = meshio.read(files[0]), meshio.read(files[timestep])
+    d0 = {k: np.concatenate(v) for k, v in m0.cell_data.items()}
+    dt = {k: np.concatenate(v) for k, v in mt.cell_data.items()}
+    faces = [face for block in mt.cells for face in block.data]
+    centers = np.array([mt.points[f].mean(axis=0) for f in faces])
+    min_edge = np.array([np.linalg.norm(mt.points[f] - mt.points[np.roll(f, 1)], axis=1).min() for f in faces])
+    normal = dt['normal']
+
+    # traction change on both sides, averaged; the solution takes points as rows Y, X, Z
+    dtraction = np.zeros_like(normal)
+    for side in (-1., 1.):
+        p = centers + side * 0.25 * min_edge[:, None] * normal
+        stress = nucleus_total_stress(g, thm_sol, np.array([p[:, 1], p[:, 0], p[:, 2]]), use_adaptive)
+        dtraction += 0.5 * np.einsum('nij,nj->ni', stress, normal) * 10.  # MPa -> bar
+    pressure = dt['pressure']  # the same fault pore pressure as THM
+    thm = fault_pp.fault_stability(dt['traction'], normal, pressure, friction=friction, cohesion=cohesion)
+    nos = fault_pp.fault_stability(d0['traction'] + dtraction, normal, pressure, friction=friction, cohesion=cohesion)
+    thm0 = fault_pp.fault_stability(d0['traction'], normal, d0['pressure'], friction=friction, cohesion=cohesion)
+    thm['delta_FSP'], nos['delta_FSP'] = thm['FSP'] - thm0['FSP'], nos['FSP'] - thm0['FSP']
+
+    fields = ['sigma_n', 'sigma_n_eff', 'tau', 'mcc', 'FSP', 'delta_FSP']
+    cell_data = {'normal': normal, 'pressure': pressure}
+    if 'reservoir_sides' in dt:
+        cell_data['reservoir_sides'] = dt['reservoir_sides']
+    for f in fields:
+        cell_data[f + '_thm'], cell_data[f + '_nos'] = thm[f], nos[f]
+        cell_data[f + '_diff'] = thm[f] - nos[f]
+    cells = [(block.type, block.data) for block in mt.cells]
+    vtu = os.path.join(output_folder, 'fault_thm_vs_nos.vtu')
+    meshio.write(vtu, meshio.Mesh(mt.points, cells, cell_data={k: fault_pp.split_by_blocks(v, cells)
+                                                                   for k, v in cell_data.items()}))
+
+    print(f'fault stability at step {timestep}, THM vs nucleus of strain (friction {friction:g}, cohesion {cohesion:g} bar):')
+    for f in fields:
+        a, b = thm[f], nos[f]
+        ok = np.isfinite(a) & np.isfinite(b)
+        print(f'  {f:12s} THM min/mean/max {np.nanmin(a):9.3f} {np.nanmean(a):9.3f} {np.nanmax(a):9.3f}   '
+              f'nucleus {np.nanmin(b):9.3f} {np.nanmean(b):9.3f} {np.nanmax(b):9.3f}   '
+              f'max |diff| {np.abs(a[ok] - b[ok]).max():8.3f}')
+    print(f'  slip area: THM {(thm["mcc"] > 0).mean() * 100:.2f} %, nucleus of strain {(nos["mcc"] > 0).mean() * 100:.2f} %')
+
+    # FSP maps, the same color range for both
+    finite = np.concatenate([thm['FSP'][np.isfinite(thm['FSP'])], nos['FSP'][np.isfinite(nos['FSP'])]])
+    for f, cmap, lims, title in [('FSP_thm', 'viridis', (finite.min(), finite.max()), 'FSP, THM'),
+                                 ('FSP_nos', 'viridis', (finite.min(), finite.max()), 'FSP, nucleus of strain'),
+                                 ('FSP_diff', 'coolwarm', None, 'FSP, THM - nucleus of strain')]:
+        vmin, vmax = lims if lims else (-np.nanmax(np.abs(cell_data[f])), np.nanmax(np.abs(cell_data[f])))
+        fault_pp.plot_fault_field(vtu, f, os.path.join(output_folder, f'fault_{f}.png'), vmin=vmin, vmax=vmax,
+                                  cmap=cmap, title=f'{title}, step {timestep}')
+
+    # dip profile: the column of faces through the along-strike position of `point`
+    strike_dir, _ = fault_pp.fault_plane_axes(normal.mean(axis=0))
+    u = mt.points @ strike_dir
+    u_origin = u.min()
+    u_min = np.array([u[f].min() for f in faces]) - u_origin
+    u_max = np.array([u[f].max() for f in faces]) - u_origin
+    if point is not None:
+        strike = float(np.asarray(point, dtype=float) @ strike_dir - u_origin)
+    else:
+        i = np.nanargmax(thm['FSP'])
+        strike = 0.5 * (u_min[i] + u_max[i])
+    column = np.flatnonzero((u_min <= strike) & (strike < u_max))
+    column = column[np.argsort(centers[column, 2])]
+    z = centers[column, 2]
+    panels = [('sigma_n_eff', "effective normal stress $\\sigma'_n$ [bar]"), ('tau', 'shear stress $\\tau$ [bar]'),
+              ('mcc', 'Coulomb stress [bar]'), ('FSP', 'FSP [-]'), ('delta_FSP', '$\\Delta$FSP [-]')]
+    fig, axes = plt.subplots(1, len(panels), sharey=True, figsize=(3.4 * len(panels), 6.5))
+    for ax, (f, label) in zip(axes, panels):
+        ax.plot(thm[f][column], z, '-o', ms=3, color='blue', label='THM')
+        ax.plot(nos[f][column], z, '--s', ms=3, color='red', label='nucleus of strain')
+        ax.set_xlabel(label)
+        ax.grid(True, alpha=0.3)
+    axes[[p[0] for p in panels].index('mcc')].axvline(0., color='k', lw=1, ls=':')
+    axes[[p[0] for p in panels].index('FSP')].axvline(friction, color='k', lw=1, ls='--', label=f'friction {friction:g}')
+    bands = []
+    if 'reservoir_sides' in dt:
+        z_faces = [mt.points[faces[i], 2] for i in column]
+        bands = fault_pp.shade_reservoir_sides(axes, np.array([zf.min() for zf in z_faces]),
+                                               np.array([zf.max() for zf in z_faces]), dt['reservoir_sides'][column])
+    axes[0].invert_yaxis()
+    axes[0].set_ylabel('depth [m]')
+    handles, labels = axes[-2].get_legend_handles_labels()
+    axes[-1].legend(handles + bands, labels + [h.get_label() for h in bands], fontsize=8, loc='best')
+    fig.suptitle(f'fault dip profile at along strike {strike:.0f} m, step {timestep}: THM vs nucleus of strain')
+    fig.tight_layout()
+    png = os.path.join(output_folder, f'fault_dip_profile_strike{strike:.0f}m.png')
+    fig.savefig(png, dpi=150)
+    plt.close(fig)
+    print('fault comparison ->', vtu, 'and', png)
+
+
+def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_gpu=False, read_from_cache=False,
+                                  flow_solution='THM'):
     # Compute the nucleus-of-strain solution from the THM p, T changes at `timestep` and compare it with
-    # the THM displacements and stresses. `modes` selects the outputs: 'plot_2d_slices', 'plot_vertic_line',
-    # 'print_at_point', 'check_initial', '2d_slices_41_71', 'plot_2d_thm_41_vs_71'.
+    # the THM displacements and stresses. flow_solution='TH' takes the p, T changes from the TH run
+    # (main_TH.run_TH, results/TH_<THM folder>) instead; the THM run is still needed for the comparison. `modes` selects the outputs: 'plot_2d_slices', 'plot_vertic_line',
+    # 'print_at_point', 'check_initial', '2d_slices_41_71', 'plot_2d_thm_41_vs_71', 'fault' (fault stability, compare_fault_stability).
     # init the nucleus-of-strain solution
     from darts.physics.geomechanics.nucleus_of_strain.nucleus_of_strain import geomech
     g = geomech()
@@ -386,7 +548,13 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
     else:
         print('PLATFORM = cpu')
 
-    thm_sol = read_thm_solution_from_vtk(m, folder=folder, timestep=timestep)
+    if flow_solution not in ('THM', 'TH'):
+        raise ValueError(f"flow_solution must be 'THM' or 'TH', got {flow_solution!r}")
+    flow_folder = None
+    if flow_solution == 'TH':
+        from main_TH import get_output_directory_TH
+        flow_folder = get_output_directory_TH(case)
+    thm_sol = read_thm_solution_from_vtk(m, folder=folder, timestep=timestep, flow_folder=flow_folder)
     g.centroids = thm_sol.rsv_centroids
     use_adaptive_proxy = thm_sol.quadrature_prisms_rsv is not None
     if use_adaptive_proxy:
@@ -397,9 +565,17 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
         )
         print('UNSTRUCTURED NUCLEUS OF STRAIN = adaptive four-point tetrahedron, near factor 2.5')
 
-    output_folder = os.path.join(thm_sol.folder, 'thm_vs_nucleus_plots_timestep_' + str(timestep))
+    # sources from the TH run: a folder of their own, so the plots from the THM sources are kept
+    plots_name = 'thm_vs_nucleus_plots_timestep_' if flow_solution == 'THM' else 'thm_vs_nucleus_from_TH_plots_timestep_'
+    output_folder = os.path.join(thm_sol.folder, plots_name + str(timestep))
     os.makedirs(output_folder, exist_ok=True)
     write_plot_time_file(output_folder, vtk_step_time_days(folder, timestep), timestep)
+
+    if 'fault' in modes:  # FSP etc. from the nucleus-of-strain stresses vs THM, at the THM fault faces
+        o = m.idata.other
+        well = o.inj_well_coords if wells_type in ('inj', 'doublet') else o.prod_well_coords
+        compare_fault_stability(g, thm_sol, folder, timestep, output_folder, use_adaptive_proxy, g.friction,
+                                g.cohesion, point=[well[0], well[1], 0.5 * (o.rsv_top + o.rsv_bottom)])
 
     def find_cell_by_point(point):
         # find an index of the cell, closest to the desired point
@@ -1314,8 +1490,8 @@ if __name__ == '__main__':
     #cases += ['rect_71x71x66_check_analytical']
     # THM: doublet at (0, +-2 km), 100 years of injection then 5 years shut in (cases/check_analytical.py)
     #cases += ['thm_rect_17x17x15_check_analytical']
-    cases += ['thm_rect_41x41x66_check_analytical']
-    modes += ['print_at_point'] # compare both THM and nucleus-of-strain solution versus analytical solution
+    #cases += ['thm_rect_41x41x66_check_analytical']
+    #modes += ['print_at_point'] # compare both THM and nucleus-of-strain solution versus analytical solution
 
     # isothermal
     #cases += ['rect_41x41x66'] # without mesh refinement
@@ -1327,13 +1503,25 @@ if __name__ == '__main__':
     #cases += ['thm_rect_71x71x66'] # refined middle and tips
     #cases += ['thm_rect_97x97x90'] # the mesh is also horizontally refined at the doublet locations
 
+    # vertical fault with a 200 m offset, hexahedral mesh (gen_fault_msh_vertical_hex)
+    #cases += ['homog_vertical_hex']
+    # its isothermal analytical check: two producers, one each side of the fault (BHP 200 bar below the initial pressure), 1000 mD reservoir, 1e-6 mD around it, 10 years
+    cases += ['homog_vertical_hex_check_analytical']
+
     run_thm = True  # runs THM simulation first, then the nucleus-of-strain solution
     #run_thm = False # don't recompute THM (use vtk files from its previous run)
+
+    # where the p, T changes (the sources of the nucleus-of-strain solution) come from: 'THM', or 'TH' for
+    # the TH run without mechanics (main_TH.py; thermal cases), compared with the THM stresses all the same
+    flow_solution = 'THM'
+    #flow_solution = 'TH'
+    run_th = True  # with flow_solution = 'TH': run the TH simulation first (False: use its previous vtk files)
 
     #modes += ['check_initial'] # check initial pressure and stress for THM
     modes += ['plot_horiz_line']
     modes += ['plot_vertic_line']
     modes += ['plot_2d_slices']
+    modes += ['fault']  # FSP etc. from the nucleus-of-strain stresses vs THM on the fault (cases with a fault output)
     #modes += ['2d_slices_41_71'] # coarse mesh THM (nx=41) => finer eval points in the nucleus-of-strain solution (nx=71) and compare it against finer THM (nx=71); only if case ='rect_41x41x66'
     #modes += ['plot_2d_thm_41_vs_71']  # compare delta_pressure: THM rect_41x41x66 vs THM rect_71x71x66. This doesn't run the nucleus-of-strain solution
 
@@ -1369,6 +1557,11 @@ if __name__ == '__main__':
             run(model_folder=case, decouple_geomech=True, plot_vtk_timesteps=[0, -1])  # THM plots of the initial and last timesteps, as main.py
         t2 = datetime.now()
         thm_time = t2 - t1
+        if flow_solution == 'TH' and run_th:
+            from main_TH import run_TH
+            t1 = datetime.now()
+            run_TH(case)
+            print('TH    time', datetime.now() - t1)
 
         # run the nucleus-of-strain solution
         if 'plot_horiz_line' in modes:
@@ -1387,7 +1580,7 @@ if __name__ == '__main__':
             t1 = datetime.now()
             run_geomech_nucleus_of_strain(case=case, modes=modes,
                               timestep=timestep, n_threads=n_threads, use_gpu=use_gpu,
-                              read_from_cache=read_from_cache)
+                              read_from_cache=read_from_cache, flow_solution=flow_solution)
             t2 = datetime.now()
             proxy_time = t2 - t1
 
