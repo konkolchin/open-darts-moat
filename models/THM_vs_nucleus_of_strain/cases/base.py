@@ -191,6 +191,18 @@ def input_data_base(thermal=True):
     # inside the reservoir interval, so it follows a case that moves the reservoir
     idata.other.check_stress_depth = 2200.0
 
+    # initial stress the fault output and the *_geo vtk fields start from (notes/initial_stresses_heter.md):
+    # 'equilibrium', the stress of the equilibration step, or 'geostatic', a laterally uniform
+    # state prescribed from the overburden weight (check_equil.geostatic_stress) to which the
+    # THM-induced change since step 0 is added. The equilibration step runs in both modes, it
+    # still sets the reference volumetric strain; only its stress is replaced.
+    idata.other.initial_stress = 'equilibrium'
+    # parameters of 'geostatic': horizontal-to-vertical effective stress ratios kx, ky and the
+    # biot coefficient they are applied with, one value each for the whole domain. None: K0 =
+    # nu/(1-nu) and the biot of the first matrix tag (the reservoir). Sv is integrated down the
+    # column at equil_column_xy.
+    idata.other.geostatic = dict(kx=None, ky=None, biot=None)
+
     _set_obl(idata)
     return idata
 

@@ -38,6 +38,7 @@
     - reworked mesh generation, externally generated meshes, mesh checker (`check_mesh.py`);
     - fault stability analysis and plotting
     - equilibrium (K0) check;
+    - geostatic initial stress (`idata.other.initial_stress = 'geostatic'`, default in `heter`): a laterally uniform K0 state plus the THM-induced change replaces the equilibrated stress on the fault and in the `*_geo` vtk fields;
     - temperature-dependent water viscosity (`MaoDuan2009Shifted`) and density;
     - optional discretization cache (`idata.other.cache_discretization`, off by default);
     - checked in the pipelines (`rect_17x17x15`);

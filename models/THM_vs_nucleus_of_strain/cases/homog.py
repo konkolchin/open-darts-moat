@@ -117,6 +117,14 @@ def _homog(idata):
 
     return idata
 
+def homog_geostatic():
+    # homog starting from the prescribed geostatic stress: with one nu in the whole domain it is the
+    # uniaxial-strain state the equilibration step reaches, so it checks the geostatic path
+    idata = homog()
+    idata.other.initial_stress = 'geostatic'
+    return idata
+
+
 def homog_zero_rate():
     # homog with the wells shut in (rate 0): checks the initial state, nothing should change
     return set_zero_rate(homog())

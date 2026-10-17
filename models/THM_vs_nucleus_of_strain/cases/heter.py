@@ -18,7 +18,7 @@ def heter():
     idata.rock.E = np.array([E_sand, E_shale, E_shale])
 
     # Poisson ratio
-    nu_sand  = 0.20  
+    nu_sand  = 0.20
     nu_shale = 0.25
     idata.rock.nu = np.array([nu_sand, nu_shale, nu_shale])
 
@@ -32,6 +32,18 @@ def heter():
     # the geometry is the homog one, but the mesh folder follows the case name so a later
     # geometry change here cannot silently reuse the homog mesh
 
+    # the equilibration step shears the fault where the sand and shale columns face each other,
+    # since each wants its own uniaxial-strain state (notes/initial_stresses_heter.md); start the
+    # fault from a laterally uniform geostatic state instead, with the reservoir K0 and biot
+    idata.other.initial_stress = 'geostatic'
+
+    return idata
+
+
+def heter_equilibrium():
+    # heter with the initial stress of the equilibration step, to compare against the geostatic one
+    idata = heter()
+    idata.other.initial_stress = 'equilibrium'
     return idata
 
 

@@ -233,6 +233,7 @@ HTML and PDF summary reports (`proxy_vs_thm_2d.html`, `proxy_vs_thm_report.pdf`)
 - Fluid: single phase, single component (water). No phase equilibrium or compositional flash is needed; the single component fills the pore space with saturation = 1.
 - Solver: CPR-preconditioned GMRES (`cpu_gmres_fs_cpr`).
 - Mechanical equilibrium is found by running a large fictitious timestep (`dt = 1e8` days) before the actual simulation starts; subsequent displacements are reported relative to that initial state.
+- Initial stress (`idata.other.initial_stress`): `'equilibrium'` (default) uses the stress of the equilibration step. `'geostatic'` (`heter`, `homog_geostatic`) prescribes a laterally uniform state instead, Sv from the overburden weight down the `equil_column_xy` column and Sh_x,y = k_x,y (Sv - biot p) + biot p with one `idata.other.geostatic = dict(kx, ky, biot)` for the whole domain (None: K0 and biot of the reservoir), and adds the THM-induced change since step 0 to it. This removes the shear the equilibration puts on the fault where layers with different E and nu face each other (`notes/initial_stresses_heter.md`). It applies to the fault `traction` (the equilibrated one is kept as `traction_equil`) and to the `tot_stress_geo` / `eff_stress_geo` vtk fields; `heter_equilibrium` keeps the equilibrated stress.
 - Wells are placed by finding the mesh cell whose centroid is closest to the requested (X, Y, Z) perforation coordinate; well index is computed using the Peaceman formula.
 
 **Optional: temperature-dependent fluid properties** (`model.py`)
@@ -269,7 +270,7 @@ All output is written under `results/<physics_type>_<wells_type>_<case>/`.
 
 | File | Description |
 |------|-------------|
-| `solution<N>.vtu` | Per-timestep VTK unstructured grid (written by `reservoir.py`). Cell fields: `pressure` [bar], `temperature` [K], `ux`/`uy`/`uz` (displacements relative to the geomechanical equilibrium state) [m], `tot_stress` (total stress, 6-component Voigt) [bar], `eff_stress`, `delta_tot_stress`, `delta_eff_stress`, `delta_pressure`, `delta_temperature`, `strain`, `perm` (full 3×3 permeability tensor) [mD], `E` [bar], `poisson`, `poro`, `viscosity` [cP]. |
+| `solution<N>.vtu` | Per-timestep VTK unstructured grid (written by `reservoir.py`). Cell fields: `pressure` [bar], `temperature` [K], `ux`/`uy`/`uz` (displacements relative to the geomechanical equilibrium state) [m], `tot_stress` (total stress, 6-component Voigt) [bar], `eff_stress`, `delta_tot_stress`, `delta_eff_stress`, `tot_stress_geo` / `eff_stress_geo` (geostatic initial stress only), `delta_pressure`, `delta_temperature`, `strain`, `perm` (full 3×3 permeability tensor) [mD], `E` [bar], `poisson`, `poro`, `viscosity` [cP]. |
 | `solution.pvd` | ParaView collection file referencing all `.vtu` timesteps. |
 | `fault<N>.vtu`, `fault.pvd` | Fault surface (cases with `mesh_fault.msh` only). Cell fields: `traction` (total stress, compression positive) [bar], `normal`, `pressure` [bar], `temperature` [K] (thermal runs); after `fault.py` also `sigma_n`, `sigma_n_eff`, `tau`, `mcc` [bar], `FSP`, `slip`. |
 | `fault_slip.csv`, `fault_slip_vs_time.png` | FSP (mean/max) and slipping fault area per report step, written by `fault.py`. |
