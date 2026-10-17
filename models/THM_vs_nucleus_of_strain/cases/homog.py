@@ -1,5 +1,6 @@
 import numpy as np
 from cases.base import (
+    base_HM,
     base_THM,
     set_zero_rate,
     set_depth_shift,
@@ -18,7 +19,11 @@ def homog():
     # Homogeneous geomechanical properties (E, nu, Biot, thermal expansion) only: porosity,
     # permeability and the thermal properties differ between the reservoir and the over- and
     # underburden (per mesh tag, below). heter adds heterogeneous geomechanical properties.
-    idata = base_THM()
+    return _homog(base_THM())
+
+
+def _homog(idata):
+    # the homog geometry, wells and rock on top of a base: base_THM (homog) or base_HM
 
     # override permeability (default is 10 mD)
     #idata.rock.permx = idata.rock.permy = idata.rock.permz = 1000.0  # [mD]
@@ -94,7 +99,7 @@ def homog():
     rcond_sand  = 3.0 * 86.4  # [kJ/m/day/K]
     rcond_shale = 2.2 * 86.4  # [kJ/m/day/K]
     idata.rock.thermal_conductivity = np.array([rcond_sand, rcond_shale, rcond_shale])
-    
+
     idata.rock.E = 20.0 * 1e4   # [bars]
     # the Poisson ratio comes from base.py (0.25), and with it K0 = nu/(1-nu) = 1/3
 
@@ -165,6 +170,41 @@ def homog_offset0_dip80_biot07():
     idata = homog_offset0_dip80()
     idata.rock.biot = 0.7
     recompute_rock_derived(idata)
+    return idata
+
+def homog_vertical_hex():
+    # homog with a vertical fault on a hexahedral mesh (gen_fault_msh_vertical_hex, see
+    # main.generate_unstructured_mesh); the reservoir, the offset and the wells are those of homog
+    idata = homog()
+    idata.other.mesh_generator = 'vertical_hex'
+    idata.other.fault_dip = 90.0
+    return idata
+
+def homog_vertical_hex_check_analytical():
+    # isothermal homog_vertical_hex for the poroelastic uniaxial-strain formula: two producers, 500 m
+    # east (PRD1, the homog producer) and 500 m west (PRD2) of the fault, one in each offset reservoir
+    # block, under BHP control (initial pressure - delta_p) for 10 years (base_HM). The reservoir covers the whole domain, which with the roller sides is a
+    # laterally infinite layer; with 1000 mD in it and an impermeable surrounding its pressure change
+    # becomes nearly uniform on both sides of the fault (they connect where the offset layers overlap).
+    idata = _homog(base_HM())
+    idata.other.mesh_generator = 'vertical_hex'
+    idata.other.fault_dip = 90.0
+    idata.other.wells_type = 'prod'
+    x_fault = idata.other.domain_w / 2.
+    east, west = list(idata.other.prod_well_coords), list(idata.other.prod_well_coords)
+    west[0] = 2 * x_fault - east[0]  # mirrored across the fault
+    idata.other.prod_wells_coords = [east, west]
+    # [bar] the BHP target is taken from the pressure of the shallowest perforation, ~225 bar here
+    # (2270 m), so a drawdown above that would ask for a negative BHP
+    idata.other.bhp_delta_p = idata.other.delta_p = 200.0
+    perm = np.array([1000.0, 1e-6, 1e-6])  # [mD] reservoir, overburden, underburden; isotropic
+    idata.rock.permx = idata.rock.permy = idata.rock.permz = perm
+    idata.rock.perm_non_rsv = 1e-6  # [mD]
+    return idata
+
+def homog_vertical_hex_offset0():
+    idata = homog_vertical_hex()
+    idata.other.fault_offset = 0.0
     return idata
 
 def homog_offset0_dip89():

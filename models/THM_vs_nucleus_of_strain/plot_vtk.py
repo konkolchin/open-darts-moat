@@ -465,16 +465,22 @@ def plot_vtk_pyvista(output_dir, idata, contour=False, tstep_to_plot=-1, use_mes
     # it (e.g. homog), which idata.other.plot_rsv_lines = False signals
     rsv_lines_z = [rsv_top, rsv_bottom] if getattr(idata.other, 'plot_rsv_lines', True) else []
     rsv_xy = idata.other.rsv_xy
-    prod_well = list(getattr(idata.other, 'prod_well_coords', []))  # [x, y, z1, z2]
-    inj_well = list(getattr(idata.other, 'inj_well_coords', []))
+    # only the wells of wells_type: a case may keep the coordinates of a well it does not have
+    # (the doublet of input_data_base stays in idata when base_HM switches to one injector)
+    wells_type = getattr(idata.other, 'wells_type', 'doublet')
+    prod_well = list(getattr(idata.other, 'prod_well_coords', []) if wells_type in ('prod', 'doublet') else [])  # [x, y, z1, z2]
+    inj_well = list(getattr(idata.other, 'inj_well_coords', []) if wells_type in ('inj', 'doublet') else [])
 
-    # X positions / colors of well marker lines (only the wells that exist)
+    # X positions / colors of well marker lines (only the wells that exist); a case may list
+    # several wells of a kind (prod_wells_coords / inj_wells_coords), prod_well / inj_well are the first
     well_markers = []  # (x_well, color)
     if getattr(idata.other, 'plot_wells', True):
         if prod_well:
-            well_markers.append((prod_well[0], 'red'))
+            for well in getattr(idata.other, 'prod_wells_coords', None) or [prod_well]:
+                well_markers.append((well[0], 'red'))
         if inj_well:
-            well_markers.append((inj_well[0], 'cyan'))
+            for well in getattr(idata.other, 'inj_wells_coords', None) or [inj_well]:
+                well_markers.append((well[0], 'cyan'))
     # domain center = midpoint between wells (used for the central reference line and 1D 'center' profile)
     well_xs = [w[0] for w in (prod_well, inj_well) if w]
     center_x = float(np.mean(well_xs)) if well_xs else 0.0

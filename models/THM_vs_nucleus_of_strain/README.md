@@ -57,6 +57,7 @@ THM_vs_nucleus_of_strain/
 ├── check_mesh.py                # Mesh consistency checker
 ├── gen_fault_msh.py             # gmsh generator: fault with a damage zone (damage_zone)
 ├── gen_fault_msh_no_damage_zone.py  # gmsh generator: fault without a damage zone (homog, heter, ...)
+├── gen_fault_msh_vertical_hex.py    # gmsh generator: vertical fault without a damage zone, hexahedra (homog_vertical_hex)
 ├── cases/
 │   ├── base.py                  # input_data_base(), input_data_struct_like(), rock-property checks and modifiers
 │   ├── case_1.py                # case_1..case_4: per-tag properties on an externally generated mesh (example)
@@ -116,12 +117,13 @@ Using `set_props_by_tags=True` lets each tag carry its own full rock-property se
 |------|-----------|----------|
 | `damage_zone` | `gen_fault_msh.py` | 3D fault with a damage zone on both sides; the well planes make an angle with the fault strike. `damage_zone_mesh_<size>m` selects a far-field gmsh size [m] (the well size keeps the 1:20 ratio). |
 | `homog`, `heter` | `gen_fault_msh_no_damage_zone.py` | Fault without a damage zone, 20 × 20 km, 5 km deep, extruded in layers along Y. `homog`: homogeneous properties; `heter`: sand reservoir, shale over/underburden through mesh tags. |
+| `homog_vertical_hex` | `gen_fault_msh_vertical_hex.py` | As `homog`, but the fault is vertical (dip 90°) and the mesh is hexahedral: a grid of blocks with z breaks at both sides' reservoir top and bottom, so the offset (`fault_offset`, juxtaposition) is kept with matching faces on the fault; cells of `0.1 * mesh_lc` at the fault and over its depth range, graded to `mesh_lc` (61 k cells at the defaults). `_offset0`: no offset. Selected by `idata.other.mesh_generator = 'vertical_hex'`. |
 
 Variants of `homog` (and `heter` where it applies): `_offset0` (no reservoir offset across the fault), `_dip80` / `_dip89`, `_biot07`, `_coupled` (mechanics feeds back into the flow), `_1layer` (one layer along Y, plane strain) and `_1layer_lc50` (finer background mesh, lc = 50 m).
 
 `homog_zero_rate` is `homog` with the wells shut in (initialisation check); `homog_deeper1km` puts the reservoir, the fault and the wells of `homog` 1 km deeper (`set_zero_rate` and `set_depth_shift` in `cases/base.py` can be applied to other cases the same way).
 
-**Which generator is used** follows from the name: `rect_*` is a box mesh built in the reservoir, `damage*` uses `gen_fault_msh.py`, `case_*` loads an existing mesh, every other name uses `gen_fault_msh_no_damage_zone.py`. A new case is a function in `cases/*.py` that takes no arguments; there is no list to update.
+**Which generator is used** follows from the name: `rect_*` is a box mesh built in the reservoir, `damage*` uses `gen_fault_msh.py`, `case_*` loads an existing mesh, every other name uses `gen_fault_msh_no_damage_zone.py`, or `gen_fault_msh_vertical_hex.py` when the case sets `idata.other.mesh_generator = 'vertical_hex'`. A new case is a function in `cases/*.py` that takes no arguments; there is no list to update.
 
 ### Mesh physical tags
 

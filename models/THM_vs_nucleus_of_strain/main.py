@@ -105,12 +105,18 @@ def generate_unstructured_mesh(case, idata=None, bulk_mesh_size=None, force=Fals
     os.makedirs(os.path.dirname(mesh_filename), exist_ok=True)
 
     if not is_damage_zone_case(base):
-        import gen_fault_msh_no_damage_zone as generator
+        # idata.other.mesh_generator = 'vertical_hex': hexahedra and a vertical fault
+        # (gen_fault_msh_vertical_hex); otherwise tetrahedra and a dipping fault
+        vertical_hex = getattr(idata.other, 'mesh_generator', None) == 'vertical_hex'
+        if vertical_hex:
+            import gen_fault_msh_vertical_hex as generator
+        else:
+            import gen_fault_msh_no_damage_zone as generator
         # the fault-tagged twin is what fault.py reads when post-processing
         mesh_files = [mesh_filename, os.path.join(os.path.dirname(mesh_filename), 'mesh_fault.msh')]
         # the dip, domain size and reservoir geometry are inputs, so they belong in the
         # cache key: without them a changed value would reuse the mesh of the previous one
-        dip_degrees = getattr(idata.other, 'fault_dip', generator.DIP_DEGREES)  # [degrees]
+        dip_degrees = 90.0 if vertical_hex else getattr(idata.other, 'fault_dip', generator.DIP_DEGREES)  # [degrees]
         domain_w = getattr(idata.other, 'domain_w', generator.DOMAIN_W)  # [m]
         domain_h = getattr(idata.other, 'domain_h', generator.DOMAIN_H)  # [m]
         layer_dy = getattr(idata.other, 'layer_dy', generator.LAYER_DY)  # [m]
@@ -131,13 +137,15 @@ def generate_unstructured_mesh(case, idata=None, bulk_mesh_size=None, force=Fals
         print(f'Generating mesh for {mesh_dir} (fault dip {dip_degrees:g} deg, '
               f'domain {domain_w:g}x{domain_h:g} m, fault offset {fault_offset:g} m, '
               f'depth shift {depth_shift:g} m, lc {mesh_lc:g} m)')
+        args = dict(mesh_dir=mesh_dir, mesh_root=mesh_root, domain_w=domain_w, domain_h=domain_h, layer_dy=layer_dy,
+                    reservoir_thickness=reservoir_thickness, fault_offset=fault_offset,
+                    depth_shift=depth_shift, mesh_lc=mesh_lc, bnd_tags=idata.mesh.bnd_tags,
+                    matrix_tags=idata.mesh.matrix_tags, fault_tag=idata.mesh.fault_tag)
         for fault_mesh in (False, True):
-            generator.gen_fault_msh_no_damage_zone(
-                fault=fault_mesh, mesh_dir=mesh_dir, mesh_root=mesh_root, dip_degrees=dip_degrees,
-                domain_w=domain_w, domain_h=domain_h, layer_dy=layer_dy,
-                reservoir_thickness=reservoir_thickness, fault_offset=fault_offset,
-                depth_shift=depth_shift, mesh_lc=mesh_lc, bnd_tags=idata.mesh.bnd_tags,
-                matrix_tags=idata.mesh.matrix_tags, fault_tag=idata.mesh.fault_tag)
+            if vertical_hex:
+                generator.gen_fault_msh_vertical_hex(fault=fault_mesh, **args)
+            else:
+                generator.gen_fault_msh_no_damage_zone(fault=fault_mesh, dip_degrees=dip_degrees, **args)
         store_mesh_key(mesh_files, key)
         return mesh_filename
 
@@ -850,7 +858,7 @@ if __name__ == '__main__':
     #cases += ['rect_17x17x15']  # for debugging
     #cases += ['thm_rect_17x17x15']
     #cases += ['rect_41x41x66']
-    #cases += ['rect_71x71x66']
+    cases += ['rect_71x71x66']
     #cases += ['rect_83x83x90']  # for isothermal (single well)
     #cases += ['thm_rect_97x97x90'] # for thermal (doublet)
     #cases += ['rect_71x1x66']  # 1 layer by Y; it is not correct to use this as it corresponds to plane-strain solution
@@ -859,7 +867,7 @@ if __name__ == '__main__':
 
     # HM: one injector in the reservoir centre, 10 years, for the poroelastic formula
     #cases += ['rect_17x17x15_check_analytical']
-    cases += ['rect_41x41x66_check_analytical']
+    #cases += ['rect_41x41x66_check_analytical']
     # THM: doublet at (0, +-2 km), 100 years of injection then 5 years shut in (cases/check_analytical.py)
     #cases += ['thm_rect_17x17x15_check_analytical']
     #cases += ['thm_rect_41x41x66_check_analytical']
@@ -874,6 +882,10 @@ if __name__ == '__main__':
     #cases += ['heter']
     # same as homog but with the mechanics->flow coupling on
     #cases += ['homog_coupled']
+    # vertical fault, hexahedral mesh (gen_fault_msh_vertical_hex)
+    #cases += ['homog_vertical_hex']
+    # its isothermal analytical check: two producers, one each side of the fault (BHP 200 bar below the initial pressure), 1000 mD reservoir, 1e-6 mD around it, 10 years
+    #cases += ['homog_vertical_hex_check_analytical']
 
     # a single Y layer (2D)
     #cases += ['homog_offset0_1layer']
