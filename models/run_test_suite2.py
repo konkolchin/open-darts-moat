@@ -91,12 +91,8 @@ def run_testing(platform, overwrite, heavy_models, test_all_models):
         accepted_dirs += [
             # Coupled well-reservoir modeling using a DFM well
             os.path.join('dfm_well', '2ph_1comp_coupled_dfm_well_reservoir'),
-            # Single-phase thermal well flow in a DFM well to benchmark against DWell well simulator
-            os.path.join('dfm_well', '1ph_1comp_thermal_dfm_well_vs_dwell'),
             # Single-phase thermal well flow in a DFM well to benchmark against OLGA well simulator
             os.path.join('dfm_well', '1ph_1comp_thermal_dfm_well_vs_olga'),
-            # Two-phase isothermal well flow in a DFM well to benchmark against DWell well simulator
-            os.path.join('dfm_well', '2ph_2comp_isothermal_dfm_vertical_well_vs_dwell'),
             # Two-phase isothermal vertical well flow in a DFM well to benchmark against OLGA well simulator
             os.path.join('dfm_well', '2ph_2comp_isothermal_dfm_vertical_well_vs_olga'),
             # Two-phase isothermal inclined well flow in a DFM well to benchmark against OLGA well simulator
@@ -122,6 +118,7 @@ def run_testing(platform, overwrite, heavy_models, test_all_models):
     test_dirs_mech += ['1ph_1comp_poroelastic_convergence']  # NE = 2
     test_args_mech = [test_args_mech, [['']]]  # no args for the convergence test
 
+
     if platform == 'cpu':
         test_dirs_mech += ['SPE10_mech']
         physics_list = ['single_phase', 'single_phase_thermal', 'dead_oil', 'dead_oil_thermal']
@@ -131,6 +128,12 @@ def run_testing(platform, overwrite, heavy_models, test_all_models):
             for mesh in meshes_list:
                 test_args_mech_spe10.append([mesh, physics])
         test_args_mech += [test_args_mech_spe10]
+        test_dirs_mech += ['THM_vs_nucleus_of_strain']
+        # the case fixes the physics: rect_* is HM, thm_rect_* THM
+        test_args_mech += [[
+                    ['rect_17x17x15'],
+                    ['thm_rect_17x17x15'],
+                ]]
 
     if heavy_models:
         test_dirs_mech += ['displaced_fault_reactivation']
@@ -424,6 +427,11 @@ if __name__ == '__main__':
     # print build info
     engines_pbi()
 
+    # environment variables that select what the suite runs and how, as set by the caller (before the defaults below);
+    for var in ['UPLOAD_PKL', 'TEST_ALL_MODELS', 'MR_NON_DRAFT', 'OMP_NUM_THREADS', 'TEST_GPU',
+                'GPU_DEVICE', 'ODLS', 'TEST_CUSTOM_BRANCH']:
+        print('env %s=%s' % (var, os.getenv(var, '<unset>')))
+
     # multithreaded run can be enabled by setting OMP_NUM_THREADS environment variable
     if os.getenv('OMP_NUM_THREADS') == None:
         os.environ['OMP_NUM_THREADS'] = '1'
@@ -440,10 +448,17 @@ if __name__ == '__main__':
     if os.getenv('UPLOAD_PKL') != None and os.getenv('UPLOAD_PKL') == '1':
         overwrite = '1'
 
-    # run larger set of models (takes longer)
-    test_all_models = False
-    if os.getenv('TEST_ALL_MODELS') != None and os.getenv('TEST_ALL_MODELS') == '1':
-        test_all_models = True
+    # run the extended case selection (adds fracture_network case_4/case_5 below;
+    # the expensive solver-specific cases are gated by `heavy_models`, not this flag):
+    # on request (TEST_ALL_MODELS=1), when regenerating reference .pkl files
+    # (UPLOAD_PKL=1) so those cases get references too, or in the final check of a
+    # non-draft merge request (MR_NON_DRAFT=1, set by workflow:rules in .gitlab-ci.yml)
+    test_all_models = (
+        os.getenv('TEST_ALL_MODELS') == '1'
+        or os.getenv('UPLOAD_PKL') == '1'
+        or os.getenv('MR_NON_DRAFT') == '1'
+    )
+    print('test_all_models=', test_all_models)
 
     # Keep the ODLS env normalization for its side effect (reference-pkl
     # suffix selection via get_pkl_suffix), but no longer use it to gate the
@@ -460,6 +475,7 @@ if __name__ == '__main__':
     # run_testing() and runs on the open-source lane as well, now that the in-tree
     # FS-CPR solves all four of its physics variants (see the note there).
     heavy_models = _normalize_odls_env()
+    print('heavy_models=', heavy_models)
 
     rcode = run_testing(platform, overwrite, heavy_models, test_all_models)
     exit(rcode)

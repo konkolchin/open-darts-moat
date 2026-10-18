@@ -1,5 +1,6 @@
 import numpy as np
 
+from darts.engines import well_control_iface
 from darts.pipes.define_pipe_geometry import PipeGeometry
 
 
@@ -263,22 +264,26 @@ class SemiAnalyticalWellLateralHeatTransfer:
         )  # Multiplying the heat rate by 24 * 60 * 60 / 1000 converts the unit from Joule/second to kJ/day
 
 
-class SemiAnalyticalWellLateralHeatTransferHook:
+class SemiAnalyticalWellLateralHeatTransferAssembler:
     """
-    Hook that connects a SemiAnalyticalWellLateralHeatTransfer evaluator to the Newton solver.
+    Assemble a SemiAnalyticalWellLateralHeatTransfer contribution to the RHS and Jacobian.
 
     At each Newton iteration, it reads the current segment temperatures from the engine
-    state vector, evaluates the lateral heat rates, and subtracts them from the energy
-    equation entries of the RHS vector.
+    state vector, evaluates the lateral heat rates, subtracts them from the energy
+    equation entries of the RHS vector, and adds their derivatives to the Jacobian.
 
-    Create an instance in set_wells() and register it by appending to model.rhs_flux_hooks::
+    Create an instance in ``set_wells()``::
 
         lateral_heat_ev = SemiAnalyticalWellLateralHeatTransfer(...)
-        self.rhs_flux_hooks.append(
-            SemiAnalyticalWellLateralHeatTransferHook(
-                self, self.reservoir.get_well(well_name), lateral_heat_ev
-            )
+        self.lateral_heat = SemiAnalyticalWellLateralHeatTransferAssembler(
+            self, self.reservoir.get_well(well_name), lateral_heat_ev
         )
+
+    Call it from the model's ``apply_rhs_flux`` override::
+
+        def apply_rhs_flux(self, dt: float, t: float):
+            super().apply_rhs_flux(dt, t)
+            self.lateral_heat.apply(dt=dt, t=t)
     """
 
     def __init__(
@@ -290,7 +295,8 @@ class SemiAnalyticalWellLateralHeatTransferHook:
     ):
         """
         :param well_segments_idx: Optional well-segment indices on which lateral heat is evaluated and applied.
-                                  By default, all segments receive lateral heat.
+                                  By default, all segments are selected. The controlled wellhead segment is
+                                  automatically excluded.
         """
         self.model = model
         self.well = well
@@ -326,29 +332,49 @@ class SemiAnalyticalWellLateralHeatTransferHook:
             * n_vars
         ].reshape(well.num_segments, n_vars)
 
+        # If the well is controlled by a cpp well control function, the energy
+        # row of the wellhead segment is a control equation, so it should have no lateral heat.
+        first = int(well.control.get_well_control_type() != well_control_iface.NONE)
+        active_segments = self.well_segments_idx[self.well_segments_idx >= first]
+
         # Excluded segments retain T_earth and therefore evaluate to zero lateral heat;
         # selected segments are replaced below.
         T_segments = np.asarray(self.lateral_heat_ev.T_earth, dtype=float).copy()
         if physics.state_spec == physics.StateSpecification.PT:
-            T_segments[self.well_segments_idx] = X_well[self.well_segments_idx, -1]
+            T_segments[active_segments] = X_well[active_segments, -1]
         elif physics.state_spec == physics.StateSpecification.PH:
-            for i in self.well_segments_idx:
+            for i in active_segments:
                 physics.property_containers[0].evaluate(X_well[i])
                 T_segments[i] = physics.property_containers[0].temperature
         else:
             raise NotImplementedError(
-                f"SemiAnalyticalWellLateralHeatTransferHook does not support state_spec={physics.state_spec!r}."
+                f"SemiAnalyticalWellLateralHeatTransferAssembler does not support state_spec={physics.state_spec!r}."
             )
 
+        # The heat rate is linear in T_earth - T, so its value at T = T_earth - 1 K is
+        # the conductance C [kJ/day/K].
+        conductance = self.lateral_heat_ev.evaluate(
+            self.lateral_heat_ev.T_earth - 1.0, t + dt
+        )
         lateral_heat_rate = self.lateral_heat_ev.evaluate(T_segments, t + dt)
         rhs = np.asarray(physics.engine.RHS)
         rhs_well = rhs[
             well.well_head_idx * n_vars : (well.well_head_idx + well.num_segments)
             * n_vars
         ].reshape(well.num_segments, n_vars)
-        rhs_well[self.well_segments_idx, -1] -= (
-            lateral_heat_rate[self.well_segments_idx] * dt
-        )
+        rhs_well[active_segments, -1] -= lateral_heat_rate[active_segments] * dt
+
+        # d(-q dt)/dx = C dt dT/dx in the energy row, with dT/dx from the temperature
+        # operator assembled for the current state.
+        temp_op_ders = np.asarray(physics.engine.op_ders_arr).reshape(
+            -1, physics.n_ops, n_vars
+        )[:, physics.well_operators.TEMP_OP]
+        jac_vals = np.asarray(physics.engine.jac_vals)
+        jac_diags = np.asarray(physics.engine.jac_diags)
+        for i in active_segments:
+            block = well.well_head_idx + i
+            row = (jac_diags[block] * n_vars + n_vars - 1) * n_vars
+            jac_vals[row : row + n_vars] += conductance[i] * dt * temp_op_ders[block]
 
 
 def add_numerical_well_lateral_heat_transfer(

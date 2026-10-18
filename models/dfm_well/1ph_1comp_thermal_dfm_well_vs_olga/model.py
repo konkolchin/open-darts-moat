@@ -1,6 +1,6 @@
 import numpy as np
 
-from darts.models.darts_model import DartsModel
+from darts.models.dfm_model import DFMWellModel
 from darts.engines import ms_well, value_vector, well_control_iface
 from darts.nonlinear_solvers import NewtonSolver, ChopSpec
 
@@ -19,13 +19,13 @@ from darts.pipes.set_initial_conditions import LinearAmbientTemperature
 from darts.pipes.pipe import Pipe
 from darts.pipes.interfacial_tension import IFT_multicomponent_MCM
 from darts.pipes.linear_dfm_well_ipr import (
-    LinearDFMWellIPRHook,
+    LinearDFMWellIPR,
     LinearDFMWellIPRConnection,
     PI_Type,
 )
 
 
-class Model(DartsModel):
+class Model(DFMWellModel):
     def __init__(self):
         # Call base class constructor
         super().__init__()
@@ -194,23 +194,25 @@ class Model(DartsModel):
                                        well_indexD=0.0,
                                        )
 
-        self.rhs_flux_hooks.append(
-            LinearDFMWellIPRHook(
-                self,
-                [
-                    LinearDFMWellIPRConnection(
-                        well_name=well_1_name,
-                        perforation_index=len(
-                            self.reservoir.get_well(well_1_name).perforations
-                        )
-                        - 1,
-                        pi=1e5,
-                        pi_type=PI_Type.MASS,
-                        ipr_pressure_offset=0.0,
+        self.linear_ipr = LinearDFMWellIPR(
+            self,
+            [
+                LinearDFMWellIPRConnection(
+                    well_name=well_1_name,
+                    perforation_index=len(
+                        self.reservoir.get_well(well_1_name).perforations
                     )
-                ],
-            )
+                    - 1,
+                    pi=1e5,
+                    pi_type=PI_Type.MASS,
+                    ipr_pressure_offset=0.0,
+                )
+            ],
         )
+
+    def apply_rhs_flux(self, dt: float, t: float):
+        super().apply_rhs_flux(dt, t)
+        self.linear_ipr.apply(dt=dt, t=t)
 
     def set_well_controls(self):
         """
