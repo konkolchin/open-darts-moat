@@ -237,14 +237,9 @@ class PETREL_PipeGeometry(PipeGeometry):
 
         inclination_angles_deg = np.array(inclination_angles_deg)
 
-        # Segments vertical lengths
-        vertical_lengths_segments = segments_length * np.cos(
-            np.radians(inclination_angles_deg)
-        )
-
-        # TVD at each interface: cumulative sum starting from the top
-        TVD_faces = np.zeros(num_segments + 1)
-        TVD_faces[1:] = np.cumsum(vertical_lengths_segments)
+        # Use the sampled survey depths so TVD and XYZ remain consistent even
+        # when a segment spans a bend and its chord is shorter than its MD length.
+        TVD_faces = face_points[:, 2] - face_points[0, 2]
         self.TVD_faces = TVD_faces
         # Only internal faces: exclude top (0) and bottom (-1)
         self.TVD_interfaces = TVD_faces[1:-1]
