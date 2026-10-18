@@ -106,6 +106,10 @@ namespace pm
 		void merge_tractions_mech(const index_t i,
 			const std::vector<value_t>& hooke_forces, const std::vector<value_t>& biot_forces, const std::vector<value_t>& X,
 			const std::vector<value_t>& hooke_forces_n, const std::vector<value_t>& biot_forces_n, const std::vector<value_t>& Xn);
+		// mech_discretizer local frame -> pm_discretizer convention for the return mapping: negates the
+		// normal traction row (F, Fpres, Fther, flux, flux_n, Frhs) and the tangential gap (g, dg, dg_iter
+		// and the gap-cell columns of F); see add_to_jacobian_return_mapping
+		void flip_to_pm_convention(Matrix& F, Matrix& Fpres, Matrix& Fther, Matrix& g, const size_t id);
 		int add_to_jacobian_slip(index_t id, value_t dt, std::vector<value_t>& RHS);
 		int add_to_jacobian_stuck(index_t id, value_t dt, std::vector<value_t>& RHS);
 

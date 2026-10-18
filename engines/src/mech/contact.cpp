@@ -706,6 +706,18 @@ int contact::add_to_jacobian_return_mapping(value_t dt, csr_matrix_base* jacobia
 			if (res.first) { id = res.second; }
 			else { printf("Traction does not depend on the gap!\n");	exit(-1); }
 
+			// The return mapping below is written for the pm_discretizer convention in the local frame:
+			// normal traction f_n > 0 in compression and friction opposing the tangential gap. In the
+			// mech_discretizer path the local normal (fault_normals) points the other way and the gap
+			// unknown is the opposite displacement jump, so there f_n < 0 in compression and the
+			// tangential gap has the opposite sign: phi = |F_trial| - mu * f_n would then never be
+			// negative (no cell could stick) and the friction would push along the slip. Map the normal
+			// row and the tangential gap to the pm convention here; the gap-unknown columns are mapped
+			// back before leaving the local frame.
+			const bool mech_convention = (scheme == MECH_DISCR);
+			if (mech_convention)
+				flip_to_pm_convention(F, Fpres, Fther, g, id);
+
 			slip_vel.values = dg.values / dt;
 			slip_vel(0, 0) = 0.0;
 			slip_vel_norm = dgt_norm / dt;
@@ -889,6 +901,20 @@ int contact::add_to_jacobian_return_mapping(value_t dt, csr_matrix_base* jacobia
 			flux.values /= sqrt(eps_n[i]);
 			jacobian_explicit_scheme[i].values /= sqrt(eps_n[i]);
 
+			// back to the mech gap unknown (tangential components) before leaving the local frame;
+			// the equation rows stay in the pm convention (the normal row is just scaled by -1)
+			if (mech_convention)
+			{
+				for (uint8_t r = 0; r < ND; r++)
+				{
+					for (uint8_t c = 1; c < ND; c++)
+					{
+						F(r, ND * id + c) = -F(r, ND * id + c);
+						jacobian_explicit_scheme[i](r, c) = -jacobian_explicit_scheme[i](r, c);
+					}
+				}
+			}
+
 			// stay with 'x' vector in Cartesian coordinates
 			F.values = (F * make_block_diagonal(S_cur, st.size())).values;
 			jacobian_explicit_scheme[i].values = (jacobian_explicit_scheme[i] * S_cur).values;
@@ -906,6 +932,28 @@ int contact::add_to_jacobian_return_mapping(value_t dt, csr_matrix_base* jacobia
 	//fclose(pFile);
 
 	return 0;
+}
+void contact::flip_to_pm_convention(Matrix& F, Matrix& Fpres, Matrix& Fther, Matrix& g, const size_t id)
+{
+	// normal row of the traction (value, previous value, free term and its derivatives): f_n -> -f_n
+	flux(0, 0) = -flux(0, 0);
+	flux_n(0, 0) = -flux_n(0, 0);
+	Frhs(0, 0) = -Frhs(0, 0);
+	for (index_t c = 0; c < F.N; c++)
+		F(0, c) = -F(0, c);
+	for (index_t c = 0; c < Fpres.N; c++)
+		Fpres(0, c) = -Fpres(0, c);
+	for (index_t c = 0; c < Fther.N; c++)
+		Fther(0, c) = -Fther(0, c);
+	// tangential gap and the traction derivatives wrt it: g_t -> -g_t
+	for (uint8_t c = 1; c < ND; c++)
+	{
+		g(c, 0) = -g(c, 0);
+		dg(c, 0) = -dg(c, 0);
+		dg_iter(c, 0) = -dg_iter(c, 0);
+		for (uint8_t r = 0; r < ND; r++)
+			F(r, ND * id + c) = -F(r, ND * id + c);
+	}
 }
 int contact::add_to_jacobian_linear(value_t dt, csr_matrix_base* jacobian, vector<value_t>& RHS, const vector<value_t>& X, const vector<value_t>& fluxes, const vector<value_t>& fluxes_biot,
 	const vector<value_t>& Xn, const vector<value_t>& fluxes_n, const vector<value_t>& fluxes_biot_n,
