@@ -1913,6 +1913,7 @@ class Output:
         for w_name in self.wells.keys():
             geometry = self.wells[w_name].geometry
             nodes_coords = np.array(geometry.xyz_nodes, dtype=float, copy=True)
+            # Convert DARTS depth (positive downward) to ParaView Z (positive upward).
             nodes_coords[:, 2] *= -1
 
             self.write_well_output_properties_to_vtp(

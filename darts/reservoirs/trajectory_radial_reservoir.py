@@ -9,8 +9,11 @@ class TrajectoryRadialReservoir(StructRadialReservoir):
     Axisymmetric radial grid swept along a three-dimensional trajectory.
 
     Each simulation cell represents a complete annulus around one trajectory
-    segment. The angular sectors generated for VTK output only visualize that
-    annulus; they do not add simulation cells or circumferential heat flow.
+    segment, with a single state and the vertical depth of the segment center.
+    The angular sectors generated for VTK output only visualize that annulus;
+    they do not add simulation cells or circumferential fluid flow or heat
+    transport. Circumferential variations, including gravity segregation around
+    inclined or horizontal segments, are not resolved.
 
     :param timer: Model timer.
     :param xyz_nodes: Trajectory face coordinates with shape ``(nz + 1, 3)`` [m].
