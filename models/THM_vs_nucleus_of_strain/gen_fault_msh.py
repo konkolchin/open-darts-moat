@@ -48,7 +48,7 @@ def generate_3d_fault_mesh(
     phi = math.radians(fault_dip_degrees)
     bulk_mesh_size = getattr(input_data.other, 'bulk_mesh_size', 1000)
     lc = float(bulk_mesh_size)
-    mult, mult1 = 0.7, 0.3
+    mult, mult1 = 0.5, 0.25
     fault_offset = getattr(input_data.other, 'fault_offset', 500.0)
     fault_thickness = getattr(input_data.other, 'fault_thickness', 20.0)  # true thickness normal to the fault [m]
 

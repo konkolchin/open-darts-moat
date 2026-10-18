@@ -887,7 +887,13 @@ if __name__ == '__main__':
 
     # thermal cases with unstructured meshes
 
-    cases += ['damage_zone']
+    # Run the experimental-design parameter levels sequentially. The case name is
+    # included in each output directory, so results remain separated by level.
+    cases += [
+        'damage_zone_minimum',
+        'damage_zone_intermediate',
+        'damage_zone_maximum',
+    ]
 
     #cases += ['homog_offset0']
     #cases += ['heter_offset0']
