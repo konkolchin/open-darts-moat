@@ -629,7 +629,9 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
         return thm_sol.delta_total_Sxx_last[cell],  thm_sol.delta_total_Syy_last[cell],  thm_sol.delta_total_Szz_last[cell]
 
     def get_proxy_displs(eval_points):  # Y,X,Z
-        # nucleus-of-strain displacements [m] at eval_points (rows Y, X, Z), poroelastic + thermoelastic
+        # nucleus-of-strain displacements [m] at eval_points (rows Y, X, Z), poroelastic + thermoelastic.
+        # Only the inputs are in Y, X, Z order: the solution returns ux, uy, uz along the model X, Y, Z axes
+        # (its x kernel is built from point row 1 and the prism x columns), so they need no swap back
         eps = 0  # [m], to avoid r=0 for the 1/r integral of the nucleus-of-strain solution
         eval_points_eps = eval_points + eps
         #eval_points_eps = eval_points_eps.transpose()
@@ -645,7 +647,7 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
         ux = upx1 + utx1
         uy = upy1 + uty1
         uz = upz1 + utz1
-        return uy, ux, uz # thermoporoelastic displacements [m]
+        return ux, uy, uz # thermoporoelastic displacements [m]
 
     def get_eval_points(mode, shift_x=0, shift_y=0):
         # evaluation points (rows Y, X, Z): the cell centers, or a vertical line through the domain center
@@ -687,10 +689,11 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
                 thm_sol.delta_pressure_rsv, thm_sol.delta_temperature_rsv
             )
         stress_p, strain_p, stress_total_p, stress_t, strain_t, stress_total_t, stress, strain, stress_total = res
+        # Voigt rows xx, yy, zz, yz, xz, xy in the model X, Y, Z frame, as for the displacements
         #[Sp_xx, Sp_yy, Sp_zz, Sp_yz, Sp_xz, Sp_xy] = stress_p
         #[St_xx, St_yy, St_zz, St_yz, St_xz, St_xy] = stress_t
-        return strain[1,:], strain[0,:], strain[2,:], \
-            stress[1,:], stress[0,:], stress[2,:], stress_total[1,:], stress_total[0,:], stress_total[2,:]  # xx yy zz
+        return strain[0,:], strain[1,:], strain[2,:], \
+            stress[0,:], stress[1,:], stress[2,:], stress_total[0,:], stress_total[1,:], stress_total[2,:]  # xx yy zz
 
 
     def compare_vert_line(points, suffix='', loc='', output_folder='.', array_names={}):
@@ -1214,7 +1217,7 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
             uy_prx = uy_prx.reshape((p_nx, p_ny, p_nz))
             uz_prx = uz_prx.reshape((p_nx, p_ny, p_nz))
 
-            _, _, _, sxx_prx, syy_prx, szz_prx, sxx_total_prx, syy_total_prx, szz_total_prx = get_proxy_strain_stress(points)  # need to X<->Y if non-symmetric
+            _, _, _, sxx_prx, syy_prx, szz_prx, sxx_total_prx, syy_total_prx, szz_total_prx = get_proxy_strain_stress(points)
             sxx_prx = sxx_prx.reshape((p_nx, p_ny, p_nz))
             syy_prx = syy_prx.reshape((p_nx, p_ny, p_nz))
             szz_prx = szz_prx.reshape((p_nx, p_ny, p_nz))
@@ -1431,7 +1434,7 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
         point = np.array([0., 0., 0.5*(m.idata.other.rsv_bottom + m.idata.other.rsv_top)]) # middle rsv depth
 
         ux_thm, uy_thm, uz_thm = get_thm_displs(point)
-        ux_prx, uy_prx, uz_prx = get_proxy_displs(point)# need to X<->Y
+        ux_prx, uy_prx, uz_prx = get_proxy_displs(point)  # point is at x = y = 0, so its Y, X order does not matter
         print('Compare at the point=', point)
         print('\tTHM   ', 'ux=', fmt(ux_thm*m2mm), 'uy=', fmt(uy_thm*m2mm), 'uz=', fmt(uz_thm*m2mm), 'mm.')
         print('\tNucleus of strain ', 'ux=', fmt(ux_prx[0]*m2mm), 'uy=', fmt(uy_prx[0]*m2mm), 'uz=', fmt(uz_prx[0]*m2mm), 'mm.')
@@ -1439,7 +1442,7 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
         dp = get_thm_dp_dt(point)[0]
         #dsxx_thm = get_thm_stress(point)[0]
         dsxx_total_thm = get_thm_total_stress(point)[0]
-        dsxx_total_prx = get_proxy_strain_stress(point)[3][0]  # need to X<->Y if non-symmetric
+        dsxx_total_prx = get_proxy_strain_stress(point)[3][0]
         dsxx_total_prx += g.biot * dp # get total from effective stress
 
         print('Compare at the point=', point)
