@@ -52,10 +52,21 @@
     - checked in the pipelines (`rect_17x17x15`);
     - `main_proxy.py` renamed to `main_nucleus_of_strain.py`, hexahedral meshes only;
     - added README.md.
+- Output:
+  - `store_well_time_data()` and `plot_well_time_data()` report well energy rates in two ways: `energy_rate` (default) is the phase flow times its enthalpy, and the optional `energy_rate_relative_to_ref_state` is the flow times its enthalpy rise above a reference state. Set the `ref_pressure` [bar] and `ref_temperature` [K] arguments of `store_well_time_data()` to change the defaults of 1 atm and 15 deg C. ([!360](https://gitlab.com/open-darts/open-darts/-/merge_requests/360))
+  - Fixed the reference-state subtraction of the advective heat rate. ([`46d32684`](https://gitlab.com/open-darts/open-darts/-/commit/46d32684))
 - Breaking changes:
   - Conservation operator API: Before, import `ReservoirOperators` or `WellOperators` from `darts.physics.base.operator_evaluator`. Now, use `ConservationOperators(...)` for reservoirs and `ConservationOperators(..., well=True)` for wells; custom reservoir operator subclasses should inherit from `ConservationOperators`. Evaluator class names in cache filenames change, so these operators generate new caches.
+  - Well profile visualization: import `ScenarioProfile`, `plot_well_property_profile_comparison`, and `plot_well_segment_property_vs_time` from `darts.pipes.viz.plot_scenarios`. Import `plot_well_1d_reservoir_line_graphs` from `darts.pipes.viz.plot_well_property_profiles`, alongside `plot_well_property_profiles` and `WellProfilePlotSpec`.
+  - Well heatmaps: Before, import `plot_heat_map_contourf` or `plot_heat_map_pcolormesh` from their separate modules. Now, import `plot_heat_maps` from `darts.pipes.viz.plot_heat_maps` and select `method="contourf"` (default) or `method="pcolormesh"`. Replace `n_cmap_bins_p=20` and similar arguments with `bins={"p": 20}` (keys: `p`, `comp`, `t`, `s`, `rho`, `mu`, `v`).
+  - Default model pressure bound: Before, the default `DartsModel` Newton solver left pressure unbounded. Now, it enables OBL update bounds with a pressure floor of `1e-6` bar; other state variables remain unbounded.
+  - The `advective_heat_rates` argument of `store_well_time_data()` and `plot_well_time_data()` is replaced by two arguments, and every rate selection argument is now singular, matching the keys it produces:\
+  {- Before: m.output.store_well_time_data(phase_molar_rates=True, advective_heat_rates=True) -}\
+  {+ Now:    m.output.store_well_time_data(phase_molar_rate=True, energy_rate=True, energy_rate_relative_to_ref_state=False) +}
+  - The `advective_heat_rate_<phase>` well time-series keys are renamed to `energy_rate_<phase>`, with `energy_rate_relative_to_ref_state_<phase>` for the reference-state variant. ([`45494939`](https://gitlab.com/open-darts/open-darts/-/commit/45494939))
   - Results of `mech_discretizer` models change in boundary cells. Mechanics engines no longer expose `N_VARS`; use `engine.get_n_vars()`. Results of models with multi-segment wells in `mech_discretizer` change. `UnstructReservoirMech.add_well(name, depth)` is now `add_well(well_name)`, and `add_perforation(well, res_cell_idx, well_index)` is now `add_perforation(well_name, res_cell_idx, ..., well_index=...)` (the well name instead of the `ms_well` object; `well_index` is required). [!323](https://gitlab.com/open-darts/open-darts/-/merge_requests/323)
   - Results of `mech_discretizer` models with Biot or thermal-expansion contrasts, and of models using the default `init_gravity()`, change. Layered models that start from non-zero pressure or temperature should be initialized with `set_equilibrium`. ([!355](https://gitlab.com/open-darts/open-darts/-/merge_requests/355))
+  - Models with DFM wells derive from the new `darts.models.dfm_model.DFMWellModel` instead of `DartsModel`, which now raises `TypeError` for them; `wells`, `update_dfm_well_vels_and_ders()` and `accept_pipe_states()` moved to the new class. ([!305](https://gitlab.com/open-darts/open-darts/-/merge_requests/305))
 
 # 2.0.0 [10-09-2026]
 - Solvers ([!280](https://gitlab.com/open-darts/open-darts/-/merge_requests/280)):

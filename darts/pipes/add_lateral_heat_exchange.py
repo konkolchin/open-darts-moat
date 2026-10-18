@@ -1,5 +1,6 @@
 import numpy as np
 
+from darts.engines import well_control_iface
 from darts.pipes.define_pipe_geometry import PipeGeometry
 
 
@@ -263,20 +264,26 @@ class SemiAnalyticalWellLateralHeatTransfer:
         )  # Multiplying the heat rate by 24 * 60 * 60 / 1000 converts the unit from Joule/second to kJ/day
 
 
-class SemiAnalyticalWellLateralHeatTransferHook:
+class SemiAnalyticalWellLateralHeatTransferAssembler:
     """
-    Hook that connects a SemiAnalyticalWellLateralHeatTransfer evaluator to the Newton solver.
+    Assemble a SemiAnalyticalWellLateralHeatTransfer contribution to the RHS and Jacobian.
 
     At each Newton iteration, it reads the current segment temperatures from the engine
-    state vector, evaluates the lateral heat rates, and subtracts them from the energy
-    equation entries of the RHS vector.
+    state vector, evaluates the lateral heat rates, subtracts them from the energy
+    equation entries of the RHS vector, and adds their derivatives to the Jacobian.
 
-    Create an instance in set_wells() and register it by appending to model.rhs_flux_hooks::
+    Create an instance in ``set_wells()``::
 
         lateral_heat_ev = SemiAnalyticalWellLateralHeatTransfer(...)
-        self.rhs_flux_hooks.append(
-            SemiAnalyticalWellLateralHeatTransferHook(self, self.reservoir.get_well(well_name), lateral_heat_ev)
+        self.lateral_heat = SemiAnalyticalWellLateralHeatTransferAssembler(
+            self, self.reservoir.get_well(well_name), lateral_heat_ev
         )
+
+    Call it from the model's ``apply_rhs_flux`` override::
+
+        def apply_rhs_flux(self, dt: float, t: float):
+            super().apply_rhs_flux(dt, t)
+            self.lateral_heat.apply(dt=dt, t=t)
     """
 
     def __init__(self, model, well, lateral_heat_ev):
@@ -303,16 +310,36 @@ class SemiAnalyticalWellLateralHeatTransferHook:
                 T_segments[i] = physics.property_containers[0].temperature
         else:
             raise NotImplementedError(
-                f"SemiAnalyticalWellLateralHeatTransferHook does not support state_spec={physics.state_spec!r}."
+                f"SemiAnalyticalWellLateralHeatTransferAssembler does not support state_spec={physics.state_spec!r}."
             )
 
+        # The heat rate is linear in T_earth - T, so its value at T = T_earth - 1 K is
+        # the conductance C [kJ/day/K].
+        conductance = self.lateral_heat_ev.evaluate(
+            self.lateral_heat_ev.T_earth - 1.0, t + dt
+        )
         lateral_heat_rate = self.lateral_heat_ev.evaluate(T_segments, t + dt)
         rhs = np.asarray(physics.engine.RHS)
         rhs_well = rhs[
             well.well_head_idx * n_vars : (well.well_head_idx + well.num_segments)
             * n_vars
         ].reshape(well.num_segments, n_vars)
-        rhs_well[:, -1] -= lateral_heat_rate * dt
+        # Segment 0 is the wellhead block: with an active well control, its energy
+        # row is a control equation, so it receives no lateral heat.
+        first = int(well.control.get_well_control_type() != well_control_iface.NONE)
+        rhs_well[first:, -1] -= lateral_heat_rate[first:] * dt
+
+        # d(-q dt)/dx = C dt dT/dx in the energy row, with dT/dx from the temperature
+        # operator assembled for the current state.
+        temp_op_ders = np.asarray(physics.engine.op_ders_arr).reshape(
+            -1, physics.n_ops, n_vars
+        )[:, physics.well_operators.TEMP_OP]
+        jac_vals = np.asarray(physics.engine.jac_vals)
+        jac_diags = np.asarray(physics.engine.jac_diags)
+        for i in range(first, well.num_segments):
+            block = well.well_head_idx + i
+            row = (jac_diags[block] * n_vars + n_vars - 1) * n_vars
+            jac_vals[row : row + n_vars] += conductance[i] * dt * temp_op_ders[block]
 
 
 def add_numerical_well_lateral_heat_transfer(
