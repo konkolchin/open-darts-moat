@@ -9,7 +9,8 @@ yields both its value and its full gradient for all ``n`` cells at once.
 Only what the physics compositions need is provided: ``+ - * /``, constant
 powers, ``exp``/``log``/``sqrt``, piecewise selection (``where``/``minimum``/
 ``maximum``, derivative of the selected branch) and ``sum``. Numpy scalars and
-arrays broadcast as constants (zero gradient).
+arrays broadcast as constants (zero gradient). ``==`` and ``!=`` raise
+``TypeError``: on a batch of cells they have no single truth value.
 
 :class:`DualAlgebra` is the namespace of the non-operator functions for compositions
 written once and also traced into operator programs
@@ -113,6 +114,16 @@ class Dual:
     def sqrt(self):
         v = np.sqrt(self.val)
         return Dual(v, self._scaled(0.5 / v))
+
+    # ----------------------------------------------------------- comparisons
+    def _equality(self, o):
+        raise TypeError(
+            'an equality test on a Dual array has no single truth value: select '
+            'branches with where / minimum / maximum'
+        )
+
+    __eq__ = __ne__ = _equality
+    __hash__ = object.__hash__  # a class that defines __eq__ is otherwise unhashable
 
     # --------------------------------------------------------------- piecewise
     @staticmethod

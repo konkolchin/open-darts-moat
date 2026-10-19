@@ -759,9 +759,11 @@ class Model(DartsModel):
         Newton loop with PHREEQC dilution-fallback policing.
 
         Delegates to the base Newton loop but (1) resets the per-timestep dilution budget
-        and the flashes' per-iteration trackers, and (2) converts any :class:`FlashError`
-        into a non-convergence so the existing dt-cut machinery in :meth:`run` reduces dt
-        and retries from the last converged state. This covers a PHREEQC failure (when even
+        and the flashes' per-iteration trackers, and (2) converts a :class:`FlashError`
+        that escapes the Newton loop into a non-convergence so the existing dt-cut
+        machinery in :meth:`run` reduces dt and retries from the last converged state (the
+        loop itself fails the step on one raised while assembling or updating, as a
+        ``RecoverableEvaluationError``). This covers a PHREEQC failure (when even
         maximal dilution fails, or when the dilution fallback was needed in more than
         ``self.dilution_max_newton_iters`` nonlinear iterations — see :meth:`apply_rhs_flux`)
         as well as a Reaktoro solver failure (``ReaktoroFlashError``), keeping the
@@ -781,13 +783,18 @@ class Model(DartsModel):
                 self.timer.node["simulation"].stop()
             except Exception:
                 pass
-            # post_newtonloop (which does X = Xn on non-convergence) is skipped on the
-            # exception path, so restore the last converged iterate explicitly; the
-            # smaller-dt retry then starts clean and stays clear of the unreachable corner.
+            # post_newtonloop (which does X = Xn on non-convergence and, on a GPU, uploads
+            # it) is skipped on the exception path, so restore the last converged iterate
+            # explicitly; the smaller-dt retry then starts clean and stays clear of the
+            # unreachable corner.
             try:
                 X = np.array(self.physics.engine.X, copy=False)
                 Xn = np.array(self.physics.engine.Xn, copy=False)
                 X[:] = Xn
+                if getattr(self, 'platform', 'cpu') == 'gpu':  # the GPU engine iterates on its device copy
+                    from darts.engines import copy_data_to_device
+
+                    copy_data_to_device(self.physics.engine.X, self.physics.engine.get_X_d())
             except Exception:
                 pass
             # Mirror the base method's per-step history bookkeeping for the failed step.

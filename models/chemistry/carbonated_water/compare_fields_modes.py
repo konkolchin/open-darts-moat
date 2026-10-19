@@ -79,6 +79,8 @@ def main():
         done += days
     st = m.nonlinear_solver.stats
     phys = m.physics
+    # supporting points of the reservoir table (the flashes of this run only from an empty
+    # cache), or the points the direct provider flashed; probes and other tables excluded
     if args.mode == 'obl':
         flashes = len(getattr(phys.acc_flux_itor[0], 'point_data_full', []))
     elif args.mode == 'table':

@@ -33,7 +33,8 @@ one of two backends (``ElementBasedReactiveFlow(composer=...)``):
 
 Applicability (checked at construction): kinetic minerals only, whose amounts
 do not enter the flash (probed once by :class:`FluidFieldsEvaluator` at its first
-evaluation), isothermal, ``extrapolation_flag=False``, no history fields.
+evaluation), a capillary pressure that does not change with the solid volume
+fraction, isothermal, ``extrapolation_flag=False``, no history fields.
 """
 
 import numpy as np
@@ -77,11 +78,24 @@ class FluidFieldsEvaluator(operator_set_evaluator_iface):
                 "fluid-space operators: extrapolation_flag must be False"
             )
         self.mineral_keys = list(prop.kinetic_rate_ev)
-        if self.mineral_keys != list(prop.rock_density_ev):
+        for name in ('rock_density_ev', 'rock_compr_ev'):
+            if list(getattr(prop, name)) != self.mineral_keys:
+                raise ValueError(
+                    f"kinetic_rate_ev and {name} must list the same minerals in the same order"
+                )
+        n_rows = np.shape(prop.stoich_matrix)[0]
+        if not len(self.mineral_keys) == prop.n_solid == n_rows:
             raise ValueError(
-                "kinetic_rate_ev and rock_density_ev must list the minerals in the same order"
+                f"{len(self.mineral_keys)} kinetic minerals for {prop.n_solid} solid "
+                f"components and {n_rows} stoichiometric rows"
+            )
+        minerals = [str(m) for m in prop.minerals]
+        if set(self.mineral_keys) == set(minerals) and self.mineral_keys != minerals:
+            raise ValueError(
+                f"the mineral evaluators must follow the solid components {minerals}"
             )
         self.ops, self.prop = ops, prop
+        self._check_capillary_pressure_ignores_minerals()
         self.y_axes = [0] + [int(i) for i in np.flatnonzero(prop.f_mask_state)]
         self.s_axes = [int(i) for i in np.flatnonzero(prop.s_mask_state)]
         self.n_ops, self.n_min = ops.n_ops, len(self.mineral_keys)
@@ -112,6 +126,29 @@ class FluidFieldsEvaluator(operator_set_evaluator_iface):
         if probe is not None:
             self._check_flash_ignores_minerals(probe)
         return 0
+
+    def _check_capillary_pressure_ignores_minerals(self):
+        """``PC_OP`` is copied from the zero-mineral state, but the property container
+        evaluates the capillary pressure on the overall saturations, solids included:
+        the law must give the same pressures with and without a solid volume fraction
+        at the same fluid saturations (a constant law, such as the default zero, does)."""
+        prop, nph = self.prop, self.prop.nph
+        fluid = np.zeros(nph + 1)
+        fluid[:nph] = np.arange(1, nph + 1) / (nph * (nph + 1) / 2)  # unequal, sum 1
+        with_solid = 0.7 * fluid
+        with_solid[nph] = 0.3
+        pc = prop.capillary_pressure_ev
+        if not np.allclose(
+            np.asarray(pc.evaluate(fluid), dtype=float),
+            np.asarray(pc.evaluate(with_solid), dtype=float),
+            rtol=1e-12,
+            atol=0.0,
+        ):
+            raise NotImplementedError(
+                "fluid-space operators: the capillary pressure changes with the solid "
+                "volume fraction (it is evaluated on the overall saturations), so PC_OP "
+                "cannot be taken from the zero-mineral state"
+            )
 
     def _check_flash_ignores_minerals(self, x):
         """Probe the assumption behind the split: the flash at the zero-mineral state
@@ -196,7 +233,9 @@ class DirectFields(operator_set_gradient_evaluator_cpu):
             P[:, 1 + ny + j, j] = lo[:, j]
         n_points = n * (1 + 2 * ny)
         out = value_vector(np.zeros(n_points * nf))
-        self.evaluator.evaluate_batch(value_vector(P.ravel()), n_points, out, nf)
+        rc = self.evaluator.evaluate_batch(value_vector(P.ravel()), n_points, out, nf)
+        if rc:
+            return int(rc)
         out = np.asarray(out).reshape(n, 1 + 2 * ny, nf)
         self.n_flash += n_points
         V = np.asarray(values).reshape(-1, nf)

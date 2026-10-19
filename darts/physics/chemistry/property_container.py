@@ -160,7 +160,8 @@ class PropertyContainer(BasePropertyContainer):
         )
 
         # Get saturations (a gas phase reported with zero density -- the flash zeroes
-        # rho_g below its gas-moles threshold while nu_v may stay > 0 -- is absent)
+        # rho_g below its gas-moles threshold while nu_v may stay > 0 -- is absent: its
+        # moles count as aqueous, so that the fluid moles are those of the accumulation)
         if nu_v > 0 and self.dens_m[idx_g] > 0:
             vol_sum = (
                 self.nu[idx_g] / self.dens_m[idx_g]
@@ -173,6 +174,8 @@ class PropertyContainer(BasePropertyContainer):
                 self.nu_solid / self.dens_m_solid
             ).sum() / vol_sum
         else:
+            self.nu[idx_g] = 0.0
+            self.nu[idx_a] = 1 - self.nu_solid.sum()
             vol_sum = (
                 self.nu[idx_a] / self.dens_m[idx_a]
                 + (self.nu_solid / self.dens_m_solid).sum()
@@ -300,9 +303,12 @@ class OutputPropertyContainer:
             ]
         )
         nu_s_rho_s = (nu_s_minerals / dens_m_solid).sum()
+        rho_a, rho_v = rho_phases['aq'], rho_phases['gas']
+        # a gas phase reported with zero density is absent, as in PropertyContainer
+        if not rho_v > 0:
+            nu_v = 0.0
         nu_v = nu_v * (1 - nu_s)
         nu_a = 1 - nu_v - nu_s
-        rho_a, rho_v = rho_phases['aq'], rho_phases['gas']
 
         if nu_v > 0:
             denom = nu_v / rho_v + nu_a / rho_a + nu_s_rho_s

@@ -52,6 +52,24 @@ def test_recoverable_error_in_assembly_fails_the_step(make_newton):
     assert log[-1] == "post_newtonloop:0"  # the ordinary failed-step path
 
 
+def test_flash_error_in_assembly_fails_the_step(make_newton):
+    # a flash backend (PHREEQC, Reaktoro) that does not converge at a trial state
+    from darts.physics.properties.flash_exceptions import FlashError
+
+    solver, model, engine, log = make_newton(res_seq=[1.0, 1e-1, 1e-9])
+    assemble = engine.assemble_linear_system
+
+    def failing_assemble(dt):
+        if engine.n_apply_update == 1:
+            raise FlashError("equilibrium did not converge")
+        return assemble(dt)
+
+    engine.assemble_linear_system = failing_assemble
+    assert solver.run_timestep(1.0, 0.0) is False
+    assert "equilibrium did not converge" in solver.status.divergence_reason
+    assert log[-1] == "post_newtonloop:0"  # the ordinary failed-step path
+
+
 def test_recoverable_error_in_newton_update_fails_the_step(make_newton):
     # e.g. a flash failure in OBL point generation of engine.correct_thermal
     # (thermal-variable correction of a PH/PS formulation) during the update

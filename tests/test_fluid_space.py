@@ -17,9 +17,13 @@ from darts.physics.chemistry.fluid_space import (
     FluidSpaceOperators,
 )
 from darts.physics.chemistry.operator_evaluator import ReservoirOperators
-from darts.physics.chemistry.property_container import PropertyContainer
+from darts.physics.chemistry.property_container import (
+    OutputPropertyContainer,
+    PropertyContainer,
+)
 from darts.physics.properties.basic import ConstFunc
 from darts.physics.properties.density import DensityBasic
+from darts.physics.properties.flash_exceptions import FlashError
 from darts.physics.properties.kinetics import KineticRate, LinearReactionSurfaceArea
 
 ELEMENTS = ['Solid_CaCO3', 'Solid_MgCO3', 'Ca', 'Mg', 'C', 'O', 'H']
@@ -55,6 +59,8 @@ class FakeFlash:
         rho = {'aq': 55.0 * (1.0 + 0.2 * c + 1e-4 * p), 'gas': 0.4 * p * (1.0 - c)}
         if not self.gas:  # what PhreeqcFlash returns without a gas phase
             nu_v, rho['gas'], y = 0.0, 0.0, np.zeros_like(y)
+        elif self.gas == 'threshold':  # gas moles below the flash's gas threshold
+            rho['gas'] = 0.0
         kin = {
             'Act(H+)': 1e-6 * (1.0 + 30.0 * c),
             'Act(CO2)': 0.1 + 2.0 * c,
@@ -169,14 +175,16 @@ def test_dual_gradients_match_finite_differences():
     assert np.allclose(d.val, fn(*X.T))
 
 
-@pytest.mark.parametrize('gas', [True, False])
+@pytest.mark.parametrize('gas', [True, False, 'threshold'])
 def test_composition_reproduces_reservoir_operators(gas):
+    """Also with a gas phase reported with zero density ('threshold'): it is absent
+    and its moles count as aqueous in both evaluations."""
     prop, ops = build(gas=gas)
     X = sample_states(20)
     n_vars = X.shape[1]
     fields, evaluator = make_evaluator(ops, n_vars)
     assert fields.y_axes == [0, 3, 4, 5, 6] and fields.n_fields == ops.n_ops + 1 + 2
-    assert (reference(ops, X)[:, ops.SAT_OP] > 0).any() == gas
+    assert (reference(ops, X)[:, ops.SAT_OP] > 0).any() == (gas is True)
     ref = reference(ops, X)
     assert (ref[:, ops.KIN_OP : ops.KIN_OP + prop.nc] != 0).any()  # the states do react
     vals = value_vector(np.zeros(len(X) * ops.n_ops))
@@ -276,6 +284,79 @@ def test_table_provider_matches_reference_at_nodes_and_is_consistent_in_cells():
         Xm[0, k] -= h
         fd = (evaluator.compose(Xp)[0] - evaluator.compose(Xm)[0])[0] / (2 * h)
         assert np.allclose(d[0, :, k], fd, rtol=1e-6, atol=1e-8 * np.abs(fd).max())
+
+
+def test_fields_reject_a_capillary_pressure_that_changes_with_the_minerals():
+    class OverallSaturationPc:  # evaluated on the overall saturations, solids included
+        def evaluate(self, sat):
+            return np.array([0.0, 2.0 * sat[1]])
+
+    prop, ops = build()
+    prop.capillary_pressure_ev = OverallSaturationPc()
+    with pytest.raises(NotImplementedError, match='capillary pressure changes'):
+        FluidFieldsEvaluator(ops)
+    prop.capillary_pressure_ev = ConstFunc(np.array([0.0, 1.5]))
+    FluidFieldsEvaluator(ops)
+
+
+def test_fields_check_the_mineral_order():
+    prop, ops = build()
+    prop.rock_compr_ev = dict(reversed(prop.rock_compr_ev.items()))
+    with pytest.raises(ValueError, match='rock_compr_ev must list the same minerals'):
+        FluidFieldsEvaluator(ops)
+    prop, ops = build()
+    for name in ('kinetic_rate_ev', 'rock_density_ev', 'rock_compr_ev'):
+        setattr(prop, name, dict(reversed(getattr(prop, name).items())))
+    with pytest.raises(ValueError, match='must follow the solid components'):
+        FluidFieldsEvaluator(ops)
+
+
+def test_direct_fields_return_the_code_of_a_failed_batch():
+    class FailingBatch:
+        def __init__(self, fields):
+            self.n_fields, self.y_axes = fields.n_fields, fields.y_axes
+
+        def evaluate_batch(self, states, n_points, values, n_ops):
+            return -1
+
+    prop, ops = build()
+    fields = FluidFieldsEvaluator(ops)
+    direct = DirectFields(FailingBatch(fields))
+    X = sample_states(2)
+    ny, nf = len(fields.y_axes), fields.n_fields
+    rc = direct.evaluate_with_derivatives(
+        value_vector(X[:, fields.y_axes].ravel()),
+        index_vector(np.arange(2, dtype=np.int32)),
+        value_vector(np.zeros(2 * nf)),
+        value_vector(np.zeros(2 * nf * ny)),
+    )
+    assert rc == -1
+    with pytest.raises(FlashError, match='rc=-1'):
+        FluidSpaceOperators(direct, nf, fields, X.shape[1]).compose(X)
+
+
+def test_output_treats_a_zero_density_gas_as_absent():
+    class OutputFlash(FakeFlash):
+        aqueous_species, gas_species = ['H2O', 'CO2(aq)'], ['CO2(g)']
+        mineral_names = ['CaCO3', 'MgCO3']
+
+        def evaluate(self, state):
+            nu_v, x, y, rho, kin, volume, _, _ = super().evaluate(state)
+            return nu_v, x, y, rho, kin, volume, np.array([0.9, 0.1]), np.array([1.0])
+
+    prop, ops = build(gas='threshold')
+    prop.flash_ev = OutputFlash(prop.f_mask_state, prop.n_solid, gas='threshold')
+    output = OutputPropertyContainer(prop)
+    output.evaluate(sample_states(1, seed=2)[0])
+    assert output.satV == 0.0 and 0.0 < output.porosity < 1.0
+
+
+def test_dual_rejects_equality_tests():
+    d = Dual.var(np.array([0.0, 1.0]), 0, 2)
+    with pytest.raises(TypeError, match='equality test'):
+        _ = d == 0.0
+    with pytest.raises(TypeError, match='equality test'):
+        _ = 0.0 != d
 
 
 if __name__ == '__main__':
