@@ -598,15 +598,18 @@ def plot_fault_dip_profiles(case_dir, strike=None, steps=None, friction=0.6, coh
     fields = [name for name in DIP_PROFILE_FIELDS if name in res_last]
     panel_of = {names[0]: k for k, (names, _) in enumerate(panels)}
     fig, axes = plt.subplots(1, len(panels), sharey=True, figsize=(3.4 * len(panels), 6.5))
-    colors = matplotlib.colormaps['viridis'](np.linspace(0., 0.9, len(steps)))
+    # dark first step, then blue and red: they stay visible on the reservoir bands, which a colormap's light end
+    # does not; the line width shrinks with the step so a later line drawn over an earlier one leaves it showing
+    palette = ['#15233B', '#1F5FD6', '#D62828', '#E8871E', '#7B3FA0', '#2A9D8F']
+    colors = [palette[k % len(palette)] for k in range(len(steps))]
+    widths = np.linspace(3.5, 2.0, len(steps)) if len(steps) > 1 else [2.5]
     table = []
-    for step, color in zip(steps, colors):
+    for step, color, lw in zip(steps, colors, widths):
         res = res_last if step == all_steps[-1] else evaluate(step)[2]
         label = 'step %d' % step + (', t = %.2f y' % (times[step] / 365.25) if step in times else '')
         for ax, (names, _) in zip(axes, panels):
             for name, ls in zip(names, ['-', '--']):
-                ax.plot(res[name][column], z, ls, marker='o' if ls == '-' else None, ms=3, color=color,
-                        label=label if ls == '-' else None)
+                ax.plot(res[name][column], z, ls, lw=lw, color=color, label=label if ls == '-' else None)
         table.append(np.column_stack([np.full(z.size, step), z] + [res[name][column] for name in fields]))
 
     axes[panel_of['mcc']].axvline(0., color='k', lw=1, ls=':')

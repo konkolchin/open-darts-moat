@@ -255,6 +255,16 @@ def read_thm_solution_from_vtk(m, folder : str, timestep: int, flow_folder=None)
     thm_sol.rsv_centroids = centroids[rsv, :]
     return thm_sol
 
+def interp_cell_values(centroids, values, x, y, z, method='linear'):
+    """
+    Interpolate cell values from the cell centres (rows Y, X, Z) to points x, y, z, over the axes
+    the centres span only: on a single cell layer (e.g. one y layer) all centres share that
+    coordinate, a 3D triangulation of them is flat, and the field does not vary along it.
+    """
+    coords, points = (centroids[:, 1], centroids[:, 0], centroids[:, 2]), (x, y, z)
+    axes = [k for k in range(3) if np.ptp(coords[k]) > 0.]
+    return gd(tuple(coords[k] for k in axes), values, tuple(np.asarray(points[k]) for k in axes), method=method)
+
 def vtk_step_time_days(folder, timestep: int):
     # simulation time [days] of <folder>/solution<timestep>.vtu, from its entry in solution.pvd
     import xml.etree.ElementTree as ET
@@ -309,8 +319,7 @@ def plot_delta_along_x(case, timesteps, field='pressure',
         points_y = np.full_like(points_x, y)
         points_z = np.full_like(points_x, z)
         # interpolate the change from cell centers (X,Y,Z) onto the line points
-        line = gd((thm_sol.centroids[:, 1], thm_sol.centroids[:, 0], thm_sol.centroids[:, 2]),
-                  getattr(thm_sol, attr), (points_x, points_y, points_z), method='linear')
+        line = interp_cell_values(thm_sol.centroids, getattr(thm_sol, attr), points_x, points_y, points_z)
         ax.plot(points_x, line, label=f't = {vtk_step_time_days(folder, ts) / 365.25:.4g} years')
 
     ax.set_xlabel('X, m.')
@@ -335,6 +344,9 @@ def plot_plan_view(thm_sol, idata, wells_type, thermal, output_folder):
     z_layer = cz[np.argmin(np.abs(cz - z_mid))]
     layer = np.isclose(cz, z_layer, atol=1.0)
     x, y = thm_sol.centroids[layer, 1], thm_sol.centroids[layer, 0]
+    if np.ptp(x) == 0. or np.ptp(y) == 0.:  # a single cell layer along x or y has no XY map
+        print('XY maps skipped: the mesh has a single cell layer along x or y')
+        return
     fields = [('Pressure change, MPa', thm_sol.delta_pressure, 'dp_xy_contour.png')]
     if thermal:
         fields.append(('Temperature change, K', thm_sol.delta_temperature, 'dt_xy_contour.png'))
@@ -372,7 +384,10 @@ def nucleus_total_stress(g, thm_sol, points, use_adaptive):
     """
     Total stress change [MPa] of the nucleus-of-strain solution at `points` (rows Y, X, Z), as a
     (n, 3, 3) tensor in the X, Y, Z frame, compression positive, pore pressure and temperature together.
-    The solution returns Voigt rows xx, yy, zz, yz, xz, xy.
+    The solution returns Voigt rows xx, yy, zz, yz, xz, xy. Its total stress takes the pore pressure at
+    a point from the nearest source cell, which with only the cells whose p or T changed as sources
+    (read_thm_solution_from_vtk) gives a point in unchanged rock the change of a depleted cell; so the
+    total stress is its effective stress plus biot * the THM pressure change of the cell at the point.
     """
     # native byte order: the C++ binding rejects the explicit little-endian floats meshio reads
     points = np.ascontiguousarray(points, dtype=np.dtype('=f8'))
@@ -381,7 +396,10 @@ def nucleus_total_stress(g, thm_sol, points, use_adaptive):
     else:
         res = g.calc_strain_stress_cpp(points, thm_sol.prisms_rsv, thm_sol.delta_pressure_rsv,
                                        thm_sol.delta_temperature_rsv)
-    xx, yy, zz, yz, xz, xy = res[8]  # total stress, pore pressure + temperature
+    dp = interp_cell_values(thm_sol.centroids, thm_sol.delta_pressure, points[1], points[0], points[2],
+                            method='nearest')
+    xx, yy, zz, yz, xz, xy = res[6]  # effective stress, pore pressure + temperature
+    xx, yy, zz = xx + g.biot * dp, yy + g.biot * dp, zz + g.biot * dp
     return np.stack([np.stack([xx, xy, xz], axis=-1),
                      np.stack([xy, yy, yz], axis=-1),
                      np.stack([xz, yz, zz], axis=-1)], axis=1)
@@ -474,8 +492,8 @@ def compare_fault_stability(g, thm_sol, folder, timestep, output_folder, use_ada
               ('mcc', 'Coulomb stress [bar]'), ('FSP', 'FSP [-]'), ('delta_FSP', '$\\Delta$FSP [-]')]
     fig, axes = plt.subplots(1, len(panels), sharey=True, figsize=(3.4 * len(panels), 6.5))
     for ax, (f, label) in zip(axes, panels):
-        ax.plot(thm[f][column], z, '-o', ms=3, color='blue', label='THM')
-        ax.plot(nos[f][column], z, '--s', ms=3, color='red', label='nucleus of strain')
+        ax.plot(thm[f][column], z, '-', color='blue', label='THM')
+        ax.plot(nos[f][column], z, '--', color='red', label='nucleus of strain')
         ax.set_xlabel(label)
         ax.grid(True, alpha=0.3)
     axes[[p[0] for p in panels].index('mcc')].axvline(0., color='k', lw=1, ls=':')
@@ -592,8 +610,8 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
         array_dict_interp = dict()
         for arr_name, arr in array_dict.items():
             # interpolate the solution (arr) from cell centers to given set of points
-            array_dict_interp[arr_name] = gd((thm_sol.centroids[:, 1], thm_sol.centroids[:, 0], thm_sol.centroids[:, 2]), \
-                arr, (points_x, points_y, points_z), method=method)
+            array_dict_interp[arr_name] = interp_cell_values(thm_sol.centroids, arr, points_x, points_y, points_z,
+                                                             method=method)
         return array_dict_interp
 
     def get_thm_dp_dt(point, verbose=False): # pressure (in MPa) and temperature (in K) changes
@@ -1173,12 +1191,13 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
         points[1, :] = points_x_3d.flatten()
         points[2, :] = points_z_3d.flatten()
 
-        dp = gd((g.centroids[:, 1], g.centroids[:, 0], g.centroids[:, 2]), \
-            thm_sol.delta_pressure, (points[1, :], points[0, :], points[2, :]), method='nearest', fill_value=0.).reshape((p_nx, p_ny, p_nz))
+        # THM values from all cells: g.centroids are the source cells only
+        dp = interp_cell_values(thm_sol.centroids, thm_sol.delta_pressure, points[1, :], points[0, :], points[2, :],
+                                method='nearest').reshape((p_nx, p_ny, p_nz))
         array_dict = {'Pressure change, MPa':dp[:,0,:].transpose()}
         if thermal:
-            dt = gd((g.centroids[:, 1], g.centroids[:, 0], g.centroids[:, 2]), \
-                thm_sol.delta_temperature, (points[1, :], points[0, :], points[2, :]), method='nearest', fill_value=0.).reshape((p_nx, p_ny, p_nz))
+            dt = interp_cell_values(thm_sol.centroids, thm_sol.delta_temperature, points[1, :], points[0, :],
+                                    points[2, :], method='nearest').reshape((p_nx, p_ny, p_nz))
             array_dict.update({'Temperature change, K':dt[:,0,:].transpose()})
         plot_contour(array_dict, points_x, points_z, output_folder=output_folder, slice='XZ', idata=m.idata)
         plot_plan_view(thm_sol, m.idata, wells_type, thermal, output_folder)
@@ -1507,7 +1526,11 @@ if __name__ == '__main__':
     # vertical fault with a 200 m offset, hexahedral mesh (gen_fault_msh_vertical_hex)
     #cases += ['homog_vertical_hex']
     # its isothermal analytical check: two producers, one each side of the fault (BHP 200 bar below the initial pressure), 1000 mD reservoir, 1e-6 mD around it, 10 years
-    cases += ['homog_vertical_hex_check_analytical']
+    #cases += ['homog_vertical_hex_check_analytical']
+    # the same on a single y layer (500 m, roller y faces: plane strain)
+    #cases += ['homog_vertical_hex_check_analytical_1layer']
+    # the same with injectors instead of producers (BHP 200 bar above the initial pressure)
+    cases += ['homog_vertical_hex_check_analytical_inj_1layer']
 
     run_thm = True  # runs THM simulation first, then the nucleus-of-strain solution
     #run_thm = False # don't recompute THM (use vtk files from its previous run)

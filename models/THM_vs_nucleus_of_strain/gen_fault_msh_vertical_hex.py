@@ -33,7 +33,8 @@ def graded_sizes(length, h_from, h_to):
 def gen_fault_msh_vertical_hex(fault=False, mesh_dir='no_damage_zone', mesh_root='results',
                                domain_w=DOMAIN_W, domain_h=DOMAIN_H, layer_dy=LAYER_DY,
                                reservoir_thickness=RESERVOIR_THICKNESS, fault_offset=FAULT_OFFSET,
-                               depth_shift=DEPTH_SHIFT, mesh_lc=MESH_LC, *, bnd_tags, matrix_tags, fault_tag):
+                               depth_shift=DEPTH_SHIFT, mesh_lc=MESH_LC, x_refine=1.0, z_refine=1.0, *,
+                               bnd_tags, matrix_tags, fault_tag):
     """
     Generate the simulation mesh (fault=False) or its fault-tagged twin (fault=True) of a
     box with a vertical fault (dip 90 degrees) at x = domain_w / 2, meshed with hexahedra.
@@ -51,6 +52,9 @@ def gen_fault_msh_vertical_hex(fault=False, mesh_dir='no_damage_zone', mesh_root
     layer_dy; each extrusion step has explicit layer heights, so all cells are hexahedra.
 
     :param mesh_lc: far-field cell size [m].
+    :param x_refine: divides the x cell size at the fault (FINE * mesh_lc); the cells still grow to
+        mesh_lc towards the domain sides, so only the cells near the fault get finer.
+    :param z_refine: divides all z cell sizes, over the fault depth range and away from it.
     The other parameters: see gen_fault_msh_no_damage_zone.
     """
     gmsh.initialize()
@@ -68,7 +72,8 @@ def gen_fault_msh_vertical_hex(fault=False, mesh_dir='no_damage_zone', mesh_root
     b = (reservoir_thickness + fault_offset) / 2.0
     Lplus = b + 200.0  # the fault extends 200 m beyond the deepest/shallowest reservoir boundary
     x_fault = W / 2.0
-    h_fine = FINE * mesh_lc
+    h_fine_x = FINE * mesh_lc / x_refine  # x cell size at the fault
+    h_fine_z, lc_z = FINE * mesh_lc / z_refine, mesh_lc / z_refine  # z cell sizes over and away from the fault depth range
     tol = 1e-6 * max(W, T)
     n_extrude = int(round(H / layer_dy))
 
@@ -78,8 +83,8 @@ def gen_fault_msh_vertical_hex(fault=False, mesh_dir='no_damage_zone', mesh_root
     print(f"vertical fault at x={x_fault:g} m, z range=[{D - Lplus:g}, {D + Lplus:g}] m")
 
     # x intervals: graded towards the fault from both sides
-    x_parts = [(0.0, x_fault, graded_sizes(x_fault, mesh_lc, h_fine)),
-               (x_fault, W, graded_sizes(W - x_fault, h_fine, mesh_lc))]
+    x_parts = [(0.0, x_fault, graded_sizes(x_fault, mesh_lc, h_fine_x)),
+               (x_fault, W, graded_sizes(W - x_fault, h_fine_x, mesh_lc))]
     # z intervals: fine over the fault depth range, graded to mesh_lc above and below it
     z_breaks = [Z1, D - Lplus, D + Lplus, Z2] + [D - a, D + b, D - b, D + a]
     z_breaks = sorted(z_breaks)
@@ -87,11 +92,11 @@ def gen_fault_msh_vertical_hex(fault=False, mesh_dir='no_damage_zone', mesh_root
     z_parts = []
     for z0, z1 in zip(z_breaks[:-1], z_breaks[1:]):
         if z1 <= D - Lplus + tol:
-            sizes = graded_sizes(z1 - z0, mesh_lc, h_fine)
+            sizes = graded_sizes(z1 - z0, lc_z, h_fine_z)
         elif z0 >= D + Lplus - tol:
-            sizes = graded_sizes(z1 - z0, h_fine, mesh_lc)
+            sizes = graded_sizes(z1 - z0, h_fine_z, lc_z)
         else:
-            sizes = graded_sizes(z1 - z0, h_fine, h_fine)
+            sizes = graded_sizes(z1 - z0, h_fine_z, h_fine_z)
         z_parts.append((z0, z1, sizes))
 
     def layers(length, sizes):

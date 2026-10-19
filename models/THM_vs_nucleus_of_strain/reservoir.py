@@ -774,6 +774,12 @@ class UnstructReservoirCustom(UnstructReservoirMech):
         if not hasattr(self, '_fault_ok'):
             base, ext = os.path.splitext(self.mesh_filename)
             self._setup_fault_mapping(base + '_fault' + ext)
+            # a run writes all its fault<N>.vtu from step 0 on, so the ones already in the folder are
+            # from an earlier run, maybe on another mesh: fault.py reads every fault<N>.vtu of the folder
+            from fault import _fault_files
+            for old in _fault_files(output_directory) + [os.path.join(output_directory, 'fault.pvd')]:
+                if os.path.exists(old):
+                    os.remove(old)
         if not self._fault_ok:
             return
 

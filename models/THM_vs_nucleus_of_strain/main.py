@@ -131,6 +131,12 @@ def generate_unstructured_mesh(case, idata=None, bulk_mesh_size=None, force=Fals
                'depth_shift': float(depth_shift), 'mesh_lc': float(mesh_lc),
                'bnd_tags': dict(idata.mesh.bnd_tags), 'matrix_tags': [int(t) for t in idata.mesh.matrix_tags],
                'fault_tag': int(idata.mesh.fault_tag)}
+        # refinement factors of the vertical-fault hexahedral mesh (gen_fault_msh_vertical_hex)
+        refine = {}
+        if vertical_hex:
+            refine = {'x_refine': float(getattr(idata.other, 'mesh_x_refine', 1.0)),
+                      'z_refine': float(getattr(idata.other, 'mesh_z_refine', 1.0))}
+            key.update(refine)
         if not force and mesh_up_to_date(mesh_files, key):
             print(f'Mesh of {mesh_dir} is up to date, not regenerated')
             return mesh_filename
@@ -143,7 +149,7 @@ def generate_unstructured_mesh(case, idata=None, bulk_mesh_size=None, force=Fals
                     matrix_tags=idata.mesh.matrix_tags, fault_tag=idata.mesh.fault_tag)
         for fault_mesh in (False, True):
             if vertical_hex:
-                generator.gen_fault_msh_vertical_hex(fault=fault_mesh, **args)
+                generator.gen_fault_msh_vertical_hex(fault=fault_mesh, **args, **refine)
             else:
                 generator.gen_fault_msh_no_damage_zone(fault=fault_mesh, dip_degrees=dip_degrees, **args)
         store_mesh_key(mesh_files, key)
@@ -886,6 +892,10 @@ if __name__ == '__main__':
     #cases += ['homog_vertical_hex']
     # its isothermal analytical check: two producers, one each side of the fault (BHP 200 bar below the initial pressure), 1000 mD reservoir, 1e-6 mD around it, 10 years
     #cases += ['homog_vertical_hex_check_analytical']
+    # the same on a single y layer (500 m, roller y faces: plane strain)
+    #cases += ['homog_vertical_hex_check_analytical_1layer']
+    # the same with injectors instead of producers (BHP 200 bar above the initial pressure)
+    #cases += ['homog_vertical_hex_check_analytical_inj_1layer']
 
     # a single Y layer (2D)
     #cases += ['homog_offset0_1layer']

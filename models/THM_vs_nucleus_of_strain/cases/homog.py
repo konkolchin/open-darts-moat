@@ -61,21 +61,22 @@ def _homog(idata):
     _set_wells(idata)
     _set_mesh_tags(idata)
 
-    # wells on different sides of the fault (the fault crosses z = 2500 m at x = domain_w / 2, dipping 60 deg):
-    # injector well_offset west and producer well_offset east of it, both at the middle of the domain in y.
+    # both wells on the west side of the fault (the fault crosses z = 2500 m at x = domain_w / 2), at the
+    # same x and 1 km apart along y: producer well_dy south and injector well_dy north of the domain middle.
     # The fault offsets the reservoir layer (tag 99991): it spans z ~ 2450..2750 m west of the fault and
     # z ~ 2250..2550 m east of it. Both wells request the depth range 2000..3000 m; since perforations are
-    # restricted to the reservoir tag, each well is perforated over the whole local reservoir layer.
+    # restricted to the reservoir tag, each well is perforated over the whole west reservoir layer.
     x_fault, y_mid = idata.other.domain_w / 2., idata.other.domain_h / 2.
-    well_offset = 500.  # [m] horizontal distance of each well from the fault at mid-depth (wells 1 km apart)
-    idata.other.inj_well_coords = [x_fault - well_offset, y_mid, 2000., 3000.]  # [X, Y, Z1, Z2]
-    idata.other.prod_well_coords = [x_fault + well_offset, y_mid, 2000., 3000.]  # [X, Y, Z1, Z2]
+    well_offset = 500.  # [m] horizontal distance of the wells from the fault at mid-depth
+    well_dy = 500.      # [m] y distance of each well from the domain middle
+    idata.other.inj_well_coords = [x_fault - well_offset, y_mid + well_dy, 2000., 3000.]  # [X, Y, Z1, Z2]
+    idata.other.prod_well_coords = [x_fault - well_offset, y_mid - well_dy, 2000., 3000.]  # [X, Y, Z1, Z2]
     idata.other.well_perforation_tags = (99991,)  # perforate the reservoir tag only
 
     idata.other.points_xy = []  # no black reference line
     idata.other.use_mesh_bounds_in_plot = True  # plot axes span the whole mesh
-    # 2D slices through the well row at the injector depth: the XZ slice shows both wells and the fault.
-    # y_mid lies on a boundary of the layer_dy-long mesh layers; the perforations take the layer below it.
+    # 2D slices through the well column at the injector depth: the YZ slice shows both wells, the XZ slice
+    # the fault between them. y_mid lies on a boundary of the layer_dy-long mesh layers.
     idata.other.plot_slice_origin = [x_fault - well_offset, y_mid - idata.other.layer_dy / 2., 2575.]
 
     idata.other.set_props_by_tags = True  # rock props below are per matrix tag, in matrix_tags order
@@ -109,7 +110,7 @@ def _homog(idata):
 
     idata.other.check_equil = True  # K0 check of the stress state after the equilibration step
     # column for the K0 equil-vs-analytic check: 10% in from the west boundary, clear
-    # of the fault trace (at x = domain_w / 2) and the wells (at x_fault +- well_offset)
+    # of the fault trace (at x = domain_w / 2) and the wells (at x_fault - well_offset)
     idata.other.equil_column_xy = (0.1 * idata.other.domain_w, 0.5 * idata.other.domain_h)
 
     # the fault offsets the reservoir layer, so a flat rsv_top/rsv_bottom line is wrong here
@@ -123,6 +124,27 @@ def homog_geostatic():
     idata = homog()
     idata.other.initial_stress = 'geostatic'
     return idata
+
+
+def homog_wells_west_x():
+    # homog with both wells west of the fault on one line along x at the middle of the domain in y:
+    # producer farthest west, then the injector well_offset from the fault, then the fault (where homog has it).
+    # Both are perforated over the west reservoir block (z ~ 2450..2750 m).
+    idata = homog()
+    x_fault, y_mid = idata.other.domain_w / 2., idata.other.domain_h / 2.
+    well_offset = 500.    # [m] horizontal distance of the injector from the fault at mid-depth
+    well_spacing = 1000.  # [m] producer - injector distance along x
+    idata.other.inj_well_coords = [x_fault - well_offset, y_mid, 2000., 3000.]  # [X, Y, Z1, Z2]
+    idata.other.prod_well_coords = [x_fault - well_offset - well_spacing, y_mid, 2000., 3000.]  # [X, Y, Z1, Z2]
+    # y_mid lies on a boundary of the layer_dy-long mesh layers; the XZ slice through the middle of the
+    # layer the wells perforate shows both wells and the fault
+    idata.other.plot_slice_origin = [x_fault - well_offset, y_mid - idata.other.layer_dy / 2., 2575.]
+    return idata
+
+
+def homog_wells_west_x_1layer():
+    # homog_wells_west_x on a single y layer (quasi plane strain); the wells stay at their x
+    return set_single_y_layer(homog_wells_west_x())
 
 
 def homog_zero_rate():
@@ -208,6 +230,24 @@ def homog_vertical_hex_check_analytical():
     perm = np.array([1000.0, 1e-6, 1e-6])  # [mD] reservoir, overburden, underburden; isotropic
     idata.rock.permx = idata.rock.permy = idata.rock.permz = perm
     idata.rock.perm_non_rsv = 1e-6  # [mD]
+    return idata
+
+def homog_vertical_hex_check_analytical_1layer():
+    # homog_vertical_hex_check_analytical on a single y layer (layer_dy, roller y faces: plane
+    # strain), the wells at the middle of the layer. A single layer is cheap, so the section is refined:
+    # 5x finer x cells at the fault (gen_fault_msh_vertical_hex: x_refine) and 5x finer z cells everywhere
+    idata = set_single_y_layer(homog_vertical_hex_check_analytical())
+    idata.other.mesh_x_refine = 5.0
+    idata.other.mesh_z_refine = 5.0
+    return idata
+
+def homog_vertical_hex_check_analytical_inj_1layer():
+    # homog_vertical_hex_check_analytical_1layer with injectors (INJ1, INJ2) instead of the producers,
+    # at the same places: BHP initial pressure + delta_p (200 bar), so dp = +20 MPa instead of -20 MPa
+    idata = homog_vertical_hex_check_analytical_1layer()
+    idata.other.wells_type = 'inj'
+    idata.other.inj_wells_coords = [list(coords) for coords in idata.other.prod_wells_coords]
+    idata.other.inj_well_coords = list(idata.other.inj_wells_coords[0])
     return idata
 
 def homog_vertical_hex_offset0():

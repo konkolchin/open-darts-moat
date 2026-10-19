@@ -265,6 +265,9 @@ def set_single_y_layer(idata):
     y_mid = idata.other.domain_h / 2.
     idata.other.inj_well_coords[1] = y_mid
     idata.other.prod_well_coords[1] = y_mid
+    for wells in ('inj_wells_coords', 'prod_wells_coords'):  # a case listing several wells of a kind
+        for coords in getattr(idata.other, wells, None) or []:
+            coords[1] = y_mid
     if idata.other.plot_slice_origin is not None:
         idata.other.plot_slice_origin[1] = y_mid
     if idata.other.equil_column_xy is not None:
