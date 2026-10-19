@@ -18,53 +18,55 @@ from cases.base import (
 # Three-level experimental design. Material-property tuples are ordered as
 # sandstone, shale, damage zone, and fault core. Well spacing is fixed at
 # 1000 m in all levels, as prescribed by the design table.
+
 _PARAMETER_LEVELS = {
     'minimum': {
-        'E': (8.0, 15.0, 3.0, 1.0),  # [GPa]
-        'nu': (0.10, 0.20, 0.15, 0.20),
-        'biot': (0.50, 0.55, 0.70, 0.70),
-        'thermal_expension': (5.0, 5.0, 5.0, 5.0),  # [1e-6 K^-1]
+        'E': (9.0, 15.0, 8.0, 2.5),  # [GPa]
+        'nu': (0.14, 0.15, 0.16, 0.10),
+        'biot': (0.30, 0.45, 0.70, 0.60),
+        'thermal_expension': (4.0, 5.0, 3.0, 4.0),  # [1e-6 K^-1]
         'fault_dip_degrees': -45.0,
-        'well_plane_strike': 0.0,
+        'well_plane_strike': -90.0,
         'reservoir_block_offset': 60.0,  # [m]
         'damage_zone_width': 50.0,  # [m]
         'fault_core_thickness': 15.0,  # [m]
         'injector_fault_distance': 300.0,  # [m]
-        'well_spacing': 1000.0,  # [m]
+        'well_spacing': 1200.0,  # [m]
         'damage_zone_perm': 50.0,  # [mD]
         'fault_perm': 1.0,  # [mD]
     },
     'intermediate': {
-        'E': (15.0, 25.0, 7.0, 3.0),  # [GPa]
-        'nu': (0.20, 0.28, 0.23, 0.30),
-        'biot': (0.75, 0.75, 0.85, 0.90),
-        'thermal_expension': (10.0, 8.0, 10.0, 8.0),  # [1e-6 K^-1]
+        'E': (15.0, 25.0, 9.0, 3.0),  # [GPa]
+        'nu': (0.20, 0.28, 0.23, 0.20),
+        'biot': (0.70, 0.60, 0.75, 0.78),
+        'thermal_expension': (10.0, 9.0, 9.0, 8.0),  # [1e-6 K^-1]
         'fault_dip_degrees': 65.0,
         'well_plane_strike': -45.0,
         'reservoir_block_offset': 90.0,  # [m]
         'damage_zone_width': 75.0,  # [m]
         'fault_core_thickness': 20.0,  # [m]
         'injector_fault_distance': 500.0,  # [m]
-        'well_spacing': 1000.0,  # [m]
+        'well_spacing': 1200.0,  # [m]
         'damage_zone_perm': 800.0,  # [mD]
         'fault_perm': 10.0,  # [mD]
     },
     'maximum': {
-        'E': (25.0, 40.0, 12.0, 6.0),  # [GPa]
-        'nu': (0.30, 0.35, 0.30, 0.40),
-        'biot': (0.95, 0.95, 0.98, 0.99),
-        'thermal_expension': (15.0, 12.0, 15.0, 12.0),  # [1e-6 K^-1]
+        'E': (25.0, 30.0, 12.0, 6.0),  # [GPa]
+        'nu': (0.30, 0.35, 0.30, 0.25),
+        'biot': (0.85, 0.65, 0.85, 0.84),
+        'thermal_expension': (20.0, 15.0, 18.0, 15.0),  # [1e-6 K^-1]
         'fault_dip_degrees': 90.0,
-        'well_plane_strike': -90.0,
+        'well_plane_strike': 0.0,
         'reservoir_block_offset': 180.0,  # [m]
         'damage_zone_width': 100.0,  # [m]
         'fault_core_thickness': 50.0,  # [m]
         'injector_fault_distance': 700.0,  # [m]
-        'well_spacing': 1000.0,  # [m]
+        'well_spacing': 1200.0,  # [m]
         'damage_zone_perm': 2000.0,  # [mD]
         'fault_perm': 50.0,  # [mD]
     },
 }
+
 
 
 def damage_zone(mesh_dir='damage_zone',
