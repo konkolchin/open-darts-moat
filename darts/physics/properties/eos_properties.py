@@ -1,12 +1,12 @@
 import warnings
+from collections.abc import Callable
 
 import numpy as np
-from dartsflash.dartsflash import DARTSFlash
+from dartsflash.dartsflash import (
+    DARTSFlash,
+    R,  # Gas constant [J/mol.K]
+)
 from dartsflash.libflash import EoS, VdWP
-
-NA = 6.02214076e23  # Avogadro's number [mol-1]
-kB = 1.380649e-23  # Boltzmann constant [J/K]
-R = NA * kB  # Gas constant [J/mol.K]
 
 
 class EoSProperty:
@@ -18,6 +18,7 @@ class EoSProperty:
         self,
         flash_ev: DARTSFlash = None,
         phase_idx: int = None,
+        flash_results_getter: Callable = None,
         eos: EoS = None,
         root_flag: EoS.RootFlag = EoS.RootFlag.STABLE,
         ions: list = None,
@@ -26,28 +27,42 @@ class EoSProperty:
         """
         Constructor of EoSProperty object. Option to either provide flash object + phase idx, or EoS object directly.
 
-        :param flash_ev: Flash object
+        :param flash_ev: Flash object -- used only to call its ``.f.get_phase_properties()``;
+                         any correctly-configured Flash/Mixture instance can evaluate
+                         properties from a given flash result, not necessarily the one
+                         that produced it.
         :type flash_ev: DARTSFlash
         :param phase_idx: Phase index of specified phase in FlashResults
         :type phase_idx: int
+        :param flash_results_getter: No-argument callable returning the current flash result
+                         (FlashResults or PXFlashResults) to evaluate properties from,
+                         e.g. ``lambda: property_container.flash_results``
+        :type flash_results_getter: Callable[[], FlashResults | PXFlashResults]
         :param eos: Derived object from :class:`dartsflash.libflash.EoS`
         :type eos: EoS
         :param root_flag: EoS root flag, 0) STABLE, 1) MIN (Liquid), 2) MAX (Vapour); default is STABLE
         :param ions: List of ions, default is None
         :param combined_ions_stoichiometry: List of normalized ion stoichiometry in case they have been lumped in flash output, default is None
         """
-        assert (flash_ev is not None and phase_idx is not None) or eos is not None, (
-            "Specify either flash object + phase idx or EoS object"
+        assert (
+            flash_ev is not None
+            and phase_idx is not None
+            and flash_results_getter is not None
+        ) or eos is not None, (
+            "Specify either flash object + phase idx + flash_results_getter, or an EoS object"
+        )
+        assert flash_ev is None or isinstance(flash_ev, DARTSFlash), (
+            f"flash_ev must be a DARTSFlash instance, got {type(flash_ev).__name__}"
         )
         if flash_ev is not None and eos is not None:
             warnings.warn(
                 "Both flash and EoS objects defined, using Flash object", stacklevel=2
             )
 
-        # Flash object
+        # Flash object and a getter for its current flash result
         self.flash_ev = flash_ev
         self.phase_idx = phase_idx
-        self.evaluate_PT_bool = False
+        self._flash_results_getter = flash_results_getter
 
         # EoS object and RootFlag
         self.eos = eos
@@ -57,54 +72,10 @@ class EoSProperty:
         self.ions = ions
         self.combined_ions_stoichiometry = combined_ions_stoichiometry
 
-    def evaluate_with_mode(self, *args, evaluate_pt: bool):
-        """
-        Evaluate a property using the requested PT evaluation flag, then restore the previous flag value.
-
-        :param args: Positional arguments forwarded to the evaluator. EoS density,
-                     enthalpy, and fugacity evaluators take
-                     ``(pressure, temperature, composition)``. Arguments must
-                     match the selected evaluator's ``evaluate`` signature.
-        :type args: tuple
-        :param evaluate_pt: Whether to use the PT result of a PH/PS flash.
-        :type evaluate_pt: bool
-        :return: Evaluated property value.
-        :rtype: Any
-        """
-        previous_mode = self.evaluate_PT_bool
-        self.evaluate_PT_bool = evaluate_pt
-        try:
-            return self.evaluate(*args)
-        finally:
-            self.evaluate_PT_bool = previous_mode
-
-    def _get_flash_properties(self, **properties: bool):
-        """
-        Get the selected flash result and its requested phase properties.
-
-        :param properties: Boolean calculation flags forwarded to the flash.
-                           Flags used by the EoS evaluators are
-                           ``calc_mass_density=True`` (phase mass density),
-                           ``calc_enthalpy=True`` (phase enthalpy), and
-                           ``calc_fugacity=True`` (component fugacity coefficients).
-        :type properties: bool
-        :return: Flash result and phase-property result.
-        :rtype: tuple
-        """
-        flash_results = self.flash_ev.get_flash_results(
-            derivs=False, evaluate_PT=self.evaluate_PT_bool
-        )
-        get_properties = (
-            self.flash_ev.f.get_pt_phase_properties
-            if self.evaluate_PT_bool
-            else self.flash_ev.f.get_phase_properties
-        )
-        eos_results = get_properties(
-            flash_results=flash_results,
-            phase_idx=self.phase_idx,
-            **properties,
-        )
-        return flash_results, eos_results
+    @property
+    def flash_results(self):
+        """Current flash result, read fresh from flash_results_getter() every access."""
+        return self._flash_results_getter()
 
 
 class EoSDensity(EoSProperty):
@@ -127,12 +98,14 @@ class EoSDensity(EoSProperty):
         :rtype: float
         """
         if self.flash_ev is not None:
-            flash_results, eos_results = self._get_flash_properties(
-                calc_mass_density=True
+            eos_results = self.flash_ev.f.get_phase_properties(
+                flash_results=self.flash_results,
+                phase_idx=self.phase_idx,
+                calc_mass_density=True,
             )
             # TODO: Mistake in darts-flash v0.13.0, returns N * Mw / Vm
             # Divide by phase mole numbers to obtain molar density
-            nu_phase = np.array(flash_results.nu)[self.phase_idx]
+            nu_phase = np.array(self.flash_results.nu)[self.phase_idx]
             return eos_results.get_phase_mass_density().value / nu_phase
 
         else:
@@ -169,10 +142,14 @@ class EoSEnthalpy(EoSProperty):
         :rtype: float
         """
         if self.flash_ev is not None:
-            flash_results, eos_results = self._get_flash_properties(calc_enthalpy=True)
+            eos_results = self.flash_ev.f.get_phase_properties(
+                flash_results=self.flash_results,
+                phase_idx=self.phase_idx,
+                calc_enthalpy=True,
+            )
             # TODO: Mistake in darts-flash v0.13.0, returns total enthalpy, not molar enthalpy
             # Divide by phase mole numbers to obtain molar enthalpy
-            nu_phase = np.array(flash_results.nu)[self.phase_idx]
+            nu_phase = np.array(self.flash_results.nu)[self.phase_idx]
             return eos_results.get_phase_enthalpy().value * R / nu_phase
 
         else:
@@ -209,7 +186,11 @@ class EoSFugacity(EoSProperty):
         :rtype: list
         """
         if self.flash_ev is not None:
-            _, eos_results = self._get_flash_properties(calc_fugacity=True)
+            eos_results = self.flash_ev.f.get_phase_properties(
+                flash_results=self.flash_results,
+                phase_idx=self.phase_idx,
+                calc_fugacity=True,
+            )
             return eos_results.get_phase_fugacity().value
 
         else:

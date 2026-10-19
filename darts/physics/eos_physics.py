@@ -180,7 +180,12 @@ class EoSPhysics(PhysicsBase):
         :param region: Key of property region in PropertyContainers, defaults to 0
         """
         region = region if region is not None else 0
-        return EoSDensity(flash_ev=self.flash_evs[region], phase_idx=phase_idx)
+        pc = self.property_containers[region]
+        return EoSDensity(
+            flash_ev=self.flash_evs[region],
+            phase_idx=phase_idx,
+            flash_results_getter=lambda: pc.flash_results,
+        )
 
     def get_enthalpy_ev_from_flash(self, phase_idx: int, region: int = None):
         """
@@ -190,7 +195,12 @@ class EoSPhysics(PhysicsBase):
         :param region: Key of property region in PropertyContainers, defaults to 0
         """
         region = region if region is not None else 0
-        return EoSEnthalpy(flash_ev=self.flash_evs[region], phase_idx=phase_idx)
+        pc = self.property_containers[region]
+        return EoSEnthalpy(
+            flash_ev=self.flash_evs[region],
+            phase_idx=phase_idx,
+            flash_results_getter=lambda: pc.flash_results,
+        )
 
     def get_fugacity_ev_from_flash(self, phase_idx: int, region: int = None):
         """
@@ -200,7 +210,12 @@ class EoSPhysics(PhysicsBase):
         :param region: Key of property region in PropertyContainers, defaults to 0
         """
         region = region if region is not None else 0
-        return EoSFugacity(flash_ev=self.flash_evs[region], phase_idx=phase_idx)
+        pc = self.property_containers[region]
+        return EoSFugacity(
+            flash_ev=self.flash_evs[region],
+            phase_idx=phase_idx,
+            flash_results_getter=lambda: pc.flash_results,
+        )
 
     def evaluate_flash(
         self,

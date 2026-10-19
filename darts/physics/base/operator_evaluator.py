@@ -1,10 +1,18 @@
+from __future__ import annotations
+
 import warnings
 from itertools import product
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from darts.interpolators import operator_set_evaluator_iface, value_vector
 from darts.physics.base.property_container import PropertyContainer
+
+if TYPE_CHECKING:
+    # Only for static analysis/type hints: darts.physics.base.physics imports this
+    # module, so importing it here for real would be circular.
+    from darts.physics.base.physics import PhysicsBase
 
 
 def _sum_rows(a):
@@ -637,6 +645,7 @@ class PropertyOperators(OperatorsBase):
         props: dict = None,
         extrapolation_flag: bool = True,
         dz: float = None,
+        state_spec: PhysicsBase.StateSpecification = None,
     ):
         """
         This is the constructor for PropertyOperator.
@@ -649,6 +658,14 @@ class PropertyOperators(OperatorsBase):
         :param dz: Composition OBL cell size(s) used to step onto neighbouring grid nodes
                     during boundary extrapolation. Scalar (uniform spacing) or a per-axis
                     vector of length nc-1 (non-uniform cell size across composition axes).
+        :param state_spec: Explicit flash_ev dict key forwarded to every
+                            ``property_container.evaluate()``/``evaluate_thermal()``
+                            call made by this operator set. Default None lets the
+                            container resolve its own ``self.state_spec``; Initialize
+                            passes ``PhysicsBase.StateSpecification.PT`` here to force
+                            the PT-flash entry for its dedicated instance without
+                            mutating the container's state.
+        :type state_spec: PhysicsBase.StateSpecification, optional
         """
         super().__init__(property_container, thermal, extrapolation_flag, dz)
 
@@ -656,6 +673,7 @@ class PropertyOperators(OperatorsBase):
         self.props_name = [key for key in self.props.keys()]
         self.props_idx = {prop: j for j, prop in enumerate(self.props_name)}
         self.n_ops = len(self.props_name)
+        self.state_spec = state_spec
 
     def evaluate(self, state: value_vector, values: value_vector):
         """
@@ -673,7 +691,10 @@ class PropertyOperators(OperatorsBase):
 
         state_np = state.to_numpy()
         values_np = values.to_numpy()
-        _ = self.property.evaluate(state_np)
+
+        state_spec_arg = () if self.state_spec is None else (self.state_spec,)
+        _ = self.property.evaluate(state_np, *state_spec_arg)
+
         if self.thermal:
             _ = self.property.evaluate_thermal(state_np)
 

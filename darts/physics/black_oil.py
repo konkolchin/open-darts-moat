@@ -71,10 +71,11 @@ class BlackOilProperties(PropertyContainer):
         # self.surf_wat_dens = self.surf_dens[1]
         # self.surf_gas_dens = self.surf_dens[2]
 
-    def evaluate(self, state):
+    def evaluate(self, state, state_spec=None):
         """
         Class methods which evaluates the state operators for the element based physics
         :param state: state variables [pres, comp_0, ..., comp_N-1]
+        :param state_spec: Unused argument, added to conform to PropertyOperators API
         :param values: values of the operators (used for storing the operator values)
         :return: updated value for operators, stored in values
         """

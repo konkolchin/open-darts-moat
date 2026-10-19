@@ -67,7 +67,8 @@ class DeadOilProperties(PropertyContainer):
             temperature=temperature,
         )
 
-    def run_flash(self, pressure, temperature, zc, evaluate_PT: bool = True):
+    def run_flash(self, pressure, temperature, zc, state_spec=None):
+        # state_spec argument is required in PropertyContainer but is not needed in this model
         self.temperature = temperature
         ph = np.array([j for j in range(self.nph)])
 

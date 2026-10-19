@@ -468,12 +468,13 @@ class ModelProperties(PropertyContainer):
         # Mw = np.ones(self.nph)
         super().__init__(phases_name=phases_name, components_name=components_name, Mw=Mw, eps_z=eps_z, temperature=1.)
 
-    def evaluate(self, state: value_vector):
+    def evaluate(self, state: value_vector, state_spec=None):
         """
         Class methods which evaluates the state operators for the element based physics
 
         :param state: state variables [pres, comp_0, ..., comp_N-1, temperature (optional)]
         :type state: value_vector
+        :param state_spec: Unused argument, added to conform to PropertyOperators API
 
         :return: updated value for operators, stored in values
         """

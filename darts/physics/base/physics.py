@@ -292,15 +292,6 @@ class PhysicsBase:
         # presence of this attribute, which is always set.
         self.history = HistoryStateSupport(history_fields)
 
-    def check_properties(self):
-        """
-        Assert all properties have been specified for each phase in each region
-
-        """
-        for region in self.regions:
-            assert self.property_containers[region].check_properties()
-        return
-
     @property
     def has_history(self) -> bool:
         """
@@ -408,7 +399,9 @@ class PhysicsBase:
         # Run checks on Physics and PropertyContainer consistency:
         # Assert all properties have been specified for each phase in each region
         for region in self.regions:
-            self.property_containers[region].check_properties()
+            self.property_containers[region].check_properties(
+                state_spec=self.state_spec
+            )
 
         # Set operators and interpolators
         self.set_operators()
