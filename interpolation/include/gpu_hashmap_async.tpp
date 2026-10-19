@@ -67,7 +67,12 @@ __host__ gpu_hash_map<vector_element_t, VECTOR_SIZE> *expand_hashmap(gpu_hash_ma
 
     cudaMemcpy(new_hashmap, &new_hashmap_h, sizeof(gpu_hash_map<vector_element_t, VECTOR_SIZE>), cudaMemcpyHostToDevice);
 
-    copy_hashmap_data<vector_element_t, VECTOR_SIZE> KERNEL_1D_THREAD(old_hashmap_size * VECTOR_SIZE, 128)(old_hashmap, new_hashmap);
+    // grid-stride copy: the old map holds old_hashmap_size * VECTOR_SIZE elements, beyond int range for large maps
+    const size_t n_copy_blocks = (static_cast<size_t>(old_hashmap_size) * VECTOR_SIZE + 127) / 128;
+    copy_hashmap_data<vector_element_t, VECTOR_SIZE>
+        <<<static_cast<unsigned int>(n_copy_blocks < (1u << 20) ? n_copy_blocks : (1u << 20)), 128>>>(old_hashmap,
+                                                                                                        new_hashmap);
+    CUDA_CHECK_RETURN(cudaGetLastError());
 
     delete_hashmap(old_hashmap);
     return new_hashmap;
@@ -140,35 +145,37 @@ template <typename vector_element_t, int VECTOR_SIZE>
 __global__ void copy_hashmap_data(gpu_hash_map<vector_element_t, VECTOR_SIZE> *src_hashmap,
                                   gpu_hash_map<vector_element_t, VECTOR_SIZE> *dst_hashmap)
 {
-    const unsigned tid = blockIdx.x * blockDim.x + threadIdx.x;
-    const unsigned src_slot = tid / VECTOR_SIZE;
-    const unsigned vector_index = tid % VECTOR_SIZE;
-
-    if (src_slot >= static_cast<unsigned>(src_hashmap->size))
-        return;
-
-    const hash_key_t key = src_hashmap->data[src_slot].key;
-    if (key == empty_key)
-        return;
-
-    int dst_slot = bitwise_and_hash(dst_hashmap, key);
-
-    for (int i = 0; i < dst_hashmap->size; i++)
+    // one (slot, vector element) pair per iteration; 64-bit: size * VECTOR_SIZE exceeds 2^31 for large maps
+    const size_t n = static_cast<size_t>(src_hashmap->size) * VECTOR_SIZE;
+    for (size_t tid = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x; tid < n;
+         tid += static_cast<size_t>(gridDim.x) * blockDim.x)
     {
-#ifdef __CUDA_ARCH__
-        unsigned long long current_key_ull = atomicCAS(
-            reinterpret_cast<unsigned long long *>(&dst_hashmap->data[dst_slot].key),
-            static_cast<unsigned long long>(empty_key),
-            static_cast<unsigned long long>(key));
-        hash_key_t current_key = static_cast<hash_key_t>(current_key_ull);
-#else
-        hash_key_t current_key = __sync_val_compare_and_swap(&dst_hashmap->data[dst_slot].key, empty_key, key);
-#endif
-        if (current_key == empty_key || current_key == key)
+        const size_t src_slot = tid / VECTOR_SIZE;
+        const int vector_index = static_cast<int>(tid % VECTOR_SIZE);
+
+        const hash_key_t key = src_hashmap->data[src_slot].key;
+        if (key == empty_key)
+            continue;
+
+        int dst_slot = bitwise_and_hash(dst_hashmap, key);
+
+        for (int i = 0; i < dst_hashmap->size; i++)
         {
-            dst_hashmap->data[dst_slot].vector[vector_index] = src_hashmap->data[src_slot].vector[vector_index];
-            return;
+#ifdef __CUDA_ARCH__
+            unsigned long long current_key_ull = atomicCAS(
+                reinterpret_cast<unsigned long long *>(&dst_hashmap->data[dst_slot].key),
+                static_cast<unsigned long long>(empty_key),
+                static_cast<unsigned long long>(key));
+            hash_key_t current_key = static_cast<hash_key_t>(current_key_ull);
+#else
+            hash_key_t current_key = __sync_val_compare_and_swap(&dst_hashmap->data[dst_slot].key, empty_key, key);
+#endif
+            if (current_key == empty_key || current_key == key)
+            {
+                dst_hashmap->data[dst_slot].vector[vector_index] = src_hashmap->data[src_slot].vector[vector_index];
+                break;
+            }
+            dst_slot = (dst_slot + 1) & dst_hashmap->sizeMinus1;
         }
-        dst_slot = (dst_slot + 1) & dst_hashmap->sizeMinus1;
     }
 }

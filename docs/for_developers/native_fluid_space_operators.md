@@ -5,6 +5,17 @@ reactive flow (`ElementBasedReactiveFlow(fields_mode='table')`, MR !328). Line n
 refer to `open-darts-small-fixes` for `engines/` and `interpolation/`, and to
 `open-darts-minerals` for `darts/` and the minerals-branch fixes.
 
+Status (October 2026): phases P0-P2 of section 13 are implemented in a reduced form. The
+composition is `FluidSpaceOperators.compose_expr(A, x, f)` (`A` is `DualAlgebra` or the
+tracer's `TapeBuilder`, in place of the `ctx` API), traced by
+`darts/physics/base/op_program.py` and run by `operator_set_program_evaluator`
+(`interpolation/include/op_program.hpp`: OpenMP tiles on the host, a CUDA kernel on a GPU
+fields table), selected with `ElementBasedReactiveFlow(composer='native')`. Not
+implemented: the `CHK` codes (a non-finite output returns -2, a finite `vol_sum <= 0` is
+accepted), the deferred device status (the device entry reads its status once per call),
+the GPU adjoint test, and phases P3-P8, among them `retrace` / `set_param`: a program keeps
+the constants of the laws as they were when it was traced.
+
 ## 1. Summary and decision
 
 The fluid-space evaluation removed the mineral axes from the OBL table: the table spans

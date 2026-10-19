@@ -10,6 +10,10 @@ Only what the physics compositions need is provided: ``+ - * /``, constant
 powers, ``exp``/``log``/``sqrt``, piecewise selection (``where``/``minimum``/
 ``maximum``, derivative of the selected branch) and ``sum``. Numpy scalars and
 arrays broadcast as constants (zero gradient).
+
+:class:`DualAlgebra` is the namespace of the non-operator functions for compositions
+written once and also traced into operator programs
+(:mod:`darts.physics.base.op_program`).
 """
 
 import numpy as np
@@ -137,3 +141,13 @@ class Dual:
         for x in it:
             acc = acc + x
         return acc
+
+
+class DualAlgebra:
+    """Algebra namespace ``A`` of a composition ``compose(A, x, f)`` evaluated on
+    :class:`Dual` arrays: the functions that are not operators. The tracing
+    counterpart is :class:`~darts.physics.base.op_program.TapeBuilder`."""
+
+    minimum = staticmethod(Dual.minimum)
+    maximum = staticmethod(Dual.maximum)
+    sum = staticmethod(Dual.sum)

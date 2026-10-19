@@ -36,6 +36,7 @@ class ElementBasedReactiveFlow(PhysicsBase):
         extrapolation_flag: bool = True,
         cache: bool = True,
         fields_mode: str | None = None,
+        composer: str = 'python',
     ):
         """
         Constructor for ElementBasedReactiveFlow class.
@@ -56,11 +57,22 @@ class ElementBasedReactiveFlow(PhysicsBase):
             finite-difference gradients, no table. See :mod:`darts.physics.chemistry.fluid_space`.
             Pass it here (not as an attribute afterwards): parallel point-evaluation
             workers rebuild the physics from the constructor arguments.
+        :param composer: Backend of the composition over the solid entries when
+            ``fields_mode`` is set (ignored otherwise). ``'python'``: dual numbers in
+            numpy on the host, with a CPU fields table also for a GPU engine (default).
+            ``'native'``: the composition traced once into an operator program and run
+            per cell by ``operator_set_program_evaluator`` (C++ on CPU, CUDA on GPU) on a
+            fields table of the engine platform; needs ``fields_mode='table'``. The
+            program keeps the constants of the laws as they are when the operators are
+            created.
         """
+        if composer not in ('python', 'native'):
+            raise ValueError(f"composer must be 'python' or 'native', got {composer!r}")
         vars = ["p"] + elements[:-1]
         self.initial_operators = {}
         self.output_property_containers = {}
         self.fields_mode = fields_mode
+        self.composer = composer
         self.fluid_fields_evaluators = {}
 
         super().__init__(
@@ -156,12 +168,33 @@ class ElementBasedReactiveFlow(PhysicsBase):
         grid over the fluid axes only, built by :meth:`create_interpolator` so cache,
         timers, hypercube cap and parallel point evaluation apply to it; ``'direct'``
         flashes every cell at every evaluation with finite-difference gradients. The
-        engine operators and their exact gradients are composed per block by
-        :class:`FluidSpaceOperators` (see :mod:`darts.physics.chemistry.fluid_space`)
-        on the host, also for a GPU engine, so the fields table is always a CPU one.
+        engine operators and their exact gradients are composed per block from the
+        fields (see :mod:`darts.physics.chemistry.fluid_space`):
+
+        * ``composer='python'``: by :class:`FluidSpaceOperators` on the host, also for a
+          GPU engine (through the host mirror), so the fields table is a CPU one;
+        * ``composer='native'`` (``'table'`` only): by an
+          ``operator_set_program_evaluator`` executing the traced composition on a
+          fields table of the engine platform. The tracing :class:`FluidSpaceOperators`
+          (a dual-number reference on the same table) and its program are kept in
+          ``self.fluid_space_reference[region]`` and ``self.fluid_space_program[region]``.
         """
         if self.history.n_fields:
             raise NotImplementedError("fields_mode does not support history fields")
+        native = self.composer == 'native'
+        if native and self.fields_mode == 'direct':
+            raise NotImplementedError(
+                "composer='native' needs fields_mode='table' (the direct fields "
+                "provider is evaluated in Python)"
+            )
+        if native and self.fields_mode == 'table':
+            try:
+                from darts.interpolators import operator_set_program_evaluator
+            except ImportError as exc:
+                raise ImportError(
+                    "composer='native' needs darts.interpolators built with "
+                    "operator_set_program_evaluator"
+                ) from exc
         fields_ev = self.fluid_fields_evaluators[region]  # may be a ParallelEvaluator
         if self.fields_mode == 'table':
             provider, n_ops = self.create_interpolator(
@@ -170,7 +203,7 @@ class ElementBasedReactiveFlow(PhysicsBase):
                 n_ops=fields_ev.n_fields,
                 axes_step=[self.axes_step[a] for a in fields_ev.y_axes],
                 axes_origin=[self.axes_origin[a] for a in fields_ev.y_axes],
-                platform='cpu',
+                platform=platform if native else 'cpu',
                 algorithm=itor_type,
                 precision=itor_precision,
                 region=f'{region}_fields1',  # field layout version, keeps caches apart
@@ -184,7 +217,16 @@ class ElementBasedReactiveFlow(PhysicsBase):
                 f"fields_mode must be 'table', 'direct' or None, got {self.fields_mode!r}"
             )
         self.fluid_fields_provider[region] = provider
-        return FluidSpaceOperators(provider, n_ops, fields_ev, self.n_vars)
+        fluid_space_ops = FluidSpaceOperators(provider, n_ops, fields_ev, self.n_vars)
+        if not native:
+            return fluid_space_ops
+        program = fluid_space_ops.trace()
+        op_set = operator_set_program_evaluator(provider, program.to_native())
+        self.fluid_space_reference[region] = fluid_space_ops
+        self.fluid_space_program[region] = program
+        if hasattr(op_set, 'init_timer_node'):
+            self.create_itor_timers(op_set, f'reservoir {region} operator program')
+        return op_set
 
     def set_interpolators(
         self,
@@ -239,6 +281,8 @@ class ElementBasedReactiveFlow(PhysicsBase):
         # rel perm, ...), so those points are not interchangeable.
         self.acc_flux_itor = {}
         self.fluid_fields_provider = {}
+        self.fluid_space_reference = {}
+        self.fluid_space_program = {}
         self.comp_itor = {}
         self.property_itor = {}
         for region in self.regions:

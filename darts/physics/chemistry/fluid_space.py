@@ -19,12 +19,21 @@ exploits that split:
   for the requested blocks, calls the provider, copies the mineral-independent
   operators with their interpolant gradients and composes the accumulation, the
   kinetic source and the permeability multiplier -- the only mineral-dependent
-  operators -- with their exact gradients (:class:`~darts.physics.base.dual.Dual`).
+  operators -- with their exact gradients.
+
+The composition is written once (:meth:`FluidSpaceOperators.compose_expr`) and runs on
+one of two backends (``ElementBasedReactiveFlow(composer=...)``):
+
+* ``'python'``: :class:`~darts.physics.base.dual.Dual` arrays in numpy on the host
+  (:meth:`FluidSpaceOperators.compose`); a GPU engine reads the results through the
+  host mirror of ``operator_set_gradient_evaluator_cpu``.
+* ``'native'``: traced once into an :class:`~darts.physics.base.op_program.OpProgram`
+  (:meth:`FluidSpaceOperators.trace`) and executed per cell by
+  ``darts.interpolators.operator_set_program_evaluator`` on the platform of the engine.
 
 Applicability (checked at construction): kinetic minerals only, whose amounts
-do not enter the flash (probed once at the first evaluation), isothermal,
-``extrapolation_flag=False``, no history fields. The composition runs on the host; a
-GPU engine reads its results through the host mirror of ``operator_set_gradient_evaluator_cpu``.
+do not enter the flash (probed once by :class:`FluidFieldsEvaluator` at its first
+evaluation), isothermal, ``extrapolation_flag=False``, no history fields.
 """
 
 import numpy as np
@@ -35,7 +44,8 @@ from darts.interpolators import (
     operator_set_gradient_evaluator_cpu,
     value_vector,
 )
-from darts.physics.base.dual import Dual
+from darts.physics.base.dual import Dual, DualAlgebra
+from darts.physics.base.op_program import TraceError, trace_program
 from darts.physics.properties.flash_exceptions import FlashError
 
 
@@ -46,6 +56,10 @@ class FluidFieldsEvaluator(operator_set_evaluator_iface):
                               (ACC / KIN / MULT slots are placeholders, recomposed later)
         n_ops                 v_f: fluid molar volume [m3/kmol] = 1 / rho_f
         n_ops + 1 + m         R_m: surface rate of mineral m [mol/s/m2]
+
+    The first successful evaluation also probes that the flash ignores the mineral
+    entries of the state (``ValueError`` otherwise, at every later evaluation too). A
+    table served entirely from the point cache never evaluates, so it is not probed.
 
     :param reservoir_operators: the region's :class:`ReservoirOperators`
     """
@@ -69,16 +83,19 @@ class FluidFieldsEvaluator(operator_set_evaluator_iface):
             )
         self.ops, self.prop = ops, prop
         self.y_axes = [0] + [int(i) for i in np.flatnonzero(prop.f_mask_state)]
+        self.s_axes = [int(i) for i in np.flatnonzero(prop.s_mask_state)]
         self.n_ops, self.n_min = ops.n_ops, len(self.mineral_keys)
         self.n_fields = self.n_ops + 1 + self.n_min
         self._state = value_vector(
             np.zeros(1 + prop.nc - 1)
         )  # zero-mineral state buffer
         self._values = value_vector(np.zeros(self.n_ops))
+        self._checked = False
 
     def evaluate(self, state, values):
         x = np.asarray(self._state)
         x[self.y_axes] = np.asarray(state)[: len(self.y_axes)]
+        probe = None if self._checked else x.copy()
         self.ops.evaluate(self._state, self._values)
         prop = self.prop
         v = np.asarray(values)
@@ -92,7 +109,47 @@ class FluidFieldsEvaluator(operator_set_evaluator_iface):
             raise FlashError(
                 f"fluid-space fields are not finite at y = {np.asarray(state)}"
             )
+        if probe is not None:
+            self._check_flash_ignores_minerals(probe)
         return 0
+
+    def _check_flash_ignores_minerals(self, x):
+        """Probe the assumption behind the split: the flash at the zero-mineral state
+        ``x`` and at a state with the same fluid entries plus mineral content must
+        agree. It runs after the first evaluated point (and after later ones until it
+        passes), so that the point's own flash is not preceded by the probe (flashes may
+        warm-start from their previous call)."""
+        flash = self.prop.flash_ev
+        xa, xb = np.array(x, dtype=float), np.array(x, dtype=float)
+        xa[self.s_axes], xb[self.s_axes] = 0.0, 0.3 / max(len(self.s_axes), 1)
+        ra = _flash_outputs(flash.evaluate(xa))
+        rb = _flash_outputs(flash.evaluate(xb))
+        same = all(
+            np.allclose(a, b, rtol=1e-8, atol=1e-14)
+            for a, b in zip(ra[:3], rb[:3], strict=True)
+        ) and all(
+            np.isclose(ra[i][k], rb[i][k], rtol=1e-8, atol=1e-14)
+            for i in (3, 4)
+            for k in ra[i]
+        )
+        if not same:
+            raise ValueError(
+                "fluid-space operators: the flash depends on the mineral entries of the state"
+            )
+        self._checked = True
+
+
+def _flash_outputs(result):
+    """Copies of the flash outputs the operators read, which the probe compares:
+    vapour fraction, liquid and gas compositions, phase molar densities and kinetic
+    state (a flash may reuse its output buffers)."""
+    return (
+        float(result[0]),
+        np.array(result[1], dtype=float),
+        np.array(result[2], dtype=float),
+        dict(result[3]),
+        dict(result[4]),
+    )
 
 
 class DirectFields(operator_set_gradient_evaluator_cpu):
@@ -155,6 +212,11 @@ class DirectFields(operator_set_gradient_evaluator_cpu):
 class FluidSpaceOperators(operator_set_gradient_evaluator_cpu):
     """Engine-facing operator set composed from fluid-space fields.
 
+    The mineral-dependent operators are written once in :meth:`compose_expr`;
+    :meth:`compose` evaluates them on dual numbers (this operator set, the
+    ``composer='python'`` backend) and :meth:`trace` records them as an operator
+    program for the native backend.
+
     :param provider: fields provider with the interpolator contract on compact ``y``
         arrays (stride ``ny``): an OBL table over ``y`` or :class:`DirectFields`
     :param n_ops_provider: operator slots the provider writes per point (the
@@ -189,7 +251,6 @@ class FluidSpaceOperators(operator_set_gradient_evaluator_cpu):
         # mineral volume fraction sat_m = z_m / (rho_s,m vol_sum); stoichiometry scatters it
         self.stoich = np.asarray(prop.stoich_matrix, dtype=float)
         self._probe_laws()
-        self._checked = False
         self.n_evaluations = 0
 
     def _probe_laws(self):
@@ -225,42 +286,27 @@ class FluidSpaceOperators(operator_set_gradient_evaluator_cpu):
         return self.n_ops
 
     def evaluate(self, state, values):
+        """Operator values for one state; 0, or -2 if a value is not finite."""
         vals, _ = self.compose(np.asarray(state)[None, :])
         np.asarray(values)[:] = vals[0]
-        return 0
+        return 0 if np.isfinite(vals).all() else -2
 
     def evaluate_with_derivatives(self, states, states_idxs, values, derivatives):
+        """Values and gradients of the requested blocks; 0, or -2 if a value or a
+        gradient entry is not finite (the code of ``operator_set_program_evaluator``,
+        which makes the engine abandon the Newton iteration)."""
         idx = np.asarray(states_idxs)
         X = np.asarray(states).reshape(-1, self.n_vars)
         V = np.asarray(values).reshape(-1, self.n_ops)
         D = np.asarray(derivatives).reshape(-1, self.n_ops, self.n_vars)
-        if not self._checked and len(idx):
-            self._check_flash_ignores_minerals(X[idx[0]])
+        finite = True
         for start in range(0, len(idx), self.CHUNK):
             sel = idx[start : start + self.CHUNK]
-            V[sel], D[sel] = self.compose(X[sel])
+            vals, ders = self.compose(X[sel])
+            V[sel], D[sel] = vals, ders
+            finite = finite and np.isfinite(vals).all() and np.isfinite(ders).all()
         self.n_evaluations += 1
-        return 0
-
-    def _check_flash_ignores_minerals(self, x):
-        """Probe the assumption behind the split: perturbing the mineral entries of
-        a state must leave the flash output unchanged."""
-        self._checked = True
-        flash = self.prop.flash_ev
-        xa, xb = np.array(x, dtype=float), np.array(x, dtype=float)
-        xa[self.s_axes], xb[self.s_axes] = 0.0, 0.3 / max(len(self.s_axes), 1)
-        ra, rb = flash.evaluate(xa), flash.evaluate(xb)
-        same = (
-            np.allclose([ra[0]], [rb[0]], rtol=1e-8, atol=1e-14)
-            and np.allclose(ra[1], rb[1], rtol=1e-8, atol=1e-14)
-            and all(
-                np.isclose(ra[4][k], rb[4][k], rtol=1e-8, atol=1e-14) for k in ra[4]
-            )
-        )
-        if not same:
-            raise ValueError(
-                "fluid-space operators: the flash depends on the mineral entries of the state"
-            )
+        return 0 if finite else -2
 
     def fields_at(self, X):
         """``F`` (n, n_fields) and ``dF/dy`` (n, n_fields, ny) from the provider."""
@@ -281,36 +327,34 @@ class FluidSpaceOperators(operator_set_gradient_evaluator_cpu):
             )
         return F, dF
 
-    def compose(self, X):
-        """All operators (n, n_ops) and gradients (n, n_ops, n_vars) for states ``X``."""
-        F, dF = self.fields_at(X)
-        n, nd = X.shape
+    def compose_expr(self, A, x, f):
+        """The mineral-dependent operators as expressions of the state and the fields,
+        the single source of the composition for every backend.
+
+        :param A: algebra namespace with ``minimum``, ``maximum`` and ``sum``
+            (:class:`~darts.physics.base.dual.DualAlgebra` or a
+            :class:`~darts.physics.base.op_program.TapeBuilder`)
+        :param x: ``x(k)`` -> state entry ``k``
+        :param f: ``f(j)`` -> field ``j`` of the provider (gradient on ``y_axes``)
+        :returns: ``{slot: expression}`` for the accumulation, the kinetic source of
+            the reacting elements and the permeability multiplier
+        """
         ops, prop = self.ops, self.prop
         nc, ns = prop.nc, prop.n_solid
-        # mineral-independent operators: tabulated values, gradients on the fluid axes
-        values = F[:, : self.n_ops].copy()
-        ders = np.zeros((n, self.n_ops, nd))
-        ders[:, :, self.y_axes] = dF[:, : self.n_ops, :]
-
-        def fld(j):
-            return Dual.field(F[:, j], dF[:, j, :], self.y_axes, nd)
-
-        p = Dual.var(X[:, 0], 0, nd)
-        z_s = [Dual.var(X[:, k], k, nd) for k in self.s_axes]
-        z_f = [Dual.var(X[:, k], k, nd) for k in self.f_axes]
+        p = x(0)
+        z_s = [x(k) for k in self.s_axes]
+        z_f = [x(k) for k in self.f_axes]
         eps = (
             prop.eps_z
         )  # closure of the last fluid element, clamped as in get_overall_composition
-        z_f.append(
-            Dual.minimum(Dual.maximum(1.0 - Dual.sum(z_f), eps), 1.0 - (nc - 1) * eps)
-        )
-        v_f = fld(self.n_ops)
-        R = [fld(self.n_ops + 1 + m) for m in range(self.n_min)]
+        z_f.append(A.minimum(A.maximum(1.0 - A.sum(z_f), eps), 1.0 - (nc - 1) * eps))
+        v_f = f(self.n_ops)
+        R = [f(self.n_ops + 1 + m) for m in range(self.n_min)]
         rho_s = [
             prop.rock_density_ev[k].evaluate(p) / prop.Mw[k] for k in self.mineral_keys
         ]  # [kmol/m3]
-        S = Dual.sum(z_s)
-        vol_sum = (1.0 - S) * v_f + Dual.sum(
+        S = A.sum(z_s)
+        vol_sum = (1.0 - S) * v_f + A.sum(
             [z_s[m] / rho_s[m] for m in range(ns)]
         )  # [m3 per kmol of mixture]
         rho_t = 1.0 / vol_sum
@@ -335,7 +379,48 @@ class FluidSpaceOperators(operator_set_gradient_evaluator_cpu):
         out[ops.MULT_OP] = prop.permporo_mult_ev.evaluate(
             (1.0 - S) * v_f * rho_t
         )  # k/k_max(porosity multiplier)
+        return out
+
+    def compose(self, X):
+        """All operators (n, n_ops) and gradients (n, n_ops, n_vars) for states ``X``."""
+        F, dF = self.fields_at(X)
+        n, nd = X.shape
+        # mineral-independent operators: tabulated values, gradients on the fluid axes
+        values = F[:, : self.n_ops].copy()
+        ders = np.zeros((n, self.n_ops, nd))
+        ders[:, :, self.y_axes] = dF[:, : self.n_ops, :]
+        out = self.compose_expr(
+            DualAlgebra,
+            lambda k: Dual.var(X[:, k], k, nd),
+            lambda j: Dual.field(F[:, j], dF[:, j, :], self.y_axes, nd),
+        )
         for slot, d in out.items():
             values[:, slot] = d.val
             ders[:, slot, :] = d.der
         return values, ders
+
+    def trace(self):
+        """The composition as an :class:`~darts.physics.base.op_program.OpProgram`:
+        the slots of :meth:`compose_expr` computed by the program, every other slot
+        passed through from the provider field of the same index (provider stride
+        ``n_ops_provider``).
+
+        The laws are evaluated once, here: the program holds their constants as they
+        are now, and a later change of a law's parameters does not reach it (the
+        Python composer evaluates the laws at every call).
+
+        :raises TraceError: if a law evaluated in :meth:`compose_expr` cannot be traced
+        """
+        try:
+            return trace_program(
+                self.compose_expr,
+                self.n_vars,
+                self.y_axes,
+                self.n_ops,
+                self.n_ops_provider,
+            )
+        except TraceError as exc:
+            raise TraceError(
+                f"fluid-space operators: the composition cannot be traced ({exc}); "
+                "the laws it evaluates must be plain arithmetic for composer='native'"
+            ) from exc

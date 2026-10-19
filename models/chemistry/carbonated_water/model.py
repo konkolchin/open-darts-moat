@@ -131,7 +131,7 @@ class Model(DartsModel):
                  n_obl_mult: int = 1, n_obl_axis_mult: list = None,
                  co2_injection: float = 0.1, h2o_injection: float = 1.1,
                  inj_rate: float = None, perm_poro: str = 'power_8', flash: str = 'phreeqc',
-                 database: str = 'phreeqc', fields_mode: str = None):
+                 database: str = 'phreeqc', fields_mode: str = None, composer: str = 'python'):
         # Call base class constructor
         super().__init__()
 
@@ -157,6 +157,9 @@ class Model(DartsModel):
         # 'table' (OBL table over the fluid sub-state + exact solid composition) or
         # 'direct' (per-cell flash, no table); see darts.physics.chemistry.fluid_space
         self.fields_mode = fields_mode
+        # composition over the solid entries with fields_mode: 'python' (dual numbers on
+        # the host) or 'native' (traced operator program on the engine platform, 'table' only)
+        self.composer = composer
 
         self.set_reservoir(domain=domain, nx=nx, mesh_filename=mesh_filename, poro_filename=poro_filename)
         self.set_physics()
@@ -461,7 +464,8 @@ class Model(DartsModel):
         self.physics = ElementBasedReactiveFlow(timer=self.timer, elements=self.elements, phases=phase_name,
                                                 axes_step=axes_step, axes_origin=axes_origin,
                                                 epsilon_z=property_container.eps_z, extrapolation_flag=False,
-                                                cache=True, fields_mode=self.fields_mode)
+                                                cache=True, fields_mode=self.fields_mode,
+                                                composer=self.composer)
         self.physics.add_property_region(property_container, output_property_container, 0)
 
         # Bound the in-memory derived hypercube cache so the adaptive 8-D OBL
