@@ -9,7 +9,6 @@ from darts.engines import (
     ms_well_vector,
     sim_params,
     timer_node,
-    value_vector,
 )
 from darts.engines import print_build_info as engines_pbi
 from darts.interpolators import op_vector
@@ -103,9 +102,6 @@ class DartsModel:
         # Create member variables reservoir and physics
         self.reservoir = None
         self.physics = None
-
-        # Create member variable wells (it is needed only for DFM wells)
-        self.wells = None
 
         # Single source of truth for verbosity. Methods with a ``verbose`` parameter
         # default to ``None`` and fall back to this attribute, so the level is set once
@@ -275,12 +271,13 @@ class DartsModel:
             well.ms_type == ms_well.MS_Type.DFM for well in self.reservoir.wells
         )
         if self.has_dfm_well:
-            self.timer.node["simulation"].node["dfm_well_velocity_calculation"] = (
-                timer_node()
-            )
-        else:
-            # If there are no DFM wells, no Python well objects are needed.
-            self.wells = None
+            from darts.models.dfm_model import DFMWellModel
+
+            if not isinstance(self, DFMWellModel):
+                raise TypeError(
+                    "A model with DFM wells must derive from "
+                    "darts.models.dfm_model.DFMWellModel instead of DartsModel."
+                )
 
         # Initialize physics and Engine object
         assert self.physics is not None, "Physics object has not been defined"
@@ -473,8 +470,8 @@ class DartsModel:
                     log_transform=False,  # solve in log-composition variables
                 ),
                 obl_bounds=OBLBoundsSpec(
-                    mode=None,  # None (off) | 'obl_axes'
-                    axis_min=None,  # per-state-variable lower bounds
+                    mode="obl_axes",  # None (off) | 'obl_axes'
+                    axis_min=[1e-6] + [None] * (self.physics.n_vars - 1),
                     axis_max=None,  # per-state-variable upper bounds
                 ),
             )
@@ -724,7 +721,6 @@ class DartsModel:
             compression=compression,
             compression_level=compression_level,
             verbose=bool(verbose),
-            wells=self.wells,
             has_dfm_well=self.has_dfm_well,
         )
 
@@ -778,7 +774,7 @@ class DartsModel:
         self.op_list = [
             self.physics.acc_flux_itor[region] for region in self.physics.regions
         ] + [self.physics.acc_flux_w_itor]
-        self.op_num = np.array(self.reservoir.mesh.op_num, copy=False)
+        self.op_num = np.asarray(self.reservoir.mesh.op_num)
         self.op_num[self.reservoir.mesh.n_res_blocks :] = len(self.op_list) - 1
 
     def print_config(self):
@@ -927,7 +923,7 @@ class DartsModel:
                 ts_counter += 1
                 self.after_converged_timestep()
 
-                x = np.array(self.physics.engine.X, copy=False)[: nb * nc]
+                x = np.asarray(self.physics.engine.X)[: nb * nc]
                 dt_mult_new = ts_control.dt_mult
                 for i in range(nc):
                     max_dx[i] = np.max(abs(xn[i::nc] - x[i::nc]))
@@ -965,7 +961,7 @@ class DartsModel:
                 if save_well_data_after_run:
                     # store well data to save later
                     self.output.well_time_labels.append(self.physics.engine.t)
-                    X = np.array(self.physics.engine.X, copy=False)
+                    X = np.asarray(self.physics.engine.X)
 
                     self.output.well_data.append(
                         X.reshape(self.reservoir.mesh.n_blocks, self.physics.n_vars)[
@@ -1064,32 +1060,6 @@ class DartsModel:
         """
         return self.nonlinear_solver.solve_timestep(dt, t, verbose)
 
-    def update_dfm_well_vels_and_ders(self, dt, t, iter_counter):
-        """
-        Update phase velocities and their corresponding derivatives in DFM wells
-
-        :param dt: Time step size [day]
-        :type dt: float
-        :param t: Simulation time [day]
-        :type t: float
-        :param iter_counter: Newton-Raphson iteration counter for the current time step
-        :type iter_counter: int
-        """
-        self.timer.node["simulation"].node["dfm_well_velocity_calculation"].start()
-        for w in self.reservoir.wells:
-            if w.ms_type == ms_well.MS_Type.DFM:
-                start = w.well_head_idx * self.physics.n_vars
-                stop = (w.well_head_idx + w.num_segments) * self.physics.n_vars
-
-                Xn_dfm_well = np.asarray(self.physics.engine.Xn)[start:stop]
-                X_dfm_well = np.asarray(self.physics.engine.X)[start:stop]
-                well_phase_v, well_phase_v_d = self.wells[
-                    w.name
-                ].eval_phase_vels_and_ders(Xn_dfm_well, X_dfm_well, dt, t, iter_counter)
-                w.phases_vels = value_vector(well_phase_v)
-                w.phases_vels_ders = value_vector(well_phase_v_d)
-        self.timer.node["simulation"].node["dfm_well_velocity_calculation"].stop()
-
     def do_after_step(self):
         """
         Hook for per-report-step actions (e.g. reporting, saving); can be
@@ -1142,7 +1112,7 @@ class DartsModel:
         """
         Function to apply modifications to RHS vector.
 
-        If self.set_rhs_flux() is defined in Model, this function will add its values to rhs
+        If self.set_rhs_flux() is defined in Model, this function will add its values to rhs.
 
         :param dt: timestep [days]
         :type dt: float
@@ -1150,9 +1120,8 @@ class DartsModel:
         :type t: float
         """
         if type(self).set_rhs_flux is DartsModel.set_rhs_flux:
-            # If the function has not been overloaded, pass
             return
-        rhs = np.array(self.physics.engine.RHS, copy=False)
+        rhs = np.asarray(self.physics.engine.RHS)
         rhs += self.set_rhs_flux(t) * dt
         return
 
