@@ -172,7 +172,6 @@ def read_thm_solution_from_vtk(m, folder : str, timestep: int, flow_folder=None)
     thm_sol = thm_solution()
 
     msh_initial = read_vtk_darts_solution(folder=folder, timestep=0)
-    poro = get_volume_cell_data(msh_initial, 'poro').flatten()
     thm_sol.p_init = get_volume_cell_data(msh_initial, 'pressure').flatten()
     thm_sol.Szz_init = get_volume_cell_data(msh_initial, 'tot_stress')[:, 2] * bars2mpa # ZZ
 
@@ -219,13 +218,12 @@ def read_thm_solution_from_vtk(m, folder : str, timestep: int, flow_folder=None)
               % (flow_folder, np.abs(dp - thm_sol.delta_pressure).max(), np.abs(dt - thm_sol.delta_temperature).max()))
         thm_sol.delta_pressure, thm_sol.delta_temperature = dp, dt
 
-    #perm_threshold_for_prisms = 1e-6
-    perm_threshold_for_prisms = 0 # do not use [rsv] filtering
-
-    if m.idata.rock.perm_non_rsv <= perm_threshold_for_prisms: #use only the permeable part, assuming there is no p,T change in the impermeable part
-        rsv = poro > m.idata.rock.poro_non_rsv  # reservoir (permeable) cells only will be used as input for the nucleus-of-strain solution
-    else: # there will be pressure diffusion, so need to use all cells
-        rsv = poro > 0 # use all cells in the nucleus-of-strain solution
+    # source prisms: only the cells whose pressure or temperature changed by at least these amounts; the others
+    # add (almost) nothing to the nucleus-of-strain sum, which costs points x sources
+    dp_threshold_for_prisms = 0.5 * bars2mpa  # [MPa] (0.5 bar)
+    dT_threshold_for_prisms = 0.5  # [K]
+    rsv = ((np.abs(thm_sol.delta_pressure) >= dp_threshold_for_prisms) |
+           (np.abs(thm_sol.delta_temperature) >= dT_threshold_for_prisms))
 
     thm_sol.delta_pressure_rsv = thm_sol.delta_pressure[rsv]
     thm_sol.delta_temperature_rsv = thm_sol.delta_temperature[rsv]
