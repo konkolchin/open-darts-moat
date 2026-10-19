@@ -26,7 +26,7 @@ _PARAMETER_LEVELS = {
         'biot': (0.30, 0.45, 0.70, 0.60),
         'thermal_expension': (4.0, 5.0, 3.0, 4.0),  # [1e-6 K^-1]
         'fault_dip_degrees': -45.0,
-        'well_plane_strike': -90.0,
+        'well_plane_strike': 0.0,
         'reservoir_block_offset': 60.0,  # [m]
         'damage_zone_width': 50.0,  # [m]
         'fault_core_thickness': 15.0,  # [m]
@@ -56,7 +56,7 @@ _PARAMETER_LEVELS = {
         'biot': (0.85, 0.65, 0.85, 0.84),
         'thermal_expension': (20.0, 15.0, 18.0, 15.0),  # [1e-6 K^-1]
         'fault_dip_degrees': 90.0,
-        'well_plane_strike': 0.0,
+        'well_plane_strike': -90.0,
         'reservoir_block_offset': 180.0,  # [m]
         'damage_zone_width': 100.0,  # [m]
         'fault_core_thickness': 50.0,  # [m]

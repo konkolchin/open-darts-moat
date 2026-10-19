@@ -424,7 +424,10 @@ class UnstructReservoirCustom(UnstructReservoirMech):
         lam, mu = get_lambda_mu(E=idata.rock.E, nu=idata.rock.nu)
         self.cs = idata.rock.compressibility
 
+        # rock volumetric heat capacity [kJ/m3/K], copied to mesh.heat_capacity by init_arrays: scalar or one
+        # value per matrix cell; fracture cells (none in these meshes) get zero
         self.hcap = np.zeros(self.n_matrix + self.n_fracs)
+        self.hcap[:self.n_matrix] = idata.rock.heat_capacity
         for i, cell_id in enumerate(range(self.discr_mesh.region_ranges[elem_loc.MATRIX][0],
                                           self.discr_mesh.region_ranges[elem_loc.MATRIX][1])):
             #permx = idata.rock.permx[3 * cell_id]
