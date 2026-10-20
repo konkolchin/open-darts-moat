@@ -32,6 +32,8 @@ _DEFAULT_SR_SPECIES_BY_FORMULA = {
 try:
     # Reaktoro v2 Python API
     from reaktoro import (
+        ActivityModelHKF,
+        ActivityModelSpycherPruessEnnis,
         AqueousPhase,
         AqueousProps,
         ChemicalState,
@@ -424,6 +426,10 @@ class Flash:
         try:
             elements_str = " ".join(self.components)
             aq = AqueousPhase(speciate(elements_str))
+            # Real-fluid activity models: Reaktoro's ideal defaults misstate CO2 solubility, gas density and
+            # ion activities. Spycher-Pruess-Ennis, not Peng-Robinson: a liquid-like PR root makes the
+            # equilibrium depend on the warm-start guess.
+            aq.set(ActivityModelHKF())
             phases.append(aq)
         except Exception as exc:
             raise RuntimeError(f"Failed to create AqueousPhase: {exc}") from exc
@@ -435,6 +441,7 @@ class Flash:
                 gas = GaseousPhase(self.gas_species)
             except Exception:
                 gas = GaseousPhase(" ".join(self.gas_species))
+            gas.set(ActivityModelSpycherPruessEnnis())
             phases.append(gas)
         except Exception as exc:
             raise RuntimeError(f"Failed to create GaseousPhase: {exc}") from exc
