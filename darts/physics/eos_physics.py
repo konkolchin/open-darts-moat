@@ -1,4 +1,3 @@
-import copy
 import warnings
 
 import numpy as np
@@ -95,9 +94,9 @@ class EoSPhysics(PhysicsBase):
         Mixture for a P/PT state_spec, or ``{PhysicsBase.StateSpecification.PT:
         <PT-Mixture>, self.state_spec: <PX-Mixture>}`` for a PH/PS one -- see
         ``PropertyContainer.check_properties()``, which requires exactly this shape.
-        For PH/PS, the PT-flash entry is a ``copy.deepcopy`` of ``mixture``, made
-        before ``mixture`` itself is flash-initialized, then flash-initialized at PT
-        instead.
+        For PH/PS, the PT-flash entry is ``mixture.get_copy()`` -- a second, independent
+        instance carrying over the same EoS configuration but not yet flash-
+        initialized -- flash-initialized at PT instead of ``mixture``'s native type.
 
         Checks that the Mixture components + salts match the Physics.components.
         - TODO: Phase labels in Physics object are consistent with phase types specified in Mixture
@@ -109,11 +108,11 @@ class EoSPhysics(PhysicsBase):
         :param region: Key of property region in PropertyContainers, defaults to 0
         :param init_flash_kwargs: Forwarded to every ``init_flash()`` call this makes
                          (``mixture``'s native one and, for PH/PS, its PT-flash
-                         copy's one) -- e.g. ``eos_order=[...]``. Pass
+                         clone's one) -- e.g. ``eos_order=[...]``. Pass
                          ``flash_type=...`` here to override the default flash type
                          selected for ``mixture``'s *native* call (e.g.
                          ``NegativeFlash`` instead of ``PTFlash`` for a P/PT physics);
-                         the PT-flash copy's call always uses ``PTFlash`` regardless.
+                         the PT-flash clone's call always uses ``PTFlash`` regardless.
         """
         assert isinstance(mixture, Mixture), (
             "Provide an object of type dartsflash.Mixture"
@@ -133,7 +132,7 @@ class EoSPhysics(PhysicsBase):
         if self.state_spec > PhysicsBase.StateSpecification.PT:
             # PH/PS-formulation: needs a second instance of the same mixture,
             # flash-initialized at PT instead of mixture's native state_spec.
-            pt_mixture = copy.deepcopy(mixture)
+            pt_mixture = mixture.get_copy()
             mixture.init_flash(flash_type=flash_type, **init_flash_kwargs)
             pt_mixture.init_flash(
                 flash_type=DARTSFlash.FlashType.PTFlash, **init_flash_kwargs

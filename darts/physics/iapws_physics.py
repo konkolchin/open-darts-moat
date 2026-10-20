@@ -1,5 +1,3 @@
-import copy
-
 from dartsflash.mixtures import IAPWS, DARTSFlash
 
 from darts.physics.base.history_extension import HistoryField
@@ -72,8 +70,9 @@ class IAPWSPhysics(EoSPhysics):
         IAPWS instance for a P/PT state_spec, or ``{PhysicsBase.StateSpecification.PT:
         <PT-IAPWS>, self.state_spec: <PX-IAPWS>}`` for a PH/PS one -- see
         ``EoSPhysics.set_mixture()`` / ``PropertyContainer.check_properties()``. For
-        PH/PS, the PT-flash entry is a ``copy.deepcopy`` of ``mixture``, made before
-        ``mixture`` itself is flash-initialized, then flash-initialized at PT instead.
+        PH/PS, the PT-flash entry is ``mixture.get_copy()`` -- a second, independent
+        instance carrying over the same configuration but not yet flash-initialized
+        -- flash-initialized at PT instead of ``mixture``'s native type.
 
         Checks that the IAPWS components + salts match the Physics.components.
         - TODO: Phase labels in Physics object are consistent with phase types specified in IAPWS
@@ -99,7 +98,7 @@ class IAPWSPhysics(EoSPhysics):
         )
 
         if self.state_spec > PhysicsBase.StateSpecification.PT:
-            pt_mixture = copy.deepcopy(mixture)
+            pt_mixture = mixture.get_copy()
             mixture.init_flash(flash_type=flash_type, **init_flash_kwargs)
             pt_mixture.init_flash(
                 flash_type=DARTSFlash.FlashType.PTFlash, **init_flash_kwargs
