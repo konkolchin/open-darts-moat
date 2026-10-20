@@ -15,7 +15,7 @@ class ReservoirOperators(OperatorsSuper):
 
     #: token in the OBL point-cache signature: caches written by an evaluate() that
     #: returned different values must not be reused, so bump it with such a change
-    cache_version = '_v2'
+    cache_version = '_v3'
 
     def __init__(
         self,

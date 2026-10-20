@@ -260,7 +260,19 @@ class Flash:
         species_headings = " ".join([f'MOL("{sp}")' for sp in self.aqueous_species])
         species_punch = " ".join([f'MOL("{sp}")' for sp in self.aqueous_species])
 
+        # The first simulation primes the gas phase at the cell pressure: PHREEQC keeps the incipient-gas
+        # state of its last calculation, and the gas-appearance test of GAS_PHASE 1 would otherwise depend
+        # on the previous call (after a CO2-poor state it misses gas just above the bubble point).
         self.phreeqc_template = f"""
+                SELECTED_OUTPUT
+                -selected_out    false
+                GAS_PHASE 99
+                -pressure    {{pressure:.6f}}
+                -temperature {{temperature:.4f}}
+                CO2(g)       {{pressure:.6f}}
+                H2O(g)       0.5
+                END
+
                 USER_PUNCH
                 -headings   {element_headings}   Vol_aq   {sr_headings}   ACT("H+") ACT("CO2") ACT("H2O") {species_headings}
                 10 PUNCH    {element_punch} SOLN_VOL {sr_punch} ACT("H+") ACT("CO2") ACT("H2O") {species_punch}

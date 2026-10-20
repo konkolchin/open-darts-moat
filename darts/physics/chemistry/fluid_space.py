@@ -100,6 +100,8 @@ class FluidFieldsEvaluator(operator_set_evaluator_iface):
         self.s_axes = [int(i) for i in np.flatnonzero(prop.s_mask_state)]
         self.n_ops, self.n_min = ops.n_ops, len(self.mineral_keys)
         self.n_fields = self.n_ops + 1 + self.n_min
+        # the fields are the reservoir operators' values: their cache entries age with them
+        self.cache_version = getattr(ops, 'cache_version', '')
         self._state = value_vector(
             np.zeros(1 + prop.nc - 1)
         )  # zero-mineral state buffer
