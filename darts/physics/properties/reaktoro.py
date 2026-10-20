@@ -248,10 +248,9 @@ class Flash:
             s.set("H2O" + self.aq_ending, water_moles, "mol")
             return s
 
-        if self._state is None:
-            self._state = _cold_state()
-
         try:
+            if self._state is None:
+                self._state = _cold_state()
             # solver.solve overwrites self._state in place with the converged result, so the
             # next (neighbouring) OBL point automatically warm-starts from it.
             result = self._solver.solve(self._state, conds)
@@ -336,11 +335,8 @@ class Flash:
         if self._sr_species_idx is None:
             self._sr_species_idx = self._resolve_sr_species(aq_props)
         for m in self.mineral_names:
-            idx = self._sr_species_idx.get(m)
-            if idx is not None:
-                kin_state[f"SR_{m}"] = aq_props.saturationRatio(idx).val()
-            else:
-                kin_state[f"SR_{m}"] = 0.0
+            idx = self._sr_species_idx[m]
+            kin_state[f"SR_{m}"] = aq_props.saturationRatio(idx).val()
 
         return (
             nu_v,
@@ -361,13 +357,14 @@ class Flash:
         is looked up via ``saturationSpecies().findWithName``. If the requested name is not
         in the database -- or no name is configured for that formula -- the method falls
         back to the legacy ``findWithFormula`` first-match (emitting a warning), so that
-        databases without the named polymorph still work. Returns ``{mineral_name: index}``
-        with ``None`` where neither lookup succeeds. The saturation-species catalog is fixed
-        by the chemical system, so indices are stable across states and resolved only once.
+        databases without the named polymorph still work. Returns ``{mineral_name: index}``;
+        raises ``ValueError`` where neither lookup succeeds (the mineral is not in the database).
+        The saturation-species catalog is fixed by the chemical system, so indices are stable
+        across states and resolved only once.
 
         :param aq_props: a valid :class:`reaktoro.AqueousProps` for this system
-        :return: mapping from mineral formula name to saturation-species index (or ``None``)
-        :rtype: dict[str, int | None]
+        :return: mapping from mineral formula name to saturation-species index
+        :rtype: dict[str, int]
         """
         ss = aq_props.saturationSpecies()
         n = ss.size()
@@ -399,8 +396,12 @@ class Flash:
                             Warning,
                             stacklevel=2,
                         )
+            if idx is None:
+                raise ValueError(
+                    f"Reaktoro: kinetic mineral '{m}' not in '{self.database_filename}'"
+                )
             resolved[m] = idx
-            chosen_log[m] = ss[idx].name() if idx is not None else None
+            chosen_log[m] = ss[idx].name()
         # One-time transparency: which species actually drives each kinetic rate.
         print(f"Reaktoro kinetic SR species: {chosen_log}")
         return resolved
