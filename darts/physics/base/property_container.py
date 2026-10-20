@@ -487,7 +487,7 @@ class PropertyContainer:
         # Get temperature directly from state (P/PT) or flash results (PH/PS)
         self.temperature = (
             self.flash_results.temperature
-            if self.state_spec > PhysicsBase.StateSpecification.PT
+            if flash_key > PhysicsBase.StateSpecification.PT
             else state_spec_2
         )
 
