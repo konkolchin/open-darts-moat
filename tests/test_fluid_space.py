@@ -212,6 +212,22 @@ def test_composition_reproduces_reservoir_operators(gas):
     assert (np.abs(ders - fd) / norm).max() < 1e-5
 
 
+def test_a_mineral_at_the_composition_floor_is_inert():
+    """At the floor the accumulation of a mineral is min_z rho_s,m in both evaluations,
+    whatever the rest of the state: its balance holds there while the fluid changes."""
+    prop, ops = build()
+    X = sample_states(8, seed=4)
+    X[:, 1] = prop.kinetic_rate_ev['Solid_CaCO3'].min_z
+    rho_s = prop.rock_density_ev['Solid_CaCO3'].evaluate(X[:, 0]) / MW['Solid_CaCO3']
+    _, evaluator = make_evaluator(ops, X.shape[1])
+    vals, ders = evaluator.compose(X)
+    np.testing.assert_allclose(vals[:, ops.ACC_OP], X[:, 1] * rho_s, rtol=1e-14)
+    np.testing.assert_allclose(
+        reference(ops, X)[:, ops.ACC_OP], X[:, 1] * rho_s, rtol=1e-14
+    )
+    assert not ders[:, ops.ACC_OP, 2:].any()  # p (through rho_s) and z_CaCO3 only
+
+
 def test_only_selected_slots_depend_on_solids():
     """Accumulation, kinetic source and the permeability multiplier are the only
     operators with a solid-axis gradient; every other slot is a copied field."""

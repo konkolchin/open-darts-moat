@@ -402,8 +402,11 @@ class FluidSpaceOperators(operator_set_gradient_evaluator_cpu):
         rho_t = 1.0 / vol_sum
 
         out = {}
-        for m in range(ns):
-            out[ops.ACC_OP + m] = z_s[m] * rho_t
+        for m, k in enumerate(self.mineral_keys):
+            # the amount up to the composition floor is inert, as in the kinetics: it
+            # counts at the mineral density rho_s, not at the mixture density rho_t
+            min_z = prop.kinetic_rate_ev[k].min_z
+            out[ops.ACC_OP + m] = (z_s[m] - min_z) * rho_t + min_z * rho_s[m]
         for i in range(nc - ns):
             out[ops.ACC_OP + ns + i] = (1.0 - S) * z_f[i] * rho_t
         for m, k in enumerate(self.mineral_keys):

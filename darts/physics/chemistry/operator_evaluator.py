@@ -15,7 +15,7 @@ class ReservoirOperators(OperatorsSuper):
 
     #: token in the OBL point-cache signature: caches written by an evaluate() that
     #: returned different values must not be reused, so bump it with such a change
-    cache_version = '_v5'
+    cache_version = '_v6'
 
     def __init__(
         self,
@@ -108,7 +108,13 @@ class ReservoirOperators(OperatorsSuper):
         """ CONSTRUCT OPERATORS HERE """
 
         """ Alpha operator represents accumulation term: """
-        values_np[self.ACC_OP : self.ACC_OP + ns] = z[:ns] * rho_t
+        # the mineral amount up to the composition floor is inert, as in the kinetics:
+        # it counts at the mineral density, not at the mixture density rho_t
+        kin = self.property.kinetic_rate_ev
+        min_z = np.array([kin[k].min_z for k in self.property.rock_density_ev])
+        values_np[self.ACC_OP : self.ACC_OP + ns] = (
+            z[:ns] - min_z
+        ) * rho_t + min_z * self.property.dens_m_solid
         values_np[self.ACC_OP + ns : self.ACC_OP + nc] = (
             (1 - self.property.sat_overall[self.property.nph]) * z[ns:] * rho_f
         )

@@ -325,7 +325,8 @@ class KineticRate:
 
         Parameters
         - min_z: Composition floor of the simulation: the mineral reacts with the surface of
-          its amount above it, so a mineral held at the floor does not react
+          its amount above it, and its amount up to the floor enters the accumulation at the
+          mineral density, so a mineral held at the floor is inert
         - mineral_name: Mineral identifier, e.g. 'CaCO3'
         - mechanisms: List of mechanism names, e.g. ['acidic','neutral']
         - surface_area_ev: Surface area evaluator, e.g. LinearReactionSurfaceArea

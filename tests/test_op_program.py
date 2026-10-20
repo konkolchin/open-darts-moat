@@ -204,8 +204,9 @@ def dual_composition(ev, X):
     vol_sum = (1.0 - S) * v_f + Dual.sum([z_s[m] / rho_s[m] for m in range(ns)])
     rho_t = 1.0 / vol_sum
     out = {}
-    for m in range(ns):
-        out[ops.ACC_OP + m] = z_s[m] * rho_t
+    for m, k in enumerate(ev.mineral_keys):
+        min_z = prop.kinetic_rate_ev[k].min_z
+        out[ops.ACC_OP + m] = (z_s[m] - min_z) * rho_t + min_z * rho_s[m]
     for i in range(nc - ns):
         out[ops.ACC_OP + ns + i] = (1.0 - S) * z_f[i] * rho_t
     for m, k in enumerate(ev.mineral_keys):
