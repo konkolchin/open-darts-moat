@@ -333,15 +333,25 @@ void contact::merge_tractions_mech(const index_t i,
 
 	const auto& cell_id = cell_ids[i];
 	const auto& conn_ids = mesh->fault_conn_id[cell_id - n_matrix];
-	// orient the segment normal from block_m to block_p of the traction connection
 	Matrix n = seg_normals[i];
 	const index_t conn0 = conn_ids[0];
-	// (no cell centers in the mech engine; the traction connection is m1->m2 = block_m->block_p,
-	//  and fault_normals already point from the fracture cell towards its first matrix neighbour)
-	const value_t sign = get_fault_sign_self(n);
 	const bool terzaghi = (friction_criterion == TERZAGHI);
-
 	const index_t conn_id = conn0;
+
+	// The connection force is -(sigma . n_out) * area, n_out being the outward normal of block_m.
+	// Depending on the direction of the traction connection, n_out is -n or +n. A uniform pressure
+	// gives the Biot force biot * p * n_out * area, so the summed pressure coefficients of the Biot
+	// traction point along n_out and tell which: orient * force = (sigma . n) * area for both.
+	value_t biot_dot_n = 0.0;
+	for (conn_st_id = offset[conn_id]; conn_st_id < offset[conn_id + 1]; conn_st_id++)
+		for (d = 0; d < ND; d++)
+			biot_dot_n += biot_tran_p[conn_st_id * N_BIOT + d] * n.values[d];
+	const value_t orient = biot_dot_n > 0.0 ? -1.0 : 1.0;
+	const value_t sign_ref = get_fault_sign_self(n);
+	const value_t sign = sign_ref * orient;
+	// Terzaghi: ((sigma + p I) . n) * area adds p * n * area to the oriented force
+	const value_t area = terzaghi ? mesh->fault_areas[cell_id - n_matrix] : 0.0;
+
 	for (conn_st_id = offset[conn_id]; conn_st_id < offset[conn_id + 1]; conn_st_id++)
 	{
 		res = findInVector(st, stencil[conn_st_id]);
@@ -376,18 +386,18 @@ void contact::merge_tractions_mech(const index_t i,
 		flux_n.values[d] += sign * hooke_forces_n[ND * conn_id + d];
 		if (terzaghi)
 		{
-			flux.values[d] += sign * (biot_forces[ND * conn_id + d] - X[N_VARS * cell_id + P_VAR] * n.values[d]);
-			flux_n.values[d] += sign * (biot_forces_n[ND * conn_id + d] - Xn[N_VARS * cell_id + P_VAR] * n.values[d]);
+			flux.values[d] += sign * biot_forces[ND * conn_id + d] + sign_ref * X[N_VARS * cell_id + P_VAR] * n.values[d] * area;
+			flux_n.values[d] += sign * biot_forces_n[ND * conn_id + d] + sign_ref * Xn[N_VARS * cell_id + P_VAR] * n.values[d] * area;
 		}
 	}
 	if (terzaghi)
 	{
-		// subtract the fault pressure from the normal in Fpres for the gap cell
+		// pressure column of the fault-pressure term, at the gap cell
 		res = findInVector(st, cell_id);
 		if (res.first) { id = res.second; }
 		else { printf("Traction does not depend on the gap!\n"); exit(-1); }
 		for (d = 0; d < ND; d++)
-			Fpres_coef.values[d * Fpres_coef.N + id] -= sign * n.values[d];
+			Fpres_coef.values[d * Fpres_coef.N + id] += sign_ref * n.values[d] * area;
 	}
 
 	std::copy(std::begin(flux.values), std::end(flux.values), fault_stress.begin() + (size_t)(ND * i));
