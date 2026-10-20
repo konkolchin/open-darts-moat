@@ -106,9 +106,7 @@ class Model(DartsModel):
         mixture = Mixture(comp_data)
         mixture.set_vl_eos(vl_eos_name="PR", root_order=[EoS.MAX, EoS.MIN])
         pr = mixture.eos["PR"]
-        mixture.init_flash(flash_type=DARTSFlash.FlashType.PHFlash if ph else DARTSFlash.FlashType.PTFlash)
-
-        self.physics.set_mixture(mixture)
+        self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PHFlash if ph else DARTSFlash.FlashType.PTFlash)
 
         """ Define phase properties """
         property_container.flash_ev = self.physics.get_flash_ev()

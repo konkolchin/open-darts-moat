@@ -257,11 +257,10 @@ class Model(DartsModel):
         """ Specify Mixture object """
         mixture = Mixture(comp_data)
         mixture.set_vl_eos(vl_eos_name="VL", root_order=[EoS.MAX, EoS.MIN])
-        mixture.init_flash(flash_type=DARTSFlash.FlashType.PTFlash if pt else DARTSFlash.FlashType.PHFlash)
-        self.physics.set_mixture(mixture)
+        self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PTFlash if pt else DARTSFlash.FlashType.PHFlash)
 
         """ properties correlations """
-        flash_ev = self.physics.get_flash_ev()  # returns self.physics.mixture
+        flash_ev = self.physics.get_flash_ev()  # returns self.physics.flash_evs[0], a dict keyed by state_spec
         property_container.flash_ev = flash_ev
         # property_container.density_ev = dict([('V', self.physics.get_density_ev_from_flash(phase_idx=0)),
         #                                       ('L', self.physics.get_density_ev_from_flash(phase_idx=1))])
@@ -315,8 +314,7 @@ class Model(DartsModel):
 
         """ properties correlations """
         mixture = IAPWS(iapws_ideal=True, ice_phase=False)
-        mixture.init_flash(flash_type=DARTSFlash.FlashType.PHFlash if is_ph else DARTSFlash.FlashType.PTFlash)
-        self.physics.set_mixture(mixture)
+        self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PHFlash if is_ph else DARTSFlash.FlashType.PTFlash)
 
         property_container.flash_ev = self.physics.get_flash_ev()
         property_container.density_ev = dict([('V', EoSDensity(eos=mixture.eos["IAPWS"], root_flag=EoS.RootFlag.MAX)),

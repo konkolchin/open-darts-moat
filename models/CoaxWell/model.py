@@ -125,8 +125,7 @@ class Model(DartsModel):
         self.physics.add_property_region(pc)
 
         mixture = IAPWS(iapws_ideal=True, ice_phase=False)
-        mixture.init_flash(flash_type=DARTSFlash.FlashType.PTFlash)
-        self.physics.set_mixture(mixture)
+        self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PTFlash)
 
         pc.flash_ev = self.physics.get_flash_ev()
 

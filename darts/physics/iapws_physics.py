@@ -1,4 +1,6 @@
-from dartsflash.mixtures import IAPWS
+import copy
+
+from dartsflash.mixtures import IAPWS, DARTSFlash
 
 from darts.physics.base.history_extension import HistoryField
 from darts.physics.base.physics import (
@@ -6,7 +8,7 @@ from darts.physics.base.physics import (
     PhysicsBase,
     timer_node,
 )
-from darts.physics.eos_physics import _EXPECTED_FLASH_TYPES, EoSPhysics
+from darts.physics.eos_physics import _DEFAULT_FLASH_TYPE, EoSPhysics
 
 
 class IAPWSPhysics(EoSPhysics):
@@ -39,7 +41,8 @@ class IAPWSPhysics(EoSPhysics):
         #TODO: create cleaner logic for multiple regions
 
         :param phases: List of phase labels, expected in flash output order (see
-            ``self.flash_evs[region].flash_params.eos_order`` and per-EoS ``root_order``)
+            ``self.flash_evs[region][self.state_spec].flash_params.eos_order`` and
+            per-EoS ``root_order``)
         """
         EoSPhysics.__init__(
             self,
@@ -56,19 +59,31 @@ class IAPWSPhysics(EoSPhysics):
         self.flash_evs: dict[str | int | None, IAPWS] = {}
 
     def set_mixture(
-        self, mixture: IAPWS, phases_to_eos: dict[tuple] = None, region: int = None
+        self,
+        mixture: IAPWS,
+        phases_to_eos: dict[tuple] = None,
+        region: int = None,
+        **init_flash_kwargs,
     ) -> None:
         """
-        Attach a DARTS-flash IAPWS instance to this physics object as ``self.flash_evs[region]``.
+        Attach a DARTS-flash IAPWS instance to this physics object, calling its
+        ``init_flash(**init_flash_kwargs)`` here rather than requiring the caller to
+        do so beforehand. Stores the result as ``self.flash_evs[region]``: a single
+        IAPWS instance for a P/PT state_spec, or ``{PhysicsBase.StateSpecification.PT:
+        <PT-IAPWS>, self.state_spec: <PX-IAPWS>}`` for a PH/PS one -- see
+        ``EoSPhysics.set_mixture()`` / ``PropertyContainer.check_properties()``. For
+        PH/PS, the PT-flash entry is a ``copy.deepcopy`` of ``mixture``, made before
+        ``mixture`` itself is flash-initialized, then flash-initialized at PT instead.
 
-        Checks that:
-        - IAPWS components + salts match the Physics.components
+        Checks that the IAPWS components + salts match the Physics.components.
         - TODO: Phase labels in Physics object are consistent with phase types specified in IAPWS
-        - IAPWS.FlashType is compatible with Physics.StateSpecification
 
-        :param mixture: Configured IAPWS instance
+        :param mixture: EoS-configured IAPWS instance, not yet flash-initialized --
+                         this method calls ``init_flash()`` on it.
         :param phases_to_eos: Dictionary of phase labels to phase types, default is None which throws warning
         :param region: Key of property region in PropertyContainers, defaults to 0
+        :param init_flash_kwargs: Forwarded to every ``init_flash()`` call this makes;
+                         see ``EoSPhysics.set_mixture()``.
         """
         assert isinstance(mixture, IAPWS), "Provide an object of type dartsflash.IAPWS"
 
@@ -78,19 +93,21 @@ class IAPWSPhysics(EoSPhysics):
             f"{mixture.comp_data.species_with_salts}"
         )
 
-        # Assert that the physics' StateSpecification is compatible with the mixture's FlashType
-        # P/PT expect a PT-based flash (PTFlash/NegativeFlash with ``init_ptflash()``/``init_negativeflash()``)
-        # PH expects a PH-flash (PHFlash with ``init_pxflash(flash_type=DARTSFlash.FlashType.PHFlash)``)
-        # PS expects a PS-flash (PSFlash with ``init_pxflash(flash_type=DARTSFlash.FlashType.PSFlash)``)
-        # Mismatches here mean the flash is being asked for state variables the physics never provides
-        expected = _EXPECTED_FLASH_TYPES.get(self.state_spec)
-        assert expected is not None, f"Unknown state_spec {self.state_spec!r}"
-        assert mixture.flash_type in expected, (
-            f"Physics state_spec is {self.state_spec.name}, but mixture.flash_type is "
-            f"{mixture.flash_type.name} - call the matching mixture.init_*flash() method "
-            f"({'/'.join(t.name for t in expected)} expected)"
+        region = region if region is not None else 0
+        flash_type = init_flash_kwargs.pop(
+            'flash_type', _DEFAULT_FLASH_TYPE[self.state_spec]
         )
 
-        # Assign flash evaluator to region
-        region = region if region is not None else 0
-        self.flash_evs[region if region is not None else 0] = mixture
+        if self.state_spec > PhysicsBase.StateSpecification.PT:
+            pt_mixture = copy.deepcopy(mixture)
+            mixture.init_flash(flash_type=flash_type, **init_flash_kwargs)
+            pt_mixture.init_flash(
+                flash_type=DARTSFlash.FlashType.PTFlash, **init_flash_kwargs
+            )
+            self.flash_evs[region] = {
+                PhysicsBase.StateSpecification.PT: pt_mixture,
+                self.state_spec: mixture,
+            }
+        else:
+            mixture.init_flash(flash_type=flash_type, **init_flash_kwargs)
+            self.flash_evs[region] = {self.state_spec: mixture}

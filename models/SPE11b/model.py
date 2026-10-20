@@ -405,11 +405,6 @@ class Model(DartsModel):
                            )
         mixture.set_aq_eos(aq_eos_name="Aq", stability_tol=1e-20, max_iter=10, use_gmix=True)
 
-        mixture.init_flash(flash_type=DARTSFlash.FlashType.PTFlash, eos_order=["VL", "Aq"],
-                           t_min=270., t_max=500., t_init=300.,
-                           # pxflash_switch_ttol=1e-3, near_zero_px=1e-2,
-                           )
-
         dispersivity = 10.
         self.physics.dispersivity = {}
 
@@ -419,7 +414,11 @@ class Model(DartsModel):
             property_container = PropertyContainer(components_name=self.components, phases_name=phases, Mw=comp_data.Mw,
                                                    eps_z=self.zero / 10, temperature=temperature)
             self.physics.add_property_region(property_container, i)
-            self.physics.set_mixture(mixture, region=i)
+            self.physics.set_mixture(mixture, region=i, flash_type=DARTSFlash.FlashType.PTFlash,
+                                     eos_order=["VL", "Aq"],
+                                     t_min=270., t_max=500., t_init=300.,
+                                     # pxflash_switch_ttol=1e-3, near_zero_px=1e-2,
+                                     )
 
             property_container.flash_ev = self.physics.get_flash_ev(region=i)
             property_container.density_ev = dict([('V', EoSDensity(eos=mixture.eos["VL"])),

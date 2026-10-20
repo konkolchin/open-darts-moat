@@ -117,10 +117,9 @@ class Model(DartsModel, OptModuleSettings):
             eos_order = ["IAPWS"] + ([] if not ice_phase else ["Ice"])
 
             # Initialize flash object
-            mixture.init_flash(flash_type=DARTSFlash.FlashType.PHFlash,
-                               eos_order=eos_order, t_min=250., t_max=575.,
-                               pxflash_switch_ttol=1e-1, pxflash_ftol=1e-10)
-            self.physics.set_mixture(mixture)
+            self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PHFlash,
+                                     eos_order=eos_order, t_min=250., t_max=575.,
+                                     pxflash_switch_ttol=1e-1, pxflash_ftol=1e-10)
 
             aq_density = EoSDensity(eos=mixture.eos["IAPWS"], root_flag=EoS.MIN)
             steam_density = EoSDensity(eos=mixture.eos["IAPWS"], root_flag=EoS.MAX)
@@ -143,10 +142,9 @@ class Model(DartsModel, OptModuleSettings):
             eos_order = ["PR", "Aq"]
 
             # Initialize flash object
-            mixture.init_flash(flash_type=DARTSFlash.FlashType.PHFlash,
-                               eos_order=["Aq", "PR"], t_min=250., t_max=575.,
-                               pxflash_switch_ttol=1e-1, pxflash_ftol=1e-10)
-            self.physics.set_mixture(mixture)
+            self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PHFlash,
+                                     eos_order=["Aq", "PR"], t_min=250., t_max=575.,
+                                     pxflash_switch_ttol=1e-1, pxflash_ftol=1e-10)
 
             aq_density = EoSDensity(eos=mixture.eos["Aq"])
             steam_density = EoSDensity(eos=mixture.eos["PR"], root_flag=EoS.MAX)

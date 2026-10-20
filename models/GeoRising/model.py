@@ -155,11 +155,10 @@ class Model(DartsModel):
             # PXFlash temperature root-finding to the IAPWS liquid range: the default
             # t_min=100 K lets the solver sample far below the ice point, where IAPWS-95
             # density bisection diverges ("LIQUID MINIMUM BISECTION not converged").
-            mixture.init_flash(flash_type=DARTSFlash.FlashType.PHFlash,
-                                t_min=273.15, t_max=575., t_init=350.)
+            self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PHFlash,
+                                     t_min=273.15, t_max=575., t_init=350.)
         else:
-            mixture.init_flash(flash_type=DARTSFlash.FlashType.PTFlash)
-        self.physics.set_mixture(mixture)
+            self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PTFlash)
 
         """ Set property container and define properties """
         pc = PropertyContainer(phases_name=phases, components_name=components,

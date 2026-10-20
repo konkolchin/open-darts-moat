@@ -108,10 +108,8 @@ class Model(DartsModel):
                            root_order=[EoS.STABLE])
         mixture.set_aq_eos(aq_eos_name="Aq", )
 
-        mixture.init_flash(flash_type=DARTSFlash.FlashType.NegativeFlash,
-                           eos_order=["PR", "Aq"], nf_initial_guess=[NegativeFlash.Ki.Henry_VA])
-
-        self.physics.set_mixture(mixture)
+        self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.NegativeFlash,
+                                 eos_order=["PR", "Aq"], nf_initial_guess=[NegativeFlash.Ki.Henry_VA])
 
         """ PropertyContainer object and correlations """
         system_temperature = 40 + 273.15

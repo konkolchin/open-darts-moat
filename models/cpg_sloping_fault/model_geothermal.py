@@ -76,11 +76,10 @@ class ModelGeothermal(Model_CPG):
 
         mixture = IAPWS(iapws_ideal=True, ice_phase=False)
         if is_ph:
-            mixture.init_flash(flash_type=DARTSFlash.FlashType.PHFlash,
-                               t_min=273.15, t_max=575., t_init=350.)
+            self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PHFlash,
+                                     t_min=273.15, t_max=575., t_init=350.)
         else:
-            mixture.init_flash(flash_type=DARTSFlash.FlashType.PTFlash)
-        self.physics.set_mixture(mixture)
+            self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PTFlash)
 
         pc = PropertyContainer(phases_name=phases, components_name=components,
                                Mw=comp_data.Mw, eps_z=zero)

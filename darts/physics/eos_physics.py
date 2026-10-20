@@ -1,3 +1,4 @@
+import copy
 import warnings
 
 import numpy as np
@@ -11,20 +12,16 @@ from darts.physics.base.physics import (
 )
 from darts.physics.properties.eos_properties import EoSDensity, EoSEnthalpy, EoSFugacity
 
-# Which DARTSFlash.FlashType(s) a given PhysicsBase.StateSpecification may be paired with.
-# P/PT are both PT-based (isothermal P uses a fixed T at evaluate() time)
-# PH/PS each require the matching PXFlash flash type
-_EXPECTED_FLASH_TYPES = {
-    PhysicsBase.StateSpecification.P: (
-        DARTSFlash.FlashType.PTFlash,
-        DARTSFlash.FlashType.NegativeFlash,
-    ),
-    PhysicsBase.StateSpecification.PT: (
-        DARTSFlash.FlashType.PTFlash,
-        DARTSFlash.FlashType.NegativeFlash,
-    ),
-    PhysicsBase.StateSpecification.PH: (DARTSFlash.FlashType.PHFlash,),
-    PhysicsBase.StateSpecification.PS: (DARTSFlash.FlashType.PSFlash,),
+# Default DARTSFlash.FlashType set_mixture() requests for a given
+# PhysicsBase.StateSpecification, when the caller's init_flash_kwargs doesn't
+# override it with an explicit flash_type. PH/PS each require exactly their own
+# matching PXFlash flash type. P/PT defaults to PTFlash, though PTFlash vs
+# NegativeFlash is really a per-model choice
+_DEFAULT_FLASH_TYPE = {
+    PhysicsBase.StateSpecification.P: DARTSFlash.FlashType.PTFlash,
+    PhysicsBase.StateSpecification.PT: DARTSFlash.FlashType.PTFlash,
+    PhysicsBase.StateSpecification.PH: DARTSFlash.FlashType.PHFlash,
+    PhysicsBase.StateSpecification.PS: DARTSFlash.FlashType.PSFlash,
 }
 
 
@@ -64,7 +61,8 @@ class EoSPhysics(PhysicsBase):
         (components must match ``components`` here).
 
         :param phases: List of phase labels, expected in flash output order (see
-            ``self.flash_evs[region].flash_params.eos_order`` and per-EoS ``root_order``)
+            ``self.flash_evs[region][self.state_spec].flash_params.eos_order`` and
+            per-EoS ``root_order``)
         """
         PhysicsBase.__init__(
             self,
@@ -84,19 +82,38 @@ class EoSPhysics(PhysicsBase):
         self.flash_evs: dict[str | int | None, Mixture] = {}
 
     def set_mixture(
-        self, mixture: Mixture, phases_to_eos: dict[tuple] = None, region: int = None
+        self,
+        mixture: Mixture,
+        phases_to_eos: dict[tuple] = None,
+        region: int = None,
+        **init_flash_kwargs,
     ) -> None:
         """
-        Attach a DARTS-flash Mixture instance to this physics object as ``self.flash_evs[region]``.
+        Attach a DARTS-flash Mixture to this physics object, calling its
+        ``init_flash(**init_flash_kwargs)`` here rather than requiring the caller to
+        do so beforehand. Stores the result as ``self.flash_evs[region]``: a single
+        Mixture for a P/PT state_spec, or ``{PhysicsBase.StateSpecification.PT:
+        <PT-Mixture>, self.state_spec: <PX-Mixture>}`` for a PH/PS one -- see
+        ``PropertyContainer.check_properties()``, which requires exactly this shape.
+        For PH/PS, the PT-flash entry is a ``copy.deepcopy`` of ``mixture``, made
+        before ``mixture`` itself is flash-initialized, then flash-initialized at PT
+        instead.
 
-        Checks that:
-        - Mixture components + salts match the Physics.components
+        Checks that the Mixture components + salts match the Physics.components.
         - TODO: Phase labels in Physics object are consistent with phase types specified in Mixture
-        - Mixture.FlashType is compatible with Physics.StateSpecification
 
-        :param mixture: Configured Mixture instance
+        :param mixture: EoS-configured Mixture (``set_vl_eos``/``set_aq_eos`` etc.
+                         already called), not yet flash-initialized -- this method
+                         calls ``init_flash()`` on it.
         :param phases_to_eos: Dictionary of phase labels to phase types, default is None which throws warning
         :param region: Key of property region in PropertyContainers, defaults to 0
+        :param init_flash_kwargs: Forwarded to every ``init_flash()`` call this makes
+                         (``mixture``'s native one and, for PH/PS, its PT-flash
+                         copy's one) -- e.g. ``eos_order=[...]``. Pass
+                         ``flash_type=...`` here to override the default flash type
+                         selected for ``mixture``'s *native* call (e.g.
+                         ``NegativeFlash`` instead of ``PTFlash`` for a P/PT physics);
+                         the PT-flash copy's call always uses ``PTFlash`` regardless.
         """
         assert isinstance(mixture, Mixture), (
             "Provide an object of type dartsflash.Mixture"
@@ -108,22 +125,26 @@ class EoSPhysics(PhysicsBase):
             f"{mixture.comp_data.species_with_salts}"
         )
 
-        # Assert that the physics' StateSpecification is compatible with the mixture's FlashType
-        # P/PT expect a PT-based flash (PTFlash/NegativeFlash with ``init_ptflash()``/``init_negativeflash()``)
-        # PH expects a PH-flash (PHFlash with ``init_pxflash(flash_type=DARTSFlash.FlashType.PHFlash)``)
-        # PS expects a PS-flash (PSFlash with ``init_pxflash(flash_type=DARTSFlash.FlashType.PSFlash)``)
-        # Mismatches here mean the flash is being asked for state variables the physics never provides
-        expected = _EXPECTED_FLASH_TYPES.get(self.state_spec)
-        assert expected is not None, f"Unknown state_spec {self.state_spec!r}"
-        assert mixture.flash_type in expected, (
-            f"Physics state_spec is {self.state_spec.name}, but mixture.flash_type is "
-            f"{mixture.flash_type.name} - call the matching mixture.init_*flash() method "
-            f"({'/'.join(t.name for t in expected)} expected)"
+        region = region if region is not None else 0
+        flash_type = init_flash_kwargs.pop(
+            'flash_type', _DEFAULT_FLASH_TYPE[self.state_spec]
         )
 
-        # Assign flash evaluator to region
-        region = region if region is not None else 0
-        self.flash_evs[region if region is not None else 0] = mixture
+        if self.state_spec > PhysicsBase.StateSpecification.PT:
+            # PH/PS-formulation: needs a second instance of the same mixture,
+            # flash-initialized at PT instead of mixture's native state_spec.
+            pt_mixture = copy.deepcopy(mixture)
+            mixture.init_flash(flash_type=flash_type, **init_flash_kwargs)
+            pt_mixture.init_flash(
+                flash_type=DARTSFlash.FlashType.PTFlash, **init_flash_kwargs
+            )
+            self.flash_evs[region] = {
+                PhysicsBase.StateSpecification.PT: pt_mixture,
+                self.state_spec: mixture,
+            }
+        else:
+            mixture.init_flash(flash_type=flash_type, **init_flash_kwargs)
+            self.flash_evs[region] = {self.state_spec: mixture}
 
     def init_physics(
         self,
@@ -164,8 +185,9 @@ class EoSPhysics(PhysicsBase):
 
     def get_flash_ev(self, region: int = None):
         """
-        This class serves as flash_ev provider for PropertyContainer objects: return the
-        composed Mixture instance
+        This class serves as flash_ev provider for PropertyContainer objects: return
+        ``self.flash_evs[region]`` -- a dict keyed by PhysicsBase.StateSpecification
+        (see :meth:`set_mixture`), directly usable as ``property_container.flash_ev``.
 
         :param region: Key of property region in PropertyContainers, defaults to 0
         """
@@ -182,7 +204,7 @@ class EoSPhysics(PhysicsBase):
         region = region if region is not None else 0
         pc = self.property_containers[region]
         return EoSDensity(
-            flash_ev=self.flash_evs[region],
+            flash_ev=self.flash_evs[region][self.state_spec],
             phase_idx=phase_idx,
             flash_results_getter=lambda: pc.flash_results,
         )
@@ -197,7 +219,7 @@ class EoSPhysics(PhysicsBase):
         region = region if region is not None else 0
         pc = self.property_containers[region]
         return EoSEnthalpy(
-            flash_ev=self.flash_evs[region],
+            flash_ev=self.flash_evs[region][self.state_spec],
             phase_idx=phase_idx,
             flash_results_getter=lambda: pc.flash_results,
         )
@@ -212,7 +234,7 @@ class EoSPhysics(PhysicsBase):
         region = region if region is not None else 0
         pc = self.property_containers[region]
         return EoSFugacity(
-            flash_ev=self.flash_evs[region],
+            flash_ev=self.flash_evs[region][self.state_spec],
             phase_idx=phase_idx,
             flash_results_getter=lambda: pc.flash_results,
         )
@@ -246,7 +268,7 @@ class EoSPhysics(PhysicsBase):
         :returns: Flash results, as returned by ``DARTSFlash.evaluate_flash()``
         """
         region = region if region is not None else 0
-        flash_ev = self.get_flash_ev(region)
+        flash_ev = self.get_flash_ev(region)[self.state_spec]
 
         flash_sweep_n = 1024
 

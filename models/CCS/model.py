@@ -160,12 +160,11 @@ class Model(DartsModel):
                            )
         mixture.set_aq_eos(aq_eos_name="Aq", stability_tol=1e-20, max_iter=10, use_gmix=True)
 
-        mixture.init_flash(flash_type=DARTSFlash.FlashType.PHFlash if ph else DARTSFlash.FlashType.PTFlash,
-                            eos_order=["Aq", "VL"],
-                            t_min=270., t_max=500., t_init=300.,
-                            # pxflash_switch_ttol=1e-3, near_zero_px=1e-2,
-                            )
-        self.physics.set_mixture(mixture)
+        self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PHFlash if ph else DARTSFlash.FlashType.PTFlash,
+                                 eos_order=["Aq", "VL"],
+                                 t_min=270., t_max=500., t_init=300.,
+                                 # pxflash_switch_ttol=1e-3, near_zero_px=1e-2,
+                                 )
 
         """ properties correlations """
         property_container = PropertyContainer(phases_name=phases, components_name=components, Mw=comp_data.Mw,
