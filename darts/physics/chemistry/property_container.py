@@ -216,7 +216,9 @@ class PropertyContainer(BasePropertyContainer):
             self.rock_compr[i] = self.rock_compr_ev[k].evaluate(pressure)
             self.kin_rates[i] = self.kinetic_rate_ev[k].evaluate(
                 self.kin_state,
-                self.sat_minerals[i],
+                (self.nu_solid[i] - self.kinetic_rate_ev[k].min_z)
+                / self.dens_m_solid[i]
+                / vol_sum,
                 self.dens_m_solid[i],
                 self.temperature,
             )
@@ -322,7 +324,6 @@ class OutputPropertyContainer:
         self.satV = sv / sv_sa_sum if sv_sa_sum > 0 else 0.0
         self.porosity = 1 - ss
 
-        sat_minerals = nu_s_minerals / dens_m_solid / denom
         self.ActH = kin_state['Act(H+)']
         self.ActCO2 = kin_state['Act(CO2)']
 
@@ -330,6 +331,9 @@ class OutputPropertyContainer:
             self.SR[i] = kin_state['SR_' + mineral]
 
         for i, k in enumerate(self.property.rock_compr_ev.keys()):
-            self.kin_rates[i] = self.property.kinetic_rate_ev[k].evaluate(
-                kin_state, sat_minerals[i], dens_m_solid[i], self.property.temperature
+            kin = self.property.kinetic_rate_ev[k]
+            # reactive amount above the composition floor, as in PropertyContainer
+            sat_m = (nu_s_minerals[i] - kin.min_z) / dens_m_solid[i] / denom
+            self.kin_rates[i] = kin.evaluate(
+                kin_state, sat_m, dens_m_solid[i], self.property.temperature
             )

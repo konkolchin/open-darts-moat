@@ -440,7 +440,7 @@ class Model(DartsModel):
         surface_area_ev = LinearReactionSurfaceArea(initial_area_per_mol=0.925)
         property_container.kinetic_rate_ev = {
             m: KineticRate(
-                min_z=self.obl_min,
+                min_z=self.min_z,
                 mineral_name=m.split('_', 1)[1],
                 mechanisms=self.kinetic_mechanisms,
                 surface_area_ev=surface_area_ev,

@@ -209,7 +209,7 @@ def dual_composition(ev, X):
     for i in range(nc - ns):
         out[ops.ACC_OP + ns + i] = (1.0 - S) * z_f[i] * rho_t
     for m, k in enumerate(ev.mineral_keys):
-        sat_m = z_s[m] / rho_s[m] * rho_t
+        sat_m = (z_s[m] - prop.kinetic_rate_ev[k].min_z) / rho_s[m] * rho_t
         rate = (
             prop.kinetic_rate_ev[k].surface_area_ev.evaluate(sat_m)
             * rho_s[m]
@@ -719,13 +719,14 @@ def test_non_finite_composition_returns_minus_two(native):
     X = special_states(reference, 40, seed=5)
     with np.errstate(divide='ignore', invalid='ignore'):
         rc_bad, _, _ = evaluate_op_set(
-            op_set, X, np.arange(5, dtype=np.int32), ops.n_ops
+            op_set, X, np.arange(6, dtype=np.int32), ops.n_ops
         )
         rc_ok, V, D = evaluate_op_set(
-            op_set, X, np.arange(5, 40, dtype=np.int32), ops.n_ops
+            op_set, X, np.arange(6, 40, dtype=np.int32), ops.n_ops
         )
-    assert rc_bad == -2  # rows 0-4: a mineral at exactly zero
-    assert rc_ok == 0 and np.isfinite(V[5:]).all() and np.isfinite(D[5:]).all()
+    # rows 0-5: a mineral at zero or at the floor (no reactive surface)
+    assert rc_bad == -2
+    assert rc_ok == 0 and np.isfinite(V[6:]).all() and np.isfinite(D[6:]).all()
 
 
 class ZeroFields(operator_set_evaluator_iface):

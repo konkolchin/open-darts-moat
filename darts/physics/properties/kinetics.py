@@ -324,7 +324,8 @@ class KineticRate:
         """Create a kinetic rate evaluator for a single mineral.
 
         Parameters
-        - min_z: Minimum composition value (kept for API symmetry)
+        - min_z: Composition floor of the simulation: the mineral reacts with the surface of
+          its amount above it, so a mineral held at the floor does not react
         - mineral_name: Mineral identifier, e.g. 'CaCO3'
         - mechanisms: List of mechanism names, e.g. ['acidic','neutral']
         - surface_area_ev: Surface area evaluator, e.g. LinearReactionSurfaceArea

@@ -289,7 +289,8 @@ class FluidSpaceOperators(operator_set_gradient_evaluator_cpu):
         self.s_axes = [int(i) for i in np.flatnonzero(prop.s_mask_state)]
         self.f_axes = [int(i) for i in np.flatnonzero(prop.f_mask_state)]
         # kinetic source: rate_m = -area(sat_m) (rho_s,m 1000) R_m 86400/1000 [kmol/d/m3] with the
-        # mineral volume fraction sat_m = z_m / (rho_s,m vol_sum); stoichiometry scatters it
+        # mineral volume fraction above the composition floor sat_m = (z_m - min_z) / (rho_s,m vol_sum);
+        # stoichiometry scatters it
         self.stoich = np.asarray(prop.stoich_matrix, dtype=float)
         self._probe_laws()
         self.n_evaluations = 0
@@ -406,7 +407,7 @@ class FluidSpaceOperators(operator_set_gradient_evaluator_cpu):
         for i in range(nc - ns):
             out[ops.ACC_OP + ns + i] = (1.0 - S) * z_f[i] * rho_t
         for m, k in enumerate(self.mineral_keys):
-            sat_m = z_s[m] / rho_s[m] * rho_t
+            sat_m = (z_s[m] - prop.kinetic_rate_ev[k].min_z) / rho_s[m] * rho_t
             rate = (
                 prop.kinetic_rate_ev[k].surface_area_ev.evaluate(sat_m)
                 * rho_s[m]
