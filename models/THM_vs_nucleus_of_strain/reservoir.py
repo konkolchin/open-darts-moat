@@ -65,11 +65,15 @@ class UnstructReservoirCustom(UnstructReservoirMech):
     def __init__(self, timer, idata: InputData, model_folder, fluid_vars=['p'], generate_mesh=False,
                  cache_discretization=None):
         self.idata = idata
+        # frictional contact on the fault: the fault surfaces become fracture cells whose
+        # displacement unknowns are the gap (see cases/homog.py, *_contact)
+        self.contact = getattr(idata.other, 'contact', False)
         if cache_discretization is None:
             # see cases/base.py - off by default, since a stale cache silently reusing an
             # outdated discretization is a worse failure mode than a slower run
             cache_discretization = getattr(idata.other, 'cache_discretization', False)
-        self.cache_discretization = cache_discretization
+        # the cache stores the matrix discretization only, not the fault-traction and fracture terms
+        self.cache_discretization = cache_discretization and not self.contact
 
         # Create mesh object (C++ object used by DARTS for all mesh related quantities):
         thermoporoelasticity = True if 'temperature' in fluid_vars else False
@@ -77,10 +81,18 @@ class UnstructReservoirCustom(UnstructReservoirMech):
                          thermoporoelasticity=thermoporoelasticity, fluid_vars=fluid_vars)
 
         self.bnd_tags = idata.mesh.bnd_tags
-        self.domain_tags = set_domain_tags(matrix_tags=idata.mesh.matrix_tags, bnd_tags=list(self.bnd_tags.values()))
+        self.domain_tags = set_domain_tags(matrix_tags=idata.mesh.matrix_tags, bnd_tags=list(self.bnd_tags.values()),
+                                           fracture_tags=[idata.mesh.fault_tag] if self.contact else None)
 
         self.field_reservoir(model_folder=model_folder, idata=idata, generate_mesh=generate_mesh)
         self.init_reservoir_main(idata=idata)
+        if self.contact:
+            # builds the contact objects; needs self.mesh (conn_mesh) from init_reservoir_main
+            self.init_fractures(idata)
+            # init_arrays leaves the fracture-cell volumes at zero; the equilibration step zeroes
+            # the Darcy terms, and a zero volume then leaves the fault mass rows empty (singular)
+            frac = slice(self.n_matrix, self.n_matrix + self.n_fracs)
+            np.array(self.mesh.volume, copy=False)[frac] = np.array(self.discr_mesh.volumes, copy=False)[frac]
         t1 = None
         if thermoporoelasticity:
             t1 = np.mean(self.t_init)
@@ -96,8 +108,10 @@ class UnstructReservoirCustom(UnstructReservoirMech):
 
     def field_reservoir(self, idata: InputData, model_folder, generate_mesh=False):
 
+        # with contact the simulation runs on the fault-tagged twin (same cells plus the fault
+        # surfaces), whose fault faces are read as fracture cells
         self.mesh_filename = os.path.join(BASE_DIR, getattr(idata.other, 'mesh_root', 'results'),
-                                          model_folder, 'mesh.msh')
+                                          model_folder, 'mesh_fault.msh' if self.contact else 'mesh.msh')
         # Structured cases generate their box mesh here. Unstructured cases
         # such as damage_zone generate their mesh externally in main.py and do not
         # define nx/ny/nz or Xc/Yc/Zc.
@@ -182,17 +196,21 @@ class UnstructReservoirCustom(UnstructReservoirMech):
 
         self.depths = np.array([c.values[2] for c in self.centroids])
         # specify initial temperature and pressure #TODO get it from model.set_initial_conditions()
-        self.p_init = self.get_reservoir_initial_pressure(self.depths[:self.n_matrix])
+        # matrix and fracture (fault, with contact) cells, numbered in that order
+        n_res = self.n_matrix + self.n_fracs
+        self.p_init = self.get_reservoir_initial_pressure(self.depths[:n_res])
         if self.thermoporoelasticity: # specify initial temperature
-            self.t_init = self.get_reservoir_initial_temperature(self.depths[:self.n_matrix])
+            self.t_init = self.get_reservoir_initial_temperature(self.depths[:n_res])
 
         if idata.other.set_props_by_tags:
             # per-tag rock properties: the parent's set_props_tags builds self.props
             # from idata.rock arrays (one value per matrix tag), and its
             # init_heterogeneous_properties applies them per cell using self.tags.
             super().set_props_tags(idata=idata, matrix_tags=idata.mesh.matrix_tags)
-            super().init_heterogeneous_properties()
+            # idata appends the fracture-cell properties, which gradient reconstruction reads
+            super().init_heterogeneous_properties(idata=idata)
         else:  # don't use mesh tags, set by interpolation
+            assert not self.contact, 'contact is supported with per-tag rock properties only'
             self.set_heterogeneous_props_by_interpolation(
                 idata=idata, generate_mesh=generate_structured_mesh
             )
@@ -470,12 +488,19 @@ class UnstructReservoirCustom(UnstructReservoirMech):
 
         # Stresses and velocities
         engine.eval_stresses_and_velocities()
-        total_stresses = -np.array(engine.total_stresses, copy=False)# make positive for compressive stresses
+        # make positive for compressive stresses; the matrix cells come first (with contact the
+        # fracture cells follow them)
+        total_stresses = -np.array(engine.total_stresses, copy=False)[:6 * self.n_matrix].reshape(-1, 6)
 
-        if not hasattr(self, 'displs_initial'):
-            self.displs_initial = dict()
-        if not hasattr(self, 'tot_stress_initial'):
+        # Everything below is in engine (discretizer) cell order and is taken per mesh block
+        # through cell_ids. The two orders differ when the mesh file numbers other elements
+        # among the volumes, as the fault quads of mesh_fault.msh do.
+        # The initial state is the one of the first call (the equilibrium, see main.run).
+        state = property_array[:props_num * self.n_matrix].reshape(-1, props_num)
+        if not hasattr(self, 'state_initial'):
+            self.state_initial = state.copy()
             self.tot_stress_initial = total_stresses.copy()
+        biot_cell = self.biot_cell if np.isscalar(self.biot_cell) else np.asarray(self.biot_cell)
 
         # Matrix
         cells = []
@@ -484,31 +509,26 @@ class UnstructReservoirCustom(UnstructReservoirMech):
             if cell_block.type in available_matrix_geometries:
                 cells.append(cell_block)
                 cell_ids = np.array(self.discr_mesh.elem_type_map[available_matrix_geometries[cell_block.type]], dtype=np.int64)
+                n_block = len(cell_ids)
                 if 'tag' not in cell_data: cell_data['tag'] = []
                 cell_data['tag'].append(self.tags[cell_ids])
                 for i in range(props_num):
-                    if self.cell_property[i] in ['ux', 'uy', 'uz']:
-                        if self.cell_property[i] not in self.displs_initial:
-                            self.displs_initial[self.cell_property[i]] = property_array[props_num * cell_ids + i]
                     if self.cell_property[i] == 'pressure':
-                        pressure = property_array[props_num * cell_ids + i]
-                        if not hasattr(self, 'pressure_initial') :
-                            self.pressure_initial = property_array[props_num * cell_ids + i].copy()
+                        pressure = state[cell_ids, i]
+                        pressure_initial = self.state_initial[cell_ids, i]
                     if self.cell_property[i] == 'temperature':
-                        temperature = property_array[props_num * cell_ids + i]
-                        if not hasattr(self, 'temperature_initial'):
-                            self.temperature_initial = property_array[props_num * cell_ids + i].copy()
+                        temperature = state[cell_ids, i]
+                        temperature_initial = self.state_initial[cell_ids, i]
 
                     if self.cell_property[i] not in cell_data: cell_data[self.cell_property[i]] = []
                     if self.cell_property[i] in ['ux', 'uy', 'uz']:  # eliminate displacements got after the initialization stage (equilibration)
-                        cell_data[self.cell_property[i]].append(property_array[props_num * cell_ids + i] - self.displs_initial[self.cell_property[i]])
+                        cell_data[self.cell_property[i]].append(state[cell_ids, i] - self.state_initial[cell_ids, i])
                     else:
-                        cell_data[self.cell_property[i]].append(property_array[props_num * cell_ids + i])
+                        cell_data[self.cell_property[i]].append(state[cell_ids, i])
+                block_biot = biot_cell if np.isscalar(biot_cell) else biot_cell[cell_ids]
 
                 if 'tot_stress' not in cell_data: cell_data['tot_stress'] = []
-                cell_data['tot_stress'].append(np.zeros((self.n_matrix, 6), dtype=np.float64))
-                for j in range(6):
-                    cell_data['tot_stress'][-1][:, j] = total_stresses[j::6]
+                cell_data['tot_stress'].append(total_stresses[cell_ids])
 
                 # Terzaghi/Biot: sigma'_ij = sigma_ij - biot * p * delta_ij, so the pore
                 # pressure comes off the NORMAL components only - shear stress is
@@ -519,31 +539,27 @@ class UnstructReservoirCustom(UnstructReservoirMech):
                 # the shear slots holding -biot * p instead of a shear stress.
                 if 'eff_stress' not in cell_data: cell_data['eff_stress'] = []
                 cell_data['eff_stress'].append(cell_data['tot_stress'][-1].copy())
-                biot_pressure = self.biot_cell * pressure
+                biot_pressure = block_biot * pressure
                 for j in range(3):
                     cell_data['eff_stress'][-1][:, j] -= biot_pressure
 
                 if 'delta_tot_stress' not in cell_data: cell_data['delta_tot_stress'] = []
-                cell_data['delta_tot_stress'].append(np.zeros((self.n_matrix, 6), dtype=np.float64))
-                for j in range(6):
-                    cell_data['delta_tot_stress'][-1][:, j] = total_stresses[j::6] - self.tot_stress_initial[j::6]
+                cell_data['delta_tot_stress'].append(total_stresses[cell_ids] - self.tot_stress_initial[cell_ids])
 
-                delta_pressure = pressure - self.pressure_initial
+                delta_pressure = pressure - pressure_initial
                 if 'delta_pressure' not in cell_data: cell_data['delta_pressure'] = []
-                cell_data['delta_pressure'].append(np.zeros(self.n_matrix, dtype=np.float64))
-                cell_data['delta_pressure'][-1][:] = delta_pressure
+                cell_data['delta_pressure'].append(delta_pressure)
 
                 # same rule as eff_stress above: the normal components only
                 if 'delta_eff_stress' not in cell_data: cell_data['delta_eff_stress'] = []
                 cell_data['delta_eff_stress'].append(cell_data['delta_tot_stress'][-1].copy())
-                biot_delta_pressure = self.biot_cell * delta_pressure
+                biot_delta_pressure = block_biot * delta_pressure
                 for j in range(3):
                     cell_data['delta_eff_stress'][-1][:, j] -= biot_delta_pressure
 
-                if hasattr(self, 'temperature_initial'): # if thermal simulation
+                if 'temperature' in self.cell_property: # if thermal simulation
                     if 'delta_temperature' not in cell_data: cell_data['delta_temperature'] = []
-                    cell_data['delta_temperature'].append(np.zeros(self.n_matrix, dtype=np.float64))
-                    cell_data['delta_temperature'][-1][:] = temperature - self.temperature_initial
+                    cell_data['delta_temperature'].append(temperature - temperature_initial)
 
                 if True:#ith_step == 0:
                     if 'perm' not in cell_data: cell_data['perm'] = []
@@ -553,7 +569,7 @@ class UnstructReservoirCustom(UnstructReservoirMech):
                     cell_data['perm'].append(np.zeros((len(cell_ids), 9), dtype=np.float64))
                     cell_data['E'].append(np.zeros(len(cell_ids), dtype=np.float64))
                     cell_data['poisson'].append(np.zeros(len(cell_ids), dtype=np.float64))
-                    cell_data['poro'].append(np.array(self.mesh.poro, copy=False)[:self.n_matrix])
+                    cell_data['poro'].append(np.array(self.mesh.poro, copy=False)[cell_ids])
                     if 'viscosity' not in cell_data: cell_data['viscosity'] = []
                     if viscosity is not None:
                         # state-dependent viscosity computed via darts output property interpolator;
@@ -577,7 +593,7 @@ class UnstructReservoirCustom(UnstructReservoirMech):
                 # compute strain from stress and geomech props
                 # https://en.wikipedia.org/wiki/Hooke%27s_law, In matrix form, Hooke's law for isotropic materials can be written as
                 if 'strain' not in cell_data: cell_data['strain'] = []
-                cell_data['strain'].append(np.zeros((self.n_matrix, 6), dtype=np.float64))
+                cell_data['strain'].append(np.zeros((n_block, 6), dtype=np.float64))
                 stress = cell_data['delta_eff_stress'][-1]
                 E = cell_data['E'][-1]
                 poisson = cell_data['poisson'][-1]
@@ -623,18 +639,40 @@ class UnstructReservoirCustom(UnstructReservoirMech):
 
         fault = read_fault_mesh(fault_mesh_filename, self.idata.mesh.fault_tag)
 
-        # matrix-matrix interfaces of the discretizer mesh
-        conns = [c for c in self.discr_mesh.conns if c.elem_id1 < self.n_matrix and c.elem_id2 < self.n_matrix]
-        dist, k = cKDTree(np.array([c.c.values for c in conns])).query(fault['centers'])
-        conns = [conns[i] for i in k]
-        conn_n = np.array([c.n.values for c in conns])
-        matched = (dist < 0.1 * np.sqrt(fault['areas'])) & (np.abs(np.einsum('ij,ij->i', conn_n, fault['normals'])) > 0.99)
+        if self.contact:
+            # the fault faces are fracture cells: each sits between two matrix cells, and the
+            # engine carries the fault traction on an across-fault connection between those two
+            frac0 = self.n_matrix
+            frac_centers = np.array([self.discr_mesh.centroids[i].values for i in range(frac0, frac0 + self.n_fracs)])
+            dist, k = cKDTree(frac_centers).query(fault['centers'])
+            self._fault_frac_cells = frac0 + k
+            sides = {}
+            for c in self.discr_mesh.conns:
+                for f, m in ((c.elem_id1, c.elem_id2), (c.elem_id2, c.elem_id1)):
+                    if frac0 <= f < frac0 + self.n_fracs and m < self.n_matrix:
+                        sides.setdefault(f, []).append((m, np.array(c.n.values)))
+            if any(len(sides.get(f, [])) != 2 for f in self._fault_frac_cells):
+                print('[WARN] fault cells without exactly two matrix neighbours: fault tractions are not saved')
+                return
+            cells = np.array([[sides[f][0][0], sides[f][1][0]] for f in self._fault_frac_cells], dtype=np.int64)
+            conn_n = np.array([sides[f][0][1] for f in self._fault_frac_cells])
+            face_c = frac_centers[k]
+            areas = fault['areas']
+            matched = (dist < 0.1 * np.sqrt(fault['areas'])) & (np.abs(np.einsum('ij,ij->i', conn_n, fault['normals'])) > 0.99)
+        else:
+            # matrix-matrix interfaces of the discretizer mesh
+            conns = [c for c in self.discr_mesh.conns if c.elem_id1 < self.n_matrix and c.elem_id2 < self.n_matrix]
+            dist, k = cKDTree(np.array([c.c.values for c in conns])).query(fault['centers'])
+            conns = [conns[i] for i in k]
+            conn_n = np.array([c.n.values for c in conns])
+            face_c = np.array([c.c.values for c in conns])
+            areas = np.array([c.area for c in conns])
+            matched = (dist < 0.1 * np.sqrt(fault['areas'])) & (np.abs(np.einsum('ij,ij->i', conn_n, fault['normals'])) > 0.99)
+            cells = np.array([[c.elem_id1, c.elem_id2] for c in conns], dtype=np.int64)
         if not matched.all():
             print('[WARN] %d of %d fault faces are not faces of the simulation mesh: fault tractions are not saved'
                   % ((~matched).sum(), matched.size))
             return
-
-        cells = np.array([[c.elem_id1, c.elem_id2] for c in conns], dtype=np.int64)
 
         # engine connection directed elem_id1 -> elem_id2 (forces are stored per directed connection)
         block_m = np.array(self.mesh.block_m, dtype=np.int64)
@@ -644,19 +682,25 @@ class UnstructReservoirCustom(UnstructReservoirMech):
         order = np.argsort(keys)
         face_keys = cells[:, 0] * n_ids + cells[:, 1]
         pos = np.minimum(np.searchsorted(keys[order], face_keys), len(keys) - 1)
+        if self.contact:
+            # the across-fault connection may run either way; take the direction the engine has
+            missing = keys[order[pos]] != face_keys
+            cells[missing] = cells[missing][:, ::-1]
+            face_keys = cells[:, 0] * n_ids + cells[:, 1]
+            pos = np.minimum(np.searchsorted(keys[order], face_keys), len(keys) - 1)
         assert np.all(keys[order[pos]] == face_keys), 'fault faces are not found among the engine connections'
 
         # The engine force of connection (i, j) is -(sigma . n_out) * area, n_out being the
         # outward normal of cell i. Orient it along the fault-face normal and make it
         # compression positive: traction = sign(n_out . normal) * force / area.
         c1 = np.array([self.discr_mesh.centroids[i].values for i in cells[:, 0]])
-        n_out = conn_n * np.sign(np.einsum('ij,ij->i', np.array([c.c.values for c in conns]) - c1, conn_n))[:, None]
+        n_out = conn_n * np.sign(np.einsum('ij,ij->i', face_c - c1, conn_n))[:, None]
         sign = np.sign(np.einsum('ij,ij->i', n_out, fault['normals']))
 
         self._fault = fault
         self._fault_conn = order[pos]
         self._fault_cells = cells
-        self._fault_scale = (sign / np.array([c.area for c in conns]))[:, None]
+        self._fault_scale = (sign / areas)[:, None]
         self._fault_pvd = {}
         self._fault_ok = True
         print('[INFO] fault tractions are saved for %d fault faces' % matched.size)
@@ -671,8 +715,11 @@ class UnstructReservoirCustom(UnstructReservoirMech):
         and update <output_directory>/fault.pvd.
         """
         if not hasattr(self, '_fault_ok'):
-            base, ext = os.path.splitext(self.mesh_filename)
-            self._setup_fault_mapping(base + '_fault' + ext)
+            if self.contact:  # the simulation mesh is already the fault-tagged one
+                self._setup_fault_mapping(self.mesh_filename)
+            else:
+                base, ext = os.path.splitext(self.mesh_filename)
+                self._setup_fault_mapping(base + '_fault' + ext)
         if not self._fault_ok:
             return
 
@@ -695,6 +742,20 @@ class UnstructReservoirCustom(UnstructReservoirMech):
         if 'temperature' in self.cell_property:
             t_id = self.cell_property.index('temperature')
             cell_data['temperature'] = split_by_blocks(X[self.n_vars * self._fault_cells + t_id].mean(axis=1), cells)
+        if self.contact:
+            # the displacement unknowns of a fracture cell are its gap [m]
+            u_id = self.cell_property.index('ux')
+            gap = np.stack([X[self.n_vars * self._fault_frac_cells + u_id + d] for d in range(3)], axis=1)
+            cell_data['gap'] = split_by_blocks(gap, cells)
+            normal_gap = np.einsum('ij,ij->i', gap, self._fault['normals'])
+            # tangential gap [m]; named apart from fault.py's 'slip', the Mohr-Coulomb flag
+            cell_data['slip_gap'] = split_by_blocks(
+                np.linalg.norm(gap - normal_gap[:, None] * self._fault['normals'], axis=1), cells)
+            # contact state per fault face (pm::contact_state: TRUE_STUCK 0, PEN_STUCK 1, SLIP 2, FREE 3)
+            state = np.full(self.n_fracs, -1.)
+            for con in engine.contacts:
+                state[np.asarray(con.cell_ids) - self.n_matrix] = [int(s) for s in con.states]
+            cell_data['contact_state'] = split_by_blocks(state[self._fault_frac_cells - self.n_matrix], cells)
         meshio.write(os.path.join(output_directory, 'fault%d.vtu' % ith_step),
                      meshio.Mesh(self._fault['points'], cells, cell_data=cell_data))
 

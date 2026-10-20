@@ -1,5 +1,7 @@
 import numpy as np
+from darts.engines import well_control_iface
 from cases.base import (
+    base_HM,
     base_THM,
     set_zero_rate,
     set_depth_shift,
@@ -14,11 +16,12 @@ from darts.reservoirs.unstruct_reservoir_mech import (
 )
 
 
-def homog():
+def homog(thermal=True):
     # Homogeneous geomechanical properties (E, nu, Biot, thermal expansion) only: porosity,
     # permeability and the thermal properties differ between the reservoir and the over- and
     # underburden (per mesh tag, below). heter adds heterogeneous geomechanical properties.
-    idata = base_THM()
+    # thermal=False takes the HM layer (base_HM) instead.
+    idata = base_THM() if thermal else base_HM()
 
     # override permeability (default is 10 mD)
     #idata.rock.permx = idata.rock.permy = idata.rock.permz = 1000.0  # [mD]
@@ -170,4 +173,37 @@ def homog_offset0_dip80_biot07():
 def homog_offset0_dip89():
     idata = homog_offset0()
     idata.other.fault_dip = 89.  # almost vertical fault
+    return idata
+
+
+def homog_1layer_biot07_nu02(thermal=True):
+    # homog on a single y layer with Biot 0.7 and nu 0.2; nu 0.2 lowers K0 to 0.25,
+    # which raises the initial shear-to-normal stress ratio on the fault
+    idata = set_single_y_layer(homog(thermal=thermal))
+    idata.rock.biot = 0.7
+    idata.rock.nu = 0.2
+    recompute_rock_derived(idata)
+    return idata
+
+
+def homog_1layer_biot07_nu02_hm():
+    # isothermal homog_1layer_biot07_nu02: the same doublet and rates, without the cooling
+    idata = homog_1layer_biot07_nu02(thermal=False)
+    # base_HM runs one injector on BHP control; keep the rate-controlled doublet of homog
+    idata.other.wells_type = 'doublet'
+    idata.other.delta_p = None
+    idata.other.wctrl_type = well_control_iface.MASS_RATE
+    idata.other.well_rate = idata.other.well_rate_m3_day * idata.fluid.density  # [kg/day]
+    return idata
+
+
+def homog_1layer_biot07_nu02_hm_contact():
+    # homog_1layer_biot07_nu02_hm with frictional contact on the fault: the simulation mesh is
+    # mesh_fault.msh and its fault faces become fracture cells carrying the gap
+    idata = homog_1layer_biot07_nu02_hm()
+    idata.other.contact = True
+    idata.other.friction = idata.rock.friction  # read by the contact objects
+    # [mD] the reservoir value: across the fault the flow is then as without the fracture
+    # cells, and along it negligible through the 1e-4 m aperture the mesh gives them
+    idata.other.perm_frac = 10.0
     return idata

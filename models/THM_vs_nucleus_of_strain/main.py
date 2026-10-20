@@ -514,6 +514,9 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     m.timer.node["model.init()"] = timer_node()
     m.timer.node["model.init()"].start()
     m.init()
+    if getattr(m.idata.other, 'contact', False):
+        # before the equilibration step, so the initial stress state is already frictional
+        m.setup_contact()
     m.timer.node["model.init()"].stop()
 
     n_vars = m.physics.engine.get_n_vars()
@@ -556,6 +559,8 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     run_python(m, dt_init, init_step=True)
     m.reinit(zero_conduction=True)
     m.physics.engine.find_equilibrium = False
+    if getattr(m.idata.other, 'contact', False):
+        m.release_contact()
     print(str_splitter + 'initialization completed\n' + str_splitter)
 
     if getattr(m.idata.other, 'check_equil', False):

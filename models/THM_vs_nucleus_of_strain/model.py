@@ -1,3 +1,4 @@
+import os
 from scipy.interpolate import interp1d
 import numpy as np
 from darts.physics.base.property_container import PropertyContainer
@@ -5,6 +6,8 @@ from darts.physics.properties.density import DensityBasic
 from darts.engines import well_control_iface
 from darts.models.thmc_model import THMCModel
 from darts.engines import sim_params
+from darts.engines import contact_solver, contact_state, friction, critical_stress, normal_condition, value_vector
+from darts.nonlinear_solvers import MechanicsNewtonSolver
 from darts.physics.base.initialize import Initialize
 from darts.physics.properties.viscosity import MaoDuan2009
 from darts.tools.logging import fmt
@@ -72,6 +75,53 @@ def perforation_interval(centroids, candidate_ids, x, y, cell_lateral_size):
     return float(z.min()), float(z.max())
 
 
+class ContactNewtonSolver(MechanicsNewtonSolver):
+    """Mechanics Newton driver for the fault-contact runs.
+
+    The third residual component is the larger of the thermal residual dev_e and the contact-gap
+    residual dev_g. The return mapping often ends in a small stick/slip limit cycle whose
+    displacement residual plateaus at a level set by the initial residual of the timestep, so
+    dev_u is also accepted after six orders of reduction within the timestep. The gap residual
+    (scaled penalty rows) has its own tolerance: near zero slip increments the slip direction of
+    the return mapping flips, which keeps it from settling much below 1e-5.
+    """
+    _dev_u_0 = None  # displacement residual at the first iteration of the timestep
+    gap_tolerance = 1e-4
+
+    def run_timestep(self, dt, t, verbose=None):
+        self._dev_u_0 = None
+        return super().run_timestep(dt, t, verbose)
+
+    def compute_mech_residual(self):
+        engine = self.engine
+        res = engine.calc_newton_dev()
+        engine.dev_p = res[0]
+        engine.dev_u = res[1]
+        # mech engines return [mass, momentum, energy, gap]; nan where a component is absent
+        finite = lambda v: v if v == v else 0.0
+        dev_e = finite(res[2]) if len(res) > 3 else 0.0
+        dev_g = finite(res[-1]) if len(res) > 2 else 0.0
+        if self.model.reservoir.thermoporoelasticity:
+            engine.dev_e = dev_e
+        engine.dev_g = dev_g
+
+        dev_u = res[1]
+        if self._dev_u_0 is None:
+            self._dev_u_0 = dev_u
+        # rescaled so that the base test dev_u < tol becomes dev_u < max(tol, 1e-6 * dev_u_0)
+        tol = self.spec.tolerance
+        dev_u *= tol / max(tol, 1e-6 * self._dev_u_0)
+        self._raw = (res[0], res[1], dev_e, dev_g)
+        # rescaled so that the base test dev_g < tol becomes dev_g < gap_tolerance
+        return res[0], dev_u, max(dev_e, dev_g * tol / self.gap_tolerance)
+
+    def on_mech_iteration(self, i, dev_p, dev_u, dev_third, well_residual):
+        dev_p, dev_u, dev_e, dev_g = self._raw
+        slip = [sum(1 for s in c.states if s == contact_state.SLIP) for c in self.engine.contacts]
+        print(f"{i}: rp = {dev_p:.3e}\tru = {dev_u:.3e}\tre = {dev_e:.3e}\trg = {dev_g:.3e}"
+              f"\trwell = {well_residual:.3e}\tslip cells = {slip}")
+
+
 class Model(THMCModel):
     def __init__(self, model_folder, idata=None,
                  decouple_geomech=False, generate_mesh=False, dummy='no',
@@ -103,6 +153,9 @@ class Model(THMCModel):
         # The spec drives _apply_solver in the open-source build; in the proprietary
         # build it is ignored and the engine factory uses params.linear_type
         # (bos_fs_cpr).
+        if getattr(self.idata.other, 'contact', False):
+            self.set_solver_contact()
+            return
         from darts.linear_solvers.specs import FSCPRSolverSpec, GMRESSolverSpec
         mesh = self.reservoir.mesh
         n_res_blks = mesh.n_res_blocks
@@ -133,6 +186,59 @@ class Model(THMCModel):
         self.params.max_i_linear = self.linear_solver.spec.max_iterations
         self.nonlinear_solver.spec.max_iterations = 20
         self.nonlinear_solver.spec.on_linear_nonconvergence = "cut"
+
+    def set_solver_contact(self):
+        # direct solve (THMCModel default for mech_discretizer, cpu_superlu): the FS-CPR has no
+        # stage for the gap unknowns
+        super().set_solver()
+        self.ts_control.dt_first = 0.01
+        self.ts_control.dt_mult = 8
+        self.ts_control.dt_max = 5
+        spec = self.nonlinear_solver.spec
+        spec.tolerance = 1e-6
+        spec.max_iterations = 60
+        spec.on_linear_nonconvergence = "cut"
+        self.nonlinear_solver = ContactNewtonSolver(spec)
+        self.nonlinear_solver.bind(self)
+
+    def setup_contact(self):
+        """Static Coulomb friction on the fault, solved by return mapping; call after init().
+
+        The slip criterion is Terzaghi's, tau <= mu (sigma_n - p) with the full fault pressure, as
+        in the fault post-processing (fault.py). The BIOT criterion would take the matrix Biot
+        effective traction instead, sigma_n - biot * p.
+        """
+        engine = self.physics.engine
+        engine.contact_solver = contact_solver.RETURN_MAPPING
+        # the penalty rows of the gap equations are orders of magnitude above the momentum rows
+        engine.scale_rows = True
+        # under-relaxed Newton update: without it the return mapping falls into a period-2 cycle
+        # (a large overshooting slip increment and back) once the whole fault slips
+        engine.contact_newton_damping = float(os.environ.get('CONTACT_DAMPING', '0.5'))
+        for con in engine.contacts:
+            con.set_state(contact_state.SLIP)  # free to slip wherever the criterion allows it
+            con.friction_model = friction.STATIC
+            con.friction_criterion = critical_stress.TERZAGHI
+            con.normal_condition = normal_condition.ZERO_GAP_CHANGE
+            # a single y layer is plane strain: no slip along strike (y). Left free, the strike
+            # gap drifts and takes over the slip direction of the return mapping near zero shear.
+            con.zero_strike_gap = self.idata.other.domain_h == self.idata.other.layer_dy
+            con.mu0 = value_vector(self.idata.other.friction * np.ones(len(con.cell_ids)))
+            con.mu = con.mu0
+            print('contact on fault tag %d: %d cells, friction %g'
+                  % (con.fault_tag, len(con.cell_ids), self.idata.other.friction))
+
+    def release_contact(self):
+        """Let the fault slip after the equilibration step.
+
+        The engine holds every contact cell TRUE_STUCK while it finds the equilibrium, and a
+        TRUE_STUCK cell never leaves that state by itself. The committed states (states_n) are
+        reset too: a timestep cut restores them, which would otherwise stick the fault again.
+        """
+        for con in self.physics.engine.contacts:
+            states = [contact_state.SLIP] * len(con.cell_ids)
+            con.states = states
+            con.states_n = states
 
     def set_reservoir(self):
         mesh_folder = self.idata.other.mesh_dir if self.idata.other.mesh_dir is not None else self.model_folder
