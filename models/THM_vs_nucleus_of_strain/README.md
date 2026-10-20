@@ -119,7 +119,7 @@ Using `set_props_by_tags=True` lets each tag carry its own full rock-property se
 | `homog`, `heter` | `gen_fault_msh_no_damage_zone.py` | Fault without a damage zone, 20 × 20 km, 5 km deep, extruded in layers along Y. `homog`: homogeneous properties; `heter`: sand reservoir, shale over/underburden through mesh tags. |
 | `homog_vertical_hex` | `gen_fault_msh_vertical_hex.py` | As `homog`, but the fault is vertical (dip 90°) and the mesh is hexahedral: a grid of blocks with z breaks at both sides' reservoir top and bottom, so the offset (`fault_offset`, juxtaposition) is kept with matching faces on the fault; cells of `0.1 * mesh_lc` at the fault and over its depth range, graded to `mesh_lc` (61 k cells at the defaults). `_offset0`: no offset. Selected by `idata.other.mesh_generator = 'vertical_hex'`. |
 
-Variants of `homog` (and `heter` where it applies): `_offset0` (no reservoir offset across the fault), `_dip80` / `_dip89`, `_biot07`, `_coupled` (mechanics feeds back into the flow), `_1layer` (one layer along Y, plane strain) and `_1layer_lc50` (finer background mesh, lc = 50 m).
+Variants of `homog` (and `heter` where it applies): `_offset0` (no reservoir offset across the fault), `_dip80` / `_dip89`, `_biot07`, `_coupled` (mechanics feeds back into the flow), `_2D` (one layer along Y, plane strain) and `_2D_lc50` (finer background mesh, lc = 50 m).
 
 `homog_zero_rate` is `homog` with the wells shut in (initialisation check); `homog_deeper1km` puts the reservoir, the fault and the wells of `homog` 1 km deeper (`set_zero_rate` and `set_depth_shift` in `cases/base.py` can be applied to other cases the same way).
 

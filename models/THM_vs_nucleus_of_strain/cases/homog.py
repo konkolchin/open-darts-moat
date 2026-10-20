@@ -142,7 +142,7 @@ def homog_wells_west_x():
     return idata
 
 
-def homog_wells_west_x_1layer():
+def homog_wells_west_x_2D():
     # homog_wells_west_x on a single y layer (quasi plane strain); the wells stay at their x
     return set_single_y_layer(homog_wells_west_x())
 
@@ -176,17 +176,17 @@ def homog_offset0():
     idata.other.fault_offset = 0.0
     return idata
 
-def homog_offset0_1layer():
+def homog_offset0_2D():
     # homog_offset0 on a single y layer, at the usual lc. ~4.4 k cells
     # against 88 k, so it runs in minutes - the coarse reference for the lc50 case below.
     return set_single_y_layer(homog_offset0())
 
 
-def homog_offset0_1layer_lc50():
-    # as _1layer but with the cross-section refined, lc 400 -> 50 m. Cells cost ~lc^-2, so
+def homog_offset0_2D_lc50():
+    # as _2D but with the cross-section refined, lc 400 -> 50 m. Cells cost ~lc^-2, so
     # this is 5 M on the full 10 km domain (more memory than a workstation has) and ~250 k
     # on the single layer, which is what makes the refinement affordable.
-    idata = homog_offset0_1layer()
+    idata = homog_offset0_2D()
     idata.other.mesh_lc = 50.0
     return idata
 
@@ -232,7 +232,7 @@ def homog_vertical_hex_check_analytical():
     idata.rock.perm_non_rsv = 1e-6  # [mD]
     return idata
 
-def homog_vertical_hex_check_analytical_1layer():
+def homog_vertical_hex_check_analytical_2D():
     # homog_vertical_hex_check_analytical on a single y layer (layer_dy, roller y faces: plane
     # strain), the wells at the middle of the layer. A single layer is cheap, so the section is refined:
     # 5x finer x cells at the fault (gen_fault_msh_vertical_hex: x_refine) and 5x finer z cells everywhere
@@ -241,13 +241,16 @@ def homog_vertical_hex_check_analytical_1layer():
     idata.other.mesh_z_refine = 5.0
     return idata
 
-def homog_vertical_hex_check_analytical_inj_1layer():
-    # homog_vertical_hex_check_analytical_1layer with injectors (INJ1, INJ2) instead of the producers,
-    # at the same places: BHP initial pressure + delta_p (200 bar), so dp = +20 MPa instead of -20 MPa
-    idata = homog_vertical_hex_check_analytical_1layer()
+def homog_vertical_hex_check_analytical_inj_2D():
+    # homog_vertical_hex_check_analytical_2D with injectors (INJ1, INJ2) instead of the producers,
+    # at the same places: BHP initial pressure + delta_p, so dp = +15 MPa
+    idata = homog_vertical_hex_check_analytical_2D()
     idata.other.wells_type = 'inj'
     idata.other.inj_wells_coords = [list(coords) for coords in idata.other.prod_wells_coords]
     idata.other.inj_well_coords = list(idata.other.inj_wells_coords[0])
+    # [bar] the normal stress on the fault grows by ~0.6 dp only, so the effective normal stress drops by
+    # ~0.4 dp; with 200 bar it became negative (an opened fault) along the reservoir contact
+    idata.other.bhp_delta_p = idata.other.delta_p = 150.0
     return idata
 
 def homog_vertical_hex_offset0():

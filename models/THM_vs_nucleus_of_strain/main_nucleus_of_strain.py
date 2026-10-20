@@ -443,8 +443,11 @@ def compare_fault_stability(g, thm_sol, folder, timestep, output_folder, use_ada
     nos = fault_pp.fault_stability(d0['traction'] + dtraction, normal, pressure, friction=friction, cohesion=cohesion)
     thm0 = fault_pp.fault_stability(d0['traction'], normal, d0['pressure'], friction=friction, cohesion=cohesion)
     thm['delta_FSP'], nos['delta_FSP'] = thm['FSP'] - thm0['FSP'], nos['FSP'] - thm0['FSP']
+    # signed shear along dip (tau is its magnitude together with the along-strike component)
+    thm['tau_dip'] = fault_pp.shear_components(dt['traction'], normal)[0]
+    nos['tau_dip'] = fault_pp.shear_components(d0['traction'] + dtraction, normal)[0]
 
-    fields = ['sigma_n', 'sigma_n_eff', 'tau', 'mcc', 'FSP', 'delta_FSP']
+    fields = ['sigma_n', 'sigma_n_eff', 'tau', 'tau_dip', 'mcc', 'FSP', 'delta_FSP']
     cell_data = {'normal': normal, 'pressure': pressure}
     if 'reservoir_sides' in dt:
         cell_data['reservoir_sides'] = dt['reservoir_sides']
@@ -488,7 +491,7 @@ def compare_fault_stability(g, thm_sol, folder, timestep, output_folder, use_ada
     column = np.flatnonzero((u_min <= strike) & (strike < u_max))
     column = column[np.argsort(centers[column, 2])]
     z = centers[column, 2]
-    panels = [('sigma_n_eff', "effective normal stress $\\sigma'_n$ [bar]"), ('tau', 'shear stress $\\tau$ [bar]'),
+    panels = [('sigma_n_eff', "effective normal stress $\\sigma'_n$ [bar]"), ('tau_dip', 'shear stress down dip [bar]'),
               ('mcc', 'Coulomb stress [bar]'), ('FSP', 'FSP [-]'), ('delta_FSP', '$\\Delta$FSP [-]')]
     fig, axes = plt.subplots(1, len(panels), sharey=True, figsize=(3.4 * len(panels), 6.5))
     for ax, (f, label) in zip(axes, panels):
@@ -497,6 +500,7 @@ def compare_fault_stability(g, thm_sol, folder, timestep, output_folder, use_ada
         ax.set_xlabel(label)
         ax.grid(True, alpha=0.3)
     axes[[p[0] for p in panels].index('mcc')].axvline(0., color='k', lw=1, ls=':')
+    axes[[p[0] for p in panels].index('tau_dip')].axvline(0., color='k', lw=1, ls=':')
     axes[[p[0] for p in panels].index('FSP')].axvline(friction, color='k', lw=1, ls='--', label=f'friction {friction:g}')
     bands = []
     if 'reservoir_sides' in dt:
@@ -505,10 +509,14 @@ def compare_fault_stability(g, thm_sol, folder, timestep, output_folder, use_ada
                                                np.array([zf.max() for zf in z_faces]), dt['reservoir_sides'][column])
     axes[0].invert_yaxis()
     axes[0].set_ylabel('depth [m]')
-    handles, labels = axes[-2].get_legend_handles_labels()
-    axes[-1].legend(handles + bands, labels + [h.get_label() for h in bands], fontsize=8, loc='best')
+    for ax in axes:
+        ax.tick_params(labelleft=True)  # depth labels on every panel, not only on the first of the shared axis
+    # the legend below the panels, where it covers no profile
+    handles, labels = axes[[p[0] for p in panels].index('FSP')].get_legend_handles_labels()
+    fig.legend(handles + bands, labels + [h.get_label() for h in bands], fontsize=8, loc='lower center',
+               ncol=len(handles + bands))
     fig.suptitle(f'fault dip profile at along strike {strike:.0f} m, step {timestep}: THM vs nucleus of strain')
-    fig.tight_layout()
+    fig.tight_layout(rect=(0, 0.06, 1, 1))
     png = os.path.join(output_folder, f'fault_dip_profile_strike{strike:.0f}m.png')
     fig.savefig(png, dpi=150)
     plt.close(fig)
@@ -1528,9 +1536,9 @@ if __name__ == '__main__':
     # its isothermal analytical check: two producers, one each side of the fault (BHP 200 bar below the initial pressure), 1000 mD reservoir, 1e-6 mD around it, 10 years
     #cases += ['homog_vertical_hex_check_analytical']
     # the same on a single y layer (500 m, roller y faces: plane strain)
-    #cases += ['homog_vertical_hex_check_analytical_1layer']
-    # the same with injectors instead of producers (BHP 200 bar above the initial pressure)
-    cases += ['homog_vertical_hex_check_analytical_inj_1layer']
+    #cases += ['homog_vertical_hex_check_analytical_2D']
+    # the same with injectors instead of producers (BHP 150 bar above the initial pressure)
+    cases += ['homog_vertical_hex_check_analytical_inj_2D']
 
     run_thm = True  # runs THM simulation first, then the nucleus-of-strain solution
     #run_thm = False # don't recompute THM (use vtk files from its previous run)

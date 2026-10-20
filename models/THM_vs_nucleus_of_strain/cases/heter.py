@@ -1,6 +1,6 @@
 import numpy as np
 from cases.homog import *
-from cases.base import recompute_rock_derived
+from cases.base import recompute_rock_derived, set_single_y_layer, set_zero_rate
 
 
 def heter():
@@ -44,6 +44,16 @@ def heter_equilibrium():
     # heter with the initial stress of the equilibration step, to compare against the geostatic one
     idata = heter()
     idata.other.initial_stress = 'equilibrium'
+    return idata
+
+
+def heter_zero_rate_2D():
+    # heter (geostatic) on a single y layer with the wells shut in, for 1000 years: checks that the
+    # initial state stays put. With no wells, any displacement or stress change since step 0 comes
+    # from the pressure and temperature fields relaxing on their own.
+    idata = set_single_y_layer(set_zero_rate(heter()))
+    idata.other.runtime_years = 1000.
+    idata.other.report_step = 50. * 365.25  # [days]
     return idata
 
 

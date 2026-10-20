@@ -893,14 +893,14 @@ if __name__ == '__main__':
     # its isothermal analytical check: two producers, one each side of the fault (BHP 200 bar below the initial pressure), 1000 mD reservoir, 1e-6 mD around it, 10 years
     #cases += ['homog_vertical_hex_check_analytical']
     # the same on a single y layer (500 m, roller y faces: plane strain)
-    #cases += ['homog_vertical_hex_check_analytical_1layer']
-    # the same with injectors instead of producers (BHP 200 bar above the initial pressure)
-    #cases += ['homog_vertical_hex_check_analytical_inj_1layer']
+    #cases += ['homog_vertical_hex_check_analytical_2D']
+    # the same with injectors instead of producers (BHP 150 bar above the initial pressure)
+    #cases += ['homog_vertical_hex_check_analytical_inj_2D']
 
     # a single Y layer (2D)
-    #cases += ['homog_offset0_1layer']
+    #cases += ['homog_offset0_2D']
     # finer background mesh, lc = 50 m for the shear stress check
-    #cases += ['homog_offset0_1layer_lc50']
+    #cases += ['homog_offset0_2D_lc50']
 
     # check initialization (no production/injection)
     #cases += ['homog_zero_rate']
