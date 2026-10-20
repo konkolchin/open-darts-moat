@@ -2381,18 +2381,19 @@ class UnstructReservoirMech:
                 np.array(self.discr.fault_normals, copy=True)
             )
 
-            # per-fracture fault areas (from the fracture-cell volume / aperture ~ face area) for slip-area reporting
-            frac_apers = (
-                idata.other.frac_apers if hasattr(idata.other, 'frac_apers') else 1.0e-4
-            )
-            if not np.isscalar(frac_apers):
-                frac_apers = frac_apers[0]
-            areas = np.array(
-                [
-                    self.discr_mesh.volumes[c] / frac_apers
-                    for c in range(frac_range[0], frac_range[1])
-                ]
-            )
+            # per-fracture fault face areas, from the matrix-fracture connections (the fault face
+            # itself): the Terzaghi traction turns the fault pressure into a force with them, and
+            # the slip area is reported with them. The fracture-cell volume does not give them, as
+            # its thickness is not the aperture the python side knows.
+            areas = np.zeros(n_fracs)
+            for conn in self.discr_mesh.conns:
+                for f, m in (
+                    (conn.elem_id1, conn.elem_id2),
+                    (conn.elem_id2, conn.elem_id1),
+                ):
+                    if frac_range[0] <= f < frac_range[1] and m < self.n_matrix:
+                        areas[f - frac_range[0]] = conn.area
+            assert np.all(areas > 0.0), 'fracture cells without a matrix neighbour'
             self.mesh.fault_areas = value_vector(areas)
 
             # build one contact object per fault tag
