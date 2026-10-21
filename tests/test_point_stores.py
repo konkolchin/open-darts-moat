@@ -5,13 +5,18 @@ supporting points at grid nodes too, so they go through the store."""
 import numpy as np
 
 import darts.interpolators as itp
+import darts.physics.base.parallel_evaluator as parallel_evaluator
 from darts.interpolators import (
     operator_set_evaluator_iface,
     point_coordinates,
     point_key,
     value_vector,
 )
-from darts.physics.base.operator_evaluator import FlashOperators, ReservoirOperators
+from darts.physics.base.operator_evaluator import (
+    FlashOperators,
+    PropertyOperators,
+    ReservoirOperators,
+)
 from darts.physics.base.parallel_evaluator import LocalPointStore
 from darts.physics.base.property_container import PropertyContainer
 from darts.physics.properties.basic import ConstFunc, PhaseRelPerm
@@ -135,3 +140,90 @@ def test_extrapolation_supports_are_grid_nodes():
         for support_key in op_store.rows:
             op_store_2.set_point(support_key, operator_values(fresh, node(support_key)))
         assert np.array_equal(operator_values(ops, vertex), extrapolated)
+
+
+def test_insert_point_rows_never_overwrites_cross_source():
+    """``insert_point_rows`` is what ``ParallelEvaluator`` uses to merge rows tabulated by
+    different workers into the shared point store; two independent sources computing different
+    rows for the same key must not clobber each other -- the first row inserted wins."""
+    ops_a, _, _ = make_operators(with_stores=False)
+    ops_b, _, _ = make_operators(with_stores=False)
+    shared_store = LocalPointStore(ops_a.n_ops)
+    ops_a.attach_point_store(
+        shared_store, n_slots=ops_a.n_ops, axes_origin=ORIGIN, axes_step=STEP
+    )
+    ops_b.attach_point_store(
+        shared_store, n_slots=ops_b.n_ops, axes_origin=ORIGIN, axes_step=STEP
+    )
+
+    key = (80, 10, 10)
+    row_a = np.full(ops_a.n_ops, 1.0)
+    row_b = np.full(ops_b.n_ops, 2.0)
+    ops_a.insert_point_rows([(key, row_a)])
+    ops_b.insert_point_rows([(key, row_b)])
+
+    assert np.array_equal(shared_store.try_get_point(key), row_a)
+
+
+def test_shared_flash_store_across_operator_sets():
+    """Two operator sets of one region share one FlashOperators: the first to evaluate at a grid
+    node computes the flash (a cache miss); the other restores it from the flash store instead of
+    recomputing (a cache hit) -- the point-store reuse FlashOperators adds."""
+    ops, _, _ = make_operators()
+    props = PropertyOperators(
+        ops.property, False, dz=STEP[1], flash_operators=ops.flash
+    )
+
+    state = node([80, 10, 10])
+    ops.evaluate(
+        value_vector(np.array(state, dtype=float)), value_vector(np.zeros(ops.n_ops))
+    )
+    assert (ops.flash.cache_misses, ops.flash.cache_hits) == (1, 0)
+
+    props.evaluate(
+        value_vector(np.array(state, dtype=float)), value_vector(np.zeros(props.n_ops))
+    )
+    assert (ops.flash.cache_misses, ops.flash.cache_hits) == (1, 1)
+
+
+def test_worker_local_flash_store_shared_across_operator_families():
+    """``_attach_worker_stores`` -- what a multiprocessing worker uses to wire its per-region flash
+    cache -- gives every evaluator of a region the same ``LocalPointStore`` for its ``FlashOperators``,
+    mirroring the parent's shared store (a flash computed for one operator family in the worker is a
+    hit for another family in that same worker). Calls the real wiring function directly against this
+    process's globals instead of spinning up a multiprocessing Pool, since the wiring itself -- not the
+    process boundary -- is what is under test here (the process boundary is covered separately by
+    ``test_insert_point_rows_never_overwrites_cross_source``, which exercises the parent-side merge
+    ``ParallelEvaluator`` performs with the rows such a worker ships back)."""
+    ops, _, _ = make_operators(with_stores=False)
+    props = PropertyOperators(
+        ops.property, False, dz=STEP[1], flash_operators=ops.flash
+    )
+
+    cfg = {
+        'axes_origin': ORIGIN,
+        'axes_step': STEP,
+        'flash_axes_origin': ORIGIN,
+        'flash_axes_step': STEP,
+    }
+    saved_evaluators = parallel_evaluator._worker_evaluators
+    try:
+        parallel_evaluator._worker_evaluators = {'reservoir': ops, 'property': props}
+        parallel_evaluator._attach_worker_stores({'reservoir': cfg, 'property': cfg})
+
+        state = node([80, 10, 10])
+        ops.evaluate(
+            value_vector(np.array(state, dtype=float)),
+            value_vector(np.zeros(ops.n_ops)),
+        )
+        assert (ops.flash.cache_misses, ops.flash.cache_hits) == (1, 0)
+
+        props.evaluate(
+            value_vector(np.array(state, dtype=float)),
+            value_vector(np.zeros(props.n_ops)),
+        )
+        assert (ops.flash.cache_misses, ops.flash.cache_hits) == (1, 1)
+    finally:
+        parallel_evaluator._worker_evaluators = saved_evaluators
+        parallel_evaluator._worker_op_stores = {}
+        parallel_evaluator._worker_flash_stores = {}

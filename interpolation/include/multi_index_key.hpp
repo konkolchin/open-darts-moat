@@ -195,6 +195,17 @@ __forceinline__ __host__ __device__ static int32_t get_axis_interval_index_low_m
  * darts.interpolators.point_coordinates, because the point stores key rows by node and a
  * node computed in numpy can differ in the last bit (a build with FMA contraction fuses
  * this expression).
+ *
+ * This bit-for-bit guarantee holds only within one compiled module (one set of compiler
+ * flags/codegen for this translation unit). Two separately-compiled modules that both
+ * define this inline function (e.g. the main darts.interpolators module and a custom
+ * interpolator module built standalone via darts_add_interpolator_ops()) are NOT
+ * guaranteed to agree bit-for-bit on the same (axis_origin, axis_step, idx), even though
+ * they share this source line and even if both are given identical axes_origin/axes_step
+ * values: matching grid parameters is a separate condition from matching compiled
+ * arithmetic (FMA contraction depends on optimization/ISA flags, which can differ between
+ * builds). No check anywhere verifies that two different modules' round-trips agree with
+ * each other.
  */
 __forceinline__ __host__ __device__ static double get_axis_point_coordinate(double axis_origin, double axis_step,
                                                                             int32_t idx)

@@ -24,6 +24,17 @@ Three pieces are exported:
 
 All top-level classes and worker functions pickle correctly under both ``fork`` and
 ``spawn`` start methods.
+
+A region's operator sets (reservoir / property / well / well_ctrl / thermal_var) can
+share one :class:`~darts.physics.base.operator_evaluator.FlashOperators` point store,
+and each operator set separately reads/writes its own point store for boundary
+extrapolation (``OperatorsBase.extrapolate()``). Both get/set paths are safe under
+parallel evaluation for the same reason: batches are dispatched one at a time -- every
+operator set routes through the same :class:`SharedEvaluatorPool`, and one
+``evaluate_batch()`` call fully completes (including the parent-side merge) before the
+next is issued, so two operator sets' batches are never interleaved against the same
+store; and worker processes never share memory, so a worker's own local stores (see
+:func:`_attach_worker_stores`) can never race each other or the parent either.
 """
 
 import contextlib
@@ -259,6 +270,26 @@ def _attach_worker_stores(store_configs: dict):
     flashed for one operator family (e.g. reservoir) is a hit for the others
     (e.g. property) -- the same row contract the parent's shared flash store
     relies on. Flash rows stay worker-local (not shipped to the parent).
+
+    Every store built here is private to the worker process that builds it: there is
+    no shared memory with the parent or with sibling worker processes, so concurrent
+    get/set against the same store object is structurally impossible, not merely
+    avoided by scheduling -- this applies equally to an evaluator's own op_store
+    (used by its ``extrapolate()``, see :meth:`OperatorsBase._evaluate_supporting_point`
+    <darts.physics.base.operator_evaluator.OperatorsBase._evaluate_supporting_point>`)
+    and to the per-region flash store.
+
+    None of these stores exist for intra-batch deduplication -- duplicate keys within
+    one ``evaluate_batch()`` call are already impossible by the time Python sees them
+    (the C++ caller dedups missing supporting-point keys before calling in). Their
+    value is cross-batch reuse within this persistent worker process (the pool and
+    this worker's evaluators/stores are built once and live for the rest of the run):
+    an op_store carries this over successive batches of its *own* evaluator/key only
+    (e.g. repeated boundary extrapolation for ``reservoir_operators[0]`` across
+    iterations); the flash store additionally carries it *across* the evaluators of
+    one region, since it is the one object shared by all of them here. Either way
+    this is an amortized optimization, not a correctness requirement -- the parent-side
+    ``insert_point_rows`` merge (never overwrite) is what guarantees correctness.
 
     :param store_configs: dict ``key -> {'axes_origin', 'axes_step',
         'flash_axes_origin', 'flash_axes_step'}`` for the keys to wire; keys
@@ -635,6 +666,12 @@ class SharedEvaluatorPool:
         for the caller to insert into the parent interpolator's store -- or
         ``(False, [])`` if the pool raised and the caller should fall back to
         serial evaluation.
+
+        This is a single blocking call: it does not return until every chunk has
+        been run and drained, so two operator sets sharing one point store (e.g. two
+        regions' ``FlashOperators``) can never have workers running concurrently
+        against it -- one ``evaluate_batch()`` call, for one key, fully completes
+        before the next is dispatched.
         """
         if n_points == 0:
             return True, []

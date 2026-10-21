@@ -284,6 +284,11 @@ int multilinear_adaptive_gpu_interpolator<value_t, N_DIMS, N_OPS>::evaluate_with
   // evaluate), which cannot parallelize and dominates init time. After this pass every
   // needed point is cached, so the generation loop is pure cache hits. Serial-safe: the
   // default evaluate_batch just loops evaluate() in C++.
+  //
+  // This call is on the HOST, through the same Python evaluate_batch() entry point the
+  // CPU interpolator uses (FlashOperators/property-container evaluation included): no
+  // GPU kernel ever calls back into Python. Everything below this pre-pass consumes
+  // already-tabulated point_data and runs on-device.
   {
     static const uint32_t NV_pp = (1u << N_DIMS);
     std::unordered_set<key_t, key_hash_t> queued_pts;

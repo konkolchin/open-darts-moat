@@ -264,7 +264,9 @@ void multilinear_adaptive_cpu_interpolator<value_t, N_DIMS, N_OPS>::materialize_
   all_point_keys.erase(std::unique(all_point_keys.begin(), all_point_keys.end()),
                        all_point_keys.end());
 
-  // Phase 2b: batch-evaluate missing points
+  // Phase 2b: batch-evaluate missing points. This is the only call back into Python's
+  // evaluate_batch() (and so into FlashOperators/property-container point-store
+  // mutation) in this function, and it is strictly serial.
   if (!all_point_keys.empty())
   {
     point_data.reserve(point_data.size() + all_point_keys.size());
@@ -274,7 +276,9 @@ void multilinear_adaptive_cpu_interpolator<value_t, N_DIMS, N_OPS>::materialize_
   // Phase 2c: assemble missing hypercube payloads in parallel from the now-complete
   // point cache. The serial Phase 2b insertion loop above is the last point_data
   // mutation before this OpenMP region; keep Phase 2c read-only unless point_data
-  // synchronization is introduced.
+  // synchronization is introduced. In particular, this also means the Python flash/
+  // operator point-store mutation triggered by evaluate_points above never overlaps
+  // this OpenMP region.
   if (this->timer) this->timer->node["body generation"].node["hypercube generation"].start();
 
   std::vector<std::pair<key_t, hypercube_data_t>> new_hc_entries(missing_hc.size());

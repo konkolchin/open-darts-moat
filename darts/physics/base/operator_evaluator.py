@@ -259,6 +259,15 @@ class OperatorsBase(operator_set_evaluator_iface):
         between nodes, e.g. in a direct ``evaluate()`` call, is evaluated without
         it, so its values never stand in for a node's.
 
+        The store is never cleared for the life of the run: its size is bounded by
+        the number of distinct grid nodes actually visited (a quantity tied to grid
+        resolution and the state-space region explored), not by call count, so it
+        does not need a periodic-eviction policy the way a memoization cache over
+        arbitrary float arguments would. Nor does attaching it add a second lookup:
+        it is the interpolator's own O(1) hash-map point cache (``point_data_store``)
+        -- the same single get/set it already pays for its own supporting points,
+        with flash-snapshot rows riding as extra trailing columns in the same row.
+
         Leave unattached (or pass ``itor=None``) to disable caching entirely.
         An ``itor`` that does not expose ``try_get_point``/``set_point`` is
         treated as None, so a prebuilt extension predating those bindings
@@ -296,6 +305,18 @@ class OperatorsBase(operator_set_evaluator_iface):
         ``len(axes_origin)`` state coordinates (the axes passed to
         :meth:`attach_point_store`); axes beyond those, e.g. history axes for the flash
         store's primary-only wiring, are not part of it.
+
+        This is an exactness test, not interpolation: ``point_key`` rounds to a
+        candidate integer index, then recomputes that index's coordinate and requires
+        it to be bitwise equal to the input; a near-miss returns None rather than
+        snapping to the nearest node, so that state bypasses the store entirely (see
+        :meth:`_evaluate_supporting_point`, :meth:`FlashOperators._ensure_flash_stored`).
+        Two states collide on a key iff they are bit-identical at that coordinate. The
+        underlying coordinate function is one ``__forceinline__`` definition shared by
+        every interpolator template and by ``point_key`` itself; every point store this
+        class can be wired to (reservoir/property/well operators' stores, and the flash
+        store's own interpolator) is built from the one compiled ``darts.interpolators``
+        module, so this holds across all of them today.
 
         :param state_np: State
         :type state_np: np.ndarray
