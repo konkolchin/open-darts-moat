@@ -49,9 +49,13 @@ class ElementBasedReactiveFlow(PhysicsBase):
         :param sim_eps_multiplier: Multiplier on epsilon_z to obtain sim_eps.
         :param extrapolation_flag: Enable extrapolation logic for z[last] < 0 (n_el >= 3).
         :param cache: Cache supporting points to disk between runs.
-        :param share_flash_operators: If True (default), all operator sets of a region
-            share one FlashOperators instance. If False, each builds its own private
-            FlashOperators with no cross-operator-set reuse. See :meth:`set_operators`.
+        :param share_flash_operators: If True (default here -- unlike the plain
+            ``PhysicsBase`` default of False), all operator sets of a region share one
+            FlashOperators instance. Element-based reactive-flow's geochemical
+            equilibrium solve is expensive enough that avoiding redundant evaluations
+            is worth the point-store bookkeeping, unlike simpler analytical flashes.
+            If False, each builds its own private FlashOperators with no
+            cross-operator-set reuse. See :meth:`set_operators`.
         :type share_flash_operators: bool
         """
         vars = ["p"] + elements[:-1]

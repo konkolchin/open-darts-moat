@@ -105,7 +105,7 @@ class PhysicsBase:
         state_spec: 'PhysicsBase.StateSpecification' = None,
         cache: bool = False,
         history_fields: Iterable[HistoryField] | None = None,
-        share_flash_operators: bool = True,
+        share_flash_operators: bool = False,
     ) -> None:
         """
         Configure the OBL grid and physics state for a compositional simulation.
@@ -141,13 +141,18 @@ class PhysicsBase:
             OBL axes (e.g. ``sg_max`` for Killough hysteresis) that are fed into operator
             interpolation but are NOT Newton unknowns. Pass ``None`` or an empty list for
             standard OBL behaviour.
-        :param share_flash_operators: If True (default), all operator sets of a region share
+        :param share_flash_operators: If True, all operator sets of a region share
             one :class:`~darts.physics.base.operator_evaluator.FlashOperators` instance (and,
             when eligible, one native C++ flash point store), so a flash run for a given
             supporting point by one operator set is reused by every other operator set of
-            that region instead of being recomputed (see :meth:`set_operators`). If False,
-            each operator set builds its own private ``FlashOperators`` with no cross-operator-set
-            reuse -- useful for isolating or benchmarking the reuse behaviour. Fixed for the
+            that region instead of being recomputed (see :meth:`set_operators`). Default is
+            False: each operator set builds its own private ``FlashOperators`` with no
+            cross-operator-set reuse. Worth enabling when a region's flash is expensive enough
+            that avoiding redundant evaluations outweighs the (small) point-store bookkeeping
+            overhead -- e.g. EoS-based or chemistry physics (:class:`~darts.physics.eos_physics.EoSPhysics`,
+            :class:`~darts.physics.chemistry.physics.ElementBasedReactiveFlow`, which both default
+            this to True). Simple analytical flashes (black/dead-oil, ``ConstantK``, ...) are cheap
+            enough that sharing rarely pays for itself, hence the off-by-default here. Fixed for the
             lifetime of this physics object; any ``flash_region`` aliasing passed to
             :meth:`add_property_region` is ignored (with a warning) when this is False.
         :type share_flash_operators: bool
@@ -514,9 +519,9 @@ class PhysicsBase:
         - :class:`WellOperators` for the well cells and :class:`WellCtrlOperators` for well controls,
         - :class:`ThermalVarOperator` for the thermal state variable
 
-        When ``self.share_flash_operators`` (default, set at :meth:`__init__` time) all operator
-        sets of a region share the region's :class:`FlashOperators` instance.
-        This operator tabulates the flash results per OBL supporting point.
+        When ``self.share_flash_operators`` is True (set at :meth:`__init__` time; off by
+        default) all operator sets of a region share the region's :class:`FlashOperators`
+        instance. This operator tabulates the flash results per OBL supporting point.
         The flash runs (or is restored from the native point store) only once per point
         regardless of which operator set evaluates it first.
 

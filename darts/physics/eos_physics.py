@@ -66,10 +66,13 @@ class EoSPhysics(PhysicsBase):
 
         :param phases: List of phase labels, expected in flash output order (see
             ``self.flash_evs[region].flash_params.eos_order`` and per-EoS ``root_order``)
-        :param share_flash_operators: If True (default), all operator sets of a region share
+        :param share_flash_operators: If True (default here -- unlike the plain
+            ``PhysicsBase`` default of False), all operator sets of a region share
             one FlashOperators instance (see :meth:`~darts.physics.base.physics.PhysicsBase.set_operators`).
-            If False, each operator set builds its own private FlashOperators with no
-            cross-operator-set reuse of tabulated flash results.
+            EoS-based flashes are expensive enough that avoiding redundant evaluations is
+            worth the point-store bookkeeping, unlike simpler analytical flashes. If False,
+            each operator set builds its own private FlashOperators with no cross-operator-set
+            reuse of tabulated flash results.
         :type share_flash_operators: bool
         """
         PhysicsBase.__init__(

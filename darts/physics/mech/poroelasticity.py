@@ -38,7 +38,7 @@ class Poroelasticity(PhysicsBase):
         state_spec: PhysicsBase.StateSpecification = PhysicsBase.StateSpecification.P,
         cache: bool = False,
         discretizer: str = 'mech_discretizer',
-        share_flash_operators: bool = True,
+        share_flash_operators: bool = False,
     ):
         """
         Constructor of the Poroelasticity Physics class. Defines the OBL grid for P-z
@@ -55,9 +55,11 @@ class Poroelasticity(PhysicsBase):
         :param state_spec: P (default), PT, or PH.
         :param cache: Cache supporting points to disk between runs.
         :param discretizer: 'mech_discretizer' (default) or 'pm_discretizer'.
-        :param share_flash_operators: If True (default), all operator sets of a region
-            share one FlashOperators instance. If False, each builds its own private
-            FlashOperators with no cross-operator-set reuse. See :meth:`set_operators`.
+        :param share_flash_operators: If True, all operator sets of a region share one
+            FlashOperators instance. Default is False, each builds its own private
+            FlashOperators with no cross-operator-set reuse (poroelasticity's flash is
+            typically a simple analytical one, where sharing rarely pays for itself).
+            See :meth:`set_operators`.
         :type share_flash_operators: bool
         """
         super().__init__(
@@ -117,8 +119,8 @@ class Poroelasticity(PhysicsBase):
         :class:`WellCtrlOperators` for well controls, :class:`ThermalVarOperator` for the
         thermal state variable, and a :class:`PropertyOperator` for the evaluation of properties.
 
-        When ``self.share_flash_operators`` (default, set at :meth:`__init__` time) all
-        operator sets of a region share the region's :class:`FlashOperators` instance, so the
+        When ``self.share_flash_operators`` is True (set at :meth:`__init__` time; off by
+        default) all operator sets of a region share the region's :class:`FlashOperators` instance, so the
         flash runs only once per OBL supporting point regardless of which operator set
         evaluates it first. The well-side operator sets share the first region's instance.
 

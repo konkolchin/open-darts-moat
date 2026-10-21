@@ -2,6 +2,8 @@
 the interpolators evaluate them (``darts.interpolators.point_key``); boundary extrapolation from a grid node evaluates its
 supporting points at grid nodes too, so they go through the store."""
 
+import inspect
+
 import numpy as np
 
 import darts.interpolators as itp
@@ -227,3 +229,23 @@ def test_worker_local_flash_store_shared_across_operator_families():
         parallel_evaluator._worker_evaluators = saved_evaluators
         parallel_evaluator._worker_op_stores = {}
         parallel_evaluator._worker_flash_stores = {}
+
+
+def test_share_flash_operators_defaults():
+    """``share_flash_operators`` defaults to False on the plain ``PhysicsBase`` (simple analytical
+    flashes -- black/dead-oil, ``ConstantK``, ... -- rarely benefit from the point-store bookkeeping),
+    and to True on the physics stacks with an expensive flash where sharing pays for itself."""
+    from darts.physics.base.physics import PhysicsBase
+    from darts.physics.chemistry.physics import ElementBasedReactiveFlow
+    from darts.physics.eos_physics import EoSPhysics
+    from darts.physics.mech.poroelasticity import Poroelasticity
+
+    def default_of(cls):
+        return (
+            inspect.signature(cls.__init__).parameters['share_flash_operators'].default
+        )
+
+    assert default_of(PhysicsBase) is False
+    assert default_of(Poroelasticity) is False
+    assert default_of(EoSPhysics) is True
+    assert default_of(ElementBasedReactiveFlow) is True
