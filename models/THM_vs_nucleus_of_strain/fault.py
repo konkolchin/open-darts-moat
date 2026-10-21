@@ -254,6 +254,7 @@ def fault_series(case_dir, friction=0.6, cohesion=0., append=True):
         fsp0 = res['FSP'] if fsp0 is None else fsp0
         res['delta_FSP'] = res['FSP'] - fsp0
         res['mcc_signed'] = signed_coulomb(res['mcc'], data['traction'], data['normal'])
+        res['mcc_signed_up'] = signed_coulomb(res['mcc'], data['traction'], data['normal'], direction=-1.)
         cells = [(block.type, block.data) for block in m.cells]
         if append:
             for name, values in res.items():
@@ -394,9 +395,9 @@ def compare_cases(case_dirs, labels=None, frictions=(0.6,), cohesion=0.,
 # ---------------------------------------------------------------------------
 # 2D maps of fault fields
 # ---------------------------------------------------------------------------
-FIELD_UNITS = {'FSP': '-', 'delta_FSP': '-', 'slip': '-', 'mcc': 'bar', 'mcc_signed': 'bar', 'sigma_n': 'bar',
+FIELD_UNITS = {'FSP': '-', 'delta_FSP': '-', 'slip': '-', 'mcc': 'bar', 'mcc_signed': 'bar', 'mcc_signed_up': 'bar', 'sigma_n': 'bar',
                'sigma_n_eff': 'bar', 'tau': 'bar', 'pressure': 'bar'}
-SIGNED_FIELDS = ['delta_FSP', 'mcc_signed']  # drawn with a diverging colormap symmetric around 0
+SIGNED_FIELDS = ['delta_FSP', 'mcc_signed', 'mcc_signed_up']  # drawn with a diverging colormap symmetric around 0
 
 
 def fault_plane_axes(normal):
@@ -500,7 +501,7 @@ def plot_fault_case(case_dir, fields=('FSP',), same_scale=True, out_dir=None, ve
 # 1D profiles along the fault dip
 # ---------------------------------------------------------------------------
 DIP_PROFILE_FIELDS = ['pressure', 'temperature', 'sigma_n', 'sigma_n_eff', 'tau', 'tau_dip', 'tau_strike', 'mcc',
-                      'mcc_signed', 'FSP']
+                      'mcc_signed', 'mcc_signed_up', 'FSP']
 
 
 def shear_components(traction, normal):
@@ -517,16 +518,17 @@ def shear_components(traction, normal):
             np.einsum('ij,ij->i', shear, np.array([strike for strike, _ in axes])))
 
 
-def signed_coulomb(mcc, traction, normal):
+def signed_coulomb(mcc, traction, normal, direction=1.):
     """
     Coulomb stress with the signed down-dip shear (shear_components) in place of |tau|:
-    tau_dip - (cohesion + friction * sigma_n_eff), the strength term being |tau| - mcc. For a
-    frictionless fault without cohesion and initial shear it is the signed shear along dip, the
-    pre-slip Coulomb stress of e.g. Jansen et al. It is > 0 for slip down dip only; mcc, with |tau|,
-    is the slip criterion for either direction.
+    direction * tau_dip - (cohesion + friction * sigma_n_eff), the strength term being |tau| - mcc.
+    It is > 0 for slip in one sense only: the shear acting down dip (direction = 1, mcc_signed) or
+    up dip (direction = -1, mcc_signed_up); the larger of the two is mcc, with |tau|, the slip
+    criterion for either sense. For a frictionless fault without cohesion and initial shear the
+    down-dip one is the signed shear along dip, the pre-slip Coulomb stress of e.g. Jansen et al.
     """
     shear = traction - np.einsum('ij,ij->i', traction, normal)[:, None] * normal
-    return shear_components(traction, normal)[0] - (np.linalg.norm(shear, axis=1) - mcc)
+    return direction * shear_components(traction, normal)[0] - (np.linalg.norm(shear, axis=1) - mcc)
 
 # background of the dip profiles by the reservoir_sides of the fault faces, as in
 # models/displaced_fault_reactivation: reservoir on one side, on both sides (the juxtaposition window)
@@ -595,6 +597,7 @@ def plot_fault_dip_profiles(case_dir, strike=None, steps=None, friction=0.6, coh
         res['pressure'] = data['pressure']
         res['tau_dip'], res['tau_strike'] = shear_components(data['traction'], data['normal'])
         res['mcc_signed'] = signed_coulomb(res['mcc'], data['traction'], data['normal'])
+        res['mcc_signed_up'] = signed_coulomb(res['mcc'], data['traction'], data['normal'], direction=-1.)
         if 'temperature' in data:
             res['temperature'] = data['temperature']
         return m, data, res
@@ -630,6 +633,7 @@ def plot_fault_dip_profiles(case_dir, strike=None, steps=None, friction=0.6, coh
               (['tau_dip', 'tau_strike'], 'shear stress [bar]:\ndown dip (solid), along strike (dashed)'),
               (['mcc'], 'Coulomb stress [bar]'),
               (['mcc_signed'], 'Coulomb stress with the signed\ndown-dip shear [bar]'),
+              (['mcc_signed_up'], 'Coulomb stress with the signed\nup-dip shear [bar]'),
               (['FSP'], 'FSP [-]')]
     panels = [panel for panel in panels if panel[0][0] in res_last]  # no temperature in isothermal runs
     fields = [name for name in DIP_PROFILE_FIELDS if name in res_last]
@@ -651,6 +655,7 @@ def plot_fault_dip_profiles(case_dir, strike=None, steps=None, friction=0.6, coh
 
     axes[panel_of['mcc']].axvline(0., color='k', lw=1, ls=':')
     axes[panel_of['mcc_signed']].axvline(0., color='k', lw=1, ls=':')
+    axes[panel_of['mcc_signed_up']].axvline(0., color='k', lw=1, ls=':')
     axes[panel_of['tau_dip']].axvline(0., color='k', lw=1, ls=':')
     axes[panel_of['FSP']].axvline(friction, color='k', lw=1, ls='--', label='friction %g' % friction)
     band_handles = []

@@ -134,8 +134,12 @@ def generate_unstructured_mesh(case, idata=None, bulk_mesh_size=None, force=Fals
         # refinement factors of the vertical-fault hexahedral mesh (gen_fault_msh_vertical_hex)
         refine = {}
         if vertical_hex:
+            # a laterally limited reservoir
+            ranges = {k: getattr(idata.other, k, None) for k in ('rsv_x_range', 'rsv_y_range')}
             refine = {'x_refine': float(getattr(idata.other, 'mesh_x_refine', 1.0)),
-                      'z_refine': float(getattr(idata.other, 'mesh_z_refine', 1.0))}
+                      'z_refine': float(getattr(idata.other, 'mesh_z_refine', 1.0)),
+                      'y_refine': float(getattr(idata.other, 'mesh_y_refine', 1.0)),
+                      **{k: None if v is None else [float(x) for x in v] for k, v in ranges.items()}}
             key.update(refine)
         if not force and mesh_up_to_date(mesh_files, key):
             print(f'Mesh of {mesh_dir} is up to date, not regenerated')
@@ -534,6 +538,12 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     n_cells = m.reservoir.mesh.n_blocks
     est_mem_gb = 16 * n_vars * n_cells / 1024**2  # 16 KB per cell per variable (for THM)
     print(f"Estimated memory requirement: 16 KB * {n_vars} vars * {n_cells} cells = {est_mem_gb:.2f} GB")
+    import psutil
+    free_gb = psutil.virtual_memory().available / 1024**3
+    if est_mem_gb > 0.8 * free_gb:
+        print(f"WARNING: estimated memory {est_mem_gb:.2f} GB exceeds 80% of the free memory ({free_gb:.2f} GB): "
+              f"case {model_folder} is not run")
+        return None, None
 
     #m.restart = False
     #m.set_output()
@@ -894,6 +904,10 @@ if __name__ == '__main__':
     #cases += ['homog_vertical_hex_check_analytical']
     # the same on a single y layer (500 m, roller y faces: plane strain)
     #cases += ['homog_vertical_hex_check_analytical_2D']
+    # the same with a laterally limited reservoir: permeable only for 4000 < x < 6000 m, seal outside
+    #cases += ['homog_vertical_hex_check_analytical_limited_2D']
+    # its 3D counterpart: 10 x 10 km domain, permeable only in the block 4000 < x, y < 6000 m, seal around it
+    #cases += ['homog_vertical_hex_check_analytical_limited']
     # the same with injectors instead of producers (BHP 150 bar above the initial pressure)
     #cases += ['homog_vertical_hex_check_analytical_inj_2D']
 

@@ -446,8 +446,18 @@ def compare_fault_stability(g, thm_sol, folder, timestep, output_folder, use_ada
     # signed shear along dip (tau is its magnitude together with the along-strike component)
     thm['tau_dip'] = fault_pp.shear_components(dt['traction'], normal)[0]
     nos['tau_dip'] = fault_pp.shear_components(d0['traction'] + dtraction, normal)[0]
+    thm0['tau_dip'] = fault_pp.shear_components(d0['traction'], normal)[0]
+    # Coulomb stress with the signed down-dip shear (fault.signed_coulomb), as in the THM dip profiles
+    thm['mcc_signed'] = fault_pp.signed_coulomb(thm['mcc'], dt['traction'], normal)
+    nos['mcc_signed'] = fault_pp.signed_coulomb(nos['mcc'], d0['traction'] + dtraction, normal)
+    thm0['mcc_signed'] = fault_pp.signed_coulomb(thm0['mcc'], d0['traction'], normal)
+    thm['mcc_signed_up'] = fault_pp.signed_coulomb(thm['mcc'], dt['traction'], normal, direction=-1.)
+    nos['mcc_signed_up'] = fault_pp.signed_coulomb(nos['mcc'], d0['traction'] + dtraction, normal, direction=-1.)
+    thm0['mcc_signed_up'] = fault_pp.signed_coulomb(thm0['mcc'], d0['traction'], normal, direction=-1.)
+    thm['pressure'] = nos['pressure'] = pressure  # the nucleus of strain takes the THM fault pressure
+    thm0['pressure'] = d0['pressure']
 
-    fields = ['sigma_n', 'sigma_n_eff', 'tau', 'tau_dip', 'mcc', 'FSP', 'delta_FSP']
+    fields = ['sigma_n', 'sigma_n_eff', 'tau', 'tau_dip', 'mcc', 'mcc_signed', 'mcc_signed_up', 'FSP', 'delta_FSP']
     cell_data = {'normal': normal, 'pressure': pressure}
     if 'reservoir_sides' in dt:
         cell_data['reservoir_sides'] = dt['reservoir_sides']
@@ -491,16 +501,23 @@ def compare_fault_stability(g, thm_sol, folder, timestep, output_folder, use_ada
     column = np.flatnonzero((u_min <= strike) & (strike < u_max))
     column = column[np.argsort(centers[column, 2])]
     z = centers[column, 2]
-    panels = [('sigma_n_eff', "effective normal stress $\\sigma'_n$ [bar]"), ('tau_dip', 'shear stress down dip [bar]'),
-              ('mcc', 'Coulomb stress [bar]'), ('FSP', 'FSP [-]'), ('delta_FSP', '$\\Delta$FSP [-]')]
+    panels = [('pressure', 'pore pressure [bar]'), ('sigma_n_eff', "effective normal stress $\\sigma'_n$ [bar]"),
+              ('tau_dip', 'shear stress down dip [bar]'), ('mcc', 'Coulomb stress [bar]'),
+              ('mcc_signed', 'Coulomb stress with the signed\ndown-dip shear [bar]'),
+              ('mcc_signed_up', 'Coulomb stress with the signed\nup-dip shear [bar]'), ('FSP', 'FSP [-]')]
     fig, axes = plt.subplots(1, len(panels), sharey=True, figsize=(3.4 * len(panels), 6.5))
     for ax, (f, label) in zip(axes, panels):
-        ax.plot(thm[f][column], z, '-', color='blue', label='THM')
-        ax.plot(nos[f][column], z, '--', color='red', label='nucleus of strain')
+        if f in thm0:  # the initial state (step 0) is the same for both: the nucleus of strain starts from it
+            ax.plot(thm0[f][column], z, '--', lw=1.5, color='black', label='initial (step 0)')
+        ax.plot(thm[f][column], z, '-', lw=2.5, color='blue', label='THM')
+        if f != 'pressure':  # the nucleus of strain takes the THM fault pressure
+            ax.plot(nos[f][column], z, '--', lw=1.5, color='red', label='nucleus of strain')
         ax.set_xlabel(label)
         ax.grid(True, alpha=0.3)
     axes[[p[0] for p in panels].index('mcc')].axvline(0., color='k', lw=1, ls=':')
     axes[[p[0] for p in panels].index('tau_dip')].axvline(0., color='k', lw=1, ls=':')
+    axes[[p[0] for p in panels].index('mcc_signed')].axvline(0., color='k', lw=1, ls=':')
+    axes[[p[0] for p in panels].index('mcc_signed_up')].axvline(0., color='k', lw=1, ls=':')
     axes[[p[0] for p in panels].index('FSP')].axvline(friction, color='k', lw=1, ls='--', label=f'friction {friction:g}')
     bands = []
     if 'reservoir_sides' in dt:
@@ -1537,8 +1554,12 @@ if __name__ == '__main__':
     #cases += ['homog_vertical_hex_check_analytical']
     # the same on a single y layer (500 m, roller y faces: plane strain)
     #cases += ['homog_vertical_hex_check_analytical_2D']
+    # the same with a laterally limited reservoir: permeable only for 4000 < x < 6000 m, seal outside
+    #cases += ['homog_vertical_hex_check_analytical_limited_2D']
+    # its 3D counterpart: 10 x 10 km domain, permeable only in the block 4000 < x, y < 6000 m, seal around it
+    cases += ['homog_vertical_hex_check_analytical_limited']
     # the same with injectors instead of producers (BHP 150 bar above the initial pressure)
-    cases += ['homog_vertical_hex_check_analytical_inj_2D']
+    #cases += ['homog_vertical_hex_check_analytical_inj_2D']
 
     run_thm = True  # runs THM simulation first, then the nucleus-of-strain solution
     #run_thm = False # don't recompute THM (use vtk files from its previous run)
@@ -1586,7 +1607,9 @@ if __name__ == '__main__':
         # run THM with no mechanics->flow impact
         t1 = datetime.now()
         if run_thm:
-            run(model_folder=case, decouple_geomech=True, plot_vtk_timesteps=[0, -1])  # THM plots of the initial and last timesteps, as main.py
+            m, _ = run(model_folder=case, decouple_geomech=True, plot_vtk_timesteps=[0, -1])  # THM plots of the initial and last timesteps, as main.py
+            if m is None:  # not enough free memory
+                continue
         t2 = datetime.now()
         thm_time = t2 - t1
         if flow_solution == 'TH' and run_th:

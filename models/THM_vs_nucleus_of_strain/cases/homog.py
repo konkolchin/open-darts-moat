@@ -239,6 +239,36 @@ def homog_vertical_hex_check_analytical_2D():
     idata = set_single_y_layer(homog_vertical_hex_check_analytical())
     idata.other.mesh_x_refine = 5.0
     idata.other.mesh_z_refine = 5.0
+    idata.other.bhp_delta_p = idata.other.delta_p = 200.0
+    idata.rock.nu = 0.15
+    # the stiffness, compressibility and K0 the elastic constants give
+    recompute_rock_derived(idata)
+    return idata
+
+def homog_vertical_hex_check_analytical_limited_2D():
+    # homog_vertical_hex_check_analytical_2D with a laterally limited reservoir: the reservoir layer is
+    # reservoir (1000 mD) only for 4000 < x < 6000 m, around the fault at 5000 m, and seal outside
+    # (gen_fault_msh_vertical_hex: rsv_x_range); the producers at x = 4500 / 5500 m stay inside
+    idata = homog_vertical_hex_check_analytical_2D()
+    idata.other.rsv_x_range = (4000., 6000.)  # [m]
+    idata.other.rsv_x1, idata.other.rsv_x2 = idata.other.rsv_x_range  # the reservoir sides drawn in the plots
+    return idata
+
+def homog_vertical_hex_check_analytical_limited():
+    # 3D counterpart of homog_vertical_hex_check_analytical_limited_2D: the whole homog domain (10 x 10 km),
+    # the reservoir (1000 mD) only in the 2 x 2 km block 4000 < x, y < 6000 m around the fault and the
+    # producers, seal around it (gen_fault_msh_vertical_hex: rsv_x_range, rsv_y_range). nu as in the 2D case;
+    # z cells as in the 2D case; mesh_y_refine = 5 would refine the y layers to 100 m across the block,
+    # graded to 500 m towards the y sides (805 k cells together with the z refinement)
+    idata = homog_vertical_hex_check_analytical()
+    idata.rock.nu = 0.15
+    recompute_rock_derived(idata)
+    idata.other.rsv_x_range = idata.other.rsv_y_range = (4000., 6000.)  # [m]
+    #idata.other.mesh_y_refine = 5.0
+    idata.other.mesh_z_refine = 5.0  # z cells as in the 2D case (~8 m over the fault depth range)
+    # the reservoir sides drawn in the plots
+    idata.other.rsv_x1, idata.other.rsv_x2 = idata.other.rsv_x_range
+    idata.other.rsv_y1, idata.other.rsv_y2 = idata.other.rsv_y_range
     return idata
 
 def homog_vertical_hex_check_analytical_inj_2D():

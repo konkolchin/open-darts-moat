@@ -33,8 +33,9 @@ def graded_sizes(length, h_from, h_to):
 def gen_fault_msh_vertical_hex(fault=False, mesh_dir='no_damage_zone', mesh_root='results',
                                domain_w=DOMAIN_W, domain_h=DOMAIN_H, layer_dy=LAYER_DY,
                                reservoir_thickness=RESERVOIR_THICKNESS, fault_offset=FAULT_OFFSET,
-                               depth_shift=DEPTH_SHIFT, mesh_lc=MESH_LC, x_refine=1.0, z_refine=1.0, *,
-                               bnd_tags, matrix_tags, fault_tag):
+                               depth_shift=DEPTH_SHIFT, mesh_lc=MESH_LC, x_refine=1.0, z_refine=1.0,
+                               rsv_x_range=None, rsv_y_range=None, y_refine=1.0, *, bnd_tags, matrix_tags,
+                               fault_tag):
     """
     Generate the simulation mesh (fault=False) or its fault-tagged twin (fault=True) of a
     box with a vertical fault (dip 90 degrees) at x = domain_w / 2, meshed with hexahedra.
@@ -55,6 +56,14 @@ def gen_fault_msh_vertical_hex(fault=False, mesh_dir='no_damage_zone', mesh_root
     :param x_refine: divides the x cell size at the fault (FINE * mesh_lc); the cells still grow to
         mesh_lc towards the domain sides, so only the cells near the fault get finer.
     :param z_refine: divides all z cell sizes, over the fault depth range and away from it.
+    :param rsv_x_range: (x1, x2) [m], a laterally limited reservoir: the reservoir layer is the
+        reservoir only between x1 and x2 and the overburden tag (seal) outside. The nearest x
+        nodes are moved onto x1 and x2, so the grading is kept. None: the whole width.
+    :param rsv_y_range: (y1, y2) [m], the same along y: the extrusion is split at y1 and y2, which
+        must lie on the layer_dy layers. Both ranges together make a reservoir block; the reservoir
+        layer is the reservoir where a cell centre is inside both.
+    :param y_refine: divides the y layer size (layer_dy) within rsv_y_range; the layers grow
+        geometrically back to layer_dy towards the y sides, as the x cells from the fault.
     The other parameters: see gen_fault_msh_no_damage_zone.
     """
     gmsh.initialize()
@@ -85,6 +94,20 @@ def gen_fault_msh_vertical_hex(fault=False, mesh_dir='no_damage_zone', mesh_root
     # x intervals: graded towards the fault from both sides
     x_parts = [(0.0, x_fault, graded_sizes(x_fault, mesh_lc, h_fine_x)),
                (x_fault, W, graded_sizes(W - x_fault, h_fine_x, mesh_lc))]
+    if rsv_x_range is not None:
+        # the lateral reservoir ends become x breaks too: the nearest nodes move onto them
+        nodes = np.concatenate([[0.0], np.cumsum(x_parts[0][2]), x_fault + np.cumsum(x_parts[1][2])])
+        breaks = [0.0, x_fault, W]
+        for x_end in rsv_x_range:
+            if not (tol < x_end < W - tol) or abs(x_end - x_fault) < tol:
+                raise ValueError(f'rsv_x_range end {x_end} must be inside (0, {W}) and off the fault')
+            inner = np.flatnonzero((nodes > tol) & (nodes < W - tol) & (np.abs(nodes - x_fault) > tol))
+            nodes[inner[np.argmin(np.abs(nodes[inner] - x_end))]] = x_end
+            breaks.append(float(x_end))
+        breaks = sorted(breaks)
+        x_parts = [(x0, x1, np.diff(nodes[(nodes >= x0 - tol) & (nodes <= x1 + tol)]))
+                   for x0, x1 in zip(breaks[:-1], breaks[1:])]
+        print(f"reservoir laterally limited to x = {rsv_x_range[0]:g} .. {rsv_x_range[1]:g} m")
     # z intervals: fine over the fault depth range, graded to mesh_lc above and below it
     z_breaks = [Z1, D - Lplus, D + Lplus, Z2] + [D - a, D + b, D - b, D + a]
     z_breaks = sorted(z_breaks)
@@ -119,9 +142,33 @@ def gen_fault_msh_vertical_hex(fault=False, mesh_dir='no_damage_zone', mesh_root
     geo.synchronize()
 
     # extrude the whole section along y at once, so neighbouring blocks share their faces
-    section = gmsh.model.getEntities(2)
-    geo.extrude(section, 0, H, 0, numElements=[n_extrude], recombine=True)
-    geo.synchronize()
+    # (in segments split at the lateral reservoir ends along y, each starting from the y = y0 face of the last)
+    y_breaks = [0.0, H] if rsv_y_range is None else [0.0] + [float(y) for y in rsv_y_range] + [H]
+    if y_refine != 1.0 and rsv_y_range is None:
+        raise ValueError('y_refine refines the reservoir y range: it needs rsv_y_range')
+    h_fine_y = layer_dy / y_refine
+    n_y = 0
+    for k, (y0, y1) in enumerate(zip(y_breaks[:-1], y_breaks[1:])):
+        if not 0 < y1 - y0:
+            raise ValueError(f'rsv_y_range {rsv_y_range} must lie inside (0, {H:g})')
+        if y_refine == 1.0:  # uniform layers of layer_dy
+            n_layers = (y1 - y0) / layer_dy
+            if abs(n_layers - round(n_layers)) > 1e-6:
+                raise ValueError(f'rsv_y_range {rsv_y_range} must lie on the {layer_dy:g} m layers')
+            sizes = np.full(int(round(n_layers)), layer_dy)
+        elif len(y_breaks) == 4 and k == 1:  # the reservoir y range: fine layers
+            sizes = graded_sizes(y1 - y0, h_fine_y, h_fine_y)
+        else:  # graded from layer_dy at the model side to the fine layers at the reservoir
+            sizes = graded_sizes(y1 - y0, layer_dy, h_fine_y) if k == 0 else graded_sizes(y1 - y0, h_fine_y, layer_dy)
+        n_y += len(sizes)
+        section = [(2, s) for _, s in gmsh.model.getEntities(2)
+                   if all(abs(v - y0) < tol for v in np.array(gmsh.model.getBoundingBox(2, s))[[1, 4]])]
+        n, heights = layers(y1 - y0, sizes)
+        geo.extrude(section, 0, y1 - y0, 0, numElements=n, heights=heights, recombine=True)
+        geo.synchronize()
+    n_extrude = n_y
+    if rsv_y_range is not None:
+        print(f"reservoir laterally limited to y = {rsv_y_range[0]:g} .. {rsv_y_range[1]:g} m")
 
     LEFT, RIGHT = bnd_tags['BND_X-'], bnd_tags['BND_X+']
     FRONT, BACK = bnd_tags['BND_Y-'], bnd_tags['BND_Y+']
@@ -156,10 +203,16 @@ def gen_fault_msh_vertical_hex(fault=False, mesh_dir='no_damage_zone', mesh_root
     # volumes by the side of the fault and the depth of their centre
     groups = {RESERVOIR: [], OVERBURDEN: [], UNDERBURDEN: []}
     for _, tag in gmsh.model.getEntities(3):
-        x_min, _, z_min, x_max, _, z_max = gmsh.model.getBoundingBox(3, tag)
-        x_c, z_c = 0.5 * (x_min + x_max), 0.5 * (z_min + z_max)
+        x_min, y_min, z_min, x_max, y_max, z_max = gmsh.model.getBoundingBox(3, tag)
+        x_c, y_c, z_c = 0.5 * (x_min + x_max), 0.5 * (y_min + y_max), 0.5 * (z_min + z_max)
         top, bottom = (D - a, D + b) if x_c < x_fault else (D - b, D + a)
-        groups[RESERVOIR if top < z_c < bottom else OVERBURDEN if z_c < top else UNDERBURDEN].append(tag)
+        in_layer = top < z_c < bottom
+        outside = ((rsv_x_range is not None and not rsv_x_range[0] < x_c < rsv_x_range[1]) or
+                   (rsv_y_range is not None and not rsv_y_range[0] < y_c < rsv_y_range[1]))
+        if in_layer and outside:
+            groups[OVERBURDEN].append(tag)  # the reservoir layer outside the lateral reservoir: seal
+            continue
+        groups[RESERVOIR if in_layer else OVERBURDEN if z_c < top else UNDERBURDEN].append(tag)
     gmsh.model.addPhysicalGroup(3, groups[RESERVOIR], tag=RESERVOIR, name="RESERVOIR")
     gmsh.model.addPhysicalGroup(3, groups[OVERBURDEN], tag=OVERBURDEN, name="OVERBURDEN")
     gmsh.model.addPhysicalGroup(3, groups[UNDERBURDEN], tag=UNDERBURDEN, name="UNDERBURDEN")
