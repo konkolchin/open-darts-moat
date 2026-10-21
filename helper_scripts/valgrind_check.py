@@ -1,5 +1,6 @@
 import glob
 import importlib
+import importlib.util
 import os
 import re
 import shutil
@@ -49,6 +50,12 @@ log_folder = os.path.join('models', '_valgrind_logs')
 
 # valgrind suppression file
 suppression_file = 'helper_scripts/valgrind-python.supp'
+
+# A ThreadSanitizer build (one build for this check and tsan_check.py) calls the
+# __tsan_* hooks, but the TSan runtime cannot run under Valgrind: it reserves
+# terabytes of shadow memory at fixed addresses and replaces malloc. Its no-op
+# stand-in, built from helper_scripts/tsan_stub.c, is preloaded instead.
+tsan_stub = os.environ.get('TSAN_STUB_LIB')
 
 # patterns to extract leak info and errors from Valgrind log
 MSG_PATTERNS = {
@@ -189,6 +196,20 @@ def run_valgrind_for_model(model, timeout=1800):
     env = os.environ.copy()
     env['PYTHONMALLOC'] = 'malloc'
 
+    # numpy's AVX2/AVX512 sort kernels (x86-simd-sort) are huge unrolled functions that exhaust
+    # VEX temporary storage ("vex: the `impossible' happened") when Valgrind JIT-translates them
+    # (numpy >= 2.x names the targets X86_V3/X86_V4/..., older releases AVX2/AVX512_*)
+    env.setdefault(
+        'NPY_DISABLE_CPU_FEATURES',
+        'X86_V3 X86_V4 AVX512_ICL AVX512_SPR AVX2 AVX512F AVX512CD AVX512_SKX AVX512_CLX AVX512_CNL',
+    )
+
+    if tsan_stub:
+        env['LD_PRELOAD'] = ':'.join(p for p in (tsan_stub, env.get('LD_PRELOAD')) if p)
+        # LLVM libomp loads Archer by itself when it finds libarcher.so, and
+        # Archer needs the real TSan runtime
+        env['OMP_TOOL'] = 'disabled'
+
     # set single thread for mpfa models
     if 'mpfa' in model.split('_'):
         env['OMP_NUM_THREADS'] = '1'
@@ -266,10 +287,30 @@ def run_valgrind_for_model(model, timeout=1800):
         return False  # success
 
 
+def tsan_instrumented():
+    """Whether the installed darts is a ThreadSanitizer build (its extension
+    modules import the __tsan_* hooks), found without importing it."""
+    spec = importlib.util.find_spec('darts')
+    if spec is None or not spec.submodule_search_locations:
+        return False
+    root = list(spec.submodule_search_locations)[0]
+    for path in glob.glob(os.path.join(root, '**', '*.cpython-*.so'), recursive=True):
+        with open(path, 'rb') as f:
+            if b'__tsan_func_entry' in f.read():
+                return True
+    return False
+
+
 def main():
     # check for valgrind availability
     if not shutil.which('valgrind'):
         print('Error: valgrind not found in PATH')
+        sys.exit(1)
+    if tsan_instrumented() and not (tsan_stub and os.path.isfile(tsan_stub)):
+        print(
+            'Error: darts is a ThreadSanitizer build; set TSAN_STUB_LIB to the library built by '
+            '`cc -O2 -fPIC -shared -o libtsan_stub.so helper_scripts/tsan_stub.c`'
+        )
         sys.exit(1)
 
     # create log folder

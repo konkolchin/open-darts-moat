@@ -27,8 +27,8 @@ Help_Info()
   echo "   -j N             : Set number of threads (N) for compilation. Default: 8. Example: -j 4"
   echo "   -g g++VER        : Specify a compiler (g++) version. Example: -g g++-13"
   echo "   -p               : Enable building & installing IPhreeqc and Reaktoro (OFF by default, requires active Conda env)"
-  echo "   -v               : Enable build with valgrind support (OFF by default)"
-  echo "   -T               : Enable build with ThreadSanitizer support (-fsanitize=thread, OFF by default). Forces -d RelWithDebInfo unless overridden."
+  echo "   -v               : Enable build with valgrind support (OFF by default). Forces -d Debug, also together with -T/-A (one build for both checks)."
+  echo "   -T               : Enable build with ThreadSanitizer support (-fsanitize=thread, OFF by default). Forces -d RelWithDebInfo, or Debug with -v."
   echo "   -A               : Like -T, for a Clang + LLVM libomp build that is checked with Archer (OpenMP-aware TSan): also passes -D TSAN_USE_IGNORELIST=OFF so the GMRES kernels stay instrumented. Use with -g clang++ (or CC/CXX)."
   echo "   CUDA_ARCH env var: Specify CUDA architecture(s), e.g. \"70\" or \"70;80\""
   echo "   CPU_ARCH env var : -march value for the GPU build host code: native (default), an explicit"
@@ -192,7 +192,9 @@ fi
 # same ThreadSanitizer+OpenMP artifact rather than a confirmed bug (see
 # helper_scripts/tsan.supp's HYPRE section for the reasoning), so CI signal
 # is better spent on open-DARTS's own code.
-if [[ "$tsan" = true ]]; then
+# With -v as well (one build for the valgrind and the TSan check) the Debug
+# type of -v stays, which ENABLE_VALGRIND compiles optimized with -g, not at -O0.
+if [[ "$tsan" = true && "$valgrind" != true ]]; then
     config="RelWithDebInfo"
 fi
 
@@ -315,10 +317,19 @@ if [[ "$skip_req" == false ]]; then
     else
         echo "-- HYPRE OpenMP enabled (HYPRE_ENABLE_OPENMP=ON)"
     fi
+    # A Debug HYPRE traps floating-point exceptions in the whole process
+    # (feenableexcept in HYPRE_Initialize). A TSan build runs natively, where
+    # Clang may compute a division before the test that guards it (allowed when
+    # exceptions do not trap), and the run then dies with SIGFPE.
+    hypre_fpe_flag=""
+    if [[ "$tsan" == true ]]; then
+        hypre_fpe_flag="-D HYPRE_ENABLE_FPE_TRAP=OFF"
+    fi
     cmake -D HYPRE_BUILD_TESTS=OFF \
           -D HYPRE_BUILD_EXAMPLES=OFF \
           -D HYPRE_ENABLE_MPI=OFF \
           ${hypre_omp_flag} \
+          ${hypre_fpe_flag} \
           ${thirdparty_compiler_flags} \
           -D CMAKE_BUILD_TYPE=${config} \
           -D CMAKE_POSITION_INDEPENDENT_CODE=ON \

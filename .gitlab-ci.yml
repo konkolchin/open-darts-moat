@@ -38,21 +38,22 @@ variables:
   #   "1" -> enable all four BOS twins for an explicitly opted-in pipeline
   # Set RUN_BOS_JOBS=1 in a manual or scheduled pipeline to run them.
   RUN_BOS_JOBS: "0"
-  # build-linux-tsan / tsan-check now run under the same conditions as
-  # build-linux-valgrind / valgrind-check (protected branch, non-draft MR,
-  # main/tag, TEST_CUSTOM_BRANCH, TEST_ALL_PYTHONS), including the same
-  # draft-MR manual/blocking job. CHECK_DATA_RACES is left as an extra
-  # manual override to force them on for a pipeline that wouldn't
-  # otherwise match those rules (e.g. a plain feature-branch push).
-  # Set CHECK_DATA_RACES=1 on a manual/scheduled pipeline to force-enable them.
-  # The TSan jobs build with Clang + LLVM libomp from conda-forge and are checked
+  # valgrind-check and tsan-check test one build, build-linux-valgrind-tsan
+  # (Clang ThreadSanitizer in valgrind's Debug type), which runs whenever one
+  # of them does. tsan-check runs on protected branches, MRs (after the
+  # draft-MR manual build is played), main/tag, TEST_CUSTOM_BRANCH and
+  # TEST_ALL_PYTHONS. CHECK_DATA_RACES is left as an extra manual override to
+  # force it on for a pipeline that wouldn't otherwise match those rules
+  # (e.g. a plain feature-branch push).
+  # Set CHECK_DATA_RACES=1 on a manual/scheduled pipeline to force-enable it.
+  # The build uses Clang + LLVM libomp from conda-forge and is checked
   # with Archer (OpenMP-aware TSan), not with GCC/libgomp. One version for
   # clangxx, llvm-openmp and compiler-rt so the sanitizer runtime, libomp and
   # libarcher.so match the compiler that built the code.
   TSAN_LLVM_VERSION: "23"
   # Set by workflow:rules above: "1" only for merge-request pipelines whose MR is NOT a draft.
   # Enables the longer valgrind job in MR pipelines and the test_all_models selection in models/run_test_suite2.py.
-  # Marking an MR ready does not start a pipeline by itself: play the manual build-linux-valgrind job
+  # Marking an MR ready does not start a pipeline by itself: play the manual build-linux-valgrind-tsan job
   # in the existing pipeline, or push a commit / run a new pipeline to also get test_all_models.
   MR_NON_DRAFT: "0"
   # pip reads PIP_CONSTRAINT as `-c`: every pip install in CI resolves within these exact
@@ -82,8 +83,8 @@ stages:
     - build
     - test
     # Valgrind and TSan: present in EVERY merge-request pipeline. In a draft
-    # pipeline build-linux-valgrind / build-linux-tsan are blocking manual
-    # jobs, so the pipeline stays "blocked" (not green) until played.
+    # pipeline build-linux-valgrind-tsan is a blocking manual job, so the
+    # pipeline stays "blocked" (not green) until played.
     - final_validation
     - deploy
     - ingest
@@ -103,9 +104,6 @@ include:
   - local: '.cicd/jobs/build-windows.yml'
     rules:
       - if: $MCP_TRIGGER_TAHITI_GPU != "1"
-  - local: '.cicd/jobs/build-linux-valgrind.yml'
-    rules:
-      - if: $MCP_TRIGGER_TAHITI_GPU != "1"
   - local: '.cicd/jobs/test-linux.yml'
     rules:
       - if: $MCP_TRIGGER_TAHITI_GPU != "1"
@@ -121,7 +119,7 @@ include:
   - local: '.cicd/jobs/valgrind-check.yml'
     rules:
       - if: $MCP_TRIGGER_TAHITI_GPU != "1"
-  - local: '.cicd/jobs/build-linux-tsan.yml'
+  - local: '.cicd/jobs/build-linux-valgrind-tsan.yml'
     rules:
       - if: $MCP_TRIGGER_TAHITI_GPU != "1"
   - local: '.cicd/jobs/tsan-check.yml'

@@ -1,45 +1,48 @@
 include:
   - local: '.cicd/jobs/build-linux-base.yml'
 
-build-linux-tsan:
-    # final_validation, matching build-linux-valgrind: keeps the manual
-    # draft-MR gate below from blocking the test stage, same as valgrind.
+build-linux-valgrind-tsan:
+    # One build for valgrind-check and tsan-check: Clang ThreadSanitizer for
+    # Archer (-A) in the Debug type of a valgrind build (-v). Valgrind cannot
+    # run the TSan runtime, so valgrind-check preloads a no-op stand-in for it,
+    # built here next to the wheel (helper_scripts/tsan_stub.c).
+    # final_validation: shown last in the pipeline graph. The job keeps the
+    # inherited .build-linux needs, so once allowed it starts as soon as the
+    # image is available.
     stage: final_validation
     interruptible: true
     tags:
         - linux
     rules:
-        # Skip on .pkl reference-upload runs, matching build-linux-valgrind:
-        # TSan instrumentation is irrelevant there.
+        # Skip on .pkl reference-upload runs: instrumentation is irrelevant there.
         - if: $UPLOAD_PKL == "1"
           when: never
-        # Same default triggers as build-linux-valgrind, so a data race is
-        # caught on the same pipelines a memory error would be, including
-        # the draft-MR manual override: the job is created (visible, greyed
-        # out) but must be played by hand, which blocks the pipeline from
-        # completing until it is.
+        # The rules below are the union of those of valgrind-check and
+        # tsan-check, which both need this job.
+        # Deliberate override: run even while the MR is a draft.
+        - if: $RUN_FINAL_VALIDATION == "1"
+        # GitLab evaluates rules only when a pipeline is created, and marking an
+        # MR ready does not start a new one. So the job exists in every MR
+        # pipeline: in a draft one it is a blocking manual job, which keeps the
+        # pipeline "blocked" (never "success") until it is played.
         - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $MR_NON_DRAFT != "1"
           when: manual
           allow_failure: false
-        - if: $CI_COMMIT_REF_PROTECTED == "true"
         - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+        - if: $CI_COMMIT_REF_PROTECTED == "true"
         - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
+        # tsan-check only
         - if: $TEST_CUSTOM_BRANCH == "1"
         - if: $TEST_ALL_PYTHONS == "1"
-        # Extra manual override to force this on for a pipeline that
-        # wouldn't otherwise match the rules above (e.g. a plain
-        # feature-branch push).
         - if: $CHECK_DATA_RACES == "1"
     extends: .build-linux
     variables:
-        # Open-source in-tree solvers, matching build-linux-valgrind's
-        # rationale: this instruments the solver stack that actually ships
-        # (and is what linsolv_gmres.cpp / the interpolator cache fix and the
-        # data-race investigation behind this job were about).
+        # Open-source in-tree solvers: both checks instrument the solver stack
+        # that actually ships.
         ODLS: ''
         PY_VER: "$DEFAULT_PY_VER"
     script:
-        - echo ">>> Starting Clang ThreadSanitizer (Archer-compatible) build <<<"
+        - echo ">>> Starting Clang ThreadSanitizer (Archer) build for the valgrind and TSan checks <<<"
         # Why Clang and not the image's GCC 13.3: plain TSan cannot see the
         # ordering an OpenMP barrier/fork/join provides, so every
         # main-thread-vs-worker pair across two parallel regions is reported
@@ -74,14 +77,20 @@ build-linux-tsan:
         # -m: MT (OpenMP) build -- required for a data race to be reachable
         # at all. -A: ThreadSanitizer build for Archer (implies -T, and drops
         # the compile-time ignorelist, which would leave the GMRES kernels
-        # uninstrumented). -g: Clang for the main build and for HYPRE/SuperLU,
-        # so HYPRE's OpenMP also runs on libomp. -p: IPhreeqc, needed by the
-        # chemistry models in tsan_check.py's list (chemistry/carbonated_water),
-        # same as build-linux-valgrind.
-        - ./helper_scripts/build_darts_cmake.sh -c -w -m -j 1 -A -g "${CXX}" $ODLS -p
+        # uninstrumented). -v: valgrind build: Debug type with assertions,
+        # optimized with debug info and Valgrind-compatible SIMD flags,
+        # thirdparty in Debug too.
+        # -g: Clang for the main build and for HYPRE/SuperLU, so HYPRE's
+        # OpenMP also runs on libomp. -p: IPhreeqc, needed by the chemistry
+        # models of both checks (chemistry/carbonated_water).
+        - ./helper_scripts/build_darts_cmake.sh -c -w -m -j 1 -A -v -g "${CXX}" $ODLS -p
+        # The no-op TSan runtime that valgrind-check preloads, compiled without
+        # -fsanitize=thread.
+        - $CC -O2 -fPIC -shared -o dist/libtsan_stub.so helper_scripts/tsan_stub.c
     artifacts:
       paths:
         - './dist/*.whl'
+        - './dist/libtsan_stub.so'
         - '*.log'
       expire_in: 1 day
       when: always

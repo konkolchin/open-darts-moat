@@ -1,46 +1,65 @@
 .linux-profiler-base:
-    # Same stage as build-linux-valgrind: same-stage `needs` is allowed.
+    # Same stage as build-linux-valgrind-tsan: same-stage `needs` is allowed.
     stage: final_validation
     interruptible: true
     tags:
     - linux
-    image: "python:$PY_VER"
+    # Not the python:$PY_VER image: the wheel of build-linux-valgrind-tsan is
+    # linked against LLVM libomp, which comes from conda-forge in the version
+    # of the clang that built it, together with the tool each check adds
+    # (CHECK_PACKAGES). The linux-builder image already carries conda
+    # (/opt/conda).
+    image: "${CI_REGISTRY_IMAGE}/linux-builder"
     timeout: 2h
     variables:
         PY_VER: "$DEFAULT_PY_VER"
+        CONDA_ENV: "darts-check-${CI_JOB_ID}"
     rules:
         # Skip on .pkl reference-upload runs: the valgrind check is irrelevant there
-        # (and build-linux-valgrind, which it needs, is also skipped).
+        # (and build-linux-valgrind-tsan, which it needs, is also skipped).
         - if: $UPLOAD_PKL == "1"
           when: never
-        # Eligibility must mirror build-linux-valgrind.yml (this job `needs` it).
-        # In a draft MR pipeline the job is created but waits until the manual
-        # valgrind build has been played.
+        # Must stay within the rules of build-linux-valgrind-tsan.yml (this job
+        # `needs` it). In a draft MR pipeline the job is created but waits until
+        # the manual build has been played.
         - if: $RUN_FINAL_VALIDATION == "1"
         - if: $CI_COMMIT_REF_PROTECTED == "true"
         - if: $CI_PIPELINE_SOURCE == "merge_request_event"
         - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
     needs:
-        - build-linux-valgrind
+        - build-linux-valgrind-tsan
     before_script:
-        - export PY_SUF="cp${PY_VER/./}-cp${PY_VER/./}"
-        - export PATH="/opt/python/$PY_SUF/bin:$PATH"
+        - source /opt/conda/bin/activate
+        # libomp must be the same LLVM version as the clang that built the wheel.
+        - conda create -y -n ${CONDA_ENV} -c conda-forge python=${PY_VER} "llvm-openmp=${TSAN_LLVM_VERSION}" ${CHECK_PACKAGES}
+        - conda activate ${CONDA_ENV}
         # for gmsh
-        - apt-get update -qq && apt-get install -y -qq libglu1-mesa-dev
-        - apt-get update -qq && apt-get install -y -qq libxcursor1
-        - apt-get update -qq && apt-get install -y -qq libxinerama1
+        - apt-get update -qq && apt-get install -y -qq libglu1-mesa-dev libxcursor1 libxinerama1 libxft2
         - export PYTHONUNBUFFERED=1
         - python -m pip install --upgrade pip
         # remove flash installed by its pipelines, and get one from pip
-        - pip uninstall open-darts-flash
+        - pip uninstall -y open-darts-flash || true
         - export WHEEL_PATH="$(ls ./dist/*.whl | head -n 1)"
         - pip install --upgrade --upgrade-strategy eager "${WHEEL_PATH}[test]"
+        # The wheel's extension modules carry an RPATH into the (already
+        # removed) build job's conda env; libomp is found through this instead.
+        - export LD_LIBRARY_PATH="${CONDA_PREFIX}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+    after_script:
+        - source /opt/conda/bin/activate
+        - conda env remove -n ${CONDA_ENV} --yes || true
 
 valgrind-check:
     extends: .linux-profiler-base
+    variables:
+        # The image's valgrind (Ubuntu 18.04, 3.13) cannot read the DWARF 5
+        # debug info that Clang writes.
+        CHECK_PACKAGES: "valgrind=3.24.0"
+        # The no-op TSan runtime that valgrind_check.py preloads in place of the
+        # real one, which cannot run under Valgrind.
+        TSAN_STUB_LIB: "${CI_PROJECT_DIR}/dist/libtsan_stub.so"
     script:
-        - apt-get update -qq && apt-get install -y -qq valgrind
         - echo ">>> Running Valgrind check script <<<"
+        - valgrind --version
         - python helper_scripts/valgrind_check.py
     artifacts:
       paths:
