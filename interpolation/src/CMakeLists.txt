@@ -2,11 +2,6 @@
 
 set(INTERPOLATION_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../include)
 
-# Source files
-set(INTERPOLATION_SRC_FILES
-  ${CMAKE_CURRENT_SOURCE_DIR}/interpolator_base.cpp
-)
-
 # Public headers
 set(INTERPOLATION_PUBLIC_HEADER_FILES
   ${INTERPOLATION_INCLUDE_DIR}/timer_node.h
@@ -56,7 +51,6 @@ endif()
 
 target_sources(darts_interpolation
   PRIVATE
-    ${INTERPOLATION_SRC_FILES}
     ${INTERPOLATION_PUBLIC_HEADER_FILES}
 )
 
@@ -68,7 +62,6 @@ target_link_libraries(darts_interpolation
 )
 
 # Setup IDE directory structure
-source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR}/.. FILES ${INTERPOLATION_SRC_FILES})
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR}/.. FILES ${INTERPOLATION_PUBLIC_HEADER_FILES})
 
 
