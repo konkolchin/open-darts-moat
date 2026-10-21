@@ -4,6 +4,7 @@
 #include <thrust/device_vector.h>
 
 #include "evaluator_iface.h"
+#include "evaluator_iface_gpu.hpp"
 
 /**
  * @brief  Piecewise mulitlinear GPU interpolator base class

@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 #include "interpolation_config.h"
 
 
@@ -327,6 +328,24 @@ public:
                                            double *values_d, double *derivatives_d) final;
 #endif
 };
+
+#ifdef WITH_GPU
+inline int operator_set_gradient_evaluator_cpu::evaluate_with_derivatives_d(int /*n_states_idxs*/, double * /*state_d*/,
+                                                                            int * /*states_idxs_d*/, double * /*values_d*/,
+                                                                            double * /*derivatives_d*/)
+{
+  throw std::runtime_error(
+    "operator_set_gradient_evaluator_cpu::evaluate_with_derivatives_d: "
+    "device evaluation not implemented on the CPU evaluator");
+}
+
+inline int operator_set_gradient_evaluator_cpu::evaluate_d(double * /*state_d*/, double * /*values_d*/)
+{
+  throw std::runtime_error(
+    "operator_set_gradient_evaluator_cpu::evaluate_d: "
+    "device evaluation not implemented on the CPU evaluator");
+}
+#endif
 
 #ifdef WITH_GPU
 /**

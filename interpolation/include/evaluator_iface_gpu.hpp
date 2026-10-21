@@ -1,25 +1,16 @@
-#include "evaluator_iface.h"
+#ifndef E1D5A3C2_7B94_4F0E_9C61_2A8D4B7F3E10
+#define E1D5A3C2_7B94_4F0E_9C61_2A8D4B7F3E10
+
+#include <vector>
 #include "thrust/device_vector.h"
-#include <stdexcept>
-//#include "thrust/host_ptr.h"
+#include "evaluator_iface.h"
+#include "timer_node.h"
 
 #ifdef WITH_GPU
-int operator_set_gradient_evaluator_cpu::evaluate_with_derivatives_d(int n_states_idxs, double *state_d, int *states_idxs_d,
-                                                                     double *values_d, double *derivatives_d)
-{
-  throw std::runtime_error(
-    "operator_set_gradient_evaluator_cpu::evaluate_with_derivatives_d: "
-    "device evaluation not implemented on the CPU evaluator");
-}
-
-int operator_set_gradient_evaluator_cpu::evaluate_d(double *state_d, double *values_d)
-{
-  throw std::runtime_error(
-    "operator_set_gradient_evaluator_cpu::evaluate_d: "
-    "device evaluation not implemented on the CPU evaluator");
-}
-
-int operator_set_gradient_evaluator_gpu::evaluate(const std::vector<double> &state, std::vector<double> &values)
+// Host-side wrappers of operator_set_gradient_evaluator_gpu: copy the input to
+// the device, call the device evaluation and copy the result back. Needs the
+// CUDA toolchain; include it only from translation units built for the GPU.
+inline int operator_set_gradient_evaluator_gpu::evaluate(const std::vector<double> &state, std::vector<double> &values)
 {
   // Send input data to device
   timer->start();
@@ -45,7 +36,7 @@ int operator_set_gradient_evaluator_gpu::evaluate(const std::vector<double> &sta
   return ret;
 }
 
-int operator_set_gradient_evaluator_gpu::evaluate_with_derivatives(const std::vector<double> &states,
+inline int operator_set_gradient_evaluator_gpu::evaluate_with_derivatives(const std::vector<double> &states,
                                                                    const std::vector<int> &states_idxs,
                                                                    std::vector<double> &values,
                                                                    std::vector<double> &derivatives)
@@ -79,5 +70,6 @@ int operator_set_gradient_evaluator_gpu::evaluate_with_derivatives(const std::ve
   timer->stop();
   return ret;
 }
+#endif /* WITH_GPU */
 
-#endif
+#endif /* E1D5A3C2_7B94_4F0E_9C61_2A8D4B7F3E10 */

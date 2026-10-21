@@ -25,15 +25,8 @@ set(INTERPOLATION_PUBLIC_HEADER_FILES
 add_library(darts_interpolation OBJECT "")
 
 if (CUDA)
-  set(CUDA_SOURCES
-    ${CMAKE_CURRENT_SOURCE_DIR}/evaluator_iface.cpp
-  )
-  set_source_files_properties(
-    ${CUDA_SOURCES}
-    PROPERTIES LANGUAGE CUDA)
-
   target_sources(darts_interpolation PRIVATE
-    ${CUDA_SOURCES}
+    ${INTERPOLATION_INCLUDE_DIR}/evaluator_iface_gpu.hpp
     ${INTERPOLATION_INCLUDE_DIR}/gpu_hashmap_async.h
     ${INTERPOLATION_INCLUDE_DIR}/gpu_hashmap_async.tpp
     ${INTERPOLATION_INCLUDE_DIR}/gpu_tools.h
