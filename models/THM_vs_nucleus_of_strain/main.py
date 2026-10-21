@@ -134,8 +134,9 @@ def generate_unstructured_mesh(case, idata=None, bulk_mesh_size=None, force=Fals
         # refinement factors of the vertical-fault hexahedral mesh (gen_fault_msh_vertical_hex)
         refine = {}
         if vertical_hex:
-            # a laterally limited reservoir
+            # a laterally limited reservoir, fine x columns at the fault
             ranges = {k: getattr(idata.other, k, None) for k in ('rsv_x_range', 'rsv_y_range')}
+            ranges['x_fault_cells'] = getattr(idata.other, 'mesh_x_fault_cells', None)
             refine = {'x_refine': float(getattr(idata.other, 'mesh_x_refine', 1.0)),
                       'z_refine': float(getattr(idata.other, 'mesh_z_refine', 1.0)),
                       'y_refine': float(getattr(idata.other, 'mesh_y_refine', 1.0)),

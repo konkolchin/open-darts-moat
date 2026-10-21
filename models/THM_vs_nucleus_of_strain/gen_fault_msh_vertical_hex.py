@@ -34,8 +34,8 @@ def gen_fault_msh_vertical_hex(fault=False, mesh_dir='no_damage_zone', mesh_root
                                domain_w=DOMAIN_W, domain_h=DOMAIN_H, layer_dy=LAYER_DY,
                                reservoir_thickness=RESERVOIR_THICKNESS, fault_offset=FAULT_OFFSET,
                                depth_shift=DEPTH_SHIFT, mesh_lc=MESH_LC, x_refine=1.0, z_refine=1.0,
-                               rsv_x_range=None, rsv_y_range=None, y_refine=1.0, *, bnd_tags, matrix_tags,
-                               fault_tag):
+                               rsv_x_range=None, rsv_y_range=None, y_refine=1.0, x_fault_cells=None, *, bnd_tags,
+                               matrix_tags, fault_tag):
     """
     Generate the simulation mesh (fault=False) or its fault-tagged twin (fault=True) of a
     box with a vertical fault (dip 90 degrees) at x = domain_w / 2, meshed with hexahedra.
@@ -64,6 +64,8 @@ def gen_fault_msh_vertical_hex(fault=False, mesh_dir='no_damage_zone', mesh_root
         layer is the reservoir where a cell centre is inside both.
     :param y_refine: divides the y layer size (layer_dy) within rsv_y_range; the layers grow
         geometrically back to layer_dy towards the y sides, as the x cells from the fault.
+    :param x_fault_cells: (n, h), n cells of h [m] in x on each side of the fault, next to it; the
+        graded cells (x_refine) start from the end of them, so only these columns get finer. None: none.
     The other parameters: see gen_fault_msh_no_damage_zone.
     """
     gmsh.initialize()
@@ -92,8 +94,9 @@ def gen_fault_msh_vertical_hex(fault=False, mesh_dir='no_damage_zone', mesh_root
     print(f"vertical fault at x={x_fault:g} m, z range=[{D - Lplus:g}, {D + Lplus:g}] m")
 
     # x intervals: graded towards the fault from both sides
-    x_parts = [(0.0, x_fault, graded_sizes(x_fault, mesh_lc, h_fine_x)),
-               (x_fault, W, graded_sizes(W - x_fault, h_fine_x, mesh_lc))]
+    fine = np.zeros(0) if x_fault_cells is None else np.full(int(x_fault_cells[0]), float(x_fault_cells[1]))
+    x_parts = [(0.0, x_fault, np.concatenate([graded_sizes(x_fault - fine.sum(), mesh_lc, h_fine_x), fine])),
+               (x_fault, W, np.concatenate([fine, graded_sizes(W - x_fault - fine.sum(), h_fine_x, mesh_lc)]))]
     if rsv_x_range is not None:
         # the lateral reservoir ends become x breaks too: the nearest nodes move onto them
         nodes = np.concatenate([[0.0], np.cumsum(x_parts[0][2]), x_fault + np.cumsum(x_parts[1][2])])
