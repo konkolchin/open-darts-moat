@@ -29,6 +29,9 @@ The target run is HM (`thermal=False`). It uses pm::contact on the fault (MECH_D
   - `other.contact = True`;
   - `friction = rock.friction`;
   - `perm_frac = 10`.
+- `homog_1layer_biot09_nu025_hm` and `homog_1layer_biot09_nu025_hm_contact` use Biot 0.9 and ν 0.25 (K0 = 1/3).
+  - With these values the fault starts stable and the injection brings it to slip.
+  - The doublet and contact settings are shared through the helpers `_set_hm_doublet` and `_set_contact`.
 
 ## Code changes
 
@@ -64,7 +67,8 @@ The target run is HM (`thermal=False`). It uses pm::contact on the fault (MECH_D
   - initial state SLIP;
   - STATIC friction, TERZAGHI criterion, ZERO_GAP_CHANGE normal condition;
   - `mu0 = mu = friction`;
-  - `zero_strike_gap` when the domain is a single layer along Y.
+  - `zero_strike_gap` when the domain is a single layer along Y;
+  - `eps_t` multiplied by env `CONTACT_EPS_T_SCALE` (default 1.0, i.e. unchanged).
 - `release_contact()` sets `states` and `states_n` back to SLIP after equilibration. During `find_equilibrium` the engine forces all contact cells to TRUE_STUCK, and that state would otherwise persist.
 
 ### `main.py`
@@ -91,26 +95,66 @@ The target run is HM (`thermal=False`). It uses pm::contact on the fault (MECH_D
 - After the fixes, φ/area matches `fault.py`'s critical stress on all 27 fault cells (e.g. cell 4417: 32.99 vs 32.975 bar).
 - Equilibration (dt = 1e8 days, all cells stuck) converges.
 - The first step after release converges. The whole fault slips by 0.1–0.25 m.
-- **Open problem: the following timesteps do not converge.**
+- **With the default `eps_t` the following timesteps do not converge.** A smaller `eps_t` resolves this; see the next section.
   - All 27 cells stay in SLIP. rg wanders between 5e-4 and 6e-3 for 60 iterations and never reaches 1e-4.
   - With damping 0.5, rg decreases for a few iterations and then jumps back.
   - Changing `gap_tolerance` and `zero_strike_gap` did not help.
   - The timestep is cut to 0.01–0.08 day.
   - The last run, `run_contact_short.log`, was stopped at step 4, t = 0.81 day.
 
+### Cause of the limit cycle: the tangential penalty
+- Hysteresis on the stick/slip state would not help: all 27 cells stay in SLIP while Newton cycles.
+- `init_fractures` sets `eps_t = f_scale * G = 1e8 * 8.3e4 ≈ 8.3e12`.
+  - The return mapping's trial traction is `F_trial = f_n + eps_t * dg`. At this penalty a gap increment of 1e-5 m already outweighs the fault shear force (33 bar × area).
+  - The friction direction therefore follows the sign of a tiny gap increment and flips between Newton iterates. The trace shows dg alternating between about 1e-5 m and 0.2–0.36 m.
+- `eps_t` is writable from Python. Results of 30-day runs of `homog_1layer_biot07_nu02_hm_contact`:
+
+| eps_t scale | damping | reaches 30 days | steps | timestep cuts |
+|---|---|---|---|---|
+| 1 | 0.5 | no, stalls at 0.81 day | – | many |
+| 1e-4 (eps_t ≈ 8.3e8) | none | yes | 10 | 5 |
+| 1e-3 | none | yes | 16 | about 10 |
+| 1e-4 | 0.5 | yes | 19 | 11 |
+
+- Some steps of the Biot 0.7 case still fall into an exact period-2 cycle and get cut. In the cycle all 27 cells are in SLIP, while the converged solution has 15–17 slipping cells.
+- With the smaller penalty a stuck cell carries an elastic tangential displacement of about 0.4 mm. That is the accuracy cost of the smaller penalty.
+
+### Biot 0.9, ν 0.25 case (fault stable at start, slips during injection)
+- **Without contact** (`homog_1layer_biot09_nu025_hm`, 2 years, 30-day reports):
+
+| time [days] | FSP max | mcc max [bar] | slip area |
+|---|---|---|---|
+| 0 | 0.39 | −22 | 0 % |
+| 30 | 0.78 | 17 | 14.8 % |
+| 60 | 1.41 | 48 | 29.6 % |
+| ≥ 120 | 6.4 and rising | 80 and rising | 44.4 % (plateau) |
+
+- **With contact** (`homog_1layer_biot09_nu025_hm_contact`, 150 days, 10-day reports, `CONTACT_EPS_T_SCALE=1e-4`, `CONTACT_DAMPING=1.0`):
+  - 1 timestep cut and 1–3 Newton iterations per step; most steps converge to rg ≈ 1e-16.
+  - Slip starts between 10 and 20 days. Slipping cells (`contact_state`) and max slip:
+
+| time [days] | slipping cells (of 27) | max slip [m] |
+|---|---|---|
+| 10 | 0 | 3.7e-4 (stuck, elastic penalty displacement) |
+| 20 | 5 | 0.015 |
+| 30 | 10 | 0.053 |
+| 50 | 14 | 0.125 |
+| 80 | 15 | 0.198 |
+| 150 | 15 (56 %) | 0.287 |
+
+  - The `fault.py` stress check in the contact run still reports mcc up to +22 bar and a slip area of 22 %, which contradicts the contact states. It reads the reconstructed stresses of the fault-adjacent cells (see below). For contact runs use `contact_state` and `slip_gap`.
+
 ### Known limitations
-- The engine reconstructs cell stresses for the 54 fault-adjacent cells from 6 connections against 5 geometric faces. This affects output only and has not been fixed.
+- The engine reconstructs cell stresses for the 54 fault-adjacent cells from 6 connections against 5 geometric faces. This affects output only and has not been fixed. It also makes the `fault.py` slip check unreliable in contact runs.
+- `fault0.vtu` shows all cells as SLIP. It is written after `set_state(SLIP)` and before equilibration, so only the label is wrong; the slip there is zero.
 
 ## Next steps
 
-1. Add a threshold/hysteresis to the stick/slip decision in the return mapping, or under-relax the SLIP sub-branch, to break the Newton limit cycle after the first slip step.
-2. Run the HM contact case to the end and compare slip extent and gap with the no-contact `fault.py` result.
-3. Rerun the lab mech-contact cases to check the orientation change in the BIOT path.
-4. Commit in focused pieces:
-   - the C++ area/orientation fix;
-   - the `fault_areas` fix;
-   - the model wiring;
-   - the `write_to_vtk` cell-order fix.
+1. Choose the tangential penalty: make a scaled `eps_t` (about 1e-4 of the current one) the default for these cases, or fix `f_scale` / the scaling with area and cell size in `init_fractures`.
+2. Remove the remaining period-2 cycles. One option: hold a cell stuck for the rest of the timestep once its slip direction reverses between Newton iterations.
+3. Tighten the gap tolerance (1e-4): short steps pass in one iteration with rg ≈ 8e-5.
+4. Fix the stress reconstruction of the fault-adjacent cells so that `fault.py` agrees with the contact states.
+5. Rerun the lab mech-contact cases to check the orientation change in the BIOT path.
 
 ## Diagnostic scripts
 
