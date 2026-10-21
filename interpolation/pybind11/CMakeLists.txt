@@ -3,6 +3,7 @@
 # Source files
 set(INTERPOLATION_PYBIND11_SRC_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/py_evaluator_iface.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/py_interpolation_common.cpp
   # Split interpolator_all into 5 parts by N_DIMS range for parallel compilation
   ${CMAKE_CURRENT_SOURCE_DIR}/py_operator_set_interpolator_all.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/py_operator_set_interpolator_all_part1.cpp

@@ -63,8 +63,15 @@ target_include_directories(darts_interpolation_headers
 # Core interpolation library (OBJECT)
 add_subdirectory(src)
 
-# Python bindings (pybind11 module)
-add_subdirectory(pybind11)
+# Helpers to build a Python module with a consumer-chosen set of (N_DIMS, N_OPS)
+include(cmake/DartsInterpolatorModule.cmake)
+
+# Default open-DARTS Python module (`interpolators`). Consumers that build their own
+# module with darts_add_interpolator_ops() switch this off.
+option(DARTS_INTERPOLATION_BUILD_MODULE "Build the default interpolators Python module" ON)
+if(DARTS_INTERPOLATION_BUILD_MODULE)
+  add_subdirectory(pybind11)
+endif()
 
 # Tests: always when standalone; inside open-DARTS only with ENABLE_TESTING
 if(DARTS_INTERPOLATION_STANDALONE)
