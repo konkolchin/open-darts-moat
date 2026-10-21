@@ -186,9 +186,7 @@ def homog_1layer_biot07_nu02(thermal=True):
     return idata
 
 
-def homog_1layer_biot07_nu02_hm():
-    # isothermal homog_1layer_biot07_nu02: the same doublet and rates, without the cooling
-    idata = homog_1layer_biot07_nu02(thermal=False)
+def _set_hm_doublet(idata):
     # base_HM runs one injector on BHP control; keep the rate-controlled doublet of homog
     idata.other.wells_type = 'doublet'
     idata.other.delta_p = None
@@ -197,13 +195,35 @@ def homog_1layer_biot07_nu02_hm():
     return idata
 
 
-def homog_1layer_biot07_nu02_hm_contact():
-    # homog_1layer_biot07_nu02_hm with frictional contact on the fault: the simulation mesh is
-    # mesh_fault.msh and its fault faces become fracture cells carrying the gap
-    idata = homog_1layer_biot07_nu02_hm()
+def _set_contact(idata):
+    # frictional contact on the fault: the simulation mesh is mesh_fault.msh and its fault
+    # faces become fracture cells carrying the gap
     idata.other.contact = True
     idata.other.friction = idata.rock.friction  # read by the contact objects
     # [mD] the reservoir value: across the fault the flow is then as without the fracture
     # cells, and along it negligible through the 1e-4 m aperture the mesh gives them
     idata.other.perm_frac = 10.0
     return idata
+
+
+def homog_1layer_biot07_nu02_hm():
+    # isothermal homog_1layer_biot07_nu02: the same doublet and rates, without the cooling
+    return _set_hm_doublet(homog_1layer_biot07_nu02(thermal=False))
+
+
+def homog_1layer_biot07_nu02_hm_contact():
+    return _set_contact(homog_1layer_biot07_nu02_hm())
+
+
+def homog_1layer_biot09_nu025_hm():
+    # nu 0.25 raises K0 to 1/3, so the fault starts below the slip line and is brought to it
+    # by the injection pressure
+    idata = set_single_y_layer(homog(thermal=False))
+    idata.rock.biot = 0.9
+    idata.rock.nu = 0.25
+    recompute_rock_derived(idata)
+    return _set_hm_doublet(idata)
+
+
+def homog_1layer_biot09_nu025_hm_contact():
+    return _set_contact(homog_1layer_biot09_nu025_hm())

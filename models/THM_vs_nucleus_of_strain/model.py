@@ -225,6 +225,9 @@ class Model(THMCModel):
             con.zero_strike_gap = self.idata.other.domain_h == self.idata.other.layer_dy
             con.mu0 = value_vector(self.idata.other.friction * np.ones(len(con.cell_ids)))
             con.mu = con.mu0
+            eps_t_scale = float(os.environ.get('CONTACT_EPS_T_SCALE', '1.0'))
+            if eps_t_scale != 1.0:
+                con.eps_t = value_vector(np.asarray(con.eps_t) * eps_t_scale)
             print('contact on fault tag %d: %d cells, friction %g'
                   % (con.fault_tag, len(con.cell_ids), self.idata.other.friction))
 
