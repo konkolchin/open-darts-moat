@@ -24,6 +24,9 @@ set(INTERPOLATION_PUBLIC_HEADER_FILES
 # Define the library as OBJECT (same pattern as the old engines_interpolator)
 add_library(darts_interpolation OBJECT "")
 
+# The library is header-only on the host side, so CMake has no source to infer a language from
+set_target_properties(darts_interpolation PROPERTIES LINKER_LANGUAGE CXX)
+
 if (CUDA)
   target_sources(darts_interpolation PRIVATE
     ${INTERPOLATION_INCLUDE_DIR}/evaluator_iface_gpu.hpp
