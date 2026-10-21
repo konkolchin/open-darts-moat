@@ -155,7 +155,9 @@ class OperatorsBase(operator_set_evaluator_iface):
         """
         super().__init__()
 
+        # Describe this operator's input, not just the shared property container.
         self.property = property_container
+        self.n_history = getattr(property_container, 'n_history', 0)
 
         self.thermal = thermal
 
@@ -605,8 +607,8 @@ class OperatorsBase(operator_set_evaluator_iface):
         When composition lies outside the simplex (∑ z_i ≠ 1 or some z_i < 0), perform exact hyperplane extrapolation:
         Fit each operator value via val = a·z + c through exactly d+1 valid reference points ,
         then evaluate at the out‑of‑bounds composition. Pressure (and temperature) remain constant.
-        State layout: [ p, z₁, …, z_d, (T), (history) ] -- reference states copy the
-        full incoming state and only step the compositions, so pressure, temperature
+        State layout: [ p, z₁, …, z_d, (T), (h₁, …, h_n) ] with n = self.n_history OBL history variables
+        -- reference states copy the full incoming state and only step the compositions, so pressure, temperature
         and any history-axis coordinates carry over unchanged.
 
         Supporting-point operator values are read from / tabulated into the attached
@@ -616,7 +618,11 @@ class OperatorsBase(operator_set_evaluator_iface):
         stand for (see :func:`darts.interpolators.point_coordinates`); the supports of
         any other state are evaluated at ``z - offset * dz``, without the store.
         """
-        # Unpack composition from state
+        # Unpack composition from state. `vec` is kept at its full length (pressure,
+        # composition, optional temperature, optional trailing OBL history variables):
+        # the composition slice below only depends on `self.nc`, and `vec` is reused
+        # as-is for `_node_key`/`ref_state` further down, which both need the full
+        # length (history carried over unchanged, see the docstring above).
         vec = state.to_numpy()
         z = vec[1 : self.nc].copy()
 
@@ -1138,6 +1144,8 @@ class ThermalVarOperator(OperatorsBase):
 
         self.n_ops = 1
         self.is_pt = is_pt
+        # The thermal-variable interpolator consumes primary PT state only.
+        self.n_history = 0
 
     def evaluate(self, state_pt, values):
         # Check if extrapolation needs to be applied
@@ -1150,7 +1158,7 @@ class ThermalVarOperator(OperatorsBase):
         if not self.thermal:
             values_np[0] = self.property.temperature
         elif self.is_pt:
-            values_np[0] = state_pt[-1]
+            values_np[0] = state_pt[self.nc]
         else:
             values_np[0] = self.property.compute_total_enthalpy(state_pt=state_pt)
 
@@ -1633,6 +1641,10 @@ class WellOperators(ReservoirOperators):
             ] = self.property.x[j][: self.nc_fl] * self.property.dens_m[j]
 
         """ Molar density operator """
+        # molar density: rho_mj [kmol/m3]
+        values_np[self.DENS_OP + self.property.ph] = self.property.dens_m[
+            self.property.ph
+        ]
 
         """ Gamma operator for diffusion (for heat conduction and molecular diffusion) """
 
@@ -1716,6 +1728,7 @@ class WellOperators(ReservoirOperators):
                 v[:, flux : flux + nc_fl] = np.where(
                     on[:, None], b.x[:, j, :nc_fl] * b.dens_m[:, j : j + 1], 0.0
                 )
+                v[:, self.DENS_OP + j] = np.where(on, b.dens_m[:, j], 0.0)
                 v[:, self.GRAV_OP + j] = np.where(on, b.dens[:, j], 0.0)
                 v[:, self.LAMBDA_OP + j] = np.where(on, b.kr[:, j] / b.mu[:, j], 0.0)
                 v[:, self.SAT_OP + j] = np.where(on, b.sat[:, j], 0.0)
