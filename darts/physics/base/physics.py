@@ -520,13 +520,17 @@ class PhysicsBase:
         The flash runs (or is restored from the native point store) only once per point
         regardless of which operator set evaluates it first.
 
-        Every ``PropertyContainer`` must implement ``evaluate_flash``/``evaluate_properties``
-        (a monolithic ``evaluate`` override raises ``ValueError`` here)
-        Its flash-snapshot methods (``get_flash_snapshot``/``set_flash_results``/``flash_row_width``) are
-        validated once via :func:`~darts.physics.base.operator_evaluator.assert_flash_snapshot_consistent`
-        A container that overrides the flash-snapshot format must override all three together,
-        and this fails fast if it doesn't, rather than silently losing flash-store caching later,
-        regardless of ``self.share_flash_operators``.
+        A ``PropertyContainer`` that implements ``evaluate_flash``/``evaluate_properties``
+        (the default composition, see :func:`~darts.physics.base.operator_evaluator.supports_flash_reuse`)
+        can participate in sharing; a container overriding ``evaluate`` monolithically instead
+        (deprecated) cannot and is excluded from it, with a ``DeprecationWarning`` raised when its
+        operator sets are built (see ``OperatorsBase.__init__``) -- the run proceeds, just without
+        reuse for that region. For a sharing container, the flash-snapshot methods
+        (``get_flash_snapshot``/``set_flash_results``/``flash_row_width``) are validated once via
+        :func:`~darts.physics.base.operator_evaluator.assert_flash_snapshot_consistent`: a container
+        that overrides the flash-snapshot format must override all three together, and this fails
+        fast if it doesn't, rather than silently losing flash-store caching later, regardless of
+        ``self.share_flash_operators``.
 
         A region registered with ``flash_region=`` (see :meth:`add_property_region`)
         shares that region's :class:`FlashOperators` instead of building its own.
@@ -539,11 +543,12 @@ class PhysicsBase:
                 continue
             container = self.property_containers[region]
             if not supports_flash_reuse(container):
-                raise ValueError(
-                    f"{type(container).__name__} (region {region}) overrides evaluate() monolithically. "
-                    f"PropertyContainer subclasses must implement evaluate_flash()/evaluate_properties() instead. "
-                    f"Monolithic evaluate() overrides are no longer supported."
-                )
+                # Legacy container (deprecated monolithic evaluate() override, see
+                # supports_flash_reuse): no shared FlashOperators for this region -- each
+                # operator set built below falls back to calling evaluate() directly
+                # (OperatorsBase.__init__ warns once per operator set construction).
+                self.flash_operators[region] = None
+                continue
             assert_flash_snapshot_consistent(container)
             self.flash_operators[region] = (
                 FlashOperators(

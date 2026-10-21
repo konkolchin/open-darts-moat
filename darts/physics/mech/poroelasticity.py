@@ -132,11 +132,12 @@ class Poroelasticity(PhysicsBase):
             if self.flash_region[region] != region:
                 continue
             if not supports_flash_reuse(prop_container):
-                raise ValueError(
-                    f"{type(prop_container).__name__} (region {region}) overrides evaluate() monolithically. "
-                    f"PropertyContainer subclasses must implement evaluate_flash()/evaluate_properties() instead. "
-                    f"Monolithic evaluate() overrides are no longer supported."
-                )
+                # Legacy container (deprecated monolithic evaluate() override, see
+                # supports_flash_reuse): no shared FlashOperators for this region -- each
+                # operator set built below falls back to calling evaluate() directly
+                # (OperatorsBase.__init__ warns once per operator set construction).
+                self.flash_operators[region] = None
+                continue
             assert_flash_snapshot_consistent(prop_container)
             self.flash_operators[region] = (
                 FlashOperators(

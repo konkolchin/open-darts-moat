@@ -100,11 +100,12 @@ class ElementBasedReactiveFlow(PhysicsBase):
                 continue
             container = self.property_containers[region]
             if not supports_flash_reuse(container):
-                raise ValueError(
-                    f"{type(container).__name__} (region {region}) overrides evaluate() monolithically. "
-                    f"PropertyContainer subclasses must implement evaluate_flash()/evaluate_properties() instead. "
-                    f"Monolithic evaluate() overrides are no longer supported."
-                )
+                # Legacy container (deprecated monolithic evaluate() override, see
+                # supports_flash_reuse): no shared FlashOperators for this region -- each
+                # operator set built below falls back to calling evaluate() directly
+                # (OperatorsBase.__init__ warns once per operator set construction).
+                self.flash_operators[region] = None
+                continue
             assert_flash_snapshot_consistent(container)
             self.flash_operators[region] = (
                 FlashOperators(

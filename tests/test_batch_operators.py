@@ -387,6 +387,44 @@ def test_thermal_operators_use_evaluate():
     assert ops._evaluate_batch_vectorised(states, np.zeros((10, ops.n_ops))) is None
 
 
+class LegacyEvaluateContainer(ImmiscibleBatchContainer):
+    """Property container overriding ``evaluate()`` monolithically, the pre-FlashOperators pattern."""
+
+    def evaluate(self, state):
+        """
+        Composition of ``evaluate_flash``/``evaluate_properties``, written out explicitly so this
+        class does not inherit the base ``PropertyContainer.evaluate`` (which is what
+        ``supports_flash_reuse`` checks for).
+
+        :param state: [pressure, z_g, z_o]
+        :type state: np.ndarray
+        """
+        self.evaluate_flash(state)
+        self.evaluate_properties(state)
+
+
+def test_legacy_monolithic_evaluate_is_deprecated_not_rejected():
+    """
+    A container overriding ``evaluate()`` monolithically is no longer required to split into
+    ``evaluate_flash()``/``evaluate_properties()``: constructing an operator set on it warns
+    (``DeprecationWarning``) instead of raising, falls back to calling ``evaluate()`` directly
+    (``self.flash`` stays None, no tabulation/reuse), and still gives the same operator values as
+    the default split composition.
+    """
+    with pytest.warns(
+        DeprecationWarning, match='overrides evaluate\\(\\) monolithically'
+    ):
+        ops = ReservoirOperators(LegacyEvaluateContainer(), False, dz=0.01)
+    assert ops.flash is None
+
+    reference = ReservoirOperators(ImmiscibleBatchContainer(), False, dz=0.01)
+    states = random_states(40, seed=7)
+    assert_bitwise_equal(
+        scalar_values(ops, states, ops.n_ops),
+        scalar_values(reference, states, reference.n_ops),
+    )
+
+
 class BatchOnlyContainer(ImmiscibleBatchContainer):
     """The batch container whose ``evaluate_flash`` fails: only the vectorised path can evaluate its states."""
 

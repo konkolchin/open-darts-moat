@@ -17,10 +17,17 @@ def supports_flash_reuse(property_container) -> bool:
     Return whether a property container can share tabulated flash results.
 
     Reuse requires the container's effective ``evaluate`` to be the base-class
-    composition of ``evaluate_flash`` + ``evaluate_properties``.
-    Containers that override ``evaluate`` monolithically are no longer supported
-    Both ``OperatorsBase.__init__`` and ``PhysicsBase.set_operators`` raise ``ValueError``
-    for such a container instead of silently evaluating without flash reuse.
+    composition of ``evaluate_flash`` + ``evaluate_properties`` -- i.e. ``evaluate()``
+    itself must not be overridden, since overriding it is how a container opts into
+    doing something ``evaluate_flash()``/``evaluate_properties()`` alone cannot
+    reproduce (whether or not it happens to inherit those two methods too: a container
+    overriding ``evaluate()`` may still have a usable ``evaluate_flash`` inherited or of
+    its own, but operator sets would then call that half alone and never run whatever
+    extra behaviour the ``evaluate()`` override adds -- so overriding ``evaluate()`` at
+    all, trivially or not, opts out). Such containers are supported for backward
+    compatibility but deprecated: ``OperatorsBase.__init__`` emits a ``DeprecationWarning``
+    and falls back to calling ``evaluate()`` directly for them (``self.flash`` stays
+    None), with no flash-result tabulation or sharing across operator sets.
 
     :param property_container: Property container instance to inspect
     :type property_container: PropertyContainer
@@ -211,13 +218,22 @@ class OperatorsBase(operator_set_evaluator_iface):
                 dz=dz,
             )
         else:
-            raise ValueError(
+            # Legacy container: evaluate() is overridden monolithically, so there is no
+            # evaluate_flash()/evaluate_properties() split to tabulate or share. Supported
+            # for backward compatibility but deprecated -- ensure_flash_results() falls back
+            # to calling evaluate() directly (self.flash stays None), with no reuse across
+            # operator sets.
+            warnings.warn(
                 f"{type(property_container).__name__} overrides evaluate() monolithically. "
-                f"PropertyContainer subclasses must implement evaluate_flash()/evaluate_properties() "
-                f"so flash results can be tabulated and shared across operator sets. "
-                f"Monolithic evaluate() overrides are no longer supported. "
-                f"(see darts.physics.base.property_container.PropertyContainer)."
+                f"PropertyContainer subclasses should implement evaluate_flash()/evaluate_properties() "
+                f"instead, so flash results can be tabulated and shared across operator sets. "
+                f"Monolithic evaluate() overrides are deprecated and will stop being supported; "
+                f"falling back to calling evaluate() directly, with no flash-result reuse. "
+                f"(see darts.physics.base.property_container.PropertyContainer).",
+                DeprecationWarning,
+                stacklevel=2,
             )
+            self.flash = None
 
         # C++ point-store wiring; see attach_point_store(). None (the default)
         # means there is no cache: extrapolate() evaluates supporting points
@@ -395,9 +411,20 @@ class OperatorsBase(operator_set_evaluator_iface):
         Make ``self.property`` hold the flash results for this supporting point,
         reusing tabulated results through this operator set's :class:`FlashOperators`.
 
+        When ``self.flash`` is None (a legacy container overriding ``evaluate()``
+        monolithically, see :func:`supports_flash_reuse`), there is no split to
+        tabulate: falls back to calling ``evaluate()`` directly, matching
+        pre-FlashOperators behaviour. A caller that only wanted the flash half (e.g.
+        :class:`~darts.physics.chemistry.operator_evaluator.ConversionOperators`) gets
+        properties computed too in that case -- there is no way to run only half of a
+        monolithic override.
+
         :param state_np: State at the supporting point [pres, comp_0, ..., comp_N-1, (temp), (history)]
         :type state_np: np.ndarray
         """
+        if self.flash is None:
+            self.property.evaluate(state_np)
+            return
         self.flash.ensure_flash(state_np)
         if self.flash.property is not self.property:
             # This region shares another region's FlashOperators
@@ -414,12 +441,16 @@ class OperatorsBase(operator_set_evaluator_iface):
         Evaluate the shared property container at a supporting point.
 
         Reuses tabulated flash results through this region's :class:`FlashOperators`.
+        For a legacy container (``self.flash`` is None, see :meth:`ensure_flash_results`),
+        that call already ran the full monolithic ``evaluate()``, so the separate
+        ``evaluate_properties()`` call is skipped here to avoid computing properties twice.
 
         :param state_np: State at the supporting point [pres, comp_0, ..., comp_N-1, (temp), (history)]
         :type state_np: np.ndarray
         """
         self.ensure_flash_results(state_np)
-        self.property.evaluate_properties(state_np)
+        if self.flash is not None:
+            self.property.evaluate_properties(state_np)
 
     def evaluate_batch(self, states, n_points, values, n_ops):
         """
