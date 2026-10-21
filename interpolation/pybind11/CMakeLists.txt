@@ -59,18 +59,10 @@ if (CUDA)
     PROPERTIES LANGUAGE CUDA)
 endif()
 
-if(NOT ENABLE_BOS_SOLVERS)
-  target_compile_definitions(interpolators
-    PUBLIC
-      OPENDARTS_LINEAR_SOLVERS
-      PYBIND11_ENABLED
-  )
-else()
-  target_compile_definitions(interpolators
-    PUBLIC
-      PYBIND11_ENABLED
-  )
-endif()
+target_compile_definitions(interpolators
+  PUBLIC
+    PYBIND11_ENABLED
+)
 
 # Forward the interpolator profile + max-dims selection from the top-level
 # CMakeLists.txt to this target. These are private — only the interpolators

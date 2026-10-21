@@ -29,10 +29,6 @@ set(INTERPOLATION_PUBLIC_HEADER_FILES
 # Define the library as OBJECT (same pattern as the old engines_interpolator)
 add_library(darts_interpolation OBJECT "")
 
-if(NOT ENABLE_BOS_SOLVERS)
-  target_compile_definitions(darts_interpolation PUBLIC OPENDARTS_LINEAR_SOLVERS)
-endif()
-
 if (CUDA)
   set(CUDA_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/evaluator_iface.cpp
@@ -67,14 +63,8 @@ target_sources(darts_interpolation
 target_link_libraries(darts_interpolation
   PUBLIC
     opendarts_compiler_flags
-    linear_solvers
+    darts::interpolation_headers
     pybind11::pybind11
-)
-
-target_include_directories(darts_interpolation
-  PUBLIC
-    $<BUILD_INTERFACE:${INTERPOLATION_INCLUDE_DIR}>
-    $<INSTALL_INTERFACE:include>
 )
 
 # Setup IDE directory structure

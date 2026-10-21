@@ -91,7 +91,7 @@ install(TARGETS engines_global
 # Engines uses only the abstract interface (evaluator_iface.h) from the
 # interpolation library — no link dependency, headers only.
 set(INTERPOLATION_INCLUDE_DIRS
-  ${CMAKE_SOURCE_DIR}/interpolation/include
+  $<TARGET_PROPERTY:darts::interpolation_headers,INTERFACE_INCLUDE_DIRECTORIES>
 )
 # ------------------------------------------------------------------------------
 

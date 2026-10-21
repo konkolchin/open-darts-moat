@@ -22,6 +22,7 @@ foreach(CPPFILE ${CPPFILES})
 
 	target_link_libraries(${TARGETNAME}
     opendarts_compiler_flags
+    darts::interpolation_headers
   )
 
   # timer_node.h calls cudaEventCreate()/cudaDeviceSynchronize() inline under
@@ -35,11 +36,6 @@ foreach(CPPFILE ${CPPFILES})
       CUDA::cudart
     )
   endif()
-
-  target_include_directories(${TARGETNAME}
-    PRIVATE
-      ${CMAKE_SOURCE_DIR}/interpolation/include
-  )
 
   # Place the target test in the tests folder and rename the source folder to src
   set_property(TARGET ${TARGETNAME} PROPERTY FOLDER "tests//interpolators")
