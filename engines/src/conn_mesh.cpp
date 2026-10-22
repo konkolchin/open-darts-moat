@@ -48,6 +48,7 @@ conn_mesh::init(std::vector<index_t>& block_m, std::vector<index_t>& block_p, st
 
   // kinetic property
   kin_factor.assign(n_res_blocks, 1);  // if I want backwards compatibility with older version of python files I assume it needs to be filled with a 1 here (in case people don't actually use this factor!)
+  mult_factor.assign(n_res_blocks, 1);
 
   // mobility multiplier
   mob_multiplier.assign(n_res_blocks * 2, 1);   // assume two phases present and default multiplier 1
@@ -93,6 +94,7 @@ conn_mesh::init_mpfa(std::vector<index_t>& block_m,
 
     // kinetic property
     kin_factor.assign(n_res_blocks, 1);  // if I want backwards compatibility with older version of python files I assume it needs to be filled with a 1 here (in case people don't actually use this factor!)
+    mult_factor.assign(n_res_blocks, 1);
 
     return 0;
 }*/
@@ -140,6 +142,7 @@ conn_mesh::init_mpfa(std::vector<index_t>& block_m,
 
 	// kinetic property
 	kin_factor.assign(n_res_blocks, 1);  // if I want backwards compatibility with older version of python files I assume it needs to be filled with a 1 here (in case people don't actually use this factor!)
+	mult_factor.assign(n_res_blocks, 1);
 
 	return 0;
 }
@@ -186,6 +189,7 @@ conn_mesh::init_mpfa(std::vector<index_t>& block_m,
 
 	// kinetic property
 	kin_factor.assign(n_res_blocks, 1);  // if I want backwards compatibility with older version of python files I assume it needs to be filled with a 1 here (in case people don't actually use this factor!)
+	mult_factor.assign(n_res_blocks, 1);
 
 	return 0;
 }*/

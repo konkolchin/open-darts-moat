@@ -101,6 +101,7 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
     const std::vector<value_t>& tranD = mesh->tranD;
     const std::vector<value_t>& hcap = mesh->heat_capacity;
     const std::vector<value_t>& kin_fac = mesh->kin_factor; // default value of 1
+    const std::vector<value_t>& mult_fac = mesh->mult_factor; // default value of 1
     const std::vector<value_t>& grav_coef = mesh->grav_coef;
     const std::vector<value_t>& velocity_appr = mesh->velocity_appr;
     const std::vector<index_t>& velocity_offset = mesh->velocity_offset;
@@ -314,17 +315,18 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
             value_t trans_mult_der_j[N_VARS];
             if (params->enable_permporo && i < n_res_blocks && j < n_res_blocks)
             {
-                // Calculate transmissibility multiplier:
-                mult_i = op_vals_arr[i * N_OPS + MULT_OP];
-                mult_j = op_vals_arr[j * N_OPS + MULT_OP];
+                // Calculate transmissibility multiplier: each block's operator times its static factor,
+                // so that the harmonic mean below is the one of the blocks' whole multipliers
+                mult_i = mult_fac[i] * op_vals_arr[i * N_OPS + MULT_OP];
+                mult_j = mult_fac[j] * op_vals_arr[j * N_OPS + MULT_OP];
 
                 // Take average interface porosity:
                 trans_mult = 2 * mult_i * mult_j / (mult_i + mult_j);
                 for (uint8_t v = 0; v < N_VARS; v++)
                 {
                     const value_t mult_sum_sq = (mult_i + mult_j) * (mult_i + mult_j);
-                    trans_mult_der_i[v] = 2 * mult_j * mult_j / mult_sum_sq * op_ders_arr[(i * N_OPS + MULT_OP) * N_VARS + v];
-                    trans_mult_der_j[v] = 2 * mult_i * mult_i / mult_sum_sq * op_ders_arr[(j * N_OPS + MULT_OP) * N_VARS + v];
+                    trans_mult_der_i[v] = 2 * mult_j * mult_j / mult_sum_sq * mult_fac[i] * op_ders_arr[(i * N_OPS + MULT_OP) * N_VARS + v];
+                    trans_mult_der_j[v] = 2 * mult_i * mult_i / mult_sum_sq * mult_fac[j] * op_ders_arr[(j * N_OPS + MULT_OP) * N_VARS + v];
                 }
             }
             else

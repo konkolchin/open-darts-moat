@@ -78,6 +78,7 @@ public:
     free_device_data(mesh_rcond_d);
     free_device_data(mesh_poro_d);
     free_device_data(mesh_kin_factor_d);
+    free_device_data(mesh_mult_factor_d);
     free_device_data(mesh_grav_coef_d);
     free_device_data(mesh_cell_spe_d);
     free_device_data(grad_active_d);
@@ -129,6 +130,7 @@ public:
   value_t *mesh_rcond_d = nullptr;      // [n_blocks] rock heat conduction for each block
   value_t *mesh_poro_d = nullptr;       // [n_blocks] porosity for each block
   value_t *mesh_kin_factor_d = nullptr; // [n_blocks] kin factor for each block
+  value_t *mesh_mult_factor_d = nullptr; // [n_res_blocks] static factor of the perm-poro multiplier for each block
   value_t *mesh_grav_coef_d = nullptr;  // [n_conns] porosity for each block
   value_t *mesh_cell_spe_d = nullptr;   // [n_blocks] specific potential energy for each block
   int *grad_active_d = nullptr;         // [2] any reservoir block has a non-zero gradient (chi) operator or

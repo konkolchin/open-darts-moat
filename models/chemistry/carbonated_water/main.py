@@ -31,7 +31,7 @@ def run_simulation(domain: str, max_ts: float, nx: int = 100, mesh_filename: str
                    flash: str = 'phreeqc', database: str = 'phreeqc',
                    parallel_evaluation: bool = True, n_workers: int = 4,
                    fields_mode: str = None, n_obl_axis_mult: list = None,
-                   obl_axis_clamp: bool = False):
+                   obl_axis_clamp: bool = False, inert_fraction=0.):
     # Make a folder
     if output_folder is None:
         output_folder = f'output_{domain}_{nx}_' + '_'.join(minerals) + \
@@ -46,7 +46,8 @@ def run_simulation(domain: str, max_ts: float, nx: int = 100, mesh_filename: str
               minerals=minerals, kinetic_mechanisms=kinetic_mechanisms, n_obl_mult=n_obl_mult,
               co2_injection=co2_injection, h2o_injection=h2o_injection, inj_rate=inj_rate,
               perm_poro=perm_poro, flash=flash, database=database,
-              fields_mode=fields_mode, n_obl_axis_mult=n_obl_axis_mult)
+              fields_mode=fields_mode, n_obl_axis_mult=n_obl_axis_mult,
+              inert_fraction=inert_fraction)
 
     m.verbose = m.VERBOSE_TIMERS
 
@@ -66,8 +67,9 @@ def run_simulation(domain: str, max_ts: float, nx: int = 100, mesh_filename: str
         m.physics.property_itor[0].evaluate_with_derivatives(m.physics.engine.X, m.physics.engine.region_cell_idx[0],
                                                                 m.output.prop_values, m.output.prop_dvalues)
         poro = np.array([m.output.prop_values_np[poro_id::m.physics.n_property_itor_ops]])
-        volume = np.array(m.reservoir.mesh.volume, copy=False)
-        total_pv = np.sum(volume[:m.n_res_blocks] * poro) * 1e6
+        # the porosity property is relative to the reactive mixture, which fills the reservoir porosity
+        pv = np.asarray(m.reservoir.mesh.volume) * np.asarray(m.reservoir.mesh.poro)
+        total_pv = np.sum(pv[:m.n_res_blocks] * poro) * 1e6
         print(f'Total pore volume: {total_pv} cm3')
         print(f'Injection rate: {m.inj_cells.size} cells * {m.inj_rate / total_pv * 1e+6} PV/day')
 
@@ -245,7 +247,7 @@ def run_test(args: dict, platform='cpu'):
 def run_1d(output: bool=False, n_obl_mult: int=1, platform: str='cpu',
             output_folder: str=None, database: str='phreeqc', flash: str='phreeqc',
             minerals: list=['calcite'], nx: int=200, two_phase_flag: bool=False,
-            inj_rate: float=None):
+            inj_rate: float=None, inert_fraction=0.):
     # inj_rate default None -> Model.set_physics computes the current 1D rate
     # self.volume * 24 == 0.1 * 0.007 * 0.008415 * 24 ~= 1.4137e-4 m3/day
     # (see model.py:248). Pass a float to override.
@@ -270,7 +272,7 @@ def run_1d(output: bool=False, n_obl_mult: int=1, platform: str='cpu',
     run_simulation(domain='1D', nx=nx, perm_poro='power_8', n_obl_mult=n_obl_mult,
                 minerals=minerals, co2_injection=co2_injection, max_ts=max_ts,
                 output=output, output_folder=output_folder, flash=flash, database=database,
-                inj_rate=inj_rate,
+                inj_rate=inj_rate, inert_fraction=inert_fraction,
                 parallel_evaluation=True, platform=platform, n_workers=32)
 
 def run_2d(output: bool=False, n_obl_mult: int=6, platform: str='cpu',
@@ -278,7 +280,7 @@ def run_2d(output: bool=False, n_obl_mult: int=6, platform: str='cpu',
             minerals: list=['calcite'], two_phase_flag: bool=False,
             inj_rate: float=None, nx: int=25, poro_filename: str='input/spherical_25_2.txt',
             n_workers: int=32, fields_mode: str=None, n_obl_axis_mult: list=None,
-            obl_axis_clamp: bool=False):
+            obl_axis_clamp: bool=False, inert_fraction=0.):
 
     if inj_rate is None:
         inj_rate = 1e-3
@@ -313,11 +315,13 @@ def run_2d(output: bool=False, n_obl_mult: int=6, platform: str='cpu',
                     n_workers=n_workers,
                     fields_mode=fields_mode,
                     n_obl_axis_mult=n_obl_axis_mult,
-                    obl_axis_clamp=obl_axis_clamp)
+                    obl_axis_clamp=obl_axis_clamp,
+                    inert_fraction=inert_fraction)
 
 def run_3d(case: str='13k', output: bool=False, n_obl_mult: int=3, platform: str='cpu',
             output_folder: str=None, database: str='phreeqc', flash: str='phreeqc',
-            minerals: list=['calcite'], two_phase_flag: bool=False, inj_rate: float=None):
+            minerals: list=['calcite'], two_phase_flag: bool=False, inj_rate: float=None,
+            inert_fraction=0.):
 
 
     if two_phase_flag:
@@ -374,7 +378,8 @@ def run_3d(case: str='13k', output: bool=False, n_obl_mult: int=3, platform: str
                     ni_dt_decrease_cutoff=9,
                     n_good_ts=10,
                     parallel_evaluation=True,
-                    n_workers=32)
+                    n_workers=32,
+                    inert_fraction=inert_fraction)
 
 if __name__ == '__main__':
     # 1D

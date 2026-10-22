@@ -41,6 +41,7 @@
  * @param[in] cols CSR column index array for the sparse matrix.
  * @param[in] tran Array of transmissibilities.
  * @param[in] grav_coef Array of gravity coefficients.
+ * @param[in] mult_fac Static factor of the permeability multiplier of each block.
  * @param[in] velocity_appr Array of velocity approximations.
  * @param[in] velocity_offset Velocity offset per block.
  * @param[out] darcy_velocities Output array for the reconstructed Darcy velocities.
@@ -52,7 +53,7 @@ template <uint8_t NC, uint8_t NP, uint8_t NE, uint8_t N_VARS, uint8_t P_VAR, uin
 __global__ void
 reconstruct_velocities(const unsigned int n_res_blocks, const bool enable_permporo,
                       value_t *X, value_t *op_vals_arr, index_t *op_num, index_t *rows,
-                      index_t *cols, value_t *tran,  value_t *grav_coef, value_t *velocity_appr,
+                      index_t *cols, value_t *tran,  value_t *grav_coef, value_t *mult_fac, value_t *velocity_appr,
                       index_t *velocity_offset, value_t *darcy_velocities, value_t *molar_weights,
                       value_t dt)
 {
@@ -98,8 +99,10 @@ reconstruct_velocities(const unsigned int n_res_blocks, const bool enable_permpo
     trans_mult = 1.;
     if (enable_permporo)
     {
-      // Take average interface porosity:
-      trans_mult = 2 * op_vals_arr[i * N_OPS + MULT_OP] * op_vals_arr[j * N_OPS + MULT_OP] / (op_vals_arr[i * N_OPS + MULT_OP] + op_vals_arr[j * N_OPS + MULT_OP]);
+      // Take average interface porosity: each block's operator times its static factor
+      const value_t mult_i = mult_fac[i] * op_vals_arr[i * N_OPS + MULT_OP];
+      const value_t mult_j = mult_fac[j] * op_vals_arr[j * N_OPS + MULT_OP];
+      trans_mult = 2 * mult_i * mult_j / (mult_i + mult_j);
     }
 
     p_diff = X[j * N_VARS + P_VAR] - X[i * N_VARS + P_VAR];
@@ -351,6 +354,7 @@ assemble_dispersion(const unsigned int n_res_blocks, value_t *X, value_t *RHS, v
  * @param[in] RV Rock volume array.
  * @param[in] grav_coef Array of gravity coefficients.
  * @param[in] kin_fac Kinetic factor array.
+ * @param[in] mult_fac Static factor of the permeability multiplier of each block.
  */
 /**
  * @brief Sets flags[0] (flags[1]) when any reservoir block has a non-zero gradient (chi) operator or chi derivative
@@ -410,7 +414,7 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
                                index_t *rows, index_t *cols, value_t *Jac, index_t *diag_ind,
                                value_t *op_vals_arr, value_t *op_vals_arr_n, value_t *op_ders_arr,
                                value_t *tran, value_t *tranD, value_t *hcap, value_t *rock_cond, value_t *poro,
-                               value_t *PV, value_t *RV, value_t *grav_coef, value_t *kin_fac, value_t *cell_spe,
+                               value_t *PV, value_t *RV, value_t *grav_coef, value_t *kin_fac, value_t *mult_fac, value_t *cell_spe,
                                const int *grad_active)
 {
   // Each matrix block row is processed by N_VARS * N_VARS threads
@@ -528,15 +532,16 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
     value_t trans_mult_der_j = 0;
     if (enable_permporo && (i < n_res_blocks && j < n_res_blocks))
     {
-      // Calculate transmissibility multiplier:
-      mult_i = op_vals_arr[i * N_OPS + MULT_OP];
-      mult_j = op_vals_arr[j * N_OPS + MULT_OP];
+      // Calculate transmissibility multiplier: each block's operator times its static factor,
+      // so that the harmonic mean below is the one of the blocks' whole multipliers
+      mult_i = mult_fac[i] * op_vals_arr[i * N_OPS + MULT_OP];
+      mult_j = mult_fac[j] * op_vals_arr[j * N_OPS + MULT_OP];
 
       // Take average interface porosity:
       trans_mult = 2 * mult_i * mult_j / (mult_i + mult_j);
       value_t mult_sum_sq = (mult_i + mult_j) * (mult_i + mult_j);
-      trans_mult_der_i = 2 * mult_j * mult_j / mult_sum_sq * op_ders_arr[(i * N_OPS + MULT_OP) * N_VARS + v];
-      trans_mult_der_j = 2 * mult_i * mult_i / mult_sum_sq * op_ders_arr[(j * N_OPS + MULT_OP) * N_VARS + v];
+      trans_mult_der_i = 2 * mult_j * mult_j / mult_sum_sq * mult_fac[i] * op_ders_arr[(i * N_OPS + MULT_OP) * N_VARS + v];
+      trans_mult_der_j = 2 * mult_i * mult_i / mult_sum_sq * mult_fac[j] * op_ders_arr[(j * N_OPS + MULT_OP) * N_VARS + v];
     }
 
     p_diff = X[j * N_VARS + P_VAR] - X[i * N_VARS + P_VAR];
@@ -800,7 +805,7 @@ adjoint_gradient_assembly_kernel(const unsigned int n_blocks, const unsigned int
                                  value_t *op_vals_arr, value_t *op_ders_arr,
                                  value_t *tran, value_t *tranD, value_t *poro, value_t *rock_cond,
                                  value_t *PV, value_t *RV, value_t *grav_coef, value_t *kin_fac,
-                                 value_t *Jac_n, value_t *value_dg_dT)
+                                 value_t *mult_fac, value_t *Jac_n, value_t *value_dg_dT)
 {
   const int N_VARS_SQ = N_VARS * N_VARS;
   const index_t i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -849,8 +854,8 @@ adjoint_gradient_assembly_kernel(const unsigned int n_blocks, const unsigned int
     value_t trans_mult = 1;
     if (enable_permporo && i < n_res_blocks && j < n_res_blocks)
     {
-      value_t mult_i = op_vals_arr[i * N_OPS + MULT_OP];
-      value_t mult_j = op_vals_arr[j * N_OPS + MULT_OP];
+      value_t mult_i = mult_fac[i] * op_vals_arr[i * N_OPS + MULT_OP];
+      value_t mult_j = mult_fac[j] * op_vals_arr[j * N_OPS + MULT_OP];
       trans_mult = 2 * mult_i * mult_j / (mult_i + mult_j);
     }
 
@@ -945,6 +950,7 @@ int engine_super_gpu<NC, NP, THERMAL>::init(conn_mesh *mesh_, std::vector<ms_wel
   allocate_device_data(mesh->rock_cond, &mesh_rcond_d);
   allocate_device_data(mesh->poro, &mesh_poro_d);
   allocate_device_data(mesh->kin_factor, &mesh_kin_factor_d);
+  allocate_device_data(mesh->mult_factor, &mesh_mult_factor_d);
   allocate_device_data(mesh->grav_coef, &mesh_grav_coef_d);
   allocate_device_data(mesh->cell_spe, &mesh_cell_spe_d);
   allocate_device_data(&grad_active_d, 2);
@@ -956,6 +962,7 @@ int engine_super_gpu<NC, NP, THERMAL>::init(conn_mesh *mesh_, std::vector<ms_wel
   copy_data_to_device(mesh->rock_cond, mesh_rcond_d);
   copy_data_to_device(mesh->poro, mesh_poro_d);
   copy_data_to_device(mesh->kin_factor, mesh_kin_factor_d);
+  copy_data_to_device(mesh->mult_factor, mesh_mult_factor_d);
   copy_data_to_device(mesh->grav_coef, mesh_grav_coef_d);
   copy_data_to_device(mesh->cell_spe, mesh_cell_spe_d);
 
@@ -993,7 +1000,7 @@ int engine_super_gpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                                                      jac_rows_ptr_d(), jac_cols_ind_d(), jac_values_d(), jac_diag_ind_d(),
                                                      op_vals_arr_d, op_vals_arr_n_d, op_ders_arr_d,
                                                      mesh_tran_d, mesh_tranD_d, mesh_hcap_d, mesh_rcond_d, mesh_poro_d,
-                                                     PV_d, RV_d, mesh_grav_coef_d, mesh_kin_factor_d, mesh_cell_spe_d,
+                                                     PV_d, RV_d, mesh_grav_coef_d, mesh_kin_factor_d, mesh_mult_factor_d, mesh_cell_spe_d,
                                                      grad_active_d);
 
   if (!mesh->velocity_appr.empty()) // reconstruction of phase velocities
@@ -1007,7 +1014,7 @@ int engine_super_gpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
     reconstruct_velocities<NC, NP, NE, N_VARS, P_VAR, N_OPS, FLUX_OP, GRAV_OP, PC_OP, MULT_OP, LAMBDA_OP>
         KERNEL_1D(mesh->n_res_blocks, 1, 64)(mesh->n_res_blocks, params->enable_permporo,
                                         X_d, op_vals_arr_d, mesh_op_num_d, jac_rows_ptr_d(),
-                                        jac_cols_ind_d(), mesh_tran_d, mesh_grav_coef_d,
+                                        jac_cols_ind_d(), mesh_tran_d, mesh_grav_coef_d, mesh_mult_factor_d,
                                         mesh_velocity_appr_d, mesh_velocity_offset_d, darcy_velocities_d, molar_weights_d,
                                         dt);
     copy_data_to_host(darcy_velocities, darcy_velocities_d);
@@ -1102,7 +1109,7 @@ int engine_super_gpu<NC, NP, THERMAL>::adjoint_gradient_assembly(value_t dt, std
                               op_vals_arr_d, op_ders_arr_d,
                               mesh_tran_d, mesh_tranD_d, mesh_poro_d, mesh_rcond_d,
                               PV_d, RV_d, mesh_grav_coef_d, mesh_kin_factor_d,
-                              dg_dx_n_temp_values_d, dg_dT_general_values_d);
+                              mesh_mult_factor_d, dg_dx_n_temp_values_d, dg_dT_general_values_d);
   timer->node["adjoint jacobian assembly"].stop_gpu();
 
   copy_data_to_host(dg_dx_n_temp->get_values(), dg_dx_n_temp_values_d, (n_cns + n_blk) * N_VARS_SQ);

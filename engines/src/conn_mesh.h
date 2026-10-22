@@ -290,6 +290,9 @@ public:
   std::vector<value_t> rock_cond;
   /// [n_blocks] array of kinetic rate constants (dependent on the initial porosity and other factors!);
   std::vector<value_t> kin_factor;
+  /// [n_res_blocks] static factor of the permeability-porosity multiplier (MULT operator) of each block:
+  /// a connection takes the harmonic mean of mult_factor * MULT of its two blocks
+  std::vector<value_t> mult_factor;
   /// [np * n_blocks] array of phase mobility multiplier (dependent on phase index!);
   std::vector<value_t> mob_multiplier;
   /// [n_blocks] array of specific potential energy of mesh blocks

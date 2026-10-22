@@ -70,6 +70,7 @@ int super_engine_adjoint_assembly_host_loops(Engine &e, value_t dt, std::vector<
   std::vector<value_t> &tran = mesh->tran;
   std::vector<value_t> &tranD = mesh->tranD;
   std::vector<value_t> &kin_fac = mesh->kin_factor; // default value of 1
+  std::vector<value_t> &mult_fac = mesh->mult_factor; // default value of 1
   std::vector<value_t> &grav_coef = mesh->grav_coef;
   std::vector <index_t>& conn_index_to_one_way = mesh->conn_index_to_one_way;
 
@@ -168,9 +169,9 @@ int super_engine_adjoint_assembly_host_loops(Engine &e, value_t dt, std::vector<
       value_t trans_mult_der_j[N_VARS];
       if (params->enable_permporo && i < mesh->n_res_blocks && j < mesh->n_res_blocks)
       {
-        // Calculate transmissibility multiplier:
-        mult_i = op_vals_arr[i * N_OPS + MULT_OP];
-        mult_j = op_vals_arr[j * N_OPS + MULT_OP];
+        // Calculate transmissibility multiplier: each block's operator times its static factor
+        mult_i = mult_fac[i] * op_vals_arr[i * N_OPS + MULT_OP];
+        mult_j = mult_fac[j] * op_vals_arr[j * N_OPS + MULT_OP];
 
         // Take average interface porosity:
         trans_mult = 2 * mult_i * mult_j / (mult_i + mult_j);

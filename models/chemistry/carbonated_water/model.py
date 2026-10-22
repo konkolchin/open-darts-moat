@@ -83,6 +83,13 @@ class MyOutput(Output):
         fc = property.components_name[property.fc_mask]
         property_array[fc[-1]] = 1 - sum(property_array[c] for c in fc[:-1])
 
+        # porosity and reaction rates per unit cell volume: the reactive mixture they are
+        # evaluated for fills the reservoir porosity, the inert mineral the rest of a cell
+        poro = np.asarray(self.reservoir.mesh.poro)[:nb]
+        for key in property_array:
+            if key == 'porosity' or key.startswith('rate_'):
+                property_array[key] = property_array[key] * poro
+
         # write to *.h5
         path = os.path.join(self.output_folder, self.sol_filename)
         with h5py.File(path, "a") as f:
@@ -107,8 +114,8 @@ class MyOutput(Output):
                 var_names = f["dynamic"].create_dataset('properties_name', (new_vars_num,), dtype=datatype)
                 var_names[:] = new_keys
 
-        # locate tip of wormhole
-        ids = np.where(property_array['porosity'][0] > 0.95)[0]
+        # locate tip of wormhole: cells whose porosity relative to the reactive mixture exceeds 0.95
+        ids = np.where(property_array['porosity'][0] > 0.95 * poro)[0]
         if ids.size:
             axis = self.reservoir.wh_propagation_axis
             direction = self.reservoir.wh_propagation_direction
@@ -131,7 +138,8 @@ class Model(DartsModel):
                  n_obl_mult: int = 1, n_obl_axis_mult: list = None,
                  co2_injection: float = 0.1, h2o_injection: float = 1.1,
                  inj_rate: float = None, perm_poro: str = 'power_8', flash: str = 'phreeqc',
-                 database: str = 'phreeqc', fields_mode: str = None, composer: str = 'python'):
+                 database: str = 'phreeqc', fields_mode: str = None, composer: str = 'python',
+                 inert_fraction: float | np.ndarray = 0.):
         # Call base class constructor
         super().__init__()
 
@@ -160,6 +168,10 @@ class Model(DartsModel):
         # composition over the solid entries with fields_mode: 'python' (dual numbers on
         # the host) or 'native' (traced operator program on the engine platform, 'table' only)
         self.composer = composer
+        # inert mineral: its volume fraction of each reservoir cell (scalar or per cell), immobile
+        # and non-reacting, so it stays out of the state: the reactive mixture of fluid and
+        # reactive minerals, which the operators describe, fills the rest of the cell
+        self.inert_fraction = inert_fraction
 
         self.set_reservoir(domain=domain, nx=nx, mesh_filename=mesh_filename, poro_filename=poro_filename)
         self.set_physics()
@@ -513,10 +525,17 @@ class Model(DartsModel):
         else:
             print('Other than power law are not supported for permeability-porosity relationship')
 
-        self.poro = 1  # self.poro=1 is for reservoir, poro is for initial state
+        # reservoir porosity: the share of each cell that the inert mineral leaves to the reactive
+        # mixture; it scales the pore volume, the reacting volume and the permeability. The initial
+        # porosity (the local poro below) is a share of the cell until reactive_porosity() refers
+        # it to the mixture.
+        self.poro = 1 - self.inert_fraction
         self.perm_max = self.perm_init / self.permporo.evaluate(true_initial_mean_poro)
         print(f'k_init = {self.perm_init/ 1e3} D\t\tk_max = {self.perm_max / 1e3} D')
-        perm = self.perm_max * self.permporo.evaluate(self.poro)
+        # a power law separates, k = k_max permporo(1 - inert) permporo(reactive porosity): the static
+        # factor goes to mesh.mult_factor (set_initial_conditions), which the engine multiplies into
+        # the perm-poro multiplier operator before averaging it at faces
+        perm = self.perm_max
 
         if self.domain == '1D':
             # grid
@@ -527,16 +546,17 @@ class Model(DartsModel):
 
             # properties
             depth = 1                      # m
+            poro = self.reactive_porosity(true_initial_mean_poro)
             self.solid_sat = np.zeros((self.n_res_blocks, self.n_solid))
             if set(self.minerals) == {'calcite'}:
-                self.solid_sat[:, 0] = 1 - true_initial_mean_poro
+                self.solid_sat[:, 0] = 1 - poro
             elif set(self.minerals) == {'calcite', 'dolomite'}:
-                self.solid_sat[:, 0] = (1 - true_initial_mean_poro) * 0.45
-                self.solid_sat[:, 1] = (1 - true_initial_mean_poro) * 0.55
+                self.solid_sat[:, 0] = (1 - poro) * 0.45
+                self.solid_sat[:, 1] = (1 - poro) * 0.55
             elif set(self.minerals) == {'calcite', 'dolomite', 'magnesite'}:
-                self.solid_sat[:, 0] = (1 - true_initial_mean_poro) * 0.4
-                self.solid_sat[:, 1] = (1 - true_initial_mean_poro) * 0.2
-                self.solid_sat[:, 2] = (1 - true_initial_mean_poro) * 0.4
+                self.solid_sat[:, 0] = (1 - poro) * 0.4
+                self.solid_sat[:, 1] = (1 - poro) * 0.2
+                self.solid_sat[:, 2] = (1 - poro) * 0.4
             self.inj_cells = np.array([0])
 
             self.volume = np.prod(self.domain_sizes)
@@ -558,11 +578,11 @@ class Model(DartsModel):
                 self.reservoir = StructReservoir(timer=self.timer,
                                                 nx=self.domain_cells[0], ny=self.domain_cells[1], nz=self.domain_cells[2],
                                                 dx=self.cell_sizes[0], dy=self.cell_sizes[1], dz=self.cell_sizes[2],
-                                                permx=perm, permy=perm, permz=perm, poro=1, depth=1)
+                                                permx=perm, permy=perm, permz=perm, poro=self.poro, depth=1)
                 self.inj_cells = self.domain_cells[0] * np.arange(self.domain_cells[1])
             else:
                 self.reservoir = UnstructReservoir(timer=self.timer, permx=perm, permy=perm, permz=perm, frac_aper=0, cache=True,
-                                                mesh_file=mesh_filename, poro=1)
+                                                mesh_file=mesh_filename, poro=self.poro)
                 self.reservoir.physical_tags['matrix'] = [99991]
                 self.reservoir.physical_tags['boundary'] = [991, 992, 993, 994, 995, 996]
                 self.reservoir.init_reservoir()
@@ -594,6 +614,7 @@ class Model(DartsModel):
                     assert np.prod(self.domain_cells) == poro.size
             poro[poro < 1.e-4] = 1.e-4
             poro[poro > 1 - 1.e-4] = 1 - 1.e-4
+            poro = self.reactive_porosity(poro)
 
             self.solid_sat = np.zeros((self.n_res_blocks, self.n_solid))
             if set(self.minerals) == {'calcite'}:
@@ -609,7 +630,7 @@ class Model(DartsModel):
             depth = 1
             mesh_file = mesh_filename
             self.reservoir = UnstructReservoir(timer=self.timer, permx=perm, permy=perm, permz=perm, frac_aper=0, cache=True,
-                                               mesh_file=mesh_file, poro=1)
+                                               mesh_file=mesh_file, poro=self.poro)
             self.reservoir.physical_tags['matrix'] = [99991]
             self.reservoir.physical_tags['boundary'] = [991, 992, 993]
             self.reservoir.init_reservoir()
@@ -620,6 +641,7 @@ class Model(DartsModel):
             else:
                 poro = true_initial_mean_poro + 0.05 * np.loadtxt(poro_filename).flatten()
                 assert self.n_res_blocks == poro.size
+            poro = self.reactive_porosity(poro)
             self.solid_sat = np.zeros((self.n_res_blocks, self.n_solid))
             self.solid_sat[:, 0] = 1 - poro
 
@@ -640,7 +662,22 @@ class Model(DartsModel):
             print(f'domain={self.domain} is not supported')
             exit(-1)
 
+    def reactive_porosity(self, poro):
+        """Initial porosity relative to the reactive mixture: the inert mineral fills
+        1 - self.poro of each cell, the reactive minerals the rest of the solid volume 1 - poro."""
+        poro = poro / self.poro
+        assert np.all(poro <= 1), 'the inert mineral fills more than the solid volume of a cell'
+        return poro
+
     def set_initial_conditions(self):
+        # the operators describe the reactive mixture, which fills the mesh porosity of a cell: the
+        # engine multiplies its kinetic rates by the cell volume and kin_factor, and its perm-poro
+        # multiplier by mult_factor, the static factor of the inert share
+        mesh = self.reservoir.mesh
+        poro = np.asarray(mesh.poro)[: mesh.n_res_blocks]
+        np.asarray(mesh.kin_factor)[:] = poro
+        np.asarray(mesh.mult_factor)[:] = self.permporo.evaluate(poro)
+
         # ====================================== Initialize reservoir composition ======================================
         print('\nInitializing compositions...')
 
