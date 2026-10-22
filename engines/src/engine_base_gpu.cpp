@@ -224,7 +224,7 @@ int engine_base_gpu::post_newtonloop(value_t deltat, value_t time, index_t conve
 void engine_base_gpu::copy_wellhead_composition_to_device(ms_well& well)
 {
 	const index_t first = well.well_head_idx * well.n_block_size + well.P_VAR + 1;
-	const index_t count = well.n_vars - well.thermal - 1;
+	const index_t count = well.n_vars - 1;  // composition and thermal variable
 	copy_data_to_device(X.data() + first, X_d + first, count);
 	copy_data_to_device(Xn.data() + first, Xn_d + first, count);
 }

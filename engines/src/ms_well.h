@@ -83,9 +83,9 @@ public:
 
     int check_constraints(double dt, std::vector<value_t>& X);
 
-    /// @brief Apply a changed EPM or DFM injection stream to the controlled wellhead in X and Xn.
-    /// Preserve pressure, thermal variables, and physical well segment and reservoir states.
-    /// @return True if independent wellhead composition fractions were copied.
+    /// @brief Apply a changed EPM or DFM injection stream to the controlled wellhead in X and Xn:
+    /// composition and thermal variable as at init. Preserve pressure and physical well segment and reservoir states.
+    /// @return True if the wellhead state was updated.
     bool update_injector_wellhead_composition(std::vector<value_t>& X, std::vector<value_t>& Xn);
     /// @brief Check constraints and keep the wellhead consistent with the active injection stream.
     /// Update X and Xn before checking constraints and again if the active stream changes.

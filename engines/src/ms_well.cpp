@@ -166,14 +166,23 @@ bool ms_well::update_injector_wellhead_composition(std::vector<value_t>& X, std:
     if (last_applied_wellhead_composition &&
         std::equal(composition.begin(), composition.begin() + n_fractions, last_applied_wellhead_composition->begin()))
         return false;
-
-    // Update only the controlled wellhead composition in X and Xn. Updating Xn keeps
-    // timestep rollback from restoring the old stream; physical segments retain their state.
-    const index_t first = well_head_idx * n_block_size + P_VAR + 1;
-    std::copy_n(composition.begin(), n_fractions, X.begin() + first);
-    std::copy_n(composition.begin(), n_fractions, Xn.begin() + first);
     last_applied_wellhead_composition.emplace(composition.begin(), composition.begin() + n_fractions);
-    return n_fractions > 0;
+    if (n_fractions == 0)
+        return false;
+
+    // Re-initialise the wellhead with the new stream as at init: composition and, if thermal, the thermal
+    // variable of [p, z_inj, T_inj]. Keeping the old enthalpy with a new composition would give an unrelated
+    // temperature in PH formulations. The pressure computed by initialize_well_block is discarded.
+    const index_t first = well_head_idx * n_block_size + P_VAR;
+    const auto body = X.begin() + well_body_idx * n_block_size + P_VAR;
+    std::vector<value_t> wellhead(X.begin() + first, X.begin() + first + n_vars), neighbour(body, body + n_vars);
+    control.initialize_well_block(wellhead, neighbour, ms_type == MS_Type::DFM);
+
+    // Update X and Xn: Xn keeps timestep rollback from restoring the old stream.
+    // Physical segments retain their state.
+    std::copy(wellhead.begin() + 1, wellhead.end(), X.begin() + first + 1);
+    std::copy(wellhead.begin() + 1, wellhead.end(), Xn.begin() + first + 1);
+    return true;
 }
 
 bool ms_well::check_constraints_and_update_wellhead_composition(double dt, std::vector<value_t>& X, std::vector<value_t>& Xn)
