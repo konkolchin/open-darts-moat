@@ -227,3 +227,60 @@ def homog_1layer_biot09_nu025_hm():
 
 def homog_1layer_biot09_nu025_hm_contact():
     return _set_contact(homog_1layer_biot09_nu025_hm())
+
+
+def homog_1layer_biot09_nu025_thm():
+    # THM counterpart of homog_1layer_biot09_nu025_hm: the doublet and the cooling of base_THM
+    idata = set_single_y_layer(homog(thermal=True))
+    idata.rock.biot = 0.9
+    idata.rock.nu = 0.25
+    recompute_rock_derived(idata)
+    return idata
+
+
+def homog_1layer_biot09_nu025_thm_contact():
+    return _set_contact(homog_1layer_biot09_nu025_thm())
+
+
+def _homog_biot09_nu025(thermal, n_layers=None):
+    idata = homog(thermal=thermal)
+    if n_layers:
+        set_single_y_layer(idata, n_layers)
+    idata.rock.biot = 0.9
+    idata.rock.nu = 0.25
+    recompute_rock_derived(idata)
+    return idata
+
+
+def homog_biot09_nu025_hm():
+    # 3D (full domain along y) counterpart of homog_1layer_biot09_nu025_hm
+    return _set_hm_doublet(_homog_biot09_nu025(thermal=False))
+
+
+def homog_biot09_nu025_hm_contact():
+    return _set_contact(homog_biot09_nu025_hm())
+
+
+def homog_biot09_nu025_thm():
+    return _homog_biot09_nu025(thermal=True)
+
+
+def homog_biot09_nu025_thm_contact():
+    return _set_contact(homog_biot09_nu025_thm())
+
+
+def homog_5layer_biot09_nu025_hm():
+    # homog_biot09_nu025_hm on 5 layers along y instead of the full domain
+    return _set_hm_doublet(_homog_biot09_nu025(thermal=False, n_layers=5))
+
+
+def homog_5layer_biot09_nu025_hm_contact():
+    return _set_contact(homog_5layer_biot09_nu025_hm())
+
+
+def homog_5layer_biot09_nu025_thm():
+    return _homog_biot09_nu025(thermal=True, n_layers=5)
+
+
+def homog_5layer_biot09_nu025_thm_contact():
+    return _set_contact(homog_5layer_biot09_nu025_thm())

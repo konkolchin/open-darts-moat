@@ -1,16 +1,17 @@
 import numpy as np
 from cases.homog import *
+from cases.homog import _set_hm_doublet, _set_contact
 from cases.base import recompute_rock_derived
 
 
-def heter():
+def heter(thermal=True):
     # Inherits `homog` (same mesh, flow/thermal props) but with
     # HETEROGENEOUS geomechanical properties per tag: a softer, more
     # compressible sand reservoir sandwiched between stiffer shale burdens.
     #
     # Per-tag array order follows homog / matrix_tags
     # (99991, 99992, 99993) = [reservoir(sand), overburden(shale), underburden(shale)].
-    idata = homog()
+    idata = homog(thermal=thermal)
 
     # Young's modulus
     E_sand  = 20.0 * 1e4   # [bars]  (1e4: [GPa] -> [bar])
@@ -43,3 +44,73 @@ def heter_offset0():
     idata = heter()
     idata.other.fault_offset = 0.0
     return idata
+
+
+def _heter_1layer_biot09(thermal):
+    # heter on a single y layer with Biot 0.9 and nu 0.25 in every tag (K0 = 1/3, as in
+    # homog_1layer_biot09_nu025): the sand nu of heter (0.2) would put the fault in slip
+    # from the start. The per-tag E contrast of heter is kept.
+    idata = set_single_y_layer(heter(thermal=thermal))
+    idata.rock.biot = 0.9
+    idata.rock.nu = np.array([0.25, 0.25, 0.25])
+    recompute_rock_derived(idata)
+    return idata
+
+
+def heter_1layer_biot09_hm():
+    return _set_hm_doublet(_heter_1layer_biot09(thermal=False))
+
+
+def heter_1layer_biot09_hm_contact():
+    return _set_contact(heter_1layer_biot09_hm())
+
+
+def heter_1layer_biot09_thm():
+    return _heter_1layer_biot09(thermal=True)
+
+
+def heter_1layer_biot09_thm_contact():
+    return _set_contact(heter_1layer_biot09_thm())
+
+
+def _heter_biot09(thermal, n_layers=None):
+    # 3D counterpart of _heter_1layer_biot09
+    idata = heter(thermal=thermal)
+    if n_layers:
+        set_single_y_layer(idata, n_layers)
+    idata.rock.biot = 0.9
+    idata.rock.nu = np.array([0.25, 0.25, 0.25])
+    recompute_rock_derived(idata)
+    return idata
+
+
+def heter_biot09_hm():
+    return _set_hm_doublet(_heter_biot09(thermal=False))
+
+
+def heter_biot09_hm_contact():
+    return _set_contact(heter_biot09_hm())
+
+
+def heter_biot09_thm():
+    return _heter_biot09(thermal=True)
+
+
+def heter_biot09_thm_contact():
+    return _set_contact(heter_biot09_thm())
+
+
+def heter_5layer_biot09_hm():
+    return _set_hm_doublet(_heter_biot09(thermal=False, n_layers=5))
+
+
+def heter_5layer_biot09_hm_contact():
+    return _set_contact(heter_5layer_biot09_hm())
+
+
+def heter_5layer_biot09_thm():
+    return _heter_biot09(thermal=True, n_layers=5)
+
+
+def heter_5layer_biot09_thm_contact():
+    return _set_contact(heter_5layer_biot09_thm())

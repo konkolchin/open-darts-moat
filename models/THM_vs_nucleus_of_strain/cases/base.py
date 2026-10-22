@@ -233,8 +233,9 @@ def set_depth_shift(idata, depth_shift):
     return idata
 
 
-def set_single_y_layer(idata):
-    """Collapse the model to one cell along y: domain_h = layer_dy, so n_extrude is 1.
+def set_single_y_layer(idata, n_layers=1):
+    """Collapse the model to n_layers cells along y (default 1): domain_h = n_layers * layer_dy,
+    so n_extrude is n_layers.
 
     The result is quasi-2D and close to plane strain - the y faces carry roller BCs, so
     u_y is clamped a single cell apart. It cuts the cell count by the number of layers the
@@ -244,7 +245,7 @@ def set_single_y_layer(idata):
     domain, so they are moved to the middle of the remaining layer; leaving them would put
     them outside it. Returns idata so it can wrap a case builder.
     """
-    idata.other.domain_h = idata.other.layer_dy
+    idata.other.domain_h = n_layers * idata.other.layer_dy
     y_mid = idata.other.domain_h / 2.
     idata.other.inj_well_coords[1] = y_mid
     idata.other.prod_well_coords[1] = y_mid
