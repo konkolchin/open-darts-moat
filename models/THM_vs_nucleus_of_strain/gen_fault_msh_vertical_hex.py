@@ -34,8 +34,8 @@ def gen_fault_msh_vertical_hex(fault=False, mesh_dir='no_damage_zone', mesh_root
                                domain_w=DOMAIN_W, domain_h=DOMAIN_H, layer_dy=LAYER_DY,
                                reservoir_thickness=RESERVOIR_THICKNESS, fault_offset=FAULT_OFFSET,
                                depth_shift=DEPTH_SHIFT, mesh_lc=MESH_LC, x_refine=1.0, z_refine=1.0,
-                               rsv_x_range=None, rsv_y_range=None, y_refine=1.0, x_fault_cells=None, *, bnd_tags,
-                               matrix_tags, fault_tag):
+                               rsv_x_range=None, rsv_y_range=None, y_refine=1.0, x_fault_cells=None, x_rsv_cells=None, *,
+                               bnd_tags, matrix_tags, fault_tag):
     """
     Generate the simulation mesh (fault=False) or its fault-tagged twin (fault=True) of a
     box with a vertical fault (dip 90 degrees) at x = domain_w / 2, meshed with hexahedra.
@@ -66,6 +66,8 @@ def gen_fault_msh_vertical_hex(fault=False, mesh_dir='no_damage_zone', mesh_root
         geometrically back to layer_dy towards the y sides, as the x cells from the fault.
     :param x_fault_cells: (n, h), n cells of h [m] in x on each side of the fault, next to it; the
         graded cells (x_refine) start from the end of them, so only these columns get finer. None: none.
+    :param x_rsv_cells: (n, h), n cells of h [m] in x on each side of each end of rsv_x_range, next to it; they
+        replace the first part of the neighbouring cell, so the node positions elsewhere do not change. None: none.
     The other parameters: see gen_fault_msh_no_damage_zone.
     """
     gmsh.initialize()
@@ -110,6 +112,24 @@ def gen_fault_msh_vertical_hex(fault=False, mesh_dir='no_damage_zone', mesh_root
         breaks = sorted(breaks)
         x_parts = [(x0, x1, np.diff(nodes[(nodes >= x0 - tol) & (nodes <= x1 + tol)]))
                    for x0, x1 in zip(breaks[:-1], breaks[1:])]
+        if x_rsv_cells is not None:
+            n_fine, h_fine = int(x_rsv_cells[0]), float(x_rsv_cells[1])
+            ends = [float(x) for x in rsv_x_range]
+            refined = []
+            for x0, x1, sizes in x_parts:
+                sizes = list(sizes)
+                if any(abs(x0 - x) < tol for x in ends):  # the part starts at a lateral reservoir end
+                    rest = sizes[0] - n_fine * h_fine
+                    if rest <= h_fine:
+                        raise ValueError(f'x_rsv_cells: the cell of {sizes[0]:g} m at x = {x0:g} m is too small to split')
+                    sizes = [h_fine] * n_fine + [rest] + sizes[1:]
+                if any(abs(x1 - x) < tol for x in ends):  # the part ends at one
+                    rest = sizes[-1] - n_fine * h_fine
+                    if rest <= h_fine:
+                        raise ValueError(f'x_rsv_cells: the cell of {sizes[-1]:g} m at x = {x1:g} m is too small to split')
+                    sizes = sizes[:-1] + [rest] + [h_fine] * n_fine
+                refined.append((x0, x1, np.array(sizes)))
+            x_parts = refined
         print(f"reservoir laterally limited to x = {rsv_x_range[0]:g} .. {rsv_x_range[1]:g} m")
     # z intervals: fine over the fault depth range, graded to mesh_lc above and below it
     z_breaks = [Z1, D - Lplus, D + Lplus, Z2] + [D - a, D + b, D - b, D + a]

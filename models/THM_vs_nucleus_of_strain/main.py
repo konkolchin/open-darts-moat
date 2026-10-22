@@ -137,6 +137,7 @@ def generate_unstructured_mesh(case, idata=None, bulk_mesh_size=None, force=Fals
         refine = {}
         if vertical_hex:
             ranges['x_fault_cells'] = getattr(idata.other, 'mesh_x_fault_cells', None)
+            ranges['x_rsv_cells'] = getattr(idata.other, 'mesh_x_rsv_cells', None)
             refine = {'x_refine': float(getattr(idata.other, 'mesh_x_refine', 1.0)),
                       'z_refine': float(getattr(idata.other, 'mesh_z_refine', 1.0)),
                       'y_refine': float(getattr(idata.other, 'mesh_y_refine', 1.0))}
@@ -540,9 +541,13 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     est_mem_gb = 16 * n_vars * n_cells / 1024**2  # 16 KB per cell per variable (for THM)
     print(f"Estimated memory requirement: 16 KB * {n_vars} vars * {n_cells} cells = {est_mem_gb:.2f} GB")
     import psutil
-    free_gb = psutil.virtual_memory().available / 1024**3
+    # the estimate is the whole run, and m.init() above has already allocated part of it: what is
+    # available to the run is the free memory plus what this process holds
+    used_gb = psutil.Process().memory_info().rss / 1024**3
+    free_gb = psutil.virtual_memory().available / 1024**3 + used_gb
     if est_mem_gb > 0.8 * free_gb:
-        print(f"WARNING: estimated memory {est_mem_gb:.2f} GB exceeds 80% of the free memory ({free_gb:.2f} GB): "
+        print(f"WARNING: estimated memory {est_mem_gb:.2f} GB exceeds 80% of the memory available to the run "
+              f"({free_gb:.2f} GB = free {free_gb - used_gb:.2f} GB + held by this process {used_gb:.2f} GB): "
               f"case {model_folder} is not run")
         return None, None
 

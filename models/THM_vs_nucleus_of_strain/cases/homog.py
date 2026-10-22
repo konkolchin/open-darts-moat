@@ -272,6 +272,7 @@ def homog_vertical_hex_check_analytical_limited():
     #idata.other.mesh_y_refine = 5.0
     idata.other.mesh_z_refine = 5.0  # z cells as in the 2D case (~8 m over the fault depth range)
     idata.other.mesh_x_fault_cells = (2, 5.0)  # two 5 m columns on each side of the fault, the fault traction from them
+    idata.other.mesh_x_rsv_cells = (2, 5.0)  # and on each side of the reservoir x boundaries (rsv_x_range)
     idata.other.plot_wells = False  # no well lines in the 2D slices
     # the reservoir sides drawn in the plots
     idata.other.rsv_x1, idata.other.rsv_x2 = idata.other.rsv_x_range

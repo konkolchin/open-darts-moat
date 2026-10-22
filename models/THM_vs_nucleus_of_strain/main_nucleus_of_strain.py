@@ -961,6 +961,19 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
             plt.savefig(os.path.join(output_folder, arr_name + '_imshow.png'))
             plt.close()
 
+    def xz_slice_lines(mesh, y, tag=None):
+        # the cell edges (tag None) or the outline of the cells of one tag where the plane y = `y` cuts `mesh`,
+        # as an array of segments [[x0, z0], [x1, z1]]
+        section = mesh.slice(normal='y', origin=[0., y, 0.])
+        if tag is None:
+            lines = section.extract_all_edges()
+        else:
+            cells = section.extract_cells(np.flatnonzero(section['tag'] == tag))
+            lines = cells.extract_feature_edges(boundary_edges=True, feature_edges=False, manifold_edges=False,
+                                                non_manifold_edges=False)
+        ends = lines.lines.reshape(-1, 3)[:, 1:]
+        return lines.points[ends][:, :, [0, 2]]
+
     def plot_mesh_skeleton(output_folder):
         # XZ view of the mesh cell boundaries with the reservoir outline and the wells (mesh_skeleton.png)
         rsv_top = m.idata.other.rsv_top
@@ -968,6 +981,7 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
         rsv_xy = m.idata.other.rsv_xy
 
         fig, ax = plt.subplots(figsize=(8, 6))
+        rsv_outline = None  # segments of the reservoir outline of an unstructured mesh
         if hasattr(m.idata.other, 'Xc') and hasattr(m.idata.other, 'Zc'):
             Xc = m.idata.other.Xc
             Zc = m.idata.other.Zc
@@ -978,37 +992,46 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
             for zi in Zc_plot:
                 ax.axhline(y=zi, color='coral', linewidth=0.7, zorder=1)
         else:
-            # An arbitrary unstructured mesh has no global grid lines. Plot a
-            # bounded projection of its cell centres instead.
-            cells_x = thm_sol.centroids[:, 1]
-            cells_z = thm_sol.centroids[:, 2]
-            plot_mask = (cells_z >= rsv_top - 500) & (cells_z <= rsv_bottom + 500)
-            if not np.any(plot_mask):
-                plot_mask = np.ones(cells_z.shape, dtype=bool)
-            cells_x = cells_x[plot_mask]
-            cells_z = cells_z[plot_mask]
-            max_plot_points = 50000
-            stride = max(1, int(np.ceil(cells_x.size / max_plot_points)))
-            ax.scatter(cells_x[::stride], cells_z[::stride], s=0.2,
-                       color='steelblue', alpha=0.35, rasterized=True, zorder=1,
-                       label='unstructured cell centres')
-            Xc_plot = np.array([cells_x.min(), cells_x.max()])
-            Zc_plot = np.array([cells_z.min(), cells_z.max()])
-        # reservoir boundary rectangle (dashed red, lines clipped to their crossing points)
-        from matplotlib.patches import Rectangle
-        rect = Rectangle((-rsv_xy, rsv_top), 2 * rsv_xy, rsv_bottom - rsv_top,
-                         linewidth=2., edgecolor='red', linestyle='--', facecolor='none', zorder=3,
-                         label='reservoir boundary')
-        ax.add_patch(rect)
-        # wells (vertical lines), same as in plot_contour XZ slice
+            # An unstructured mesh has no global grid lines: the cell edges where the plane through the
+            # middle of a y layer (idata.other.plot_slice_origin) cuts the mesh, and the outline of the
+            # reservoir cells, in a window around the reservoir
+            import pyvista as pv
+            from matplotlib.collections import LineCollection
+            mesh = pv.read(os.path.join(folder, f'solution{timestep}.vtu'))
+            y_slice = float(getattr(m.idata.other, 'plot_slice_origin', mesh.center)[1])
+            rsv_outline = xz_slice_lines(mesh, y_slice, tag=m.idata.mesh.matrix_tags[0])
+            window = [rsv_outline[:, :, 0].min(), rsv_outline[:, :, 0].max(),
+                      rsv_outline[:, :, 1].min(), rsv_outline[:, :, 1].max()]
+            pad_x, pad_z = 0.5 * (window[1] - window[0]), 0.5 * (window[3] - window[2])
+            Xc_plot = np.array([window[0] - pad_x, window[1] + pad_x])
+            Zc_plot = np.array([max(window[2] - pad_z, mesh.bounds[4]), window[3] + pad_z])
+            edges = xz_slice_lines(mesh, y_slice)
+            visible = ((edges[:, :, 0].max(axis=1) >= Xc_plot[0]) & (edges[:, :, 0].min(axis=1) <= Xc_plot[1]) &
+                       (edges[:, :, 1].max(axis=1) >= Zc_plot[0]) & (edges[:, :, 1].min(axis=1) <= Zc_plot[1]))
+            ax.add_collection(LineCollection(edges[visible], colors='steelblue', linewidths=0.3, zorder=1,
+                                             label=f'cell edges (y = {y_slice:g} m)'))
+        if rsv_outline is not None:
+            from matplotlib.collections import LineCollection
+            ax.add_collection(LineCollection(rsv_outline, colors='red', linewidths=2., zorder=3,  # solid: every cell edge is a segment of its own, a dash pattern restarts on each
+                                             label='reservoir boundary'))
+        else:
+            # reservoir boundary rectangle (dashed red, lines clipped to their crossing points)
+            from matplotlib.patches import Rectangle
+            rect = Rectangle((-rsv_xy, rsv_top), 2 * rsv_xy, rsv_bottom - rsv_top,
+                             linewidth=2., edgecolor='red', linestyle='--', facecolor='none', zorder=3,
+                             label='reservoir boundary')
+            ax.add_patch(rect)
+        # wells (vertical lines), same as in plot_contour XZ slice; all the wells a case lists
         z_well_top = Zc_plot.min()
-        z_well_bot = rsv_bottom
-        if wells_type in ('prod', 'doublet'):
-            ax.plot([m.idata.other.prod_well_coords[0]] * 2, [z_well_top, z_well_bot],
-                    color='red', linewidth=1.5, label='production well', zorder=4)
-        if wells_type in ('inj', 'doublet'):
-            ax.plot([m.idata.other.inj_well_coords[0]] * 2, [z_well_top, z_well_bot],
-                    color='darkblue', linewidth=1.5, label='injection well', zorder=4)
+        z_well_bot = rsv_bottom if rsv_outline is None else Zc_plot.max()
+        if getattr(m.idata.other, 'plot_wells', True):
+            for kind, color, name in (('prod', 'red', 'production well'), ('inj', 'darkblue', 'injection well')):
+                if wells_type not in (kind, 'doublet'):
+                    continue
+                coords = getattr(m.idata.other, kind + '_wells_coords', None) or [getattr(m.idata.other, kind + '_well_coords')]
+                for k, well in enumerate(coords):
+                    ax.plot([well[0]] * 2, [z_well_top, z_well_bot], color=color, linewidth=1.5, zorder=4,
+                            label=name if k == 0 else None)
         # legend (reservoir boundary is always drawn; wells added when present)
         ax.legend(fontsize=8, loc='upper right')
         ax.set_xlim(Xc_plot.min(), Xc_plot.max())
@@ -1586,8 +1609,8 @@ if __name__ == '__main__':
     # the same with injectors instead of producers (BHP 150 bar above the initial pressure)
     #cases += ['homog_vertical_hex_check_analytical_inj_2D']
 
-    #run_thm = True  # runs THM simulation first, then the nucleus-of-strain solution
-    run_thm = False # don't recompute THM (use vtk files from its previous run)
+    run_thm = True  # runs THM simulation first, then the nucleus-of-strain solution
+    #run_thm = False # don't recompute THM (use vtk files from its previous run)
 
     # where the p, T changes (the sources of the nucleus-of-strain solution) come from: 'THM', or 'TH' for
     # the TH run without mechanics (main_TH.py; thermal cases), compared with the THM stresses all the same
