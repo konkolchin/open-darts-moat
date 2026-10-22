@@ -501,10 +501,11 @@ def compare_fault_stability(g, thm_sol, folder, timestep, output_folder, use_ada
     column = np.flatnonzero((u_min <= strike) & (strike < u_max))
     column = column[np.argsort(centers[column, 2])]
     z = centers[column, 2]
-    panels = [('pressure', 'pore pressure [bar]'), ('sigma_n_eff', "effective normal stress $\\sigma'_n$ [bar]"),
-              ('tau_dip', 'shear stress down dip [bar]'), ('mcc', 'Coulomb stress [bar]'),
-              ('mcc_signed', 'Coulomb stress with the signed\ndown-dip shear [bar]'),
-              ('mcc_signed_up', 'Coulomb stress with the signed\nup-dip shear [bar]'), ('FSP', 'FSP [-]')]
+    panels = [('pressure', 'pore pressure [MPa]'), ('sigma_n', 'total normal stress $\\sigma_n$ [MPa]'),
+              ('sigma_n_eff', "effective normal stress $\\sigma'_n$ [MPa]"),
+              ('tau_dip', 'shear stress down dip [MPa]'), ('mcc', 'Coulomb stress [MPa]'),
+              ('mcc_signed', 'Coulomb stress with the signed\ndown-dip shear [MPa]'),
+              ('mcc_signed_up', 'Coulomb stress with the signed\nup-dip shear [MPa]'), ('FSP', 'FSP [-]')]
     if 'reservoir_sides' in dt:
         z_faces = [mt.points[faces[i], 2] for i in column]
         z_top, z_bottom = np.array([zf.min() for zf in z_faces]), np.array([zf.max() for zf in z_faces])
@@ -512,11 +513,12 @@ def compare_fault_stability(g, thm_sol, folder, timestep, output_folder, use_ada
     def draw(axes, fields):
         # the profiles of `fields`, one per axis, with the reservoir bands; returns the band handles
         for ax, (f, label) in zip(axes, fields):
+            scale = fault_pp.plot_scale(f)  # bar -> MPa for the stresses and the pressure
             if f in thm0:  # the initial state (step 0) is the same for both: the nucleus of strain starts from it
-                ax.plot(thm0[f][column], z, '--', lw=1.5, color='black', label='initial (step 0)')
-            ax.plot(thm[f][column], z, '-', lw=2.5, color='blue', label='THM')
+                ax.plot(thm0[f][column] * scale, z, '--', lw=1.5, color='black', label='initial (step 0)')
+            ax.plot(thm[f][column] * scale, z, '-', lw=2.5, color='blue', label='THM')
             if f != 'pressure':  # the nucleus of strain takes the THM fault pressure
-                ax.plot(nos[f][column], z, '--', lw=1.5, color='red', label='nucleus of strain')
+                ax.plot(nos[f][column] * scale, z, '--', lw=1.5, color='red', label='nucleus of strain')
             ax.set_xlabel(label)
             ax.grid(True, alpha=0.3)
             if f in ('tau_dip', 'mcc', 'mcc_signed', 'mcc_signed_up'):
@@ -534,16 +536,17 @@ def compare_fault_stability(g, thm_sol, folder, timestep, output_folder, use_ada
         single_dir = os.path.join(output_folder, f'fault_dip_profile_strike{strike:.0f}m')
         os.makedirs(single_dir, exist_ok=True)
         for f, label in panels:
-            fig, ax = plt.subplots(figsize=(6.0, 7.5))
-            bands = draw([ax], [(f, label)])
-            ax.invert_yaxis()
-            ax.set_ylabel('depth [m]')
-            handles, labels = ax.get_legend_handles_labels()
-            ax.legend(handles + bands, labels + [h.get_label() for h in bands], fontsize=fs - 3, loc='best')
-            ax.set_title(f'along strike {strike:.0f} m, step {timestep}', fontsize=fs - 1)
-            fig.tight_layout()
-            fig.savefig(os.path.join(single_dir, f'{f}.png'), dpi=150)
-            plt.close(fig)
+            with plt.rc_context({'font.size': fs + 4}):  # axis labels and numbers; no caption
+                fig, ax = plt.subplots(figsize=(7.5, 8.0))
+                bands = draw([ax], [(f, label)])
+                ax.invert_yaxis()
+                ax.set_ylabel('depth [m]')
+                handles, labels = ax.get_legend_handles_labels()
+                ax.legend(handles + bands, labels + [h.get_label() for h in bands], fontsize=fs - 3,
+                          loc='upper left' if f == 'FSP' else 'best')
+                fig.tight_layout()
+                fig.savefig(os.path.join(single_dir, f'{f}.png'), dpi=150)
+                plt.close(fig)
 
         fig, axes = plt.subplots(1, len(panels), sharey=True, figsize=(4.6 * len(panels), 8.0))
         bands = draw(axes, panels)

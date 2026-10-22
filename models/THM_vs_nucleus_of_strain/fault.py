@@ -330,7 +330,7 @@ def postprocess_case(case_dir, friction=0.6, cohesion=0., verbose=True):
     percent = ax2.secondary_yaxis('right', functions=(lambda a: 1e8 * a / series['fault_area_m2'],
                                                       lambda q: 1e-8 * q * series['fault_area_m2']))
     percent.set_ylabel('[% of fault area]')
-    ax1.set_title('friction %g, cohesion %g bar' % (friction, cohesion))
+    ax1.set_title('friction %g, cohesion %g MPa' % (friction, cohesion * BAR_TO_MPA))
     fig.tight_layout()
     fig.savefig(os.path.join(case_dir, 'fault_slip_vs_time.png'), dpi=150)
     plt.close(fig)
@@ -363,7 +363,7 @@ def compare_cases(case_dirs, labels=None, frictions=(0.6,), cohesion=0.,
             axes[0].plot(x, series['slip_area_m2'] * 1e-6, label='%s, friction %g' % (label, friction), **style)
         axes[1].plot(x, series['fsp_max'], color='C%d' % i, label=label)
         axes[2].plot(x, series['fsp_mean'], color='C%d' % i, label=label)
-    fig.suptitle('cohesion %g bar' % cohesion)
+    fig.suptitle('cohesion %g MPa' % (cohesion * BAR_TO_MPA))
     axes[0].set_ylabel('slipping area [km$^2$]')
     axes[1].set_ylabel('FSP max [-]')
     axes[2].set_ylabel('FSP area-weighted mean [-]')
@@ -395,8 +395,16 @@ def compare_cases(case_dirs, labels=None, frictions=(0.6,), cohesion=0.,
 # ---------------------------------------------------------------------------
 # 2D maps of fault fields
 # ---------------------------------------------------------------------------
-FIELD_UNITS = {'FSP': '-', 'delta_FSP': '-', 'slip': '-', 'mcc': 'bar', 'mcc_signed': 'bar', 'mcc_signed_up': 'bar', 'sigma_n': 'bar',
-               'sigma_n_eff': 'bar', 'tau': 'bar', 'pressure': 'bar'}
+# the fault files and the series hold bar; the plots show the stresses and the pressure in MPa
+BAR_TO_MPA = 0.1
+FIELD_UNITS = {'FSP': '-', 'delta_FSP': '-', 'slip': '-', 'mcc': 'MPa', 'mcc_signed': 'MPa', 'mcc_signed_up': 'MPa',
+               'sigma_n': 'MPa', 'sigma_n_eff': 'MPa', 'tau': 'MPa', 'tau_dip': 'MPa', 'tau_strike': 'MPa',
+               'pressure': 'MPa'}
+
+
+def plot_scale(field):
+    """Factor from the units of the fault files (bar) to the units the plots show (FIELD_UNITS)."""
+    return BAR_TO_MPA if FIELD_UNITS.get(field) == 'MPa' else 1.
 SIGNED_FIELDS = ['delta_FSP', 'mcc_signed', 'mcc_signed_up']  # drawn with a diverging colormap symmetric around 0
 
 
@@ -418,6 +426,7 @@ def plot_fault_field(vtu_filename, field='FSP', png_filename=None, vmin=None, vm
     unfolded onto the fault plane (along strike vs down dip). Faces with NaN
     (e.g. FSP of opened faces) are grey.
 
+    :param vmin, vmax: color range in the units of the file (bar for the stresses), None: the range of the field
     :param png_filename: output file, default <vtu without extension>_<field>.png
     :return: png_filename
     """
@@ -429,7 +438,9 @@ def plot_fault_field(vtu_filename, field='FSP', png_filename=None, vmin=None, vm
     m = meshio.read(vtu_filename)
     if field not in m.cell_data:
         raise KeyError('%s is not in %s (run postprocess_case first?)' % (field, vtu_filename))
-    values = np.concatenate(m.cell_data[field]).astype(float)
+    scale = plot_scale(field)
+    values = np.concatenate(m.cell_data[field]).astype(float) * scale
+    vmin, vmax = (None if v is None else v * scale for v in (vmin, vmax))  # given in the units of the file
     strike, dip = fault_plane_axes(np.concatenate(m.cell_data['normal']).mean(axis=0))
     uv = np.column_stack([m.points @ strike, m.points @ dip])
     uv -= uv.min(axis=0)
@@ -626,14 +637,14 @@ def plot_fault_dip_profiles(case_dir, strike=None, steps=None, friction=0.6, coh
     column = column[np.argsort(depth[column])]
     z = depth[column]
 
-    panels = [(['pressure'], 'pore pressure [bar]'),
+    panels = [(['pressure'], 'pore pressure [MPa]'),
               (['temperature'], 'temperature [K]'),
-              (['sigma_n'], 'total normal stress $\\sigma_n$ [bar]'),
-              (['sigma_n_eff'], "effective normal stress $\\sigma'_n$ [bar]"),
-              (['tau_dip', 'tau_strike'], 'shear stress [bar]:\ndown dip (solid), along strike (dashed)'),
-              (['mcc'], 'Coulomb stress [bar]'),
-              (['mcc_signed'], 'Coulomb stress with the signed\ndown-dip shear [bar]'),
-              (['mcc_signed_up'], 'Coulomb stress with the signed\nup-dip shear [bar]'),
+              (['sigma_n'], 'total normal stress $\\sigma_n$ [MPa]'),
+              (['sigma_n_eff'], "effective normal stress $\\sigma'_n$ [MPa]"),
+              (['tau_dip', 'tau_strike'], 'shear stress [MPa]:\ndown dip (solid), along strike (dashed)'),
+              (['mcc'], 'Coulomb stress [MPa]'),
+              (['mcc_signed'], 'Coulomb stress with the signed\ndown-dip shear [MPa]'),
+              (['mcc_signed_up'], 'Coulomb stress with the signed\nup-dip shear [MPa]'),
               (['FSP'], 'FSP [-]')]
     panels = [panel for panel in panels if panel[0][0] in res_last]  # no temperature in isothermal runs
     fields = [name for name in DIP_PROFILE_FIELDS if name in res_last]
@@ -650,7 +661,8 @@ def plot_fault_dip_profiles(case_dir, strike=None, steps=None, friction=0.6, coh
         label = 'step %d' % step + (', t = %.2f y' % (times[step] / 365.25) if step in times else '')
         for ax, (names, _) in zip(axes, panels):
             for name, ls in zip(names, ['-', '--']):
-                ax.plot(res[name][column], z, ls, lw=lw, color=color, label=label if ls == '-' else None)
+                ax.plot(res[name][column] * plot_scale(name), z, ls, lw=lw, color=color,
+                        label=label if ls == '-' else None)
         table.append(np.column_stack([np.full(z.size, step), z] + [res[name][column] for name in fields]))
 
     axes[panel_of['mcc']].axvline(0., color='k', lw=1, ls=':')
@@ -673,8 +685,8 @@ def plot_fault_dip_profiles(case_dir, strike=None, steps=None, friction=0.6, coh
     handles, labels = axes[-1].get_legend_handles_labels()
     fig.legend(handles + band_handles, labels + [h.get_label() for h in band_handles], fontsize=8,
                loc='lower center', ncol=len(handles + band_handles))
-    fig.suptitle('%s: fault dip profile at along strike %.0f m (friction %g, cohesion %g bar)'
-                 % (os.path.basename(os.path.normpath(case_dir)), strike, friction, cohesion))
+    fig.suptitle('%s: fault dip profile at along strike %.0f m (friction %g, cohesion %g MPa)'
+                 % (os.path.basename(os.path.normpath(case_dir)), strike, friction, cohesion * BAR_TO_MPA))
     fig.tight_layout(rect=(0, 0.06, 1, 1))
 
     if png_filename is None:
