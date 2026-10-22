@@ -31,7 +31,12 @@ from workflows.executor import (
     realization_hash,
     run_members,
 )
-from workflows.journal import StudyStore, atomic_write_json, provenance
+from workflows.journal import (
+    StudyStore,
+    atomic_write_json,
+    member_fingerprint,
+    provenance,
+)
 from workflows.members import Parameterization, jsonable
 from workflows.objectives import GENERIC
 from workflows.spec import SpecError, StudySpec
@@ -97,7 +102,10 @@ def run_exhaustive(
     snapshot = adapter.snapshot(store.root / "inputs")
     geometry = adapter.geometry(snapshot)
     store.write_geometry(geometry)
-    prov = provenance()
+    prov = provenance(
+        sources=(spec.model.adapter, spec.model.model_dir),
+        patch_dir=store.root / "provenance" / "run",
+    )
     prov["input_hashes"] = snapshot.files
     identities = (
         spec.identities(prov)
@@ -131,7 +139,7 @@ def run_exhaustive(
             observation=spec.observations.__dict__,
             spec_hash=identities["workflow_run_hash"],
             input_hash=snapshot.hash,
-            binary_fingerprint=prov.get("engine_fingerprint") or "unknown",
+            binary_fingerprint=member_fingerprint(prov),
         )
         for m in members
     ]
@@ -373,7 +381,10 @@ def run_grid(spec: StudySpec, study_root, executor=None, resume: bool = True) ->
         raise SpecError(
             ["$.parameters: a field parameter needs an adapter with a geometry"]
         )
-    prov = provenance()
+    prov = provenance(
+        sources=(spec.model.adapter, spec.model.model_dir),
+        patch_dir=store.root / "provenance" / "run",
+    )
     prov["input_hashes"] = snapshot.files
     identities = (
         spec.identities(prov)
@@ -407,7 +418,7 @@ def run_grid(spec: StudySpec, study_root, executor=None, resume: bool = True) ->
             observation=spec.observations.__dict__,
             spec_hash=identities["workflow_run_hash"],
             input_hash=snapshot.hash,
-            binary_fingerprint=prov.get("engine_fingerprint") or "unknown",
+            binary_fingerprint=member_fingerprint(prov),
         )
         for name, realization in unique.items()
     ]

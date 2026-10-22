@@ -1,41 +1,46 @@
 ---
 name: ensemble-study-open-darts
-description: Design, run, and analyze ensemble, sensitivity, and uncertainty-quantification studies of open-DARTS models with the in-repo workflows package (LHS, Sobol, Morris, Saltelli designs; isolated per-member runs; resume of finished members; bootstrap percentiles and sensitivity indices). Use for P10/P50/P90, parametric sensitivity, screening, or any request to run many realizations of a model.
+description: Run ensemble, sensitivity, and uncertainty-quantification studies of open-DARTS models with the in-repo workflows package (LHS, Sobol, Morris, Saltelli designs; isolated per-member runs; resume of finished members; bootstrap percentiles and sensitivity indices; figures). Use for P10/P50/P90, parametric sensitivity, screening, or any request to run many realizations of a model; the domain knowledge (which design and size, which prior, what to report) is in reservoir-simulation-knowledge.
 ---
 
-# Ensemble study
+# Ensemble study with `workflows`
 
-Use this skill when a question needs many simulations of one model under varied inputs.
-The `references/` files named below are in the folder of this file; read them, they are short.
-Preserve existing file line endings; never make line-ending-only changes.
+Read `reservoir-simulation-knowledge` first (designs and sample sizes, priors, member gates,
+reporting); members with generated property fields also need `geology-knowledge` and
+`geomodel-open-darts` of the application repository agentic-clrm. This file is how to run the
+study here. The `references/` files named
+below are in the folder of this file. Preserve existing file line endings; never make
+line-ending-only changes.
 
 ## Invariants (do not trade these for speed)
 
 - Invoke only `PYTHONPATH=<repo> <env>/bin/python -m workflows ...` (see `workflows/docs/study-substrate.md`).
-- One process per simulation, snapshotted inputs, lean outputs; the executor enforces this — do not
-  loop `model.run()` in one process to "save time".
+- One process per simulation, snapshotted inputs (the testbench adapters hash their store files in
+  place instead), lean outputs; the executor enforces this — do not
+  loop `model.run()` in one process to "save time". The doublet adapter's Egg fields are neither
+  snapshotted nor hashed, so a changed field goes unnoticed and finished members are reused: keep
+  the store unchanged during and between the runs of a study.
 - Run `estimate` and state planned simulations, wall time, disk **before** `run`.
 - Failed members are journaled and never resampled; report failures with their class.
-- Report P10 as the 10th percentile (statistical convention) with its bootstrap interval.
+- Percentiles, intervals and indices come from `analysis.json`; never recompute them by hand.
 - Never read `workflows/evals/truth/`.
 
 ## Steps
 
-1. Read `references/experimental-design.md`; pick the design from the question (screening →
-   Morris; variance decomposition → Saltelli; distribution/percentiles → LHS or Sobol).
-2. Read `references/priors-and-parameterization.md`; choose families and ranges, prefer log
-   scales for permeability and multipliers; keep the dimension small enough for the budget.
-3. Write `study.json` (example below), then `estimate`: it checks the spec and the parameter
+1. Pick the design the knowledge skill prescribes; `references/experimental-design.md` gives its
+   keys and simulation counts. Pick the parameter families and the keys they reach
+   (`references/priors-and-parameterization.md`).
+2. Write `study.json` (example below), then `estimate`: it checks the spec and the parameter
    targets against the adapter and lists the problems it finds (exit status 2; fix them and run
    it again), else prints the planned simulations; adjust `n` (power of two for Sobol/Saltelli)
    or the parameter set.
-4. `run` in the foreground: it returns when every member has finished and prints the analysis and
+3. `run` in the foreground: it returns when every member has finished and prints the analysis and
    its wall time (`elapsed_s`); progress lines go to stderr. In a new study the first member runs
    alone and its failure stops the run (exit status 3, the error in `failures`), so no separate
    smoke study is needed. A run takes minutes: if your tool returns before it ends, wait for that
    command, or issue the same command again: it waits for the running study and then reuses its
    finished members (also after an interruption). Never start a second copy in the background.
-5. Report per `references/analysis-and-reporting.md`.
+4. Report from the output; `references/analysis-and-reporting.md` says where each number is.
 
 ## Commands
 
@@ -85,13 +90,15 @@ a figure.
 
 Adapters (`model.adapter` in `study.json`): `workflows.adapters.brugge_proxy` (`models/Uniform_Brugge`),
 `workflows.adapters.testbench` (Egg and Johansen of a testbench checkout, `model_dir` =
-`<testbench>/models/egg` or `.../johansen`, needs `TESTBENCH_STORE`), `workflows.adapters.georising`
-(geothermal doublet `models/GeoRising`). The realization keys and the observed quantities of the
-last two are listed in their module docstrings (Brugge proxy: `workflows/docs/study-substrate.md`);
-read them before writing `study.json`. A parameter reaches a scalar key through `args.target`;
-`wells` and `well_ij` take a dict or a list and have no parameter family yet. Limits declared there
-(the doublet spacing of 600 to 1,200 m, the Johansen injector BHP cap) belong to the problem: keep
-the ranges inside them and never raise them; the adapter refuses a member beyond them. Other models
+`<testbench>/models/egg` or `.../johansen`, needs `TESTBENCH_STORE`; `$WORKFLOWS_TESTBENCH` in
+`model_dir` is expanded), `workflows.adapters.georising` (geothermal doublet `models/GeoRising`),
+and the adapters of the application repository (`clrm.adapters.johansen4d`: Johansen with seismic
+maps). The realization keys and the observed quantities of the testbench and doublet adapters are
+listed in their module docstrings (Brugge proxy: `workflows/docs/study-substrate.md`); read them
+before writing `study.json`. A parameter reaches a scalar key through `args.target`; `wells` and
+`well_ij` take a dict or a list and have no parameter family yet. Limits declared there (the
+doublet spacing of 600 to 1,200 m, the Johansen injector BHP cap) belong to the problem: keep the
+ranges inside them and never raise them; the adapter refuses a member beyond them. Other models
 need a `ModelAdapter` first (`workflows/adapter.py`).
 
 Compute: set `compute.max_workers` to the number of members to run at a time (at most the number of

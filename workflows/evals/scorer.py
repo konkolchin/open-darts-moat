@@ -103,5 +103,6 @@ def reference_from_study(workflow: str, study_dir: Path) -> dict:
     if workflow == "hm-esmda":
         with open(study_dir / "truth" / "truth.json", encoding="utf-8") as handle:
             truth = json.load(handle)
-        return {"x_true_log10_mean": float(np.mean(truth["x_true_log10"]))}
+        x_true = truth["x_true"] if "x_true" in truth else truth["x_true_log10"]
+        return {"x_true_log10_mean": float(np.mean(x_true))}
     raise ValueError(workflow)

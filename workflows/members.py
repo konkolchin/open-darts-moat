@@ -181,12 +181,153 @@ class LogPermField(Family):
         realization[self.target] = np.asarray(values, dtype=float)
 
 
+GEOSTAT_MODELS = ("exponential", "gaussian", "spherical")
+# len_scale of the GSTools model per practical range (correlation 0.05): exp(-3) for the
+# exponential model, exp(-pi/4 * 1.95^2) for the Gaussian, the sill itself for the spherical
+PRACTICAL_RANGE = {"exponential": 1.0 / 3.0, "gaussian": 1.0 / 1.95, "spherical": 1.0}
+
+
+@dataclass
+class GeostatField(Family):
+    """Correlated Gaussian field on the cell centroids of the adapter's geometry (GSTools).
+
+    One coordinate of the unit cube selects the seed. ``range_m`` are practical ranges (correlation
+    0.05) along the horizontal major axis, the horizontal minor axis and the vertical;
+    ``azimuth_deg`` turns the major axis from the x axis. A cell's value is ``mean + trend +
+    std * score``; with ``transform`` ``"log10"`` the property is 10 to that power. ``trend`` names
+    a per-cell mean in the geometry (``geometry["trends"]``), ``bounds`` clip the property, and
+    ``derive`` adds realization keys that follow the property's deviation from its mean (and
+    trend): ``{"permx": {"base": "log10_permx", "slope": 6.5}}`` gives ``log10(permx) = base +
+    slope * (property - mean - trend)``, with ``base`` a number or the name of a trend, so the
+    data set's values are kept where the property is not perturbed. The realization carries the
+    property per active cell in the adapter's cell order; ``sample_scores`` and ``physical``
+    serve the ensemble smoother.
+    """
+
+    mean: float = 0.0
+    std: float = 1.0
+    range_m: list = field(default_factory=lambda: [1000.0, 1000.0, 10.0])
+    azimuth_deg: float = 0.0
+    model: str = "exponential"
+    transform: str = "linear"
+    bounds: list | None = None
+    trend: str | None = None
+    derive: dict = field(default_factory=dict)
+    centroids: np.ndarray | None = field(default=None, repr=False)
+    _trend: np.ndarray | None = field(default=None, repr=False)
+    _bases: dict = field(default_factory=dict, repr=False)
+
+    def __post_init__(self):
+        if self.model not in GEOSTAT_MODELS:
+            raise ValueError(f"GeostatField model must be one of {GEOSTAT_MODELS}")
+        if self.transform not in ("linear", "log10"):
+            raise ValueError("GeostatField transform must be 'linear' or 'log10'")
+        ranges = list(self.range_m)
+        if len(ranges) != 3 or any(r <= 0 for r in ranges):
+            raise ValueError("GeostatField range_m needs three positive ranges [m]")
+        if self.std <= 0:
+            raise ValueError("GeostatField std must be positive")
+        if self.bounds is not None and (
+            len(self.bounds) != 2 or self.bounds[0] >= self.bounds[1]
+        ):
+            raise ValueError("GeostatField bounds must be [low, high] with low < high")
+        for key, rule in self.derive.items():
+            ok = (
+                isinstance(rule, dict)
+                and set(rule) == {"base", "slope"}
+                and isinstance(rule["base"], str | int | float)
+                and isinstance(rule["slope"], int | float)
+            )
+            if not ok or key == self.target:
+                raise ValueError(
+                    f'GeostatField derive.{key} needs {{"base": <number or trend>, '
+                    '"slope": <number>}} for another key'
+                )
+
+    def set_geometry(self, geometry: dict) -> None:
+        self.centroids = np.asarray(geometry["centroids"], dtype=float)
+        trends = geometry.get("trends", {})
+
+        def trend_of(name: str, what: str) -> np.ndarray:
+            if name not in trends:
+                raise ValueError(
+                    f"GeostatField {what} {name!r} is not in the adapter geometry "
+                    f"(available: {sorted(trends)})"
+                )
+            values = np.asarray(trends[name], dtype=float)
+            if values.shape != (self.centroids.shape[0],):
+                raise ValueError(
+                    f"GeostatField {what} {name!r} has not one value per cell"
+                )
+            return values
+
+        self._trend = trend_of(self.trend, "trend") if self.trend is not None else None
+        self._bases = {
+            key: trend_of(rule["base"], f"derive.{key}.base")
+            if isinstance(rule["base"], str)
+            else float(rule["base"])
+            for key, rule in self.derive.items()
+        }
+
+    def _covariance(self):
+        import gstools as gs
+
+        cls = {
+            "exponential": gs.Exponential,
+            "gaussian": gs.Gaussian,
+            "spherical": gs.Spherical,
+        }[self.model]
+        scale = PRACTICAL_RANGE[self.model]
+        return cls(
+            dim=3,
+            var=1.0,
+            len_scale=[scale * float(r) for r in self.range_m],
+            angles=[math.radians(self.azimuth_deg)],
+        )
+
+    def scores(self, seed: int) -> np.ndarray:
+        """Standard-normal correlated field for ``seed`` on the centroids."""
+        import gstools as gs
+
+        if self.centroids is None:
+            raise RuntimeError("GeostatField needs adapter geometry (cell centroids)")
+        srf = gs.SRF(self._covariance(), mean=0.0, seed=int(seed))
+        return np.asarray(srf(tuple(self.centroids.T)), dtype=float)
+
+    def sample_scores(self, rng: np.random.Generator, n: int) -> np.ndarray:
+        """``n`` prior draws of the per-cell scores (seeds from ``rng``)."""
+        seeds = rng.integers(0, 2**31 - 1, size=n)
+        return np.array([self.scores(int(s)) for s in seeds])
+
+    def physical(self, scores: np.ndarray) -> dict:
+        """Realization keys of one score vector: the property and its derived keys."""
+        centre = self.mean + (self._trend if self._trend is not None else 0.0)
+        value = centre + self.std * np.asarray(scores, dtype=float)
+        if self.transform == "log10":
+            value, centre = 10.0**value, 10.0**centre
+        if self.bounds is not None:
+            value = np.clip(value, self.bounds[0], self.bounds[1])
+        out = {self.target: value}
+        for key, rule in self.derive.items():
+            base = self._bases[key] if hasattr(self, "_bases") else float(rule["base"])
+            out[key] = 10.0 ** (base + float(rule["slope"]) * (value - centre))
+        return out
+
+    def from_unit(self, u):
+        seed = int(math.floor(float(np.asarray(u, dtype=float)[0]) * (2**31 - 2)))
+        return self.scores(seed)
+
+    def contribute(self, realization, values):
+        realization.update(self.physical(values))
+
+
 FAMILIES = {
     "ScalarParam": ScalarParam,
     "IndexParam": IndexParam,
     "LogScalarParam": LogScalarParam,
     "MultiplierField": MultiplierField,
     "LogPermField": LogPermField,
+    "GeostatField": GeostatField,
 }
 
 
@@ -217,7 +358,7 @@ class Parameterization:
                 takes = [
                     f.name
                     for f in fields(FAMILIES[spec.family])
-                    if f.name not in ("name", "centroids")
+                    if f.name not in ("name", "target", "centroids")
                     and not f.name.startswith("_")
                 ]
                 unknown = sorted(set(args) - set(takes))
@@ -232,6 +373,12 @@ class Parameterization:
             # without geometry a field has its dimension (cost estimates) but cannot be sampled
             if isinstance(family, LogPermField) and geometry is not None:
                 family.set_centroids(geometry["centroids"])
+            if isinstance(family, GeostatField) and geometry is not None:
+                try:
+                    family.set_geometry(geometry)
+                except ValueError as exc:
+                    problems.append(f"{where}: {exc}")
+                    continue
             families.append(family)
         if problems:
             raise SpecError(problems)
@@ -265,6 +412,7 @@ DEFAULT_TARGETS = {
     "LogScalarParam": "tran_multiplier",
     "MultiplierField": "tran_multiplier",
     "LogPermField": "permx",
+    "GeostatField": "poro",
 }
 
 

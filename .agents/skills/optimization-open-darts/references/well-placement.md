@@ -6,10 +6,12 @@ position as a decision key (the Johansen injector column `well_ij`, the doublet 
 
 Design keys: `well` (name to relocate), `objective` (only `cumulative_oil` is implemented; the
 key is echoed, not switched on), `min_spacing_m`, `max_candidates` (seeded subset; omit for all
-feasible cells). Parameters: one entry `{"name": "<well>", "family": "ScalarParam",
-"args": {"target": "well_xyz"}}` naming the relocated well (the schema requires a parameter; the
-driver takes the well from `design.well`). Observations give producers, quantities and report
-times.
+feasible cells), `n_candidates` (the expected number of feasible cells; only `estimate` reads it),
+`producers` (the wells whose oil rates the objective sums; default: `observations.wells`).
+`estimate` needs `max_candidates` or `n_candidates`, since the feasible cells are known only once
+the geometry is built; with neither it stops with a ValueError, not with a list of spec problems.
+`parameters`: `[]` (the driver takes the well from `design.well`). Observations give the wells,
+quantities and report times.
 
 Procedure (`workflows/optimize.py`): candidates = all active cells at ≥ `min_spacing_m` from
 every other well; baseline + each candidate simulated in isolated processes; `candidates.json`
@@ -20,9 +22,12 @@ Cost: `1 + n_candidates` simulations (431 cells on the proxy → about 1.2 h ser
 surrogate — see `drivers.md`.
 
 Rules:
-- Same report grid and horizon for every candidate.
+- One `observations.report_times` serves the baseline and every candidate, and the objective
+  integrates the producers' oil rates over it; the grid follows the report-grid rule that
+  `optimization-knowledge` points to.
 - Relocating a well keeps its controls; say so, or add a control study.
 - Vertical wells only (the adapter overrides the well's x, y and keeps the perforation logic
   of the model).
-- Report the best cell with its centroid and the top-5 spread; a flat top means the choice
-  is not resolved at this budget.
+- `optimize_summary.json` gives the best cell with its centroid (`best.cell`, `best.xyz`); the top
+  five are the feasible rows of `candidates.json` other than the baseline, ranked by `objective`
+  (the `ranking` figure lists them); whether the top is resolved follows the knowledge skill.

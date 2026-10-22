@@ -9,7 +9,13 @@ Egg keys: ``realization`` (index of a supplied permeability field, 0 is the base
 ``well_ij`` ({well: [i, j]}).
 Johansen keys (41x41x5 sector around the injector): ``fault_mult``, ``pv_mult``, ``rate_kg_day``,
 ``bhp_max``, ``perm_mult``, ``well_ij`` ([i, j] of the injector in the indices of the full grid, 28
-to 68; the data set has it at [48, 48]).
+to 68; the data set has it at [48, 48]), and the per-cell arrays ``poro`` and ``permx`` (one value
+per active cell in the order of ``geometry()``; ``permx`` also sets PERMY and, at a tenth, PERMZ).
+``geometry()`` gives the sector's cell centroids, thickness, (i, j, k), the trends ``poro`` and
+``log10_permx`` of the data set, the injector and the cell columns (``columns``: ``xy`` per column
+and ``cell_column`` per cell), which a field family and a map operator use; ``run`` records the
+pressure and CO2 saturation of every cell at each report time in ``model.states`` for such an
+operator (an adapter of the application computes map quantities from them).
 The Johansen injector BHP is capped at 90 % of the fracture pressure at its top perforation (464 bar
 at the 3,032 m of the data set's well), the form of the US EPA Class VI rule, with an assumed
 fracture gradient (the data set has none). ``bhp_max`` defaults to the cap and may only lower it.
@@ -43,6 +49,7 @@ so far, 0 before the first one ends; the benchmark limit is 2,000) and ``co2_in_
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -52,6 +59,35 @@ import numpy as np
 from workflows.adapter import SNAPSHOT_NAME, InputSnapshot, ModelAdapter
 from workflows.journal import atomic_write_json, file_sha256
 from workflows.spec import ObservationSpec
+
+
+def johansen_cells(model) -> dict:
+    """Active cells of a constructed Johansen sector from its grid arrays: global indices
+    (``active``, the cell order of the model), 0-based ``i``, ``j``, ``k``, centre ``x``, ``y``,
+    ``z`` [m] (depth) and thickness ``dz`` [m] from COORD and ZCORN."""
+    nx, ny, nz = model.dims
+    arrays = model.grid_arrays
+    actnum = np.asarray(arrays.get("ACTNUM", np.ones(nx * ny * nz)), dtype=float)
+    active = np.flatnonzero(actnum > 0)
+    i, j, k = active % nx, (active // nx) % ny, active // (nx * ny)
+    _, centre = model.column_geometry()  # (ny, nx, 2)
+    zc = np.asarray(arrays["ZCORN"], dtype=float).reshape(2 * nz, 2 * ny, 2 * nx)
+    corners = zc.reshape(
+        nz, 2, ny, 2, nx, 2
+    )  # (k, top/bottom, j, south/north, i, west/east)
+    top = corners[:, 0].mean(axis=(2, 4)).reshape(-1)
+    bottom = corners[:, 1].mean(axis=(2, 4)).reshape(-1)
+    return {
+        "active": active,
+        "i": i,
+        "j": j,
+        "k": k,
+        "x": centre[j, i, 0],
+        "y": centre[j, i, 1],
+        "z": 0.5 * (top + bottom)[active],
+        "dz": (bottom - top)[active],
+    }
+
 
 # cells i 28 to 68, j 28 to 68, k 6 to 10 of the full grid
 JOHANSEN_BOX = (28, 68, 28, 68, 6, 10)
@@ -75,11 +111,12 @@ FRACTURE_GRADIENT, FRACTURE_SHARE = 0.17, 0.9
 # realization keys per model folder
 KEYS = {
     "egg": {"realization", "well_ij"},
-    "johansen": {*JOHANSEN_KNOBS, "perm_mult", "well_ij"},
+    "johansen": {*JOHANSEN_KNOBS, "perm_mult", "well_ij", "poro", "permx"},
     "unisim": {"realization", "cycle_days", "wag_ratio", "inj_bhp", "prod_bhp"},
 }
-# seconds per member for estimates (Johansen: 20 years; UNISIM: a few years of CO2-WAG)
-MEMBER_SECONDS = {"egg": (5.0, 60.0), "johansen": (5.0, 30.0), "unisim": (150.0, 600.0)}
+# seconds per member for estimates (Johansen: 10 years alone to the benchmark's 110 years with
+# a member on every core; UNISIM: a few years of CO2-WAG)
+MEMBER_SECONDS = {"egg": (5.0, 60.0), "johansen": (5.0, 90.0), "unisim": (150.0, 600.0)}
 # UNISIM-I-D well limits [bar] (testbench co2wag.BHP_INJ_MAX, BHP_PROD_MIN) and its number of images
 UNISIM_BHP, UNISIM_IMAGES = (343.2, 186.3), 500
 
@@ -165,6 +202,57 @@ class Adapter(ModelAdapter):
             return f"well_ij {ij} is less than 3 columns from the fault column {list(min(near))}"
         return None
 
+    def geometry(self, snapshot: InputSnapshot) -> dict | None:
+        """Johansen: cells of the sector (cached as ``geometry.json`` next to the snapshot);
+        ``None`` for the other models."""
+        if self.model_dir.name != "johansen":
+            return None
+        cache = Path(snapshot.root) / "geometry.json"
+        if cache.exists():
+            with open(cache, encoding="utf-8") as handle:
+                return json.load(handle)
+        files = self.inputs()
+        from model import Johansen
+
+        model = Johansen(files, box=JOHANSEN_BOX)  # constructed, not initialized
+        cells = johansen_cells(model)
+        i, j = cells["i"], cells["j"]
+        column = j * model.dims[0] + i
+        _, centre = model.column_geometry()
+        xy = centre.reshape(-1, 2)
+        wi, wj = model.well_ijk[0][0] - 1, model.well_ijk[0][1] - 1
+        perforated = (i == wi) & (j == wj)
+        perm = np.asarray(model.grid_arrays["PERMX"], dtype=float)[cells["active"]]
+        geometry = {
+            "n_cells": int(cells["active"].size),
+            "centroids": np.column_stack([cells["x"], cells["y"], cells["z"]]).tolist(),
+            "dz": cells["dz"].tolist(),
+            "ijk": np.column_stack([i, j, cells["k"]]).tolist(),
+            "trends": {
+                "poro": np.asarray(model.grid_arrays["PORO"], dtype=float)[
+                    cells["active"]
+                ].tolist(),
+                "log10_permx": np.log10(np.maximum(perm, 1e-3)).tolist(),
+            },
+            "wells": {
+                "INJ": {
+                    "xyz": [
+                        float(centre[wj, wi, 0]),
+                        float(centre[wj, wi, 1]),
+                        float(cells["z"][perforated].mean()),
+                    ],
+                    "ij": [  # in the indices of the full grid, as ``well_ij``
+                        int(model.well_ijk[0][0] + model.origin[0] - 1),
+                        int(model.well_ijk[0][1] + model.origin[1] - 1),
+                    ],
+                }
+            },
+            "columns": {"xy": xy.tolist(), "cell_column": column.tolist()},
+            "dims": list(model.dims),
+        }
+        atomic_write_json(cache, geometry)
+        return geometry
+
     def snapshot(self, snapshot_dir: str | Path) -> InputSnapshot:
         """Hash the store files under their logical names, independent of the store's path."""
         hashes = {k: file_sha256(p) for k, p in self.inputs().items() if p.is_file()}
@@ -213,6 +301,24 @@ class Adapter(ModelAdapter):
             knobs = {k: r[k] for k in JOHANSEN_KNOBS if k in r}
             model = Johansen(files, box=JOHANSEN_BOX, **knobs)
             arrays, mult = model.reservoir.arrays, r.get("perm_mult", 1.0)
+            if (
+                "poro" in r or "permx" in r
+            ):  # per active cell, in the order of geometry()
+                active = johansen_cells(model)["active"]
+                for key, names in (("poro", ("PORO",)), ("permx", ("PERMX", "PERMY"))):
+                    if key not in r:
+                        continue
+                    values = np.asarray(r[key], dtype=float)
+                    if values.shape != active.shape:
+                        raise ValueError(
+                            f"{key}: {values.size} values for {active.size} active cells"
+                        )
+                    for name in names:
+                        arrays[name] = np.array(arrays[name], dtype=float)
+                        arrays[name][active] = values
+                if "permx" in r:
+                    arrays["PERMZ"] = 0.1 * np.array(arrays["PERMX"], dtype=float)
+                model.check_cell_order = active
             for key in ("PERMX", "PERMY", "PERMZ"):
                 arrays[key] = mult * arrays[key]
             if "well_ij" in r:  # column in the indices of the full grid
@@ -220,6 +326,10 @@ class Adapter(ModelAdapter):
                 j = int(r["well_ij"][1]) - model.origin[1] + 1
                 model.well_ijk = [(i, j, k) for _, _, k in model.well_ijk]
         model.init(platform=os.environ.get("WORKFLOWS_PLATFORM", "cpu"))
+        if getattr(model, "check_cell_order", None) is not None and not np.array_equal(
+            model.local_to_global(), model.check_cell_order
+        ):
+            raise RuntimeError("the active cells are not in the order of geometry()")
         if self.model_dir.name == "johansen":  # the well head is the top perforation
             depth = model.reservoir.get_well("INJ").well_head_depth
             cap = FRACTURE_SHARE * FRACTURE_GRADIENT * depth
@@ -236,7 +346,7 @@ class Adapter(ModelAdapter):
     def run(self, model, report_times) -> None:
         """Run to each report time; Johansen rows (BHP, ``plume_metrics``) and UNISIM rows
         (``field_metrics``) come from the state."""
-        model.rows, current = [], 0.0
+        model.rows, model.states, current = [], [], 0.0
         if self.model_dir.name == "johansen":  # the initial state holds a trace of CO2
             initial = model.plume_metrics()
         for target in report_times:
@@ -266,11 +376,24 @@ class Adapter(ModelAdapter):
                 )
                 row["co2_mass_fault_columns_kg"] -= initial["co2_mass_fault_columns_kg"]
                 model.rows.append(row)
+                p, _, sg, _, _ = model.reservoir_state()
+                model.states.append(
+                    {
+                        "time": current,
+                        "p": p.astype(np.float32),
+                        "sg": sg.astype(np.float32),
+                    }
+                )
 
     def observe(self, model, observation: ObservationSpec | None) -> dict:
         """Well-table columns at the report times (Egg: ``tbkit.report``, the others: ``run``)."""
         if observation is None:
             return {"time": [], "values": {}}
+        if observation.maps:
+            raise RuntimeError(
+                "map quantities need an adapter that computes them from the states "
+                "(the application's adapters, e.g. clrm.adapters.johansen4d)"
+            )
         import pandas as pd
 
         if self.model_dir.name == "egg":

@@ -239,6 +239,14 @@ class AnalysisTests(unittest.TestCase):
             check_targets(Parameterization.from_specs(specs), Adapter())
         # 'value' (default target) unknown, inj_temp set twice
         self.assertEqual(len(caught.exception.problems), 2)
+        field = ParameterSpec(
+            "poro",
+            "GeostatField",
+            {"target": "rate", "derive": {"permx": {"base": 2.0, "slope": 6.5}}},
+        )
+        with self.assertRaises(SpecError) as caught:  # a derived key is a target too
+            check_targets(Parameterization.from_specs([field]), Adapter())
+        self.assertIn("'permx'", caught.exception.problems[0])
 
     def test_percentiles_at_every_report_time_and_members_not_run(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,11 +1,12 @@
 ---
 name: optimization-open-darts
-description: Optimize open-DARTS well placement and controls (EOR, gas/CO2 injection, CO2 storage, geothermal) with the in-repo workflows package; a grid driver over any decisions of an adapter (spacing, azimuth, rates, injector column, WAG schedule) evaluated on common uncertainty scenarios with tool-computed objectives (NPV, CO2 stored, cumulatives) and constraints, exhaustive cell placement, feasibility rules, regret, post-validation; adjoint, derivative-free and surrogate drivers are planned. Use for well placement, injection/production strategy, NPV, storage or recovery maximization.
+description: Optimize open-DARTS well placement and controls (EOR, gas/CO2 injection, CO2 storage, geothermal) with the in-repo workflows package; a grid driver over any decisions of an adapter (spacing, azimuth, rates, injector column, WAG schedule) evaluated on common uncertainty scenarios with tool-computed objectives (NPV, CO2 stored, cumulatives) and constraints, exhaustive cell placement, feasibility rules, regret, post-validation; adjoint, derivative-free and surrogate drivers are planned. Use for well placement, injection/production strategy, NPV, storage or recovery maximization; the domain knowledge (formulation, robust objectives, picking a winner, budget) is in optimization-knowledge.
 ---
 
 # Optimization
 
-Use this skill to maximize a simulated objective over placement or control decisions.
+Read `optimization-knowledge` first (formulation, robust objectives, the statistics of picking a
+winner, budget); this file is how to run the search here.
 Preserve existing file line endings; never make line-ending-only changes.
 
 ## Invariants
@@ -15,14 +16,16 @@ Preserve existing file line endings; never make line-ending-only changes.
   the baseline (and the regret against a reference when one exists), not the raw objective alone.
 - The objective is computed by the tool (`design.objective`), never by your own scripts over
   member files; every proposed optimum comes from simulations (surrogate values are never results).
-- Cumulative quantities and NPV are integrals over the report times; make the report grid fine
-  enough (yearly, or ≤ 1/10 of the horizon) and identical for all candidates.
+- Cumulatives from rates (`cumulative`, `cumulative_oil`) and NPV are integrals over the report
+  times (`observations.report_times`, one grid for all candidates); the grid follows the
+  report-grid rule the knowledge skill points to. Cumulatives the adapter reports (read with
+  `final`) are taken at the last report time.
 - One process per simulation; `estimate` before `run`; never read `workflows/evals/truth/`.
 
 ## Steps
 
-1. Read `references/problem-formulation.md`; write down objective, decision variables with their
-   bounds, uncertain parameters, constraints, horizon, report times and the simulation budget.
+1. Formulate the problem as the knowledge skill says; `references/problem-formulation.md` maps
+   each element to the keys of the tool and the declared limits of the adapters.
 2. Decisions that are realization keys of the adapter (spacing and azimuth, rates, an injector
    column, WAG settings, any control): `design.driver = "grid"`, read `references/grid.md` (keys,
    objectives, a complete `study.json`). Cell-by-cell placement on the Brugge proxy:
@@ -30,11 +33,13 @@ Preserve existing file line endings; never make line-ending-only changes.
 3. Write `study.json` (`workflow: "optimize"`), `estimate` (simulations against the budget, refused
    candidates), `run` (it blocks until done and prints the summary).
 4. With budget left, refine around the best: run the study folder again with new decision values
-   (keep the best among them); members already simulated are reused.
-5. Report the best decisions, the objective mean with its standard error and P10/P90 over the
-   scenarios, the margin to the runner-up, the baseline and the gain, constraint violations and
-   refused candidates, the quantities the question asks for (from `details` or the members), the
-   simulations used and the wall time.
+   (keep the best among them); members already simulated are reused while the code is unchanged.
+5. Report from `optimize_summary.json` (`references/grid.md`, Output): best decisions with mean,
+   standard error and the spread over scenarios the knowledge skill asks for (`p10` and `p90`, or
+   below its sample size the median and range, which only `candidates.json` holds), the margin to
+   the runner-up, baseline and gain, violations and refused candidates, the quantities the
+   question asks for (`final`, `details`), simulations and wall time; the verdict (resolved or
+   tie) follows the knowledge skill.
 
 ## Commands
 

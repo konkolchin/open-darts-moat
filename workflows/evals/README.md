@@ -13,7 +13,8 @@ Runs a skill-driven agent on hidden cases and scores it after exit (design secti
   accounting (wall;
   CPU and peak RSS from `/usr/bin/time` inside the sandbox because `bwrap --unshare-pid` hides
   descendants from the parent's rusage; CLI usage JSON with tokens and cost), `run.json`,
-  post-exit re-hashing. The CLI runner binds the `claude`/`node` install prefixes read-only,
+  post-exit re-hashing (hidden cases only: a prompt run returns before it and before the run
+  record). The CLI runner binds the `claude`/`node` install prefixes read-only,
   works from the repository root so project skills are discovered, and allow-lists tools
   explicitly (headless runs cannot prompt; the sandbox is the boundary). Only those tools exist,
   and commands run in the foreground with a Bash timeout as long as the run: `claude -p` ends
@@ -26,7 +27,11 @@ Runs a skill-driven agent on hidden cases and scores it after exit (design secti
   `ANTHROPIC_BASE_URL=https://api.anthropic.com` and `ANTHROPIC_API_KEY`.
 - The agent submits studies with `python -m workflows.evals.broker --spec ... --study ...`
   (socket from `WORKFLOWS_BROKER`); case prompts may use `{repo}`, `{python}`, `{run_dir}`.
-- `scorer.py`: gates-based scoring against `truth/<case>/reference.json` (hidden).
+- `scorer.py`: gates-based scoring against `truth/<case>/reference.json` (hidden); every score
+  carries `score_version` (`workflows/spec.py:SCORE_VERSION`). Version 0.2.0 (15 October 2026)
+  scores hm-esmda with the noise-aware coverage of `gates_version` 0.3.0; the
+  `hm-proxy-twin-smoke` reference and its coverage threshold date from 0.1.0 and are to be
+  regenerated before hm scores of the two versions are compared.
 - `trace.py`: `python -m workflows.evals.trace <run root or transcript>`: context, model calls
   with tokens and actions, failed commands, tokens per task, from the Codex session file or
   the Claude Code transcript.

@@ -21,6 +21,7 @@ from workflows.spec import (
 PROVENANCE = {
     "input_hashes": {"a": "1"},
     "engine_fingerprint": "e",
+    "source_fingerprint": "src0",
     "code_revision": "c",
     "dependency_lock": {},
 }
@@ -152,6 +153,10 @@ class StudySpecTests(unittest.TestCase):
         self.assertNotEqual(other_reference.truth_generation_hash(PROVENANCE), truth)
         other_inputs = dict(PROVENANCE, input_hashes={"a": "2"})
         self.assertNotEqual(spec.truth_generation_hash(other_inputs), truth)
+        edited = dict(
+            PROVENANCE, source_fingerprint="src1"
+        )  # a source edit is another truth
+        self.assertNotEqual(spec.truth_generation_hash(edited), truth)
         with self.assertRaises(KeyError):
             spec.truth_generation_hash({"input_hashes": {}})
         with self.assertRaises(ValueError):

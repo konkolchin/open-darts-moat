@@ -5,8 +5,8 @@ Repository-local Python package for the agentic workflows (design:
 and is not packaged or installed separately.
 
 ```bash
-export REPO=/oahu/data/avnovikov/open-darts-skills
-PYTHONPATH=$REPO /oahu/data/avnovikov/mambaforge/envs/skills/bin/python -m unittest discover -s $REPO/workflows/tests -v
+export REPO=/home/avnovikov/open-darts-skills
+PYTHONPATH=$REPO /home/avnovikov/miniconda3/envs/skills/bin/python -m pytest -q $REPO/workflows/tests
 ```
 
 Status: implementation steps 2-8 of the design are in place. `spec.py` (study document, schema,
@@ -14,8 +14,8 @@ identities, seed ledger), `journal.py` (study directory, atomic manifests, journ
 `cost.py` (simulation counts, worker sizing, estimates), `adapter.py` + `adapters/`
 (model lifecycle; Brugge proxy, testbench Egg, Johansen and the UNISIM CO2-WAG bed, GeoRising doublet), `members.py` (parameter families, log-perm field),
 `executor.py` (one process per simulation, walltime, retries, rusage), `ensemble.py` (LHS, Sobol,
-Morris, Saltelli; bootstrap percentiles and indices), `esmda.py` (ES-MDA over dageo, diagonal
-noise, spatial localization, twin truths, gates), `optimize.py` (exhaustive well placement; a grid over decisions on common scenarios with constraints),
+Morris, Saltelli; bootstrap percentiles, indices without intervals), `esmda.py` (ES-MDA over
+dageo, map errors whitened with their correlation, spatial localization, twin truths, gates), `optimize.py` (exhaustive well placement; a grid over decisions on common scenarios with constraints),
 `objectives.py` (objectives computed from the observations),
 `gates.py`, `cli.py` (`python -m workflows estimate|run|truth|analyze`), `plotting.py` (style and
 command line of the figure scripts in the study skills), `evals/` (sandboxed,
@@ -30,8 +30,8 @@ folder is writable, and the agent's login is mounted into a scratch HOME. The sa
 `bwrap`, or Apptainer where `bwrap` is blocked (Ubuntu 24.04). A prompt run is not scored.
 
 ```bash
-export REPO=/home/avnovikov/open-darts-skills PY=/home/avnovikov/miniconda3/envs/clrm/bin/python
-export WORKFLOWS_TESTBENCH=/home/avnovikov/testbench TESTBENCH_STORE=/data/testbench-data
+export REPO=/home/avnovikov/open-darts-skills PY=/home/avnovikov/miniconda3/envs/skills/bin/python
+export WORKFLOWS_TESTBENCH=/home/avnovikov/testbench-clrm TESTBENCH_STORE=/data/testbench-data  # a checkout of testbench main
 cd $REPO
 # Claude Code with your Claude login
 PYTHONPATH=$REPO $PY -m workflows.evals.controller --runner claude --model claude-haiku-4-5-20251001 \

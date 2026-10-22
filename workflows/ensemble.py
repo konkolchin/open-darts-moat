@@ -17,7 +17,12 @@ from scipy.stats import qmc
 from workflows import cost
 from workflows.adapter import load_adapter
 from workflows.executor import IsolatedExecutor, MemberTask, run_members
-from workflows.journal import StudyStore, atomic_write_json, provenance
+from workflows.journal import (
+    StudyStore,
+    atomic_write_json,
+    member_fingerprint,
+    provenance,
+)
 from workflows.members import Parameterization, jsonable
 from workflows.spec import SpecError, StudySpec
 
@@ -111,19 +116,25 @@ def make_design(spec: StudySpec, dim: int) -> dict:
 
 
 def check_targets(parameterization: Parameterization, adapter) -> None:
-    """Refuse, before any member runs, a realization key that the adapter does not accept or that
-    several parameters set (a realization holds one value per key: the last would win)."""
+    """Refuse, before any member runs, a realization key (a target, or a key a field derives) that
+    the adapter does not accept or that several parameters set (a realization holds one value per
+    key: the last would win)."""
     keys = adapter.realization_keys()
-    targets = [f.target for f in parameterization.families]
+    targets = [
+        key
+        for f in parameterization.families
+        for key in (f.target, *getattr(f, "derive", {}))
+    ]
     problems = [
         f"$.parameters: several parameters set the realization key {t!r}"
         for t in sorted({t for t in targets if targets.count(t) > 1})
     ]
     problems += [
         f"$.parameters ({f.name}): {type(adapter).__module__} has no realization key "
-        f"{f.target!r}; set args.target to one of {sorted(keys)}"
+        f"{key!r}; use one of {sorted(keys)}"
         for f in parameterization.families
-        if keys is not None and f.target not in keys
+        for key in (f.target, *getattr(f, "derive", {}))
+        if keys is not None and key not in keys
     ]
     if problems:
         raise SpecError(problems)
@@ -139,7 +150,10 @@ def prepare(spec: StudySpec, study_root: str | Path) -> tuple:
     geometry = adapter.geometry(snapshot) if hasattr(adapter, "geometry") else None
     parameterization = Parameterization.from_specs(spec.parameters, geometry)
     design = make_design(spec, parameterization.dim)
-    prov = provenance()
+    prov = provenance(
+        sources=(spec.model.adapter, spec.model.model_dir),
+        patch_dir=store.root / "provenance" / "run",
+    )
     prov["input_hashes"] = snapshot.files
     manifest = {
         "identities": spec.identities(prov)
@@ -161,7 +175,7 @@ def member_tasks(
     store: StudyStore, spec: StudySpec, snapshot, parameterization, design
 ) -> list:
     manifest = store.read_manifest()
-    fingerprint = manifest["provenance"].get("engine_fingerprint") or "unknown"
+    fingerprint = member_fingerprint(manifest["provenance"])
     tasks = []
     for index, point in enumerate(design["points"]):
         member = f"m{index:05d}"
@@ -349,6 +363,8 @@ def analyze(study_root: str | Path) -> dict:
         if len(missing) < len(rows)
         else []
     )
+    # map quantities (a vector per report time) have no percentiles
+    keys = [k for k in keys if k not in spec.observations.maps]
     for key in keys:
         matrix = np.array(
             [r["values"][key] if r is not None else [np.nan] * len(times) for r in rows]

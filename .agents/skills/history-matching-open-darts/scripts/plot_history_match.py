@@ -42,8 +42,16 @@ def load(study: Path) -> dict:
     if not steps:
         sys.exit(f"{study}: no data_step*.npy; has the assimilation run?")
     series = {}
-    for column, (well, quantity, k) in enumerate(truth["entries"]):
-        series.setdefault(f"{well}:{quantity}", []).append((column, int(k)))
+    for column, entry in enumerate(truth["entries"]):
+        # (key, report time, map element or -1); studies before the maps: (well, quantity, k)
+        key, k, j = (
+            (f"{entry[0]}:{entry[1]}", entry[2], -1)
+            if isinstance(entry[1], str)
+            else entry
+        )
+        if j < 0:
+            series.setdefault(key, []).append((column, int(k)))
+    x_true = truth.get("x_true", truth.get("x_true_log10"))
     return {
         "spec": spec,
         "data": [np.load(study / f"data_step{k}.npy") for k in steps],
@@ -63,9 +71,7 @@ def load(study: Path) -> dict:
         "clean": np.asarray(truth["d_clean"], dtype=float)
         if "d_clean" in truth
         else None,
-        "x_true": np.asarray(truth["x_true_log10"], dtype=float)
-        if "x_true_log10" in truth
-        else None,
+        "x_true": None if x_true is None else np.asarray(x_true, dtype=float),
     }
 
 
@@ -364,11 +370,14 @@ def triangulation(x, y):
 
 
 def field_layer(s, args):
-    """Centers and selection of the cells of one layer (``--layer``, from the top)."""
+    """Centers and selection of the cells of one layer (``--layer``, from the top): the grid layer
+    ``k`` of ``geometry["ijk"]`` when given (dipping grids), else one depth level."""
     centers = np.asarray(s["geometry"]["centroids"], dtype=float)
-    levels = np.unique(np.round(centers[:, 2], 3))
+    ijk = s["geometry"].get("ijk")
+    layer = np.asarray(ijk)[:, 2] if ijk is not None else np.round(centers[:, 2], 3)
+    levels = np.unique(layer)
     level = levels[min(args.layer, len(levels) - 1)]
-    keep = np.isclose(np.round(centers[:, 2], 3), level)
+    keep = layer == level
     text = f" (layer {args.layer + 1} of {len(levels)})" if len(levels) > 1 else ""
     return centers[keep], keep, text
 

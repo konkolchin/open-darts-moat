@@ -1,35 +1,43 @@
 ---
 name: history-matching-open-darts
-description: History-match open-DARTS models to well data (rates, BHP, temperature) with ES-MDA (dageo) or adjoint gradients using the in-repo workflows package; twin-test truths, observation conventions, localization, and validity gates (held-out RMSE, coverage, spread). Use for calibration, data assimilation, inversion, or matching production history.
+description: History-match open-DARTS models to well data (rates, BHP, temperature) and map data (time-lapse seismic attributes) with ES-MDA (dageo) through the in-repo workflows package - twin truths, the observation spec and its noise, localization, the gates it reports, figures; adjoint gradients as a verified spike. Use for calibration, data assimilation, inversion or matching production history; the domain knowledge (ensemble size, steps, localization, noise, reading the gates) is in data-assimilation-knowledge.
 ---
 
-# History matching
+# History matching with `workflows`
 
-Use this skill to calibrate uncertain model inputs against observed well data.
-Preserve existing file line endings; never make line-ending-only changes.
+Read `data-assimilation-knowledge` first; this file is how to run ES-MDA here. The field to
+update is built with `geomodel-open-darts` and seismic maps come from `seismic-monitoring-clrm`,
+both of the application repository agentic-clrm. Preserve existing file line endings; never make
+line-ending-only changes.
 
 ## Invariants
 
 - Invoke only `PYTHONPATH=<repo> <env>/bin/python -m workflows ...` (`workflows/docs/study-substrate.md`).
 - Observations are instantaneous well values at report times; interval averages
   (`time_data_report`) are a different quantity and must not be mixed in.
-- Declare noise (`sigma_abs`/`sigma_rel`) before running; hold out the last part of the history
-  (`held_out_fraction`, default 0.2) and never tune against it.
-- Judge success by the gates (held-out RMSE, 80 % coverage, spread ratio, chi² band), not by
-  the training misfit alone. Recovery of the truth is secondary and only meaningful in the
-  identifiable subspace.
-- One process per simulation; `estimate` before `run`; never read `workflows/evals/truth/`.
+- The noise (`sigma_abs`/`sigma_rel`, `maps.<key>.sigma_abs`) is declared in the spec before the
+  run and never changed to pass a gate; the tool holds out the last `held_out_fraction` of the
+  report times (default 0.2) and never assimilates them.
+- The gates come from `esmda_summary.json` (`references/observations-and-gates.md`), never from
+  your own scripts over member files; a statistic of the knowledge skill that the summary lacks
+  (listed there) is reported as not computed. The truth of a twin is never read
+  (`workflows/evals/truth/`).
+- One process per simulation; `estimate` before `run`.
 
 ## Steps
 
-1. Read `references/method-selection.md` and choose ES-MDA (implemented) or adjoint (spike only).
-2. Read `references/observations-and-gates.md`; define wells, quantities, report times, noise.
-3. Twin test first when the real data is not yet available: `truth` generates a hidden truth
-   from the prior with a disjoint seed, then `run` assimilates it.
-4. Write `study.json` (`workflow: "hm-esmda"`), read `references/esmda.md` for `design`
-   (`ne`, `n_steps`, `alphas`, `localization_length_m`, `bounds_sigma`), `estimate`, `run`.
-5. Report per step: chi², held-out RMSE, coverage, spread ratio; state what remained
-   unidentified.
+1. Check what is implemented (`references/method-selection.md`) and define `observations`
+   (`references/observations-and-gates.md`: keys, sign convention, noise, maps).
+2. Twin test when real data is not yet available: `truth` draws a hidden truth from the prior with
+   a disjoint seed (or with `reference.truth_overrides` for a mis-specified twin), then `run`
+   assimilates it with the same `observations` (`noise_range_m` included).
+3. Write `study.json` (`workflow: "hm-esmda"`; the `design` keys are in `references/esmda.md`),
+   `estimate`, `run`.
+4. Report per step from `esmda_summary.json`: chi² on the training data and on its map part,
+   held-out RMSE, coverage, spread ratio, the distance to the truth of a twin, chi², held-out RMSE
+   and coverage on the plume region of the maps; once, `prior_information` of the prior ensemble;
+   `final_chi2_in_band` checks only the last `chi2_train`. What they mean and what remained
+   unidentified is the knowledge skill's part.
 
 ## Commands
 

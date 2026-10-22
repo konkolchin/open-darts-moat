@@ -1,4 +1,4 @@
-import os
+import stat
 import sys
 import tempfile
 import textwrap
@@ -45,7 +45,10 @@ class SnapshotTests(unittest.TestCase):
             adapter = FakeAdapter(model_dir)
             snapshot = adapter.snapshot(snap_dir)
             self.assertEqual(sorted(snapshot.files), ["inputs/a.in", "inputs/b.in"])
-            self.assertFalse(os.access(snap_dir / "inputs" / "a.in", os.W_OK))
+            mode = (snap_dir / "inputs" / "a.in").stat().st_mode
+            self.assertEqual(
+                stat.S_IMODE(mode) & 0o222, 0
+            )  # root ignores it for access()
             self.assertEqual(InputSnapshot.load(snap_dir).hash, snapshot.hash)
             again = snapshot_inputs(model_dir, FakeAdapter.input_patterns, snap_dir)
             self.assertEqual(again.hash, snapshot.hash)

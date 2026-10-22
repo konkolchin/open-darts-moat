@@ -15,13 +15,14 @@ scenarios: the paired margins below use common ones).
 | `objective` | `{"name": ..., ...parameters}`; see below |
 | `n_scenarios` | scenarios per candidate (default 1; more than 1 needs `parameters`) |
 | `constraints` | `[{"quantity": "<well>:<quantity>", "max": x}, ...]` (`max` and/or `min`), checked at every report time of every member |
-| `feasible_share` | share of a candidate's scenarios that must run and keep every constraint (default 1; 0.9 means "in 90 % of the scenarios") |
+| `feasible_share` | share of a candidate's scenarios that must run and keep every constraint (default 1), with no sampling margin (Rules: a chance constraint) |
 | `baseline` | decisions of the current configuration (default `{}`: the adapter's defaults) |
 
 `parameters` may be `[]` (one deterministic scenario). A decision key cannot also be a parameter
 target. `estimate` checks the spec before anything runs: unknown keys, the objective's parameters
 and the quantities it reads, the adapter's rules (`n_refused` and the first reasons: bounds, columns
-near faults, BHP caps) and the simulation count `(accepted candidates + 1) x n_scenarios`.
+near faults, the UNISIM BHP limits, not the Johansen cap: Rules) and the simulation count
+`(accepted candidates + 1) x n_scenarios`.
 
 ## Objectives (computed per member; the adapter docstring lists its quantities)
 
@@ -32,8 +33,9 @@ near faults, BHP caps) and the simulation count `(accepted candidates + 1) x n_s
 | `heat_npv` (doublet adapter) | prices, discount rate, costs (defaults: Willems et al. 2017; docstring) | net present value in million euro over the report times, with CAPEX, heat, pump, OPEX and lifetime as details |
 
 Every quantity named in `terms` or `constraints` must be in `observations` (wells x quantities).
-`heat_npv` needs `INJ`, `PRD` x `BHP`, `BHT`. An objective over time (NPV, cumulatives) is only as
-good as its report grid: yearly or finer, identical for all candidates.
+`heat_npv` needs `INJ`, `PRD` x `BHP`, `BHT`. An objective over time (NPV, cumulatives) is
+integrated over the report times, so it is only as good as its report grid: the knowledge skill's
+rule, one grid for all candidates.
 
 Example (doublet, expected NPV over 10 of the 100 fields, yearly report times for 30 years):
 
@@ -53,42 +55,58 @@ Example (doublet, expected NPV over 10 of the 100 fields, yearly report times fo
 
 `run` prints the summary (also `optimize_summary.json`; `analyze --study` prints it again): counts
 (`n_candidates`, `n_refused`, `n_scenarios`, `n_members`, `n_ok`, `n_failed`, `n_feasible`), `best`
-(decisions, `mean`, `se` = standard error over the scenarios, `p10`, `p90`, `n_violating`, objective
-`details`, `final` = every observed quantity at the last report time, as a scenario mean, and
-`range` = its smallest and largest value over all report times and scenarios),
+(decisions, `mean`, `se` = standard error over the scenarios, `p10` and `p90` = linear
+interpolation between the member values at any `n_scenarios`, with no median, minimum or maximum
+of the objective, `n_ok`, `n_violating`, objective `details`, `final` = every observed quantity at
+the last report time, as a scenario mean, and `range` = its smallest and largest value over all
+report times and scenarios),
 `top` (five; `best` and `top` are feasible candidates only, the others are in `candidates.json`),
 `best_minus_second` and `gain_over_baseline` (paired differences over the common
 scenarios: mean and `se`), `baseline` (as `best`, with `feasible`: a current configuration that breaks
 a constraint is reported as such), `refused`, `objective_errors`, `n_attempts` (this run),
 `n_attempts_total` and `member_s_total` (all runs of the folder). `candidates.json` holds every
-candidate with its members (value, violations). A
-member is named after its realization (`m<hash>`). Observe the quantities the question asks for (a
-sweep efficiency, a pressure) so that they appear in `final`.
+candidate with its members (value, violations, `final`, and `range` over the member's report
+times). A member is named after its realization (`m<hash>`). Observe the quantities the question
+asks for (a sweep efficiency, a pressure) so that they appear in `final`.
 
 ## Rules
 
-- Spend the budget in stages: a coarse grid over the whole decision range, then a finer grid around
-  the best, run in the same study folder with the new decision values (keep the coarse best among
-  them) and the same `seed_root`, `parameters` and `n_scenarios`: the scenarios are the same draws,
-  members already simulated (the baseline among them) are reused, and the summary ranks all current
+- Stages in one study folder: a coarse grid over the whole decision range, then a finer grid around
+  the best, run in the same folder with the new decision values (keep the coarse best among them)
+  and the same `seed_root`, `parameters` and `n_scenarios`: the scenarios are the same draws,
+  members already simulated (the baseline among them) are reused while the code and inputs are
+  unchanged (an edit of a Python source reruns them), and the summary ranks all current
   candidates together. Count only the new members against the budget (`n_attempts`; `estimate`
   counts all). Each run rewrites `candidates.json` and `optimize_summary.json` for its own decision
   values: keep the printed summary of a stage you need later.
-- A winner is resolved only when `best_minus_second.mean` exceeds about twice its `se`; otherwise
-  report the top candidates as a tie, or run the top few again with more scenarios. With one
-  scenario (deterministic) there is no `se`: differences below about 1e-4 of the objective are
-  within the solver tolerance and a tie.
-- With fewer scenarios than supplied realizations the mean is an estimate of the expectation over
-  all of them (its `se` says how good); say so, and check the top few on more scenarios when the
-  budget allows. The best of many such means is biased upward (it was picked for being high): its
-  value on fresh scenarios is the unbiased one.
-- A best candidate on the edge of the grid means the optimum may lie beyond it: extend the grid
-  within the declared bounds, or say that the bound is active.
-- A constraint is checked at the report times only: a quantity that changes between them (a rate,
-  a pressure) needs report times as fine as the limit is meant (the adapter docstring says which
-  quantities are averages and over what).
-- Declared limits (BHP caps, rate bounds, spacing bounds) are never relaxed to gain objective; the
-  adapter refuses candidates outside them. Report candidates held at a cap (Johansen:
-  `injected_fraction` below 0.999) and constraint violations.
+- The verdict comes from `best_minus_second` (`mean`, `se`) and `top` as the knowledge skill says;
+  with one scenario (deterministic) there is no `se`, and the deterministic tie tolerance and the
+  smallest worthwhile gain of the knowledge skill decide. Where the knowledge skill asks for the
+  median and range of the best instead of P10 and P90, take them from the member values (`value`)
+  of that candidate in `candidates.json`; the summary has neither.
+- A constraint is checked at the report times only (the adapter docstring says which quantities
+  are averages and over what); how fine they must be is the report-grid rule that the knowledge
+  skill points to.
+- `feasible_share` has no sampling margin: a candidate is feasible when its failed or violating
+  scenarios, V = `n_scenarios` - `n_ok` + `n_violating` of the candidate (`n_violating` counts
+  members that ran), are at most (1 - `feasible_share`) x `n_scenarios` (at 0.9: 2 of 20, 5 of 50).
+  For a chance constraint at share p, take the largest V the knowledge skill accepts at p and
+  `n_scenarios`, and set `feasible_share` = 1 - V / `n_scenarios` (p = 0.9: 1 at 10 scenarios, 0.95
+  at 20, 0.94 at 50), exactly or rounded down by less than 1 / `n_scenarios`: the tool tests
+  `n_ok` - `n_violating` >= `feasible_share` x `n_scenarios`, so a share rounded up accepts one
+  violation fewer (at 30 scenarios and V = 1: 0.966, while 0.967 accepts no violation).
+- Declared limits (BHP caps, spacing bounds) are never relaxed. The adapter refuses candidates
+  outside the doublet spacing bounds or the UNISIM BHP limits before they are simulated
+  (`n_refused`, `refused`). The Johansen cap, 90 % of the fracture pressure at the top
+  perforation, depends on the injector column and is checked when a member is built: a `bhp_max`
+  above it fails every member of the candidate after the retries (`n_failed`), so the candidate
+  is infeasible, not refused. `n_violating` counts the members of a candidate that break a
+  constraint. Members held at a cap break none and the summary does not count them: observe the
+  quantity that shows them (Johansen: `INJ:injected_fraction`, which the adapter keeps within 1e-4
+  of 1 while no limit acts) and apply the delivered-mass gate of `reservoir-simulation-knowledge`
+  to its minimum over the report times: the lower end of `range` of `best` and `baseline`, and for
+  each candidate the lower end of `range` of each of its members in `candidates.json` (the
+  fraction is cumulative from time zero, so an early cap fades from `final`). Do not bound that
+  quantity in `constraints`: a held candidate is feasible.
 - Never compute the objective outside the tool (no own scripts over member files): change
   `design.objective` and `run` again; members whose simulation is unchanged are reused.

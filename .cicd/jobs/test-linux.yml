@@ -37,13 +37,24 @@
           cd "$INTERPOLATOR_TEST_WORKDIR" || exit
           python -m pytest "$PROJECT_DIR/tests" -v
           cd "$PROJECT_DIR" || exit
+        # study layer: workflows/ is not in the wheel, so its tests run from outside the checkout
+        # with only workflows/ on the path (the installed darts stays the imported one); the
+        # simulator-backed tests use the in-repo models, the testbench ones skip without a testbench
+        - pip install dageo gstools jsonschema
+        - |
+          PROJECT_DIR="${CI_PROJECT_DIR:-$PWD}"
+          WORKFLOWS_TEST_DIR="$(mktemp -d)"
+          ln -s "$PROJECT_DIR/workflows" "$WORKFLOWS_TEST_DIR/workflows"
+          cd "$WORKFLOWS_TEST_DIR" || exit
+          WORKFLOWS_RUN_DARTS=1 PYTHONPATH="$WORKFLOWS_TEST_DIR" python -m pytest "$WORKFLOWS_TEST_DIR/workflows/tests" -q -p no:cacheprovider || WORKFLOWS_STATUS=$?
+          cd "$PROJECT_DIR" || exit
         # test discretizer
         - cd discretizer/tests/compare_discretizers
         - darts main.py
         - cd ../../..
         #
         - echo "test finished"
-        - exit "${MODELS_STATUS:-0}"
+        - exit "${MODELS_STATUS:-${WORKFLOWS_STATUS:-0}}"
     after_script:
         - cd models
         - ./archive_pkl.sh "$ODLS" "$TEST_GPU"

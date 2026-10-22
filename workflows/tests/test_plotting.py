@@ -108,7 +108,7 @@ def ensemble_study(root: Path) -> None:
 
 def history_match_study(root: Path) -> None:
     rng = np.random.default_rng(3)
-    entries = [[w, "q", k] for w in ("W1", "W2") for k in range(4)]
+    entries = [[f"{w}:q", k, -1] for w in ("W1", "W2") for k in range(4)]
     clean = np.linspace(1.0, 2.0, len(entries))
     x, y = np.meshgrid(np.arange(4) * 100.0, np.arange(3) * 100.0)
     centroids = np.c_[x.ravel(), y.ravel(), np.zeros(x.size)]
@@ -120,8 +120,8 @@ def history_match_study(root: Path) -> None:
             "d_clean": clean.tolist(),
             "d_obs": (clean + 0.05).tolist(),
             "sigma": [0.1] * len(entries),
-            "train_mask": [k < 3 for _, _, k in entries],
-            "x_true_log10": rng.normal(2.0, 0.3, x.size).tolist(),
+            "train_mask": [k < 3 for _, k, _ in entries],
+            "x_true": rng.normal(2.0, 0.3, x.size).tolist(),
         },
     )
     for k, spread in enumerate((1.0, 0.5, 0.2)):
@@ -253,6 +253,15 @@ class PlottingScriptTests(unittest.TestCase):
             history_match_study(Path(tmp))
             module = script("history-matching-open-darts", "plot_history_match")
             self.run_figures(module, Path(tmp), ["match", "steps", "params"], [])
+            # a dipping grid: the layers come from geometry["ijk"], not from the depths
+            geometry = json.loads((Path(tmp) / "geometry.json").read_text())
+            n = len(geometry["centroids"])
+            for i, c in enumerate(geometry["centroids"]):
+                c[2] = 10.0 * c[0] / 100.0 + 0.1 * i
+            geometry["ijk"] = [[i % 4, i // 4, 0] for i in range(n)]
+            write(Path(tmp) / "geometry.json", geometry)
+            module.main(["params", tmp, "--out", f"{tmp}/dipping.png"])
+            self.assertTrue((Path(tmp) / "dipping.png").exists())
             (Path(tmp) / "geometry.json").unlink()  # no maps: per-parameter values
             module.main(["params", tmp, "--out", f"{tmp}/marginals.png"])
             self.assertTrue((Path(tmp) / "marginals.png").exists())

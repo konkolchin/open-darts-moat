@@ -29,7 +29,12 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from workflows.cost import usable_workers
-from workflows.journal import StudyStore, atomic_write_json, file_sha256
+from workflows.journal import (
+    StudyStore,
+    atomic_write_json,
+    file_sha256,
+    study_source_fingerprint,
+)
 from workflows.members import jsonable
 from workflows.spec import ObservationSpec, RunResult, canonical_json, sha256_text
 
@@ -96,12 +101,14 @@ def realization_hash(realization: dict) -> str:
 
 
 def member_key(task: MemberTask) -> str:
-    """Identity of a member result: inputs, engine, adapter, realization and observation contract.
+    """Identity of a member result: inputs, code, adapter, realization and observation contract.
 
-    The adapter enters by its module name and the engine by the hash of its compiled libraries, so
-    an edit of the adapter or of ``darts/*.py`` does not change the key; files in the input snapshot
-    do. Compute settings, seeds and the study name are not part of it: a rerun of the study folder
-    with a changed spec reuses the members whose simulation is unchanged.
+    The code enters by ``binary_fingerprint`` (``journal.member_fingerprint``: the compiled
+    libraries and the Python-source state of the repositories of ``workflows``, the adapter and
+    the model, and of the installed ``darts`` sources), so an edit of any of them changes the key,
+    as do the files of the input snapshot. Compute settings, seeds and the study name are not part
+    of it: a rerun of the study folder with a changed spec reuses the members whose simulation is
+    unchanged.
     """
     parts = [task.adapter, task.input_hash, task.binary_fingerprint]
     parts += [realization_hash(task.realization), task.report_times, task.observation]
@@ -450,8 +457,11 @@ def run_members(store: StudyStore, tasks: list, executor, resume: bool = True) -
     rerun: its payload is returned as a zero-cost attempt. A result with another key is removed.
     In a study without any result yet one member never tried before runs alone; if it fails, the
     other tasks are not run (status ``"not_run"``): a wrong spec or a broken model costs one
-    member, not all.
+    member, not all. The Python sources are checked before and after the members run: when they
+    differ from the ones in the tasks' ``binary_fingerprint`` (``journal.member_fingerprint``), no
+    member runs, or the results of this call are removed, and ``RuntimeError`` is raised.
     """
+    _check_sources(tasks)
     results = [None] * len(tasks)
     todo = []
     for index, task in enumerate(tasks):
@@ -533,7 +543,25 @@ def run_members(store: StudyStore, tasks: list, executor, resume: bool = True) -
                     error="not run: the first member of the study failed",
                 )
             break
+    try:
+        _check_sources(tasks)
+    except RuntimeError:
+        for j in todo:
+            (store.member_dir(tasks[j].member) / "result.json").unlink(missing_ok=True)
+        raise
     return results
+
+
+def _check_sources(tasks: list) -> None:
+    expected = tasks[0].binary_fingerprint.partition(";sources:")[2] if tasks else ""
+    if expected and expected != "unknown":
+        current = study_source_fingerprint(tasks[0].adapter, tasks[0].model_dir)
+        if current != expected:
+            raise RuntimeError(
+                "the Python sources changed after the command started (source fingerprint "
+                f"{expected[:12]} -> {current[:12]}); the members just run are discarded: run "
+                "the command again on unchanged sources"
+            )
 
 
 def task_dict(task: MemberTask) -> dict:

@@ -4,8 +4,9 @@ from the deterministic replay tolerances of ``darts.tools.cicd_tools``."""
 from __future__ import annotations
 
 import numpy as np
+from scipy.special import ndtr
 
-GATES_VERSION = "0.1.0"
+GATES_VERSION = "0.3.0"
 
 
 def normalized_residuals(
@@ -37,14 +38,39 @@ def held_out_rmse(
 
 
 def coverage(
-    predicted_ensemble: np.ndarray, observed: np.ndarray, level: float = 0.8
+    predicted_ensemble: np.ndarray,
+    observed: np.ndarray,
+    sigma: np.ndarray,
+    level: float = 0.8,
 ) -> float:
-    """Fraction of observations inside the central ``level`` interval of the ensemble."""
+    """Fraction of observations inside the central ``level`` interval of the predictive
+    distribution: the ensemble, each member blurred by the Gaussian observation error ``sigma``
+    (a datum the members agree on is covered when it lies within the noise)."""
     ens = np.atleast_2d(predicted_ensemble)
-    lo = np.percentile(ens, 100 * (1 - level) / 2, axis=0)
-    hi = np.percentile(ens, 100 * (1 + level) / 2, axis=0)
     obs = np.asarray(observed, dtype=float)
-    return float(np.mean((obs >= lo) & (obs <= hi)))
+    cdf = np.mean(ndtr((obs - ens) / np.asarray(sigma, dtype=float)), axis=0)
+    return float(np.mean((cdf >= (1 - level) / 2) & (cdf <= (1 + level) / 2)))
+
+
+def information(predicted_ensemble: np.ndarray, sigma: np.ndarray) -> dict:
+    """Joint information of data in a prior-predictive ensemble, from the singular values ``s`` of
+    the ensemble anomalies over the noise ``sigma`` (data whitened first when their errors are
+    correlated). A direction with ``s**2 > 1`` spreads beyond the noise, and several individually
+    weak data can add up to one; with more data than members the sample ``s**2`` are biased
+    upwards, so a count near the threshold is not a finding. ``dof_signal``, the sum of
+    ``s**2 / (1 + s**2)``, is the number of directions the data constrain in a linear-Gaussian
+    update (each direction's variance shrinks by ``1 / (1 + s**2)``), without a threshold: data
+    below the noise still move the ensemble a little."""
+    ens = np.atleast_2d(np.asarray(predicted_ensemble, dtype=float))
+    anomalies = (ens - ens.mean(axis=0)) / np.sqrt(max(ens.shape[0] - 1, 1))
+    s2 = (
+        np.linalg.svd(anomalies / np.asarray(sigma, dtype=float), compute_uv=False) ** 2
+    )
+    return {
+        "directions_above_noise": int((s2 > 1.0).sum()),
+        "largest_s2": float(s2[0]) if s2.size else 0.0,
+        "dof_signal": float((s2 / (1.0 + s2)).sum()),
+    }
 
 
 def spread_ratio(posterior: np.ndarray, prior: np.ndarray) -> float:

@@ -58,7 +58,7 @@ def cmd_estimate(args) -> dict:
     from workflows.adapter import load_adapter
 
     adapter = load_adapter(spec.model.adapter, spec.model.model_dir)
-    if spec.workflow == "ensemble":
+    if spec.parameters:
         from workflows.ensemble import check_targets
         from workflows.members import Parameterization
 

@@ -11,15 +11,16 @@ the package is imported through the checkout.
 
 Prerequisites: an environment with open-DARTS built or installed (`$build-open-darts`, or
 `helper_scripts/install_darts.sh -e`) and numpy, scipy, pandas, h5py and jsonschema (dageo for
-hm-esmda) in that same interpreter; that interpreter is `<env>/bin/python` below. Headless runs need the `claude`
-or `codex` CLI installed and logged in; the evaluator additionally needs `bubblewrap` (`bwrap`).
+hm-esmda, gstools for `GeostatField`) in that same interpreter; that interpreter is
+`<env>/bin/python` below. Headless runs need the `claude` or `codex` CLI installed and logged in;
+the evaluator additionally needs `bubblewrap` (`bwrap`).
 
 ## 1. What the workflows do
 
 | Workflow (`spec.workflow`) | Skill | Question it answers | Implemented drivers |
 |---|---|---|---|
 | `ensemble` | `ensemble-study-open-darts` | How uncertain is an output, and which inputs matter? | LHS, Sobol sequence, Morris screening, Saltelli variance decomposition; bootstrap P10/P50/P90 with 90 % intervals; Morris and Sobol indices |
-| `hm-esmda` | `history-matching-open-darts` | Which inputs are consistent with observed well data? | ES-MDA over `dageo` with diagonal noise, full-cell log10-permeability field, Gaspari–Cohn localization on cell-to-well distance, identical-twin truths, validity gates |
+| `hm-esmda` | `history-matching-open-darts` | Which inputs are consistent with observed well and map data? | ES-MDA over `dageo` on one per-cell field (`LogPermField` or `GeostatField`); independent noise on well data, map errors correlated within a vintage and whitened in the update; Gaspari–Cohn localization on the distance from a cell to the well or map element of each datum; identical and mis-specified twin truths; validity gates |
 | `optimize` | `optimization-open-darts` | Which placement or controls are best? | Grid over decision values of an adapter (spacing, azimuth, rates, injector column, WAG schedule) on common uncertainty scenarios, objectives computed by the tool (`final`, `cumulative`, doublet `heat_npv`), constraints on observed quantities, candidates refused by model rules before simulation; exhaustive cell placement with a minimum-spacing rule |
 
 Terms used throughout: P10/P50/P90 are statistical percentiles (P10 is the 10th percentile of
@@ -56,12 +57,13 @@ $PY -m workflows run      --spec study.json --study runs/s1  # runs; analyzes an
 $PY -m workflows analyze  --spec study.json --study runs/s1  # ensemble: re-analyze a finished study
 ```
 
-Each command prints one JSON line. `run` resumes a study by default (members already recorded
-`ok` in the journal are skipped; `--no-resume` restarts). A second command on the same study waits
-for the first; one member of a new study runs alone first and stops the run if it fails; spec
-problems are reported before anything runs (exit status 2). Results live under `--study`:
-`manifest.json`, `journal.jsonl`, `members/<id>/result.json`, and per workflow `analysis.json`,
-`esmda_summary.json` with `params_step<k>.npy` and `data_step<k>.npy`, or
+Each command prints one JSON line. `run` resumes a study by default (a member is skipped when its
+`result.json` carries the same `member_key`: adapter, inputs, engine, Python sources, realization,
+report times and observations; `--no-resume` reruns every member). A second command on the same
+study waits for the first; one member of a new study runs alone first and stops the run if it
+fails; spec problems are reported before anything runs (exit status 2). Results live under
+`--study`: `manifest.json`, `journal.jsonl`, `members/<id>/result.json`, and per workflow
+`analysis.json`, `esmda_summary.json` with `params_step<k>.npy` and `data_step<k>.npy`, or
 `optimize_summary.json` with `candidates.json` (table in the substrate reference).
 
 Minimal specs (all against the Brugge proxy):

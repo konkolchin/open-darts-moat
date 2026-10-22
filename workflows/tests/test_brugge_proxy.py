@@ -1,5 +1,6 @@
 """Darts-gated integration tests of the Brugge proxy adapter and executor (``WORKFLOWS_RUN_DARTS=1``)."""
 
+import json
 import os
 import tempfile
 import unittest
@@ -246,6 +247,15 @@ class BruggeProxyEsmdaTests(unittest.TestCase):
                 e for e in StudyStore(study).events() if e.get("stage") == "member"
             ]
             self.assertEqual(len(events), 1 + 6 * 3)
+            self.assertTrue(truth["sources"]["source_fingerprint"])
+            path = study / "truth" / "truth.json"
+            for change in (
+                {"sources": {"source_fingerprint": "other"}},
+                {"map_errors": {"X:y": {}}},
+            ):
+                path.write_text(json.dumps({**truth, **change}))
+                with self.assertRaises(ValueError):
+                    run_esmda(spec, study, executor=executor)
 
 
 @unittest.skipUnless(

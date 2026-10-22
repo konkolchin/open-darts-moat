@@ -1,3 +1,7 @@
+import importlib.util
+import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,7 +11,9 @@ from workflows.journal import (
     atomic_write_json,
     dependency_lock,
     file_sha256,
+    member_fingerprint,
     provenance,
+    source_state,
 )
 from workflows.spec import ModelRef, ParameterSpec, RunResult, StudySpec
 
@@ -83,9 +89,102 @@ class StudyStoreTests(unittest.TestCase):
         ):
             self.assertIn(key, record)
         lock = dependency_lock()
-        for name in ("python", "numpy", "scipy", "jsonschema", "h5py", "dageo"):
+        for name in (
+            "python",
+            "numpy",
+            "scipy",
+            "jsonschema",
+            "h5py",
+            "dageo",
+            "gstools",
+            "open-darts-flash",
+        ):
             self.assertIn(name, lock)
         self.assertIsNotNone(lock["numpy"])
+        self.assertIn("source_fingerprint", record)
+        self.assertIn(record["source_fingerprint"], member_fingerprint(record))
+        # the libraries of open-darts-flash are part of the engine
+        if importlib.util.find_spec("dartsflash") is not None:
+            self.assertIn("dartsflash/", record["engine_fingerprint"])
+
+    @unittest.skipIf(shutil.which("git") is None, "git not installed")
+    def test_source_state_follows_python_edits_and_keeps_patches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "app"
+            repo.mkdir()
+
+            def git(*args):
+                subprocess.run(
+                    ["git", "-C", str(repo), *args], check=True, capture_output=True
+                )
+
+            git("init", "-q")
+            (repo / "model.py").write_text("RATE = 1\n")
+            (repo / "README.md").write_text("notes\n")
+            git("add", ".")
+            git(
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            )
+            clean = source_state([repo])["fingerprint"]
+            (repo / "README.md").write_text("other notes\n")
+            self.assertEqual(source_state([repo])["fingerprint"], clean)  # not a source
+            os.utime(repo / "model.py", (1, 1))  # a new time stamp is no edit
+            self.assertEqual(source_state([repo])["fingerprint"], clean)
+            (repo / "model.py").write_text("RATE = 2\n")
+            edited = source_state([repo])["fingerprint"]
+            self.assertNotEqual(edited, clean)
+            (repo / "extra.py").write_bytes(b"# \xb0C, not UTF-8\nX = 1\n")  # untracked
+            state = source_state([repo])
+            self.assertNotEqual(state["fingerprint"], edited)
+            patch = next(iter(state["repos"].values()))["patch"]
+            self.assertIn(b"RATE = 2", patch)
+            self.assertIn(b"\xb0C", patch)
+            # the same sources elsewhere: the same fingerprint
+            moved = Path(tmp) / "moved"
+            shutil.copytree(repo, moved)
+            self.assertEqual(source_state([moved])["fingerprint"], state["fingerprint"])
+            prov_dir = Path(tmp) / "prov"
+            record = provenance(sources=[repo], patch_dir=prov_dir)
+            self.assertTrue((prov_dir / "app.patch").exists())
+            entry = record["source_states"][str(repo.resolve())]
+            self.assertEqual(entry["patch_file"], "app.patch")
+            self.assertEqual(set(entry["files"]), {"model.py", "extra.py"})
+            before = source_state([repo])["fingerprint"]
+            git("add", ".")
+            git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "2")
+            provenance(sources=[repo], patch_dir=prov_dir)
+            self.assertFalse((prov_dir / "app.patch").exists())  # nothing uncommitted
+            # a commit of the same sources, or of documentation only, keeps the fingerprint
+            self.assertEqual(source_state([repo])["fingerprint"], before)
+            (repo / "README.md").write_text("more notes\n")
+            git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-am", "3")
+            self.assertEqual(source_state([repo])["fingerprint"], before)
+
+    def test_source_state_of_a_copy_without_git(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / "opt" / "app"
+            (copy / "pkg").mkdir(parents=True)
+            (copy / ".commit").write_text("abc123\n")
+            (copy / "pkg" / "model.py").write_text("RATE = 1\n")
+            (copy / "notes.md").write_text("notes\n")
+            state = source_state([copy / "pkg"])
+            self.assertEqual(list(state["repos"]), [str(copy.resolve())])
+            self.assertEqual(state["repos"][str(copy.resolve())]["commit"], "abc123")
+            (copy / "notes.md").write_text("other\n")
+            self.assertEqual(
+                source_state([copy / "pkg"])["fingerprint"], state["fingerprint"]
+            )
+            (copy / "pkg" / "model.py").write_text("RATE = 2\n")
+            self.assertNotEqual(
+                source_state([copy / "pkg"])["fingerprint"], state["fingerprint"]
+            )
 
 
 if __name__ == "__main__":

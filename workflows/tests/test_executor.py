@@ -232,6 +232,67 @@ class ResumeTests(unittest.TestCase):
                 run_members(store, [task("m1", {"a": 1})], SerialExecutor())
             self.assertFalse((root / "members/m1/result.json").exists())
 
+    def test_a_source_edit_during_the_members_discards_them(self):
+        import json as _json
+        import tempfile
+        import unittest.mock as mock
+        from pathlib import Path
+
+        from workflows.executor import (
+            MemberTask,
+            SerialExecutor,
+            member_key,
+            run_members,
+        )
+        from workflows.journal import StudyStore, study_source_fingerprint
+
+        with tempfile.TemporaryDirectory() as tmp:
+            model_dir = Path(tmp) / "model"
+            model_dir.mkdir()
+            (model_dir / "model.py").write_text("RATE = 1\n")
+            adapter = "workflows.tests.toy_adapter"
+            sources = study_source_fingerprint(adapter, str(model_dir))
+            root = Path(tmp) / "study"
+            store = StudyStore(root)
+
+            def task(name, fingerprint):
+                return MemberTask(
+                    member=name,
+                    study_root=str(root),
+                    adapter=adapter,
+                    model_dir=str(model_dir),
+                    snapshot={"root": ".", "files": {}},
+                    realization={},
+                    report_times=[1.0],
+                    observation={},
+                    spec_hash="s",
+                    input_hash="i",
+                    binary_fingerprint=f"engine;sources:{fingerprint}",
+                )
+
+            def fake_run_member(task, edit=False):
+                if edit:
+                    (model_dir / "model.py").write_text("RATE = 2\n")
+                path = Path(task.study_root) / "members" / task.member / "result.json"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(_json.dumps({"member_key": member_key(task)}))
+                return {"member_key": member_key(task)}
+
+            with mock.patch("workflows.executor.run_member", fake_run_member):
+                ok = run_members(store, [task("m0", sources)], SerialExecutor())
+                self.assertEqual(ok[0].status, "ok")
+                with self.assertRaises(RuntimeError):  # sources differ before the start
+                    run_members(store, [task("m1", "other")], SerialExecutor())
+                self.assertFalse((root / "members/m1/result.json").exists())
+            with mock.patch(
+                "workflows.executor.run_member",
+                lambda t: fake_run_member(t, edit=True),
+            ):
+                with self.assertRaises(RuntimeError):  # edited while m2 ran
+                    run_members(store, [task("m2", sources)], SerialExecutor())
+            self.assertFalse((root / "members/m2/result.json").exists())
+            self.assertTrue((root / "members/m0/result.json").exists())
+
     def test_first_member_of_a_new_study_runs_alone(self):
         import io
         import tempfile

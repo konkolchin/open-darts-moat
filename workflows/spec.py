@@ -3,7 +3,8 @@
 A ``StudySpec`` is a plain JSON document validated against ``STUDY_SCHEMA``. Three identities are
 derived from it (design section 3, P3): ``workflow_run_hash`` over the whole document,
 ``truth_generation_hash`` over the truth-relevant subset plus provenance (immutable inputs, engine
-fingerprint, code revision, dependency lock), and the scorer's ``SCORE_VERSION``. ``SeedLedger``
+fingerprint, source fingerprint, code revision, dependency lock), and the scorer's
+``SCORE_VERSION``. ``SeedLedger``
 derives named, independent random streams from one root seed.
 """
 
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -18,7 +20,7 @@ from typing import Any
 import numpy as np
 
 SPEC_VERSION = 1
-SCORE_VERSION = "0.1.0"
+SCORE_VERSION = "0.2.0"
 WORKFLOWS = ("ensemble", "hm-esmda", "hm-adjoint", "optimize")
 PLATFORMS = ("cpu", "gpu")
 SEED_STREAMS = (
@@ -36,6 +38,7 @@ RNG_IMPLEMENTATION = (
 TRUTH_PROVENANCE_KEYS = (
     "input_hashes",
     "engine_fingerprint",
+    "source_fingerprint",
     "code_revision",
     "dependency_lock",
 )
@@ -107,7 +110,15 @@ class ParameterSpec:
 
 @dataclass
 class ObservationSpec:
-    """Observation contract: which well quantities, at which report times, with which noise."""
+    """Observation contract: which well quantities, at which report times, with which noise.
+
+    ``maps`` names the map quantities an adapter returns as one vector per report time (a reduced
+    attribute map of a vintage), each with its own absolute noise and the practical range of its
+    lateral correlation within a vintage (Gaussian, 0.05 at that distance, on all but the
+    independent share ``esmda.MAP_NUGGET``), which a twin truth draws and the update assumes:
+    ``{"SEIS:dip_rel": {"sigma_abs": 0.005, "noise_range_m": 2600}}``. Ensemble analysis skips
+    them; history matching assimilates them.
+    """
 
     wells: list
     quantities: list
@@ -116,6 +127,7 @@ class ObservationSpec:
     sigma_abs: float | None = None
     sigma_rel: float | None = None
     sigma_floor: float = 1e-12
+    maps: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -194,10 +206,15 @@ class StudySpec:
         compute = dict(data.get("compute", {}))
         if compute.get("max_workers") is not None:
             compute["max_workers"] = int(compute["max_workers"])
+        # a case file names the model directory through an environment variable
+        model = {
+            **data["model"],
+            "model_dir": os.path.expandvars(data["model"]["model_dir"]),
+        }
         return cls(
             name=data["name"],
             workflow=data["workflow"],
-            model=ModelRef(**data["model"]),
+            model=ModelRef(**model),
             parameters=[ParameterSpec(**p) for p in data["parameters"]],
             seed_root=int(data["seed_root"]),
             observations=ObservationSpec(**obs) if obs else None,
@@ -232,14 +249,15 @@ class StudySpec:
         """Identity of the truth: truth-relevant spec subset plus provenance.
 
         ``provenance`` must carry ``input_hashes`` (immutable inputs), ``engine_fingerprint``,
-        ``code_revision`` and ``dependency_lock``; missing keys or empty engine/code identities
-        raise, so a truth is never identified without them.
+        ``source_fingerprint``, ``code_revision`` and ``dependency_lock``; missing keys or an empty
+        engine or source fingerprint raise, so a truth is never identified without them (a copied
+        checkout without git may have no ``code_revision``).
         """
         missing = [k for k in TRUTH_PROVENANCE_KEYS if k not in provenance]
         if missing:
             raise KeyError(f"truth provenance is missing {missing}")
         empty = [
-            k for k in ("engine_fingerprint", "code_revision") if not provenance[k]
+            k for k in ("engine_fingerprint", "source_fingerprint") if not provenance[k]
         ]
         if empty:
             raise ValueError(f"truth provenance has no value for {empty}")
@@ -321,6 +339,18 @@ STUDY_SCHEMA: dict = {
                 "sigma_abs": {"type": ["number", "null"], "minimum": 0},
                 "sigma_rel": {"type": ["number", "null"], "minimum": 0},
                 "sigma_floor": {"type": "number", "minimum": 0},
+                "maps": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "object",
+                        "required": ["sigma_abs"],
+                        "additionalProperties": False,
+                        "properties": {
+                            "sigma_abs": {"type": "number", "exclusiveMinimum": 0},
+                            "noise_range_m": {"type": ["number", "null"], "minimum": 0},
+                        },
+                    },
+                },
             },
         },
         "design": {"type": "object"},

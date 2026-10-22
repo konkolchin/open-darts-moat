@@ -31,9 +31,16 @@
 - Use `$release-readiness-open-darts` when preparing a release, reviewing a version bump or tag, or assessing whether user-visible compatibility, packaging, or deployment changes are safe to ship.
 - Use `$changelog-open-darts` after significant modifications (user-visible behavior, models, physics, solvers, build/CI, API changes) to add a brief `CHANGELOG.md` entry that links the MR and/or commit; record API changes in its Breaking changes section.
 - Use `$code-comments-open-darts` when writing or editing code comments, docstrings, or commit messages: history and evidence go in the commit message, comments describe the code as it stands now.
-- Use `$ensemble-study-open-darts` for ensemble, sensitivity, or uncertainty-quantification studies (many realizations of one model) driven through `workflows/`.
-- Use `$history-matching-open-darts` when calibrating a model to well data (rates, BHP, temperature) with ES-MDA or adjoint gradients.
-- Use `$optimization-open-darts` for well placement or control optimization, surrogate-assisted search, or robust objectives.
+- Use `$reservoir-simulation-knowledge` before designing, sizing or judging any simulation, ensemble, sensitivity or P10/P50/P90 study, then `$ensemble-study-open-darts` to run it through `workflows/`.
+- Property-field priors (`geology-knowledge`, `geomodel-open-darts` for `GeostatField`) and time-lapse seismic (`seismic-monitoring-knowledge`, `seismic-monitoring-clrm`) are skills of the application repository agentic-clrm (`.agents/skills`); load them from there for such studies.
+- Use `$data-assimilation-knowledge` before any history match or calibration, then `$history-matching-open-darts` to run ES-MDA (well and map data) or the adjoint spike.
+- Use `$optimization-knowledge` before any placement or control optimization, then `$optimization-open-darts` to run the search.
+
+### Knowledge and tooling skills
+
+- A `<domain>-knowledge` skill holds what is true regardless of software (concepts, decision rules with their thresholds, pitfalls, what to report, references) and names no command, key or file of the tooling; the tooling skill paired with it (`ensemble-study-open-darts`, `history-matching-open-darts` and `optimization-open-darts` here, `geomodel-open-darts` and `seismic-monitoring-clrm` in agentic-clrm) holds the commands, keys, outputs, adapters and limits of the code and restates no rule, it names the knowledge skill to read first. The other skills (build, test, lint, docs, CI, release, model workflow and the like) are outside this pairing.
+- Every skill of the two kinds keeps a `CHANGELOG.md` (version, date, what changed) so that the growth of knowledge and of tooling can be followed separately; a rule learned from a study goes into the knowledge skill, a new key or output into the tooling skill.
+- Every rule and number of a knowledge skill carries a status label: `[identity]` (a physical or mathematical identity), `[published: author year]`, `[practice]` (a rule of thumb without a single source), `[local: case]` (measured on one case of this project) or `[provisional]` (a threshold chosen here, to be calibrated). A rule learned from a study enters as `[local]` or `[provisional]` and is promoted only with evidence: a published source or several cases.
 
 ### Compatibility rules
 
