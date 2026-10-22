@@ -131,17 +131,17 @@ def generate_unstructured_mesh(case, idata=None, bulk_mesh_size=None, force=Fals
                'depth_shift': float(depth_shift), 'mesh_lc': float(mesh_lc),
                'bnd_tags': dict(idata.mesh.bnd_tags), 'matrix_tags': [int(t) for t in idata.mesh.matrix_tags],
                'fault_tag': int(idata.mesh.fault_tag)}
-        # refinement factors of the vertical-fault hexahedral mesh (gen_fault_msh_vertical_hex)
+        # a laterally limited reservoir (both generators); for the vertical-fault hexahedral mesh
+        # (gen_fault_msh_vertical_hex) also the refinement factors and the fine x columns at the fault
+        ranges = {k: getattr(idata.other, k, None) for k in ('rsv_x_range', 'rsv_y_range')}
         refine = {}
         if vertical_hex:
-            # a laterally limited reservoir, fine x columns at the fault
-            ranges = {k: getattr(idata.other, k, None) for k in ('rsv_x_range', 'rsv_y_range')}
             ranges['x_fault_cells'] = getattr(idata.other, 'mesh_x_fault_cells', None)
             refine = {'x_refine': float(getattr(idata.other, 'mesh_x_refine', 1.0)),
                       'z_refine': float(getattr(idata.other, 'mesh_z_refine', 1.0)),
-                      'y_refine': float(getattr(idata.other, 'mesh_y_refine', 1.0)),
-                      **{k: None if v is None else [float(x) for x in v] for k, v in ranges.items()}}
-            key.update(refine)
+                      'y_refine': float(getattr(idata.other, 'mesh_y_refine', 1.0))}
+        refine.update({k: None if v is None else [float(x) for x in v] for k, v in ranges.items()})
+        key.update(refine)
         if not force and mesh_up_to_date(mesh_files, key):
             print(f'Mesh of {mesh_dir} is up to date, not regenerated')
             return mesh_filename
@@ -156,7 +156,7 @@ def generate_unstructured_mesh(case, idata=None, bulk_mesh_size=None, force=Fals
             if vertical_hex:
                 generator.gen_fault_msh_vertical_hex(fault=fault_mesh, **args, **refine)
             else:
-                generator.gen_fault_msh_no_damage_zone(fault=fault_mesh, dip_degrees=dip_degrees, **args)
+                generator.gen_fault_msh_no_damage_zone(fault=fault_mesh, dip_degrees=dip_degrees, **args, **refine)
         store_mesh_key(mesh_files, key)
         return mesh_filename
 
@@ -875,7 +875,7 @@ if __name__ == '__main__':
     #cases += ['rect_17x17x15']  # for debugging
     #cases += ['thm_rect_17x17x15']
     #cases += ['rect_41x41x66']
-    cases += ['rect_71x71x66']
+    #cases += ['rect_71x71x66']
     #cases += ['rect_83x83x90']  # for isothermal (single well)
     #cases += ['thm_rect_97x97x90'] # for thermal (doublet)
     #cases += ['rect_71x1x66']  # 1 layer by Y; it is not correct to use this as it corresponds to plane-strain solution
@@ -909,6 +909,8 @@ if __name__ == '__main__':
     #cases += ['homog_vertical_hex_check_analytical_limited_2D']
     # its 3D counterpart: 10 x 10 km domain, permeable only in the block 4000 < x, y < 6000 m, seal around it
     #cases += ['homog_vertical_hex_check_analytical_limited']
+    # the same on the homog mesh: tetrahedral section, dipping fault
+    #cases += ['homog_check_analytical_limited']
     # the same with injectors instead of producers (BHP 150 bar above the initial pressure)
     #cases += ['homog_vertical_hex_check_analytical_inj_2D']
 

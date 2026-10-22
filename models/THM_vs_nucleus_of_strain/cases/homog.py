@@ -216,9 +216,14 @@ def homog_vertical_hex_check_analytical():
     # block, under BHP control (initial pressure - delta_p) for 10 years (base_HM). The reservoir covers the whole domain, which with the roller sides is a
     # laterally infinite layer; with 1000 mD in it and an impermeable surrounding its pressure change
     # becomes nearly uniform on both sides of the fault (they connect where the offset layers overlap).
-    idata = _homog(base_HM())
+    idata = _check_analytical(_homog(base_HM()))
     idata.other.mesh_generator = 'vertical_hex'
     idata.other.fault_dip = 90.0
+    return idata
+
+def _check_analytical(idata):
+    # the wells and the rock of the check_analytical cases on top of _homog(base_HM()): two producers
+    # mirrored across the fault under BHP control, 1000 mD in the reservoir, impermeable around it
     idata.other.wells_type = 'prod'
     x_fault = idata.other.domain_w / 2.
     east, west = list(idata.other.prod_well_coords), list(idata.other.prod_well_coords)
@@ -267,6 +272,21 @@ def homog_vertical_hex_check_analytical_limited():
     #idata.other.mesh_y_refine = 5.0
     idata.other.mesh_z_refine = 5.0  # z cells as in the 2D case (~8 m over the fault depth range)
     idata.other.mesh_x_fault_cells = (2, 5.0)  # two 5 m columns on each side of the fault, the fault traction from them
+    idata.other.plot_wells = False  # no well lines in the 2D slices
+    # the reservoir sides drawn in the plots
+    idata.other.rsv_x1, idata.other.rsv_x2 = idata.other.rsv_x_range
+    idata.other.rsv_y1, idata.other.rsv_y2 = idata.other.rsv_y_range
+    return idata
+
+def homog_check_analytical_limited():
+    # homog_vertical_hex_check_analytical_limited on the homog mesh (gen_fault_msh_no_damage_zone): the
+    # fault dips (fault_dip of base.py) instead of being vertical. Isothermal, two producers mirrored across
+    # the fault, the reservoir (1000 mD) only in the 2 x 2 km block 4000 < x, y < 6000 m, seal around it.
+    # The fault x moves by (reservoir depth - 2500 m) / tan(dip) from x = 5000 m, < 50 m at 80 degrees
+    idata = _check_analytical(_homog(base_HM()))
+    idata.rock.nu = 0.15
+    recompute_rock_derived(idata)
+    idata.other.rsv_x_range = idata.other.rsv_y_range = (4000., 6000.)  # [m]
     # the reservoir sides drawn in the plots
     idata.other.rsv_x1, idata.other.rsv_x2 = idata.other.rsv_x_range
     idata.other.rsv_y1, idata.other.rsv_y2 = idata.other.rsv_y_range

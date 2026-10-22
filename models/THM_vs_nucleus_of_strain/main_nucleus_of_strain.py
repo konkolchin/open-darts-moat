@@ -505,39 +505,62 @@ def compare_fault_stability(g, thm_sol, folder, timestep, output_folder, use_ada
               ('tau_dip', 'shear stress down dip [bar]'), ('mcc', 'Coulomb stress [bar]'),
               ('mcc_signed', 'Coulomb stress with the signed\ndown-dip shear [bar]'),
               ('mcc_signed_up', 'Coulomb stress with the signed\nup-dip shear [bar]'), ('FSP', 'FSP [-]')]
-    fig, axes = plt.subplots(1, len(panels), sharey=True, figsize=(3.4 * len(panels), 6.5))
-    for ax, (f, label) in zip(axes, panels):
-        if f in thm0:  # the initial state (step 0) is the same for both: the nucleus of strain starts from it
-            ax.plot(thm0[f][column], z, '--', lw=1.5, color='black', label='initial (step 0)')
-        ax.plot(thm[f][column], z, '-', lw=2.5, color='blue', label='THM')
-        if f != 'pressure':  # the nucleus of strain takes the THM fault pressure
-            ax.plot(nos[f][column], z, '--', lw=1.5, color='red', label='nucleus of strain')
-        ax.set_xlabel(label)
-        ax.grid(True, alpha=0.3)
-    axes[[p[0] for p in panels].index('mcc')].axvline(0., color='k', lw=1, ls=':')
-    axes[[p[0] for p in panels].index('tau_dip')].axvline(0., color='k', lw=1, ls=':')
-    axes[[p[0] for p in panels].index('mcc_signed')].axvline(0., color='k', lw=1, ls=':')
-    axes[[p[0] for p in panels].index('mcc_signed_up')].axvline(0., color='k', lw=1, ls=':')
-    axes[[p[0] for p in panels].index('FSP')].axvline(friction, color='k', lw=1, ls='--', label=f'friction {friction:g}')
-    bands = []
     if 'reservoir_sides' in dt:
         z_faces = [mt.points[faces[i], 2] for i in column]
-        bands = fault_pp.shade_reservoir_sides(axes, np.array([zf.min() for zf in z_faces]),
-                                               np.array([zf.max() for zf in z_faces]), dt['reservoir_sides'][column])
-    axes[0].invert_yaxis()
-    axes[0].set_ylabel('depth [m]')
-    for ax in axes:
-        ax.tick_params(labelleft=True)  # depth labels on every panel, not only on the first of the shared axis
-    # the legend below the panels, where it covers no profile
-    handles, labels = axes[[p[0] for p in panels].index('FSP')].get_legend_handles_labels()
-    fig.legend(handles + bands, labels + [h.get_label() for h in bands], fontsize=8, loc='lower center',
-               ncol=len(handles + bands))
-    fig.suptitle(f'fault dip profile at along strike {strike:.0f} m, step {timestep}: THM vs nucleus of strain')
-    fig.tight_layout(rect=(0, 0.06, 1, 1))
-    png = os.path.join(output_folder, f'fault_dip_profile_strike{strike:.0f}m.png')
-    fig.savefig(png, dpi=150)
-    plt.close(fig)
-    print('fault comparison ->', vtu, 'and', png)
+        z_top, z_bottom = np.array([zf.min() for zf in z_faces]), np.array([zf.max() for zf in z_faces])
+
+    def draw(axes, fields):
+        # the profiles of `fields`, one per axis, with the reservoir bands; returns the band handles
+        for ax, (f, label) in zip(axes, fields):
+            if f in thm0:  # the initial state (step 0) is the same for both: the nucleus of strain starts from it
+                ax.plot(thm0[f][column], z, '--', lw=1.5, color='black', label='initial (step 0)')
+            ax.plot(thm[f][column], z, '-', lw=2.5, color='blue', label='THM')
+            if f != 'pressure':  # the nucleus of strain takes the THM fault pressure
+                ax.plot(nos[f][column], z, '--', lw=1.5, color='red', label='nucleus of strain')
+            ax.set_xlabel(label)
+            ax.grid(True, alpha=0.3)
+            if f in ('tau_dip', 'mcc', 'mcc_signed', 'mcc_signed_up'):
+                ax.axvline(0., color='k', lw=1, ls=':')
+            if f == 'FSP':
+                ax.axvline(friction, color='k', lw=1, ls='--', label=f'friction {friction:g}')
+        if 'reservoir_sides' not in dt:
+            return []
+        return fault_pp.shade_reservoir_sides(axes, z_top, z_bottom, dt['reservoir_sides'][column])
+
+    # fonts 5 pt larger than the matplotlib default (10 pt), in the combined and in the single figures
+    fs = plt.rcParams['font.size'] + 5
+    with plt.rc_context({'font.size': fs}):
+        # each panel also on its own, in fault_dip_profile_strike<..>m/<field>.png
+        single_dir = os.path.join(output_folder, f'fault_dip_profile_strike{strike:.0f}m')
+        os.makedirs(single_dir, exist_ok=True)
+        for f, label in panels:
+            fig, ax = plt.subplots(figsize=(6.0, 7.5))
+            bands = draw([ax], [(f, label)])
+            ax.invert_yaxis()
+            ax.set_ylabel('depth [m]')
+            handles, labels = ax.get_legend_handles_labels()
+            ax.legend(handles + bands, labels + [h.get_label() for h in bands], fontsize=fs - 3, loc='best')
+            ax.set_title(f'along strike {strike:.0f} m, step {timestep}', fontsize=fs - 1)
+            fig.tight_layout()
+            fig.savefig(os.path.join(single_dir, f'{f}.png'), dpi=150)
+            plt.close(fig)
+
+        fig, axes = plt.subplots(1, len(panels), sharey=True, figsize=(4.6 * len(panels), 8.0))
+        bands = draw(axes, panels)
+        axes[0].invert_yaxis()
+        axes[0].set_ylabel('depth [m]')
+        for ax in axes:
+            ax.tick_params(labelleft=True)  # depth labels on every panel, not only on the first of the shared axis
+        # the legend below the panels, where it covers no profile
+        handles, labels = axes[[p[0] for p in panels].index('FSP')].get_legend_handles_labels()
+        fig.legend(handles + bands, labels + [h.get_label() for h in bands], fontsize=fs - 2, loc='lower center',
+                   ncol=len(handles + bands))
+        fig.suptitle(f'fault dip profile at along strike {strike:.0f} m, step {timestep}: THM vs nucleus of strain')
+        fig.tight_layout(rect=(0, 0.08, 1, 1))
+        png = os.path.join(output_folder, f'fault_dip_profile_strike{strike:.0f}m.png')
+        fig.savefig(png, dpi=150)
+        plt.close(fig)
+    print('fault comparison ->', vtu, 'and', png, '(each panel in', single_dir + ')')
 
 
 def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_gpu=False, read_from_cache=False,
@@ -1558,11 +1581,13 @@ if __name__ == '__main__':
     #cases += ['homog_vertical_hex_check_analytical_limited_2D']
     # its 3D counterpart: 10 x 10 km domain, permeable only in the block 4000 < x, y < 6000 m, seal around it
     cases += ['homog_vertical_hex_check_analytical_limited']
+    # the same on the homog mesh: tetrahedral section, dipping fault
+    #cases += ['homog_check_analytical_limited']
     # the same with injectors instead of producers (BHP 150 bar above the initial pressure)
     #cases += ['homog_vertical_hex_check_analytical_inj_2D']
 
-    run_thm = True  # runs THM simulation first, then the nucleus-of-strain solution
-    #run_thm = False # don't recompute THM (use vtk files from its previous run)
+    #run_thm = True  # runs THM simulation first, then the nucleus-of-strain solution
+    run_thm = False # don't recompute THM (use vtk files from its previous run)
 
     # where the p, T changes (the sources of the nucleus-of-strain solution) come from: 'THM', or 'TH' for
     # the TH run without mechanics (main_TH.py; thermal cases), compared with the THM stresses all the same
