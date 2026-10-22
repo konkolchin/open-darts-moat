@@ -189,6 +189,10 @@ public:
 
   /// @brief report for one newton iteration
   virtual int assemble_linear_system(value_t deltat) override;
+protected:
+  /// @brief Copy only this wellhead's independent fractions from X/Xn to X_d/Xn_d.
+  void copy_wellhead_composition_to_device(ms_well& well) override;
+public:
   virtual int solve_linear_equation() override;
   virtual int post_newtonloop(value_t deltat, value_t time, index_t converged) override;
 
