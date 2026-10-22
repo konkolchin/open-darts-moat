@@ -60,9 +60,9 @@ class NewtonSpec(NonlinearSolverSpec):
     :ivar max_residual_growth: fail the step when the reservoir residual exceeds
         this factor times the SMALLEST residual seen in the timestep so far.
         Against the minimum, not the previous iterate: a healthy early transient
-        may go 0.16 -> 28 -> 7.6 -> 0.46 -> 2e-3, and it is the monotone growth
-        over several iterates that marks a diverging one. Only residuals above
-        :attr:`residual_growth_floor` are judged.
+        may overshoot by orders of magnitude before it recovers, and it is the
+        monotone growth over several iterates that marks a diverging one. Only
+        residuals above :attr:`residual_growth_floor` are judged.
     :ivar residual_growth_floor: residuals at or below this are never judged by
         growth (the ratio of two tiny residuals is noise). ``None``: 100 times
         ``tolerance``.
@@ -537,9 +537,7 @@ class NewtonSolver(NonlinearSolver):
             # Judge the RAW Newton direction, not the update the engine will apply
             # after clamping it into the obl_bounds box: a block that wants to
             # leave the box is parked on its face by the clamp and the hop then
-            # looks small, so the divergence goes unnoticed. Measured on the
-            # calcite model, same code either way: judging the clamped update
-            # failed 17% of the timestep attempts, judging the raw one 2.6%.
+            # looks small, so the divergence goes unnoticed.
             proposed = state - update
             hops = np.abs(
                 np.floor((proposed - origin) / step) - np.floor((state - origin) / step)

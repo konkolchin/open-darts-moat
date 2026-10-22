@@ -238,4 +238,4 @@ From:      nvidia/cuda:{{ CUDA_VERSION }}-devel-rockylinux8
 
         .cicd/build-linux/build_runtime_image.sh
 
-    See .cicd/build-linux/README.md.
+    See docs/for_developers/ci_cd_gpu_images.md.

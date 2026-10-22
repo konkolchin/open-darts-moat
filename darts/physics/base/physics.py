@@ -10,6 +10,7 @@ from functools import total_ordering
 from typing import Any
 
 import numpy as np
+from scipy.interpolate import interp1d
 
 from darts.engines import *
 from darts.interpolators import *
@@ -21,7 +22,6 @@ from darts.physics.base.operator_evaluator import (
     WellCtrlOperators,
     WellOperators,
 )
-from darts.tools.interpolation import linear_interp_extrapolate
 from darts.tools.obl_cache import OblCacheCodec
 
 
@@ -548,7 +548,8 @@ class PhysicsBase:
         on the extended axes set (primary OBL axes + one axis per history field); the thermal_var
         interpolator always stays on the primary PT axes.
 
-        :param platform: Switch for CPU/GPU engine, 'cpu' (default) or 'gpu'
+        :param platform: Switch for CPU/GPU engine, 'cpu' (default) or 'gpu'; the property (output) and
+            well-control interpolators are created on the CPU on both platforms
         :type platform: str
         :param itor_type: Type of interpolation method, 'multilinear' (default) or 'linear'
         :type itor_type: str
@@ -600,12 +601,15 @@ class PhysicsBase:
                 is_barycentric=is_barycentric,
             )
 
+            # The property (output) operators are only evaluated from host code (Output, reporting), never by the
+            # engine, and a device interpolator allocates its hypercube hashmap on the GPU for every region: keep
+            # these interpolators on the CPU whatever the engine platform.
             self.property_itor[region], _ = self.create_interpolator(
                 self.property_operators[region],
                 n_ops=self.n_ops,
                 axes_step=operator_axes_step,
                 axes_origin=operator_axes_origin,
-                platform=platform,
+                platform='cpu',
                 algorithm=itor_type,
                 precision=itor_precision,
                 timer_name=f'property {region:d} interpolation',
@@ -937,22 +941,32 @@ class PhysicsBase:
         for ith_var, variable in enumerate(self.vars):
             if variable == "enthalpy" and "enthalpy" not in input_distribution.keys():
                 # Temperature was provided; interpolate P and T to compute enthalpies
-                pressure = linear_interp_extrapolate(
-                    depths, input_depth, input_distribution["pressure"]
+                p_itor = interp1d(
+                    input_depth,
+                    input_distribution["pressure"],
+                    kind="linear",
+                    fill_value="extrapolate",
                 )
+                pressure = p_itor(depths)
 
-                temperature = linear_interp_extrapolate(
-                    depths, input_depth, input_distribution["temperature"]
+                t_itor = interp1d(
+                    input_depth,
+                    input_distribution["temperature"],
+                    kind="linear",
+                    fill_value="extrapolate",
                 )
+                temperature = t_itor(depths)
 
-                zi = np.array(
-                    [
-                        linear_interp_extrapolate(
-                            depths, input_depth, input_distribution[comp]
-                        )
-                        for comp in self.components[:-1]
-                    ]
-                )
+                z_itors = [
+                    interp1d(
+                        input_depth,
+                        input_distribution[comp],
+                        kind="linear",
+                        fill_value="extrapolate",
+                    )
+                    for comp in self.components[:-1]
+                ]
+                zi = np.array([z_itor(depths) for z_itor in z_itors])
 
                 values = np.empty(mesh.n_res_blocks)
                 for j in range(mesh.n_res_blocks):
@@ -965,9 +979,13 @@ class PhysicsBase:
                     )
             else:
                 # Interpolate primary variable directly
-                values = linear_interp_extrapolate(
-                    depths, input_depth, input_distribution[variable]
+                itor = interp1d(
+                    input_depth,
+                    input_distribution[variable],
+                    kind="linear",
+                    fill_value="extrapolate",
                 )
+                values = itor(depths)
 
             values = np.resize(np.asarray(values), mesh.n_res_blocks)
             np.asarray(mesh.initial_state)[ith_var :: self.n_vars] = values
@@ -1307,8 +1325,7 @@ class PhysicsBase:
                 # Older spellings of the same interpolator identity, most recent first.
                 # The untagged-region spelling is only safe for a single-region physics:
                 # with several regions every one of them would fall back onto that one
-                # file, which is exactly the collision the region tag prevents. (It
-                # exists because ElementBasedReactiveFlow used to omit the tag.)
+                # file, which is exactly the collision the region tag prevents.
                 legacy_names = [cache_filename('_adaptive_')]
                 if region and len(getattr(self, 'regions', [0])) <= 1:
                     legacy_names.append(cache_filename('_', region_token=''))

@@ -3,8 +3,10 @@
 Summarize shared NVIDIA GPU occupancy and select a device for a CI job.
 
 A benchmark job (the testbench GPU job) passes --claim / DARTS_GPU_CLAIM=1 to keep
-its GPU to itself: it leaves a claim file, which every other preflight on the host
-honours, and moves once if a job that chose the same GPU just before starts on it.
+its GPU to itself: under a lock on the claim directory it takes the least-loaded
+unclaimed GPU, counting down from the highest index (other jobs count up), and
+leaves a claim file, which every other preflight on the host honours; it moves if
+a job that chose the same GPU just before starts on it.
 Without it (two jobs sampling at once see the same idle GPU) the testbench SPE10
 run shared a V100 with the model suite and took twice as long. Jobs without
 --claim only read claims and never write anything.
@@ -15,6 +17,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import csv
+import fcntl
 import os
 import pwd
 import shlex
@@ -22,6 +25,7 @@ import socket
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -142,7 +146,25 @@ def select_gpu(
     requested_gpu: str,
     min_free_memory: int,
     avoid: set[int] = frozenset(),
+    highest: bool = False,
 ) -> GpuSummary:
+    """
+    Choose the GPU of a job: GPU_DEVICE if given, else the least-loaded GPU with
+    enough free memory that no other job claimed.
+
+    :param summaries: sampled GPUs
+    :type summaries: list[GpuSummary]
+    :param requested_gpu: physical index from GPU_DEVICE, or '' to choose
+    :type requested_gpu: str
+    :param min_free_memory: MiB a GPU must have free to be preferred
+    :type min_free_memory: int
+    :param avoid: indices taken by other jobs, chosen only if nothing else is left
+    :type avoid: set[int]
+    :param highest: on equal load take the highest index (claimants), else the lowest
+    :type highest: bool
+    :returns: the selected GPU
+    :rtype: GpuSummary
+    """
     if requested_gpu:
         try:
             requested_index = int(requested_gpu)
@@ -177,7 +199,7 @@ def select_gpu(
             summary.average_utilization,
             summary.peak_utilization,
             summary.max_memory_used,
-            summary.index,
+            -summary.index if highest else summary.index,
         ),
     )
 
@@ -233,11 +255,20 @@ def compute_apps() -> list[tuple[str, int]] | None:
 
 
 def claimed_gpus(prune: bool = False) -> set[str]:
-    """UUIDs of the GPUs claimed by running jobs; prune deletes stale claims."""
+    """
+    UUIDs of the GPUs claimed by running jobs.
+
+    :param prune: delete the claims of jobs that have ended
+    :type prune: bool
+    :returns: the UUIDs of the claimed GPUs
+    :rtype: set[str]
+    """
     claimed = set()
     for path in CLAIM_DIR.glob("GPU-*.*"):
         uuid, _, pgid = path.name.rpartition(".")
         try:
+            if int(pgid) <= 1:  # killpg would test this job's group or every process
+                raise ProcessLookupError(pgid)
             os.killpg(int(pgid), 0)  # the claiming job step still runs
             live = time.time() - path.stat().st_mtime < CLAIM_MAX_AGE
         except PermissionError:  # it does, as another user
@@ -252,36 +283,95 @@ def claimed_gpus(prune: bool = False) -> set[str]:
     return claimed
 
 
+@contextlib.contextmanager
+def claim_lock() -> Iterator[None]:
+    """
+    Lock the claim directory, so that claimants read the claims and write theirs
+    one at a time; the kernel releases the lock if the holder dies.
+
+    :returns: a context that holds the lock
+    :rtype: Iterator[None]
+    """
+    CLAIM_DIR.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(CLAIM_DIR, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
 def claim_gpu(
     summaries: list[GpuSummary],
     selected: GpuSummary,
     avoid: set[int],
     min_free_memory: int,
-    known_pids: set[int],
+    apps: list[tuple[str, int]],
     settle: float,
 ) -> GpuSummary:
-    """Claim the GPU for this job step; move once if another job starts on it.
+    """
+    Claim a GPU for this job step and watch it for settle seconds.
 
     A job that chose the same GPU just before, without claiming, shows up only
-    when its first CUDA process starts, so watch the GPU for settle seconds.
+    when its first CUDA process starts. The claim then moves to a GPU without
+    CUDA processes and claims, never back, and the watch starts over there. With
+    no such GPU (a single GPU, or all in use) the claim stays and the GPU is shared.
+
+    :param summaries: sampled GPUs
+    :type summaries: list[GpuSummary]
+    :param selected: the GPU chosen from the samples
+    :type selected: GpuSummary
+    :param avoid: indices claimed by other jobs, brought up to date under the lock
+    :type avoid: set[int]
+    :param min_free_memory: MiB a GPU must have free to be preferred
+    :type min_free_memory: int
+    :param apps: (GPU UUID, pid) of the CUDA processes when the GPU was chosen
+    :type apps: list[tuple[str, int]]
+    :param settle: seconds to watch the claimed GPU
+    :type settle: float
+    :returns: the GPU the job uses
+    :rtype: GpuSummary
+    :raises OSError: if the claim cannot be written
     """
-    CLAIM_DIR.mkdir(parents=True, exist_ok=True)
-    claim = CLAIM_DIR / f"{selected.uuid}.{os.getpgrp()}"
-    claim.touch()
+    pgid = os.getpgrp()
+    if pgid <= 1:  # e.g. a container's init: not a job step other jobs can check
+        raise OSError(f"process group {pgid} does not identify this job")
+    with claim_lock():
+        avoid |= {s.index for s in summaries if s.uuid in claimed_gpus(prune=True)}
+        if selected.index in avoid:  # claimed while this job sampled
+            selected = select_gpu(summaries, "", min_free_memory, avoid, highest=True)
+        claim = CLAIM_DIR / f"{selected.uuid}.{pgid}"
+        claim.touch()
     print(f"Claimed GPU {selected.index} ({claim}); watching it for {settle:g} s")
+    known = {pid for uuid, pid in apps if uuid == selected.uuid}
+    left = set()
     deadline = time.monotonic() + settle
     while time.monotonic() < deadline:
-        time.sleep(min(1.0, settle))
+        time.sleep(min(0.25, settle))  # a CUDA self-test may take under a second
         apps = compute_apps() or []
-        new = {pid for uuid, pid in apps if uuid == selected.uuid} - known_pids
-        if new:
-            moved = select_gpu(summaries, "", min_free_memory, avoid | {selected.index})
+        new = {pid for uuid, pid in apps if uuid == selected.uuid} - known
+        if not new:
+            continue
+        left.add(selected.index)
+        with claim_lock():
+            busy = claimed_gpus() | {uuid for uuid, _ in apps}  # claimed or computing
+            taken = left | {s.index for s in summaries if s.uuid in busy}
+            moved = select_gpu(summaries, "", min_free_memory, taken, highest=True)
+            if moved.index not in taken:
+                claim = claim.rename(CLAIM_DIR / f"{moved.uuid}.{pgid}")
+        if moved.index in taken:
             print(
                 f"WARNING: pid {sorted(new)} started on GPU {selected.index}; "
-                f"moving to GPU {moved.index}"
+                "no other GPU is free"
             )
-            claim.rename(CLAIM_DIR / f"{moved.uuid}.{os.getpgrp()}")
-            return moved
+            return selected
+        print(
+            f"WARNING: pid {sorted(new)} started on GPU {selected.index}; "
+            f"moving to GPU {moved.index}"
+        )
+        avoid.discard(moved.index)  # unclaimed now, whatever it was at the start
+        selected, known = moved, set()
+        deadline = time.monotonic() + settle
     return selected
 
 
@@ -430,19 +520,20 @@ def main() -> int:
         }
         decision = f"preserve preallocated CUDA_VISIBLE_DEVICES={visible_devices}"
     else:
-        selected = select_gpu(summaries, requested_gpu, args.min_free_mib, avoid)
+        selected = select_gpu(
+            summaries, requested_gpu, args.min_free_mib, avoid, highest=args.claim
+        )
         reason = "explicit GPU_DEVICE override" if requested_gpu else "lowest load"
         if avoid:
             reason += f", GPU {sorted(avoid)} claimed by other CI jobs"
         if args.claim and not requested_gpu:
-            known = {pid for uuid, pid in apps or () if uuid == selected.uuid}
             try:
                 selected = claim_gpu(
                     summaries,
                     selected,
                     avoid,
                     args.min_free_mib,
-                    known,
+                    apps or [],
                     args.claim_settle,
                 )
             except OSError as error:

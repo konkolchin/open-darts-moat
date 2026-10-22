@@ -113,9 +113,8 @@ class TimestepControl:
             self._ref_dt = 0.0
         elif self._hold_left > 0:
             self._hold_left -= 1
-            # regrow by regrowth_factor from the step just accepted (validated
-            # A/B: newton_guard/ab3_* of the calcite model); a step clipped to
-            # the stop time keeps the previous, full-size reference
+            # regrow by regrowth_factor from the step just accepted; a step
+            # clipped to the stop time keeps the previous, full-size reference
             self._ref_dt = max(self._ref_dt, float(dt)) if clipped else float(dt)
 
     def effective_dt_max(self) -> float:

@@ -274,7 +274,7 @@ apptainer-builder-gpu-image:
 #       published -- from every development pipeline and every release tag --
 #       and deploy-apptainer-runtime-gpu-image refuses anything else.
 #
-# See .cicd/build-linux/README.md.
+# See docs/for_developers/ci_cd_gpu_images.md.
 # ---------------------------------------------------------------------------
 
 .apptainer-runtime-gpu-image-base:
@@ -323,9 +323,11 @@ apptainer-builder-gpu-image:
 
 apptainer-runtime-gpu-image:
     # stage: build, not build_images, despite sitting with the image builders.
-    # In validation mode it needs the wheel from build-linux-tahiti-image-gpu,
-    # and `needs:` may only name jobs in the same or an earlier stage -- moving
-    # this to build_images makes the whole pipeline config invalid with
+    # In validation mode the image is assembled around the wheel from
+    # build-linux-tahiti-image-gpu: the wheel is installed into it, and ldd checks
+    # that the CUDA runtime libraries the image installs cover the wheel's .so
+    # files. `needs:` may only name jobs in the same or an earlier stage, so in
+    # build_images the whole pipeline config is invalid with
     #   need build-linux-tahiti-image-gpu is not defined in current or prior stages
     stage: build
     extends: .apptainer-runtime-gpu-image-base

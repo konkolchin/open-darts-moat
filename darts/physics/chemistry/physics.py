@@ -190,12 +190,13 @@ class ElementBasedReactiveFlow(PhysicsBase):
             )
 
             # ==============================================================================================================
-            # Create initialization & porosity evaluator
+            # Create initialization & porosity evaluator. This and the property interpolator are evaluated only from
+            # host code (initialization, output), never by the engine: keep them on the CPU whatever the platform.
             self.comp_itor[region], n_comp_ops = self.create_interpolator(
                 evaluator=self.initial_operators[region],
                 timer_name=f'comp {region} interpolation',
                 n_ops=len(self.initial_operators[region].props_name),
-                platform=platform,
+                platform='cpu',
                 algorithm=itor_type,
                 precision=itor_precision,
                 region=str(region),
@@ -209,7 +210,7 @@ class ElementBasedReactiveFlow(PhysicsBase):
                 evaluator=self.property_operators[region],
                 timer_name=f'property {region} interpolation',
                 n_ops=len(self.property_operators[region].props_name),
-                platform=platform,
+                platform='cpu',
                 algorithm=itor_type,
                 precision=itor_precision,
                 region=str(region),
@@ -218,11 +219,12 @@ class ElementBasedReactiveFlow(PhysicsBase):
             self.n_property_itor_ops = n_property_ops
         self.acc_flux_w_itor = self.acc_flux_itor[0]
 
+        # Well-control operators are evaluated on the host, one well state at a time: CPU whatever the platform.
         self.well_ctrl_itor, n_well_ctrl_ops = self.create_interpolator(
             self.well_ctrl_operators,
             n_ops=self.well_ctrl_operators.n_ops,
             timer_name='well controls interpolation',
-            platform=platform,
+            platform='cpu',
             algorithm=itor_type,
             precision=itor_precision,
         )

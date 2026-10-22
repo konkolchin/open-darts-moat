@@ -57,6 +57,9 @@ From: nvidia/cuda:{{ CUDA_VERSION }}-base-rockylinux8
     # host driver really is too old. Set to 0 for the smallest possible image
     # on a fleet whose drivers are known to be current.
     KEEP_CUDA_COMPAT=1
+    # 1: the wheel must bundle the cuDSS direct solver (libcudss.so.0) with its licence;
+    # build_runtime_image.sh --no-cudss sets 0.
+    CUDSS=1
 
 %files
     .cicd/build-linux/.context/wheelhouse /opt/wheelhouse
@@ -197,10 +200,25 @@ From: nvidia/cuda:{{ CUDA_VERSION }}-base-rockylinux8
     done
     [ "$MISSING" -eq 0 ] || { echo "FATAL: unresolved runtime dependencies (see above)" >&2; exit 1; }
 
+    # -- cuDSS: in the wheel when asked for, and never without NVIDIA's licence, whose terms
+    # allow redistributing it only with their notice
+    # find_spec locates the installed package without importing it
+    SOLVERS="$(/opt/darts/bin/python -I -c "import importlib.util; print(importlib.util.find_spec('darts').submodule_search_locations[0])")/linear_solvers"
+    if [ "{{ CUDSS }}" = "1" ] && [ ! -e "$SOLVERS/libcudss.so.0" ]; then
+        echo "FATAL: the wheel has no cuDSS (libcudss.so.0); build it with cuDSS, or pass --no-cudss" >&2
+        exit 1
+    fi
+    if [ -e "$SOLVERS/libcudss.so.0" ] && [ ! -e "$SOLVERS/LICENSE.cuDSS.txt" ]; then
+        echo "FATAL: libcudss.so.0 without NVIDIA's licence (LICENSE.cuDSS.txt)" >&2
+        exit 1
+    fi
+
     # -- final trim ------------------------------------------------------------
     # The SIF is read-only, so a module without a .pyc recompiles on *every*
     # process start. Pre-compiling is both a speed and a correctness fix here.
-    /opt/darts/bin/python -m compileall -q -j 0 /opt/darts/lib || true
+    # phreeqpy.input is Python 2 code that nothing imports (open-DARTS uses
+    # phreeqpy.iphreeqc); skipping it keeps its SyntaxErrors out of the log.
+    /opt/darts/bin/python -m compileall -q -j 0 -x '/phreeqpy/input/' /opt/darts/lib || true
     # Deliberately NOT stripping site-packages. RHEL 8's binutils corrupts the
     # program-header alignment of the large-page-aligned shared libraries that
     # numpy and scipy vendor, and the image then fails at `import numpy` with
@@ -405,6 +423,7 @@ PYEOF
     CUDA_VERSION   {{ CUDA_VERSION }}
     CUDA_ARCH      {{ CUDA_ARCH }}
     CUDA_COMPAT    {{ KEEP_CUDA_COMPAT }}
+    CUDSS          {{ CUDSS }}
     CPU_ARCH       {{ CPU_ARCH }}
     PY_VER         {{ PY_VER }}
 
@@ -428,4 +447,5 @@ PYEOF
     Data outside $HOME and $PWD must be bind-mounted:
         apptainer run --nv -B /scratch/cases:/cases open-darts-gpu.sif /cases/run.py
 
-    See .cicd/build-linux/README.md for the GPU/driver support matrix.
+    See docs/containers/apptainer.md in the open-DARTS repository for the GPU/driver
+    support matrix.

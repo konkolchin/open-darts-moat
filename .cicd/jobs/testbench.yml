@@ -1,9 +1,9 @@
 # Model testbench runs (https://gitlab.com/open-darts/testbench) inside this pipeline's GPU runtime image.
 #
-# Opt-in: set RUN_TESTBENCH=1 for the pipeline (web form, API or schedule). The job starts a pipeline in
-# open-darts/testbench whose gpu job (testbench .cicd/jobs/gpu.yml) runs on the tahiti runner, inside the SIF that
-# apptainer-runtime-gpu-image built here, and runs the variants selected by TESTBENCH_MODELS / TESTBENCH_VARIANTS /
-# TESTBENCH_TIER without TESTBENCH_EXCLUDE_VARIANTS (defaults in .gitlab-ci.yml: no smoke tests), all on the GPU.
+# Off by default (RUN_TESTBENCH=0 in .gitlab-ci.yml). With RUN_TESTBENCH=1 set for the pipeline (web form, API or
+# schedule) the job starts a pipeline in open-darts/testbench whose gpu job (testbench .cicd/jobs/gpu.yml) runs on the
+# tahiti runner, inside the SIF that apptainer-runtime-gpu-image built here, and runs the variants of TESTBENCH_MODELS
+# in the tiers of TESTBENCH_TIER (defaults in .gitlab-ci.yml: all models, nightly and weekly), all on the GPU.
 # strategy: depend makes this job, and so this pipeline, fail when the testbench run fails.
 #
 # The image is passed as RUNTIME_IMAGE (that job's dotenv): the SIF apptainer-runtime-gpu-image built for this commit,
@@ -16,11 +16,16 @@ trigger-testbench:
         # in the RUNTIME_IMAGE dotenv. Not optional: the rules below create this job only where that job exists.
         - job: apptainer-runtime-gpu-image
           artifacts: true
+        # after the GPU tests of this pipeline, also on tahiti: their CPU load would leave runs without a performance
+        # check (busy host), and the testbench is not started for a build whose GPU tests fail. Optional: that job
+        # exists in fewer pipelines than this one (e.g. not with RUN_RUNTIME_IMAGE=1 on an unprotected branch).
+        - job: test-apptainer-runtime-gpu
+          artifacts: false
+          optional: true
     # only these global defaults: the rules below read RUN_TESTBENCH, and inherit also limits what they can see;
     # the rest of this project's pipeline switches are not forwarded
     inherit:
-        variables: [RUN_TESTBENCH, TESTBENCH_MODELS, TESTBENCH_VARIANTS, TESTBENCH_TIER, TESTBENCH_EXCLUDE_VARIANTS,
-                    TESTBENCH_VTK]
+        variables: [RUN_TESTBENCH, TESTBENCH_MODELS, TESTBENCH_TIER, TESTBENCH_VTK]
     variables:
         RUNTIME_IMAGE: $RUNTIME_IMAGE
         OPEN_DARTS_PROJECT: $CI_PROJECT_PATH

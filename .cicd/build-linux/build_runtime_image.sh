@@ -39,6 +39,10 @@ CPU_ARCH_DEFAULT='x86-64-v3'
 CUDA_VERSION_DEFAULT='12.8.1'
 PY_VER_DEFAULT='3.12'
 EXTRAS_DEFAULT='test'
+# the cuDSS direct solver, from NVIDIA's pip wheel for the image's CUDA major (the CUDA 12
+# build spans sm_50 to sm_120); pinned, as its 0.x releases change the API under the same
+# soname. Keep in sync with build-linux-tahiti-image-gpu
+CUDSS_VERSION_DEFAULT='0.8.0.10'
 # nproc honours OMP_NUM_THREADS, which HPC login shells and CI runners routinely
 # pin to 1 -- that would silently turn this into a single-threaded build.
 JOBS_DEFAULT="$(OMP_NUM_THREADS= nproc 2>/dev/null || echo 8)"
@@ -56,7 +60,8 @@ JOBS="${JOBS:-$JOBS_DEFAULT}"
 BUILDER_IMAGE="${BUILDER_IMAGE:-}"
 WHEEL=""
 OUTPUT=""
-WITH_CUDSS=0
+CUDSS_VERSION="${CUDSS_VERSION:-$CUDSS_VERSION_DEFAULT}"
+WITH_CUDSS=1
 KEEP_CONTEXT=0
 KEEP_CUDA_COMPAT="${KEEP_CUDA_COMPAT:-1}"   # NVIDIA forward-compat libcuda, 307 MB
 
@@ -72,7 +77,7 @@ Usage: ${0##*/} [options]
   --cpu-arch ISA         -march baseline, or 'off'         (default: ${CPU_ARCH_DEFAULT})
   --py-ver VER           Python version                    (default: ${PY_VER_DEFAULT})
   --extras LIST          wheel extras, comma separated     (default: ${EXTRAS_DEFAULT})
-  --with-cudss           build with the cuDSS direct solver (larger image)
+  --no-cudss             leave out the cuDSS direct solver (-103 MB of SIF)  (default: cuDSS ${CUDSS_VERSION_DEFAULT})
   --no-cuda-compat       drop NVIDIA's forward-compat libcuda (-307 MB, needs a current driver)
   -j, --jobs N           compile jobs                      (default: ${JOBS_DEFAULT})
   --keep-context         keep the staged wheelhouse for inspection
@@ -92,7 +97,8 @@ while [ "$#" -gt 0 ]; do
         --cpu-arch)       CPU_ARCH="$2"; shift 2 ;;
         --py-ver)         PY_VER="$2"; PY_VER_EXPLICIT=1; shift 2 ;;
         --extras)         EXTRAS="$2"; shift 2 ;;
-        --with-cudss)     WITH_CUDSS=1; shift ;;
+        --with-cudss)     WITH_CUDSS=1; shift ;;   # the default; kept for older command lines
+        --no-cudss)       WITH_CUDSS=0; shift ;;
         --no-cuda-compat) KEEP_CUDA_COMPAT=0; shift ;;
         -j|--jobs)        JOBS="$2"; shift 2 ;;
         --keep-context)   KEEP_CONTEXT=1; shift ;;
@@ -145,15 +151,27 @@ if [ -z "$WHEEL" ]; then
     [ -e "$BUILDER_IMAGE" ] || { echo "builder image not found: $BUILDER_IMAGE" >&2; exit 1; }
 
     CUDSS_FLAG='--no-cudss'
-    if [ "$WITH_CUDSS" -eq 1 ]; then CUDSS_FLAG='--cudss'; fi
+    CUDSS_PIP=':'
+    if [ "$WITH_CUDSS" -eq 1 ]; then
+        CUDSS_FLAG='--cudss'
+        # the build finds it in the env's site-packages (thirdparty/thirdparty_cudss.cmake)
+        CUDSS_PIP="pip install -q nvidia-cudss-cu${CUDA_VERSION%%.*}==${CUDSS_VERSION}"
+    fi
 
     echo "-- compiling the portable wheel inside the builder image"
     # --nv is deliberately NOT passed: nothing here needs a GPU, and without it
     # the build cannot accidentally depend on the machine's own device.
     # The environment is created at a *prefix* inside the bind-mounted workspace,
     # not as a named env: a SIF is read-only, so `conda create -n` would have to
-    # write into /opt/conda in the image.
-    apptainer exec --bind "${REPO_ROOT}:/work" "$BUILDER_IMAGE" bash -lc "
+    # write into /opt/conda in the image. Its packages go to a cache of its own
+    # beside it (--env: the image's %environment would override a plain
+    # variable), not to the image's default in /tmp, which other builds share.
+    # The bash -lc script is one double-quoted string, comments included:
+    # a double quote anywhere in it ends the string early.
+    mkdir -p "$CONTEXT"
+    touch "${CONTEXT}/build-start"
+    apptainer exec --bind "${REPO_ROOT}:/work" --env CONDA_PKGS_DIRS=/work/.wheelbuild-pkgs \
+        "$BUILDER_IMAGE" bash -lc "
         set -euxo pipefail
         source /opt/conda/etc/profile.d/conda.sh
         # The %post acceptance is written under the build-time HOME, which is
@@ -161,9 +179,10 @@ if [ -z "$WHEEL" ]; then
         # so conda asks again here. Idempotent.
         conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/main >/dev/null
         conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/r >/dev/null
-        rm -rf /work/.wheelbuild-env
+        rm -rf /work/.wheelbuild-env /work/.wheelbuild-pkgs
         conda create -p /work/.wheelbuild-env python=${PY_VER} -q -y
         conda activate /work/.wheelbuild-env
+        ${CUDSS_PIP}
         cd /work
         unset GSELINSOLVERSPATH
         export OD_CMAKE_ARGS='-D ENABLE_BOS_SOLVERS=OFF'
@@ -173,11 +192,18 @@ if [ -z "$WHEEL" ]; then
         # models need. It also conda-installs Reaktoro into this throwaway
         # build env -- a few minutes of solving for something that cannot go
         # into the runtime image (conda-forge only, no PyPI wheel). Unavoidable
-        # side effect of the flag; see README.md, "Known limitation: Reaktoro".
+        # side effect of the flag; see README.md, 'Known limitation: Reaktoro'.
         ./helper_scripts/build_install_darts_gpu.sh -c -p ${CUDSS_FLAG} -j ${JOBS}
     "
-    rm -rf "${REPO_ROOT}/.wheelbuild-env"
-    WHEEL="$(ls -t "${REPO_ROOT}"/dist/*.whl 2>/dev/null | head -n1)"
+    rm -rf "${REPO_ROOT}/.wheelbuild-env" "${REPO_ROOT}/.wheelbuild-pkgs"
+    # Only a wheel this build wrote: in CI, dist/ already holds the native
+    # wheel of build-linux-tahiti-image-gpu.
+    WHEEL=""
+    for w in "${REPO_ROOT}"/dist/*.whl; do
+        if [ "$w" -nt "${CONTEXT}/build-start" ] && { [ -z "$WHEEL" ] || [ "$w" -nt "$WHEEL" ]; }; then
+            WHEEL="$w"
+        fi
+    done
     [ -n "$WHEEL" ] || { echo "no wheel produced in ${REPO_ROOT}/dist" >&2; exit 1; }
 fi
 
@@ -212,14 +238,9 @@ cp "$WHEEL" "$WHEELHOUSE/"
 [ -n "$OUTPUT" ] || OUTPUT="${REPO_ROOT}/open-darts-gpu-${DARTS_VERSION}.sif"
 
 echo "-- assembling ${OUTPUT}"
-# zstd-19 over the squashfs is markedly smaller than Apptainer's default gzip on
-# this payload and faster to decompress. squashfs-tools is only built with zstd
-# from 4.4 onwards, and RHEL 8 still ships 4.3, so ask before using it rather
-# than failing at the very end of a long build.
-# Ask the mksquashfs apptainer will actually use, which is its bundled copy
-# under libexec, not whatever a module has put on PATH -- on these nodes PATH
-# has squashfs-tools 4.3 (no zstd) while the bundled one is 4.7.5 (zstd), so
-# probing PATH gives the wrong answer in both directions.
+# Optional: zstd-19 makes the SIF smaller and faster to decompress than the
+# default gzip. Probe the mksquashfs apptainer runs (its bundled copy, not the one
+# on PATH); without it, or without zstd (squashfs-tools < 4.4), gzip is used.
 MKSQ=""
 for c in "$(sed -n 's/^[[:space:]]*mksquashfs path[[:space:]]*=[[:space:]]*//p' \
               /etc/apptainer/apptainer.conf 2>/dev/null | tail -1)" \
@@ -246,6 +267,7 @@ fi
     --build-arg PY_VER="$PY_VER" \
     --build-arg EXTRAS="$EXTRAS" \
     --build-arg KEEP_CUDA_COMPAT="$KEEP_CUDA_COMPAT" \
+    --build-arg CUDSS="$WITH_CUDSS" \
     --build-arg CUDA_ARCH="$CUDA_ARCH" \
     --build-arg CPU_ARCH="$CPU_ARCH" \
     --build-arg DARTS_VERSION="$DARTS_VERSION" \

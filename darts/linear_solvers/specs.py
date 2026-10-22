@@ -914,8 +914,8 @@ class GPUSolverSpec(LinearSolverSpec):
     #: diagonal of unknown k-1 (equation 0 on pressure), which is harmless for
     #: flowing components but not when equation 0 is a NON-FLOWING mineral balance:
     #: unpivoted block ILU(0) then divides by d(mineral)/dp -> 0 and the chain
-    #: returns updates whose TRUE residual is O(1)..1e5 while GMRES reports 1e-5
-    #: (measured; see ``linear_solvers/include/linsolv_block_row_perm.hpp``). The
+    #: returns updates whose TRUE residual is far from zero while GMRES reports
+    #: convergence (see ``linear_solvers/include/linsolv_block_row_perm.hpp``). The
     #: natural order is the cyclic shift ``[n_vars-1, 0, .., n_vars-2]``. Combines
     #: with :attr:`schur_elim_count` (pairs in the original numbering): the
     #: reduced system keeps the permuted order, its pressure reference equation
