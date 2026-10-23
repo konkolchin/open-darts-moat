@@ -168,6 +168,8 @@ class Model(DartsModel):
                 # initial pressures needed for pressure well controls
                 if np.isscalar(self.p_init):
                     self.p_init_well[well_name].append(self.p_init)
+                elif self.p_init.ndim == 1:
+                    self.p_init_well[well_name].append(self.p_init[idx])
                 elif self.p_init.ndim == 2:
                     self.p_init_well[well_name].append(self.p_init[i,j])
                 elif self.p_init.ndim == 3:
