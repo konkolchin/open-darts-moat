@@ -1,4 +1,7 @@
 # #.#.# [Future]
+- **PT evaluation for saturation initialization is now inferred automatically.** `PropertyContainer.compute_saturation(state_pt=None, evaluate_PT_from_PHflash=False)` is now `compute_saturation(state_pt=None)`. When `state_pt` is supplied, PH/PS flash objects automatically use their direct PT evaluation path. **Migration:** `compute_saturation(state, evaluate_PT_from_PHflash=True)` → `compute_saturation(state)`.
+- Add OLGA-style linear IPR support for controlling injectivity/productivity of DFM wells ([!305](https://gitlab.com/open-darts/open-darts/-/merge_requests/305))
+- Add `AirViscositySutherland` to `darts/physics/properties/viscosity.py` ([!305](https://gitlab.com/open-darts/open-darts/-/merge_requests/305))
 - GPU runtime container image ([!352](https://gitlab.com/open-darts/open-darts/-/merge_requests/352)):
   - New Apptainer image with open-DARTS for NVIDIA GPUs, `oras://registry.gitlab.com/open-darts/open-darts/darts-gpu`: runs on any Linux host with an AVX2 CPU and an NVIDIA driver r525 or newer and includes the cuDSS GPU direct solver (`CuDSSSolverSpec`); Reaktoro chemistry is not included, IPhreeqc is (`docs/containers/apptainer.md`).
   - New CMake variable `CPU_ARCH` (default `native`) sets `-march` of GPU builds, so that GPU wheels also run on CPUs older than the build host's.
@@ -22,6 +25,8 @@
 - **`gmres_restart`** (`sim_params` / `GPUSolverSpec`): the restart length of the GPU GMRES was hard-wired to 50 and unreachable from Python.
 - **`block_row_perm`** (`sim_params` / `GPUSolverSpec`): block-local equation reordering for the GPU chain (`linsolv_block_row_perm`). DARTS places local equation 0 on the pressure diagonal; when that equation is a non-flowing mineral balance its `d/dp` vanishes as the mineral is exhausted and the unpivoted cuSPARSE block-ILU(0) divides by it -- GMRES then reported 1e-5 while the TRUE residual was O(1)..1e5. The permutation `[n_vars-1, 0, .., n_vars-2]` re-pairs every balance with the unknown it controls (combines with `schur_elim_count`: the pairs stay in the original numbering). Applied to every block row except the well heads.
 - Solvers:
+  - CPU FGMRES reports a solve whose residual is already below machine precision (a vanishing right-hand side, or a tolerance below round-off) as converged, so it no longer cuts the timestep under the new default `on_linear_nonconvergence='cut'`. ([!373](https://gitlab.com/open-darts/open-darts/-/merge_requests/373))
+  - EPM well BHP constraints keep the configured injection maximum or production minimum during zero or reversed flow, preventing spurious control switches at startup and schedule changes. This allows us to activates BHP constraints from initialization for the fracture-network example.
   - CPU CPR (block ILU(0) stage): diagonal blocks are inverted after row equilibration and a singular block falls back to a scaled identity instead of the identity, so the strongly row-scaled well-segment blocks of thermal compositional models (e.g. a shut-in multi-segment producer) no longer make GMRES fail with rc -4. Results of CPU CPR runs change at round-off level. ([!357](https://gitlab.com/open-darts/open-darts/-/merge_requests/357))
 - Geomechanical models ([!355](https://gitlab.com/open-darts/open-darts/-/merge_requests/355)):
   - `mech_discretizer`: fixed traction and face displacement where the Biot coefficient or thermal expansion jumps between cells (layered models); the two-layer Terzaghi displacement error drops from 0.213 m to 0.0043 m. Results of such models change; homogeneous cases are unchanged to round-off.
@@ -49,9 +54,32 @@
     - checked in the pipelines (`rect_17x17x15`);
     - `main_proxy.py` renamed to `main_nucleus_of_strain.py`, hexahedral meshes only;
     - added README.md.
+- Output:
+  - `store_well_time_data()` and `plot_well_time_data()` report well energy rates in two ways: `energy_rate` (default) is the phase flow times its enthalpy, and the optional `energy_rate_relative_to_ref_state` is the flow times its enthalpy rise above a reference state. Set the `ref_pressure` [bar] and `ref_temperature` [K] arguments of `store_well_time_data()` to change the defaults of 1 atm and 15 deg C. ([!360](https://gitlab.com/open-darts/open-darts/-/merge_requests/360))
+  - Fixed the reference-state subtraction of the advective heat rate. ([`46d32684`](https://gitlab.com/open-darts/open-darts/-/commit/46d32684))
+- Models ([!369](https://gitlab.com/open-darts/open-darts/-/merge_requests/369)):
+  - Liquid heat conductivity of water in the geothermal examples (`GeoRising`, `cpg_sloping_fault`, `fracture_network`, `CoaxWell`, `Adjoint_PXflash_geothermal`) is now 52.0 kJ/m/day/K instead of 172.8; their results change slightly.
+  - `THM_vs_nucleus_of_strain`: the heterogeneous case now uses the rock heat capacity from `idata.rock.heat_capacity`.
+- Build system and CI/CD:
+  - SciPy and pandas are no longer pinned (2.0.0 required `pandas==2.3.3`), so open-darts installs next to other versions of them; Python >= 3.11 now gets pandas 3 by default. The exact versions that reproduce the reference results (`scipy==1.17.1`, `pandas==2.3.3`) live in `.cicd/constraints.txt`, which every CI `pip install` applies through `PIP_CONSTRAINT`; apply it locally with `pip install -c .cicd/constraints.txt ...` to compare against the reference `.pkl` files.
+  - Reference files of the open-source CPU lane have no `_odls` suffix (`perf_lin.pkl`, `well_time_data_lin.pkl`); the iterative and GPU lanes keep `_iter` / `_gpu`. Local `pkl_*` dirs used by `helper_scripts/replace_pkls.sh` are named after the lane suffix (`pkl_lin`, `pkl_lin_iter`, `pkl_gpu`, ...). ([!369](https://gitlab.com/open-darts/open-darts/-/merge_requests/369))
+  - Performance reference files no longer store wall-clock timers. ([!369](https://gitlab.com/open-darts/open-darts/-/merge_requests/369))
 - Breaking changes:
+  - A linear solve that exhausts its iteration budget now cuts the timestep instead of applying the inexact update; models whose solves hit the budget take more cuts and their results can change. ([!373](https://gitlab.com/open-darts/open-darts/-/merge_requests/373))\
+  {- Before: self.nonlinear_solver.spec.on_linear_nonconvergence = 'accept'  # default -}\
+  {+ Now:    self.nonlinear_solver.spec.on_linear_nonconvergence = 'cut'     # default; 'accept' restores the old behaviour +}
+  - Well profile visualization: import `ScenarioProfile`, `plot_well_property_profile_comparison`, and `plot_well_segment_property_vs_time` from `darts.pipes.viz.plot_scenarios`. Import `plot_well_1d_reservoir_line_graphs` from `darts.pipes.viz.plot_well_property_profiles`, alongside `plot_well_property_profiles` and `WellProfilePlotSpec`.
+  - Well heatmaps: Before, import `plot_heat_map_contourf` or `plot_heat_map_pcolormesh` from their separate modules. Now, import `plot_heat_maps` from `darts.pipes.viz.plot_heat_maps` and select `method="contourf"` (default) or `method="pcolormesh"`. Replace `n_cmap_bins_p=20` and similar arguments with `bins={"p": 20}` (keys: `p`, `comp`, `t`, `s`, `rho`, `mu`, `v`).
+  - Default model pressure bound: Before, the default `DartsModel` Newton solver left pressure unbounded. Now, it enables OBL update bounds with a pressure floor of `1e-6` bar; other state variables remain unbounded.
+  - The `advective_heat_rates` argument of `store_well_time_data()` and `plot_well_time_data()` is replaced by two arguments, and every rate selection argument is now singular, matching the keys it produces:\
+  {- Before: m.output.store_well_time_data(phase_molar_rates=True, advective_heat_rates=True) -}\
+  {+ Now:    m.output.store_well_time_data(phase_molar_rate=True, energy_rate=True, energy_rate_relative_to_ref_state=False) +}
+  - The `advective_heat_rate_<phase>` well time-series keys are renamed to `energy_rate_<phase>`, with `energy_rate_relative_to_ref_state_<phase>` for the reference-state variant. ([`45494939`](https://gitlab.com/open-darts/open-darts/-/commit/45494939))
   - Results of `mech_discretizer` models change in boundary cells. Mechanics engines no longer expose `N_VARS`; use `engine.get_n_vars()`. Results of models with multi-segment wells in `mech_discretizer` change. `UnstructReservoirMech.add_well(name, depth)` is now `add_well(well_name)`, and `add_perforation(well, res_cell_idx, well_index)` is now `add_perforation(well_name, res_cell_idx, ..., well_index=...)` (the well name instead of the `ms_well` object; `well_index` is required). [!323](https://gitlab.com/open-darts/open-darts/-/merge_requests/323)
   - Results of `mech_discretizer` models with Biot or thermal-expansion contrasts, and of models using the default `init_gravity()`, change. Layered models that start from non-zero pressure or temperature should be initialized with `set_equilibrium`. ([!355](https://gitlab.com/open-darts/open-darts/-/merge_requests/355))
+  - Models with DFM wells derive from the new `darts.models.dfm_model.DFMWellModel` instead of `DartsModel`, which now raises `TypeError` for them; `wells`, `update_dfm_well_vels_and_ders()` and `accept_pipe_states()` moved to the new class. ([!305](https://gitlab.com/open-darts/open-darts/-/merge_requests/305))
+  - `get_performance_data()` (`darts.tools.cicd_tools` and `ThmcModel`) no longer returns `simulation time`, `linearization time`, `linear solver time` and `interpolation incl. generation time`; read them from `m.timer`, e.g. `m.timer.node['simulation'].get_timer()`. ([!369](https://gitlab.com/open-darts/open-darts/-/merge_requests/369))
+  - Open-source CPU reference files are renamed from `*_odls.pkl` to the unsuffixed names; tooling that looks for `*_odls.pkl` has to switch. ([!369](https://gitlab.com/open-darts/open-darts/-/merge_requests/369))
 
 # 2.0.0 [10-09-2026]
 - Solvers ([!280](https://gitlab.com/open-darts/open-darts/-/merge_requests/280)):

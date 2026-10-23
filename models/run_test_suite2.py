@@ -89,12 +89,14 @@ def run_testing(platform, overwrite, heavy_models, test_all_models):
 
         # Tests for drift-flux well model (DFM) (implemented only for CPU)
         accepted_dirs += [
-            # Coupled well-reservoir modeling using DFM wells is
+            # Coupled well-reservoir modeling using a DFM well
             os.path.join('dfm_well', '2ph_1comp_coupled_dfm_well_reservoir'),
-            # Single-phase thermal well flow in a DFM well
-            os.path.join('dfm_well', '1ph_1comp_thermal_dfm_well_vs_dwell'),
-            # Two-phase isothermal well flow in a DFM well
-            os.path.join('dfm_well', '2ph_2comp_isothermal_dfm_vertical_well_vs_dwell'),
+            # Single-phase thermal well flow in a DFM well to benchmark against OLGA well simulator
+            os.path.join('dfm_well', '1ph_1comp_thermal_dfm_well_vs_olga'),
+            # Two-phase isothermal vertical well flow in a DFM well to benchmark against OLGA well simulator
+            os.path.join('dfm_well', '2ph_2comp_isothermal_dfm_vertical_well_vs_olga'),
+            # Two-phase isothermal inclined well flow in a DFM well to benchmark against OLGA well simulator
+            os.path.join('dfm_well', '2ph_2comp_isothermal_dfm_inclined_well_vs_olga'),
         ]
 
     # Poromechanics. Every case runs the in-tree FS-CPR on the open-source
@@ -252,16 +254,17 @@ def run_testing(platform, overwrite, heavy_models, test_all_models):
         failed_well_time_series = 0
         n_well_time_series = 0
         skipped_well_time_series = False
-        if not rcode:
-            with open(stdout_path, 'a') as stdout_file:
-                print('\nWell time-series comparison:', file=stdout_file)
-                with redirect_stdout(stdout_file):
-                    failed_well_time_series, n_well_time_series, skipped_well_time_series = compare_generated_well_time_series(
-                        model_path,
-                        well_time_series_snapshot,
-                        overwrite=overwrite,
-                        pkl_suffix=_pkl_suffix(),
-                    )
+        # done even when main.py failed (e.g. a changed perf reference), so that an UPLOAD_PKL=1
+        # run still refreshes the well time-series reference; only files this run wrote are compared
+        with open(stdout_path, 'a') as stdout_file:
+            print('\nWell time-series comparison:', file=stdout_file)
+            with redirect_stdout(stdout_file):
+                failed_well_time_series, n_well_time_series, skipped_well_time_series = compare_generated_well_time_series(
+                    model_path,
+                    well_time_series_snapshot,
+                    overwrite=overwrite,
+                    pkl_suffix=_pkl_suffix(),
+                )
         if not rcode and not failed_well_time_series:
             if skipped_well_time_series:
                 print('OK (main.py ran without errors; well time-series comparison skipped for multithread run)')
