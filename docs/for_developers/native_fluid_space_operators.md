@@ -206,7 +206,17 @@ The table returns these fields at `y`, each with its gradient `dF/dy` (the multi
 interpolant's):
 * the reservoir operators evaluated at zero mineral content;
 * the fluid molar volume `v_f`;
-* one surface rate `R_m` per mineral.
+* the kinetic fields: one surface rate `R_m` per mineral (`kinetic_fields='rates'`, the
+  default), or `L`, log10 of the `kin_state` entries the kinetic laws read
+  (`kinetic_fields='log_kin_state'`; for the Palandri-Kharaka laws of the three minerals:
+  the three `SR`, `a(H+)` and `a(CO2)`).
+
+With `'log_kin_state'` the composition evaluates the kinetic laws on `10^L`. `log SR` is
+affine in the log activities, so `SR_dolomite = K SR_calcite SR_magnesite` (`K > 1`) holds
+between the table nodes as at them, while interpolated rates can dissolve dolomite where
+calcite and magnesite precipitate. It is not the default: in the first interval of an
+axis, whose node at the composition floor has saturation ratios orders of magnitude below
+the next node's, the interpolated `L` moves the saturation point away from the flash's.
 
 The composed operators use `S = sum_m z_s,m`, `rho_s,m = rho_m(p) / Mw_m` and the closure
 `z_f,last = min(max(1 - sum z_f, eps), 1 - (nc-1) eps)`:
@@ -216,7 +226,8 @@ vol_sum = (1 - S) v_f + sum_m z_s,m / rho_s,m          rho_t = 1 / vol_sum
 ACC_m   = z_s,m rho_t                                    (minerals)
 ACC_i   = (1 - S) z_f,i rho_t                            (fluid elements, incl. the closure)
 sat_m   = z_s,m / rho_s,m * rho_t
-rate_m  = -area_m(sat_m) * rho_s,m * R_m(y) * 86400
+R_m     = R_m(y), or law_m(10^L(y)) with 'log_kin_state'   (surface rate, mol/m2/s)
+rate_m  = -area_m(sat_m) * rho_s,m * R_m * 86400
 KIN_i   = sum_m stoich[m, i] * rate_m
 MULT    = permporo((1 - S) v_f rho_t)
 ```

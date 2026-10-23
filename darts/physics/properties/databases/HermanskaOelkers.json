@@ -1,0 +1,46 @@
+{
+  "_meta": {
+    "area_basis": "BET",
+    "R": 8.314,
+    "law": "A exp(-Ea/RT) a(H+)^n per mechanism; carbonate_inhibited: A exp(-Ea/RT) / (1 + Kc (a(HCO3-) + a(CO3-2))); times 1 - SR^(1/sigma). A [mol m-2 s-1] per BET area, Ea [J/mol]",
+    "references": [
+      "Hermanska M., Voigt M.J., Marieni C., Declercq J., Oelkers E.H. (2022) A comprehensive and internally consistent mineral dissolution rate database: Part I. Chem. Geol. 597, 120807, Table 2",
+      "Oelkers E.H., Addassi M. (2025) A comprehensive and consistent mineral dissolution rate database: Part III. Chem. Geol. 673, 122528, Table 1"
+    ]
+  },
+  "SiO2": {
+    "phase": "Quartz",
+    "source": "Hermanska et al. (2022) Table 2",
+    "sigma": 1,
+    "acidic": {"A": 4.03e-4, "Ea": 45600, "n": 0.3},
+    "basic": {"A": 0.105, "Ea": 80000, "n": -0.4}
+  },
+  "CaCO3": {
+    "phase": "Calcite",
+    "source": "Oelkers & Addassi (2025) Table 1",
+    "sigma": 1,
+    "acidic": {"A": 5.625, "Ea": 16000, "n": 1},
+    "carbonate_inhibited": {"A": 62.5, "Ea": 48000, "Kc": 160}
+  },
+  "CaMg(CO3)2": {
+    "phase": "Dolomite",
+    "source": "Oelkers & Addassi (2025) Table 1",
+    "sigma": 1.9,
+    "acidic": {"A": 1.2e-3, "Ea": 10000, "n": 0.5},
+    "carbonate_inhibited": {"A": 650, "Ea": 65000, "Kc": 5000}
+  },
+  "MgCO3": {
+    "phase": "Magnesite",
+    "source": "Oelkers & Addassi (2025) Table 1",
+    "sigma": 3.94,
+    "acidic": {"A": 5.0e-4, "Ea": 16000, "n": 0.66},
+    "carbonate_inhibited": {"A": 2.7e-2, "Ea": 45000, "Kc": 380}
+  },
+  "FeCO3": {
+    "phase": "Siderite",
+    "source": "Oelkers & Addassi (2025) Table 1",
+    "sigma": 4,
+    "acidic": {"A": 2e-3, "Ea": 16000, "n": 0.7},
+    "carbonate_inhibited": {"A": 0.2, "Ea": 48000, "Kc": 160}
+  }
+}

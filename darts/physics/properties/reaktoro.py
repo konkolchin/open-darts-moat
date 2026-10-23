@@ -27,6 +27,7 @@ _DEFAULT_SR_SPECIES_BY_FORMULA = {
     'CaCO3': 'Calcite',
     'CaMg(CO3)2': 'Dolomite',
     'MgCO3': 'Magnesite',
+    'SiO2': 'Quartz',
 }
 
 try:
@@ -34,6 +35,7 @@ try:
     from reaktoro import (
         ActivityModelHKF,
         ActivityModelSpycherPruessEnnis,
+        AggregateState,
         AqueousPhase,
         AqueousProps,
         ChemicalState,
@@ -44,7 +46,6 @@ try:
         GaseousPhase,
         PhreeqcDatabase,
         SupcrtDatabase,
-        speciate,
     )
 except Exception as _exc:  # pragma: no cover - optional dependency
     PhreeqcDatabase = None
@@ -56,7 +57,6 @@ except Exception as _exc:  # pragma: no cover - optional dependency
     EquilibriumConditions = None
     EquilibriumSolver = None
     ChemicalState = None
-    speciate = None
     _REAKTORO_IMPORT_ERROR = _exc
 else:
     _REAKTORO_IMPORT_ERROR = None
@@ -130,6 +130,9 @@ class Flash:
         self.components = components
         self.n_fluid = len(self.components)
         self.n_solid = len(self.minerals)
+        # marks Si-bearing systems in the OBL cache signature: their aqueous phase leaves out
+        # H4SiO4(aq), see _build_reaktoro_system
+        self.cache_token = '_noH4SiO4' if 'Si' in components else ''
 
         # Local indexing helpers for element components
         self.fc_idx = {comp: i for i, comp in enumerate(self.components)}
@@ -327,6 +330,12 @@ class Flash:
             'Act(H+)': props.speciesActivity("H+").val(),
             'Act(CO2)': props.speciesActivity("CO2" + self.aq_ending).val(),
             'Act(H2O)': props.speciesActivity("H2O" + self.aq_ending).val(),
+            'Act(HCO3-)': props.speciesActivity("HCO3-").val(),
+            'Act(CO3-2)': props.speciesActivity("CO3-2").val(),
+            # total dissolved Na molality (Rimstidt 2015 quartz law)
+            'm(Na)': aq_props.elementMolality("Na").val()
+            if 'Na' in self.fc_idx
+            else 0.0,
             #'pH': aq_props.pH().val(),
         }
 
@@ -426,7 +435,16 @@ class Flash:
         # Aqueous phase with species generated from selected elements
         try:
             elements_str = " ".join(self.components)
-            aq = AqueousPhase(speciate(elements_str))
+            # supcrtbl lists dissolved silica twice, as SiO2(aq) and H4SiO4(aq): keeping both
+            # doubles the quartz solubility, so drop the second
+            aq_species = self.db.species().withAggregateState(AggregateState.Aqueous)
+            aq = AqueousPhase(
+                " ".join(
+                    s.name()
+                    for s in aq_species.withElements(elements_str)
+                    if s.name() != "H4SiO4(aq)"
+                )
+            )
             # Real-fluid activity models: Reaktoro's ideal defaults misstate CO2 solubility, gas density and
             # ion activities. Spycher-Pruess-Ennis, not Peng-Robinson: a liquid-like PR root makes the
             # equilibrium depend on the warm-start guess.

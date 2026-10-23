@@ -139,7 +139,8 @@ class Model(DartsModel):
                  co2_injection: float = 0.1, h2o_injection: float = 1.1,
                  inj_rate: float = None, perm_poro: str = 'power_8', flash: str = 'phreeqc',
                  database: str = 'phreeqc', fields_mode: str = None, composer: str = 'python',
-                 inert_fraction: float | np.ndarray = 0.):
+                 inert_fraction: float | np.ndarray = 0., kinetic_database: str = 'PalandriKharaka',
+                 roughness: float = None, kinetic_fields: str = 'rates'):
         # Call base class constructor
         super().__init__()
 
@@ -168,10 +169,15 @@ class Model(DartsModel):
         # composition over the solid entries with fields_mode: 'python' (dual numbers on
         # the host) or 'native' (traced operator program on the engine platform, 'table' only)
         self.composer = composer
+        # kinetics in the fields with fields_mode: 'rates' (interpolated) or 'log_kin_state'
+        # (the laws evaluated per cell on log10 saturation ratios and activities)
+        self.kinetic_fields = kinetic_fields
         # inert mineral: its volume fraction of each reservoir cell (scalar or per cell), immobile
         # and non-reacting, so it stays out of the state: the reactive mixture of fluid and
         # reactive minerals, which the operators describe, fills the rest of the cell
         self.inert_fraction = inert_fraction
+        # kinetics JSON database (darts/physics/properties/databases) and BET / geometric area ratio
+        self.kinetic_database, self.roughness = kinetic_database, roughness
 
         self.set_reservoir(domain=domain, nx=nx, mesh_filename=mesh_filename, poro_filename=poro_filename)
         self.set_physics()
@@ -186,6 +192,9 @@ class Model(DartsModel):
         self.ni_dt_increase_cutoff = 5
         self.ni_dt_decrease_cutoff = 8
         self.n_good_ts = 10
+        # ceiling of dt_max for the growth after n_good_ts good timesteps in run(); at the
+        # ceiling the streak goes on counting
+        self.dt_max_ceiling = np.inf
         # Persistent count of consecutive "good" timesteps (at dt_max with few Newton
         # iterations). Kept on self so streaks accumulate ACROSS m.run() invocations:
         # the driver in main.py advances the simulation through many short run() calls,
@@ -343,6 +352,37 @@ class Model(DartsModel):
             stoich_matrix = np.array([[-1, 1, 1, 3, 0]])
             # Mineral properties
             rock_props = {'Solid_CaCO3': {'density': 2710., 'compressibility': 1.e-6}}
+        elif set(self.minerals) == {'calcite', 'quartz'}:
+            if self.kinetic_database == 'PalandriKharaka':  # it has no quartz
+                raise ValueError("calcite + quartz needs a kinetics database with quartz, e.g. "
+                                 "kinetic_database='HermanskaOelkers', kinetic_mechanisms=None")
+            # purely for initialization
+            self.components = ['H2O', 'H+', 'OH-', 'CO2', 'HCO3-', 'CO3-2', 'CaCO3', 'Ca+2', 'CaOH+', 'CaHCO3+', 'Solid_CaCO3',
+                               'H4SiO4', 'Solid_SiO2']
+            self.elements = ['Solid_CaCO3', 'Solid_SiO2', 'Ca', 'Si', 'C', 'O', 'H']
+            self.fc_mask = np.array([False, False, True, True, True, True, True], dtype=bool)
+            Mw = {'Solid_CaCO3': 100.0869, 'Solid_SiO2': 60.0843, 'Ca': 40.078, 'Si': 28.0855, 'C': 12.0096,
+                  'O': 15.999, 'H': 1.007}  # molar weights in kg/kmol
+            base = np.array([n_obl_pressure, 201, 201, 251, 101, 251, 401], dtype=np.intp)
+            self.n_points = list(np.asarray(self.n_obl_axis_mult, dtype=np.intp) * base) \
+                if self.n_obl_axis_mult is not None else list(self.n_obl_mult * base)
+            # the Si axis spans dissolved silica up to a few times quartz saturation
+            self.axes_min = [self.pressure_init - 1] + [self.obl_min, self.obl_min, self.obl_min, self.obl_min, self.obl_min, 0.2]
+            self.axes_max = [p_obl_max] + [1 - self.obl_min, 1 - self.obl_min, 0.1, 1e-5, 0.1, 0.6]
+            # Rate annihilation matrix
+            self.E = np.array([[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0],    # Solid_CaCO3
+                               [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],    # Solid_SiO2
+                               [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0],    # Ca
+                               [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0],    # Si
+                               [0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 0, 0, 0],    # C
+                               [1, 0, 1, 2, 3, 3, 3, 0, 1, 3, 0, 4, 0],    # O
+                               [2, 1, 1, 0, 1, 0, 0, 0, 1, 1, 0, 4, 0]])   # H
+            # Mineral decomposition into elements
+            stoich_matrix = np.array([[-1, 0, 1, 0, 1, 3, 0],
+                                      [0, -1, 0, 1, 0, 2, 0]])
+            # Mineral properties
+            rock_props = {'Solid_CaCO3': {'density': 2710., 'compressibility': 1.e-6},
+                          'Solid_SiO2': {'density': 2648., 'compressibility': 1.e-6}}
         elif set(self.minerals) == {'calcite', 'dolomite'}:
             # purely for initialization
             self.components = ['H2O', 'H+', 'OH-', 'CO2', 'HCO3-', 'CO3-2',
@@ -449,13 +489,16 @@ class Model(DartsModel):
             raise ValueError(f'Invalid flash type: {self.flash}')
 
         # kinetics
-        surface_area_ev = LinearReactionSurfaceArea(initial_area_per_mol=0.925)
+        surface_area_ev = LinearReactionSurfaceArea(initial_area_per_mol=0.925,
+                                                    area_basis=None if self.roughness is None else 'geometric')
         property_container.kinetic_rate_ev = {
             m: KineticRate(
                 min_z=self.min_z,
                 mineral_name=m.split('_', 1)[1],
                 mechanisms=self.kinetic_mechanisms,
                 surface_area_ev=surface_area_ev,
+                kinetic_database=self.kinetic_database,
+                roughness=self.roughness,
             )
             for m in property_container.minerals
         }
@@ -477,7 +520,7 @@ class Model(DartsModel):
                                                 axes_step=axes_step, axes_origin=axes_origin,
                                                 epsilon_z=property_container.eps_z, extrapolation_flag=False,
                                                 cache=True, fields_mode=self.fields_mode,
-                                                composer=self.composer)
+                                                composer=self.composer, kinetic_fields=self.kinetic_fields)
         self.physics.add_property_region(property_container, output_property_container, 0)
 
         # Bound the in-memory derived hypercube cache so the adaptive 8-D OBL
@@ -550,6 +593,8 @@ class Model(DartsModel):
             self.solid_sat = np.zeros((self.n_res_blocks, self.n_solid))
             if set(self.minerals) == {'calcite'}:
                 self.solid_sat[:, 0] = 1 - poro
+            elif set(self.minerals) == {'calcite', 'quartz'}:  # carbonate-cemented sandstone
+                self.solid_sat[:, 0], self.solid_sat[:, 1] = (1 - poro) * 0.2, (1 - poro) * 0.8
             elif set(self.minerals) == {'calcite', 'dolomite'}:
                 self.solid_sat[:, 0] = (1 - poro) * 0.45
                 self.solid_sat[:, 1] = (1 - poro) * 0.55
@@ -619,6 +664,8 @@ class Model(DartsModel):
             self.solid_sat = np.zeros((self.n_res_blocks, self.n_solid))
             if set(self.minerals) == {'calcite'}:
                 self.solid_sat[:, 0] = 1 - poro
+            elif set(self.minerals) == {'calcite', 'quartz'}:
+                self.solid_sat[:, 0], self.solid_sat[:, 1] = 0.2 * (1 - poro), 0.8 * (1 - poro)
             elif set(self.minerals) == {'calcite', 'dolomite'}:
                 self.solid_sat[:, 0] = 0.8 * (1 - poro)
                 self.solid_sat[:, 1] = 0.2 * (1 - poro)
@@ -643,7 +690,10 @@ class Model(DartsModel):
                 assert self.n_res_blocks == poro.size
             poro = self.reactive_porosity(poro)
             self.solid_sat = np.zeros((self.n_res_blocks, self.n_solid))
-            self.solid_sat[:, 0] = 1 - poro
+            if set(self.minerals) == {'calcite', 'quartz'}:
+                self.solid_sat[:, 0], self.solid_sat[:, 1] = 0.2 * (1 - poro), 0.8 * (1 - poro)
+            else:
+                self.solid_sat[:, 0] = 1 - poro
 
             # identifying injection/production cells
             a = 2 / 3 * np.cbrt(self.volume / self.reservoir.mesh.n_blocks / 0.1)
@@ -1000,8 +1050,8 @@ class Model(DartsModel):
                     ts_control.dt_max /= 2 * ts_control.dt_mult
                     self._n_good_steps = 0
 
-                if self._n_good_steps > self.n_good_ts:
-                    ts_control.dt_max *= 2 * ts_control.dt_mult
+                if self._n_good_steps > self.n_good_ts and ts_control.dt_max < self.dt_max_ceiling:
+                    ts_control.dt_max = min(ts_control.dt_max * 2 * ts_control.dt_mult, self.dt_max_ceiling)
                     self._n_good_steps = 0
 
                 dt = min(dt * dt_mult_new, ts_control.dt_max)

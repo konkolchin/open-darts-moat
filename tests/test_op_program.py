@@ -10,7 +10,9 @@ fixtures of ``test_fluid_space`` (two and three minerals):
   (``np.array_equal``), including exhausted minerals and both clamps (and ties) of the
   closure of the last fluid element;
 * tracer rules, encoding and validation, the hand-over to the C++ ``op_program``;
-* the native CPU operator set against the Python composer (when built).
+* the native CPU operator set against the Python composer (when built);
+* the kinetic fields: the rates by default; log10 kin_state entries, whose layout names
+  the cache, keep the saturation-ratio relations of the minerals inside a table cell.
 """
 
 import numpy as np
@@ -125,12 +127,12 @@ def build3(gas=True):
     return prop, ops
 
 
-def make_operators(n_min, eps_z=None, gas=True):
+def make_operators(n_min, eps_z=None, gas=True, kinetic_fields='rates'):
     """``(prop, ops, fields, FluidSpaceOperators)`` with the direct (flash) provider."""
     prop, ops = build(gas=gas) if n_min == 2 else build3(gas=gas)
     if eps_z is not None:
         prop.eps_z = eps_z
-    fields = FluidFieldsEvaluator(ops)
+    fields = FluidFieldsEvaluator(ops, kinetic_fields)
     n_vars = 1 + prop.nc - 1
     ev = FluidSpaceOperators(
         DirectFields(fields, h_rel=1e-7), fields.n_fields, fields, n_vars
@@ -163,10 +165,14 @@ def special_states(ev, n, seed):
 
 def random_fields(ev, n, seed):
     """Fields ``F`` (n, n_fields) and gradients (n, n_fields, ny); surface rates of
-    either sign."""
+    either sign, or log10 kin_state entries on both sides of 1 and of the saturation-ratio
+    cap."""
     rng = np.random.default_rng(seed)
     F = rng.uniform(0.5, 2.0, (n, ev.n_fields))
-    F[:, ev.n_ops + 1 :] *= rng.choice([-1.0, 1.0], (n, ev.n_min)) * 1e-7
+    if ev.kinetic_fields == 'rates':
+        F[:, ev.n_ops + 1 :] *= rng.choice([-1.0, 1.0], (n, ev.n_min)) * 1e-7
+    else:
+        F[:, ev.n_ops + 1 :] = rng.uniform(-3.0, 3.0, (n, len(ev.kin_state_keys)))
     dF = rng.normal(size=(n, ev.n_fields, len(ev.y_axes)))
     return F, dF
 
@@ -256,9 +262,10 @@ def test_compose_equals_the_dual_composition_bitwise(n_min, eps_z):
     assert_same_bits(D, D_ref)
 
 
+@pytest.mark.parametrize('kinetic_fields', ['rates', 'log_kin_state'])
 @pytest.mark.parametrize('n_min, eps_z', CASES)
-def test_traced_program_equals_compose(n_min, eps_z):
-    _, _, _, ev = make_operators(n_min, eps_z)
+def test_traced_program_equals_compose(n_min, eps_z, kinetic_fields):
+    _, _, _, ev = make_operators(n_min, eps_z, kinetic_fields=kinetic_fields)
     X = special_states(ev, 400, seed=n_min)
     check_branches(ev, X)
     F, dF = random_fields(ev, len(X), seed=20 + n_min)
@@ -563,7 +570,7 @@ def test_flash_probe_rejects_a_flash_that_reads_the_minerals(output):
 
 
 # --------------------------------------------------------------------- physics
-def make_physics(fields_mode, composer):
+def make_physics(fields_mode, composer, **kwargs):
     from darts.engines import timer_node
     from darts.physics.chemistry.physics import ElementBasedReactiveFlow
 
@@ -579,6 +586,7 @@ def make_physics(fields_mode, composer):
         cache=False,
         fields_mode=fields_mode,
         composer=composer,
+        **kwargs,
     )
 
 
@@ -620,6 +628,8 @@ class SyntheticFields(operator_set_evaluator_iface):
             fields.n_ops,
             fields.n_min,
         )
+        # surface rates of either sign, or log10 kin_state entries in [-3, 3]
+        self.scale = 1e-7 if fields.kinetic_fields == 'rates' else 6.0
         rng = np.random.default_rng(7)
         self.w = rng.uniform(-3.0, 3.0, (fields.n_fields, len(fields.y_axes)))
         self.w[:, 0] *= 0.01  # pressure ~ 100 bar
@@ -627,8 +637,8 @@ class SyntheticFields(operator_set_evaluator_iface):
     def evaluate(self, state, values):
         v = np.asarray(values)
         v[: self.n_fields] = 1.0 + 0.5 * np.sin(self.w @ np.asarray(state))
-        v[self.n_ops + 1 : self.n_fields] -= 1.0  # surface rates of either sign
-        v[self.n_ops + 1 : self.n_fields] *= 1e-7
+        v[self.n_ops + 1 : self.n_fields] -= 1.0
+        v[self.n_ops + 1 : self.n_fields] *= self.scale
         return 0
 
 
@@ -671,9 +681,10 @@ def assert_slots_equal(program, A, A_ref):
 
 
 @requires_native
+@pytest.mark.parametrize('kinetic_fields', ['rates', 'log_kin_state'])
 @pytest.mark.parametrize('n_min', [2, 3])
-def test_native_cpu_op_set_equals_python_composer(n_min):
-    _, ops, fields, _ = make_operators(n_min)
+def test_native_cpu_op_set_equals_python_composer(n_min, kinetic_fields):
+    _, ops, fields, _ = make_operators(n_min, kinetic_fields=kinetic_fields)
     origin, step = [95.0, 1e-3, 1e-3, 1e-3, 0.33], [1.0, 0.01, 0.01, 0.01, 0.01]
     table, n_table = cpu_table(SyntheticFields(fields), fields.n_fields, origin, step)
     n_vars = 1 + ops.property.nc - 1
@@ -778,6 +789,113 @@ def test_physics_native_composer_equals_its_reference():
     assert rc == rc_native == 0
     assert_slots_equal(program, V, V_ref)
     assert_slots_equal(program, D, D_ref)
+
+
+# -------------------------------------------------------------- kinetic fields
+def fields_physics(prop, **kwargs):
+    """ElementBasedReactiveFlow(fields_mode='table', **kwargs) over the two-mineral
+    ``prop``, with its operators."""
+    from darts.physics.chemistry.property_container import OutputPropertyContainer
+
+    fl = prop.flash_ev  # what OutputPropertyContainer, ConversionOperators read
+    fl.aqueous_species, fl.gas_species = [], []
+    fl.mineral_names, fl.total_moles = ['CaCO3', 'MgCO3'], 1.0
+    physics = make_physics('table', 'python', **kwargs)
+    physics.add_property_region(prop, OutputPropertyContainer(prop))
+    physics.set_operators()
+    return physics
+
+
+def fields_cache_name(physics, cache_dir):
+    """The point-cache file create_interpolator names for the fields table."""
+    physics.cache, physics.cache_dir, physics.created_itors = True, cache_dir, []
+    physics.fluid_fields_provider, physics.fluid_space_reference = {}, {}
+    physics.fluid_space_program = {}
+    physics._create_fluid_space_operators(0, 'cpu', 'multilinear', 'd', False)
+    physics.cache = False  # an empty table: nothing to write back
+    return physics.created_itors[-1][1]
+
+
+def test_the_default_kinetic_fields_are_the_surface_rates():
+    """The surface rates of the minerals, under the cache name of the reservoir operators."""
+    fields = fields_physics(build()[0]).fluid_fields_evaluators[0]
+    prop, ops = fields.prop, fields.ops
+    assert (fields.kinetic_fields, fields.kin_state_keys) == ('rates', [])
+    assert fields.n_fields == ops.n_ops + 1 + 2
+    assert fields.cache_version == ops.cache_version == ReservoirOperators.CACHE_VERSION
+    values = value_vector(np.zeros(fields.n_fields))
+    fields.evaluate(value_vector(sample_states(1, seed=6)[0, fields.y_axes]), values)
+    rates = [
+        prop.kinetic_rate_ev[k].surface_rate(prop.kin_state, prop.temperature)
+        for k in fields.mineral_keys
+    ]
+    assert np.asarray(values)[ops.n_ops + 1 :].tolist() == rates
+    with pytest.raises(ValueError, match="kinetic_fields must be 'rates' or"):
+        FluidFieldsEvaluator(ops, 'log')
+
+
+def test_log_kin_state_cache_name_follows_the_order_of_the_keys(tmp_path):
+    """The log10 kin_state fields follow the order of the mechanisms: the same mechanisms
+    in another order are another column layout, so another cache file."""
+
+    def physics(mechanisms, kinetic_fields):
+        prop, _ = build()
+        for m, kr in prop.kinetic_rate_ev.items():
+            prop.kinetic_rate_ev[m] = KineticRate(
+                1e-11, kr.mineral, mechanisms, kr.surface_area_ev
+            )
+        return fields_physics(prop, kinetic_fields=kinetic_fields)
+
+    pk = ['acidic', 'neutral', 'carbonate']
+    reordered = ['carbonate', 'acidic', 'neutral']
+    log = [physics(m, 'log_kin_state') for m in (pk, reordered)]
+    assert [p.fluid_fields_evaluators[0].kin_state_keys for p in log] == [
+        ['SR_CaCO3', 'Act(H+)', 'Act(CO2)', 'SR_MgCO3'],
+        ['SR_CaCO3', 'Act(CO2)', 'Act(H+)', 'SR_MgCO3'],
+    ]
+    rates = [physics(m, 'rates') for m in (pk, reordered)]
+    names = [fields_cache_name(p, str(tmp_path)) for p in log + rates]
+    # the rates of either order share their cache: the same law and layout
+    assert len(set(names[:3])) == 3 and names[2] == names[3]
+
+
+class FakeFlashCarbonates(FakeFlash3):
+    """Saturation ratios over 14 decades across one table cell (origin 1e-3, step 0.01)
+    of the Ca and Mg axes, with SR_dolomite = K SR_calcite SR_magnesite, K > 1."""
+
+    def evaluate(self, state):
+        out = list(super().evaluate(state))
+        cal, mag = 10.0 ** (14.0 * (state[4:6] - 1e-3) / 0.01 - 11.9)
+        sr = {'SR_CaCO3': cal, 'SR_CaMg(CO3)2': 10.58 * cal * mag, 'SR_MgCO3': mag}
+        out[4] = dict(out[4], **sr)
+        return tuple(out)
+
+
+def test_log_kin_state_keeps_the_saturation_ratio_relations_in_a_table_cell():
+    """Calcite and magnesite precipitating where dolomite dissolves contradicts
+    SR_dolomite = K SR_calcite SR_magnesite with K > 1. In a table cell whose nodes range
+    from undersaturated to capped saturation ratios, the interpolated rates compose it;
+    the kinetic laws on the interpolated log10 kin_state entries do not."""
+    origin, step = [95.0, 1e-3, 1e-3, 1e-3, 0.33], [1.0, 0.01, 0.01, 0.01, 0.01]
+    u = np.linspace(0.0, 1.0, 51)
+    X = np.zeros((u.size**2, 8))
+    X[:, 0], X[:, 1:4], X[:, 6:8] = 95.5, 0.1, [6e-3, 0.335]
+    X[:, 4:6] = 1e-3 + 0.01 * np.stack(np.meshgrid(u, u), axis=-1).reshape(-1, 2)
+
+    def signs(kinetic_fields):
+        """Signs of R_m, the KIN operator of mineral m: + dissolves, - precipitates."""
+        prop, ops = build3()
+        prop.flash_ev = FakeFlashCarbonates(prop.f_mask_state, prop.n_solid)
+        fields = FluidFieldsEvaluator(ops, kinetic_fields)
+        table, n_table = cpu_table(fields, fields.n_fields, origin, step)
+        vals, _ = FluidSpaceOperators(table, n_table, fields, 8).compose(X)
+        return [np.sign(vals[:, ops.KIN_OP + m]) for m in range(3)]
+
+    cal, dol, mag = signs('log_kin_state')
+    assert ((cal < 0) & (mag < 0)).any() and ((cal > 0) & (mag > 0)).any()
+    assert not ((cal < 0) & (mag < 0) & (dol > 0)).any()
+    cal, dol, mag = signs('rates')
+    assert ((cal < 0) & (mag < 0) & (dol > 0)).any()
 
 
 if __name__ == '__main__':

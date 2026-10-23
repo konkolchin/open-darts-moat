@@ -1,3 +1,5 @@
+import hashlib
+
 import numpy as np
 
 from darts.physics.base.operator_evaluator import OperatorsSuper
@@ -15,7 +17,20 @@ class ReservoirOperators(OperatorsSuper):
 
     #: token in the OBL point-cache signature: caches written by an evaluate() that
     #: returned different values must not be reused, so bump it with such a change
-    cache_version = '_v6'
+    CACHE_VERSION = '_v6'
+
+    @property
+    def cache_version(self):
+        """CACHE_VERSION, plus the flash's cache token and a digest of the kinetic laws when
+        they are not the default P&K set-up: both enter the operator values."""
+        kinetics = self.property.kinetic_rate_ev.values()
+        token = ''.join(getattr(kr, 'cache_token', '') for kr in kinetics)
+        version = self.CACHE_VERSION + getattr(
+            getattr(self.property, 'flash_ev', None), 'cache_token', ''
+        )
+        if not token:
+            return version
+        return f'{version}_k{hashlib.md5(token.encode()).hexdigest()[:10]}'
 
     def __init__(
         self,

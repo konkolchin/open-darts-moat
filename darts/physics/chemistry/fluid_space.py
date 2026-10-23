@@ -9,7 +9,7 @@ exploits that split:
 * :class:`FluidFieldsEvaluator` -- ``y -> F(y)``: the unchanged
   :class:`ReservoirOperators` evaluated at the zero-mineral state (one flash;
   every operator that does not depend on the minerals comes out final), plus the
-  fluid molar volume ``v_f`` and the surface rate ``R_m`` of every mineral.
+  fluid molar volume ``v_f`` and the kinetic fields (below).
 * a *fields provider* delivering ``F`` and ``dF/dy`` for a batch of points:
   an adaptive OBL table over ``y`` only (built by
   ``PhysicsBase.create_interpolator`` around the evaluator, ``n_minerals`` fewer
@@ -20,6 +20,21 @@ exploits that split:
   operators with their interpolant gradients and composes the accumulation, the
   kinetic source and the permeability multiplier -- the only mineral-dependent
   operators -- with their exact gradients.
+
+The kinetic fields (``ElementBasedReactiveFlow(kinetic_fields=...)``):
+
+* ``'rates'`` (default): the surface rate ``R_m`` of every mineral, evaluated at the
+  table nodes and interpolated. Between nodes from undersaturated to capped saturation
+  ratios the interpolated rates can dissolve a mineral where the minerals it converts
+  into precipitate (dolomite against calcite and magnesite).
+* ``'log_kin_state'``: log10 of the ``kin_state`` entries the kinetic laws read
+  (saturation ratios, activities); :class:`FluidSpaceOperators` evaluates the laws per
+  cell on the interpolated entries. ``log SR`` is affine in the log activities, so the
+  relations between minerals that share species (``SR_dolomite = K SR_calcite
+  SR_magnesite``) hold between the nodes as at them. In the first interval of an axis,
+  whose node at the composition floor has saturation ratios orders of magnitude below
+  the next node's, the interpolated log10 values move the saturation point away from
+  the flash's and make the rates steep, which costs Newton iterations.
 
 The composition is written once (:meth:`FluidSpaceOperators.compose_expr`) and runs on
 one of two backends (``ElementBasedReactiveFlow(composer=...)``):
@@ -49,23 +64,31 @@ from darts.physics.base.dual import Dual, DualAlgebra
 from darts.physics.base.op_program import TraceError, trace_program
 from darts.physics.properties.flash_exceptions import FlashError
 
+LN10 = float(np.log(10.0))
+# the log10 field of a zero kin_state entry (an absent species): log10 of the smallest
+# normal double
+LOG10_FLOOR = float(np.log10(np.finfo(float).tiny))
+
 
 class FluidFieldsEvaluator(operator_set_evaluator_iface):
-    """Point evaluator ``y -> F(y)`` (``n_fields = n_ops + 1 + n_min``)::
+    """Point evaluator ``y -> F(y)`` (``n_fields = n_ops + 1 + n_kin``)::
 
         [0, n_ops)            ReservoirOperators.evaluate at the zero-mineral state
                               (ACC / KIN / MULT slots are placeholders, recomposed later)
         n_ops                 v_f: fluid molar volume [m3/kmol] = 1 / rho_f
-        n_ops + 1 + m         R_m: surface rate of mineral m [mol/s/m2]
+        n_ops + 1 + m         'rates': R_m, surface rate of mineral m [mol/s/m2]
+        n_ops + 1 + i         'log_kin_state': log10 kin_state[kin_state_keys[i]]
+                              (LOG10_FLOOR for a zero entry)
 
     The first successful evaluation also probes that the flash ignores the mineral
     entries of the state (``ValueError`` otherwise, at every later evaluation too). A
     table served entirely from the point cache never evaluates, so it is not probed.
 
     :param reservoir_operators: the region's :class:`ReservoirOperators`
+    :param kinetic_fields: ``'rates'`` or ``'log_kin_state'`` (see the module docstring)
     """
 
-    def __init__(self, reservoir_operators):
+    def __init__(self, reservoir_operators, kinetic_fields: str = 'rates'):
         super().__init__()
         ops = reservoir_operators
         prop = ops.property
@@ -99,9 +122,28 @@ class FluidFieldsEvaluator(operator_set_evaluator_iface):
         self.y_axes = [0] + [int(i) for i in np.flatnonzero(prop.f_mask_state)]
         self.s_axes = [int(i) for i in np.flatnonzero(prop.s_mask_state)]
         self.n_ops, self.n_min = ops.n_ops, len(self.mineral_keys)
-        self.n_fields = self.n_ops + 1 + self.n_min
         # the fields are the reservoir operators' values: their cache entries age with them
         self.cache_version = getattr(ops, 'cache_version', '')
+        if kinetic_fields == 'rates':
+            self.kin_state_keys, n_kin = [], self.n_min
+        elif kinetic_fields == 'log_kin_state':
+            # every entry the laws read, once, in the order of the minerals and their
+            # mechanisms: the layout of the fields, so it names the cache
+            self.kin_state_keys = list(
+                dict.fromkeys(
+                    key
+                    for k in self.mineral_keys
+                    for key in prop.kinetic_rate_ev[k].kin_state_keys
+                )
+            )
+            n_kin = len(self.kin_state_keys)
+            self.cache_version += '_log:' + ','.join(self.kin_state_keys)
+        else:
+            raise ValueError(
+                f"kinetic_fields must be 'rates' or 'log_kin_state', got {kinetic_fields!r}"
+            )
+        self.kinetic_fields = kinetic_fields
+        self.n_fields = self.n_ops + 1 + n_kin
         self._state = value_vector(
             np.zeros(1 + prop.nc - 1)
         )  # zero-mineral state buffer
@@ -117,10 +159,16 @@ class FluidFieldsEvaluator(operator_set_evaluator_iface):
         v = np.asarray(values)
         v[: self.n_ops] = np.asarray(self._values)
         v[self.n_ops] = 1.0 / np.sum(prop.dens_m * prop.sat)
-        for m, k in enumerate(self.mineral_keys):
-            v[self.n_ops + 1 + m] = prop.kinetic_rate_ev[k].surface_rate(
-                prop.kin_state, prop.temperature
-            )
+        if self.kinetic_fields == 'rates':
+            for m, k in enumerate(self.mineral_keys):
+                v[self.n_ops + 1 + m] = prop.kinetic_rate_ev[k].surface_rate(
+                    prop.kin_state, prop.temperature
+                )
+        else:
+            kin = [prop.kin_state[key] for key in self.kin_state_keys]
+            with np.errstate(divide='ignore'):  # a zero entry: the floor
+                log_kin = np.maximum(np.log10(kin), LOG10_FLOOR)
+            v[self.n_ops + 1 : self.n_fields] = log_kin
         if not np.all(np.isfinite(v[: self.n_fields])):
             raise FlashError(
                 f"fluid-space fields are not finite at y = {np.asarray(state)}"
@@ -281,6 +329,7 @@ class FluidSpaceOperators(operator_set_gradient_evaluator_cpu):
             fe.n_min,
         )
         self.mineral_keys = fe.mineral_keys
+        self.kinetic_fields, self.kin_state_keys = fe.kinetic_fields, fe.kin_state_keys
         self.set_host_mirror_shape(int(n_vars), self.n_ops)  # for a GPU engine
         self.n_vars, self.ny = int(n_vars), len(fe.y_axes)
         if self.n_ops_provider < self.n_fields:
@@ -296,8 +345,10 @@ class FluidSpaceOperators(operator_set_gradient_evaluator_cpu):
         self.n_evaluations = 0
 
     def _probe_laws(self):
-        """The perm-poro, surface-area and rock-density laws are evaluated on dual
-        numbers: they must be plain arithmetic (no branches / numpy ufuncs)."""
+        """The perm-poro, surface-area and rock-density laws, and with
+        ``kinetic_fields='log_kin_state'`` the kinetic laws (``surface_rate`` with the
+        minimum as an argument), are evaluated on dual numbers: they must be plain
+        arithmetic (no branches / numpy ufuncs)."""
         prop = self.prop
         d = Dual.var(np.array([0.3]), 0, 1)
         laws = (
@@ -314,13 +365,26 @@ class FluidSpaceOperators(operator_set_gradient_evaluator_cpu):
                 for k in self.mineral_keys
             ]
         )
+        laws = [(f'{name}.evaluate', law.evaluate) for name, law in laws]
+        if self.kinetic_fields == 'log_kin_state':
+            laws += [
+                (
+                    f'kinetic_rate_ev[{k!r}].surface_rate',
+                    lambda s, kr=prop.kinetic_rate_ev[k]: kr.surface_rate(
+                        dict.fromkeys(kr.kin_state_keys, s),
+                        prop.temperature,
+                        Dual.minimum,
+                    ),
+                )
+                for k in self.mineral_keys
+            ]
         for name, law in laws:
             try:
-                if not isinstance(law.evaluate(d), Dual):
+                if not isinstance(law(d), Dual):
                     raise TypeError("result is not a dual number")
             except Exception as exc:
                 raise NotImplementedError(
-                    f"fluid-space operators: {name}.evaluate must be plain arithmetic to be "
+                    f"fluid-space operators: {name} must be plain arithmetic to be "
                     f"differentiated ({exc})"
                 ) from exc
 
@@ -391,7 +455,17 @@ class FluidSpaceOperators(operator_set_gradient_evaluator_cpu):
         )  # closure of the last fluid element, clamped as in get_overall_composition
         z_f.append(A.minimum(A.maximum(1.0 - A.sum(z_f), eps), 1.0 - (nc - 1) * eps))
         v_f = f(self.n_ops)
-        R = [f(self.n_ops + 1 + m) for m in range(self.n_min)]
+        if self.kinetic_fields == 'rates':
+            R = [f(self.n_ops + 1 + m) for m in range(self.n_min)]
+        else:  # the kinetic laws on the interpolated kin_state entries
+            kin = {
+                key: (f(self.n_ops + 1 + i) * LN10).exp()
+                for i, key in enumerate(self.kin_state_keys)
+            }
+            R = [
+                prop.kinetic_rate_ev[k].surface_rate(kin, prop.temperature, A.minimum)
+                for k in self.mineral_keys
+            ]
         rho_s = [
             prop.rock_density_ev[k].evaluate(p) / prop.Mw[k] for k in self.mineral_keys
         ]  # [kmol/m3]

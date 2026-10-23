@@ -1,5 +1,6 @@
 import abc
 import json
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -226,9 +227,14 @@ def _resolve_kinetic_db_path(kinetic_database: str | Path) -> Path:
     )
 
 
-def _load_kinetic_registry(db_path: Path) -> dict:
+def _load_kinetic_registry(db_path: Path) -> tuple[dict, dict]:
+    """Minerals {formula: {mechanism: parameters}} and the database metadata ('_meta':
+    'area_basis' of the rate constants, gas constant 'R'). A mechanism gives its rate
+    constant as 'logk' at 'T_ref_K', or as the pre-exponential factor 'A' of A exp(-Ea/RT)."""
     with db_path.open('r', encoding='utf-8') as f:
         data = json.load(f)
+    meta = data.pop('_meta', {})
+    R = meta.get('R', ReactionMechanism.R_DEFAULT)
     # Normalize: compute pre-exponential factor k from logk when needed
     for mineral_name, mechanisms in data.items():
         if not isinstance(mechanisms, dict):
@@ -241,20 +247,41 @@ def _load_kinetic_registry(db_path: Path) -> dict:
                     raise ValueError(
                         f"Invalid logk for {mineral_name}/{mechanism_name}"
                     ) from exc
-    return data
+            elif isinstance(params, dict) and 'k' not in params and 'A' in params:
+                params.setdefault('T_ref_K', 298.15)
+                params['k'] = params['A'] * np.exp(
+                    -params['Ea'] / (R * params['T_ref_K'])
+                )
+    return data, meta
 
 
-_SUPPORTED_MECHANISMS = {'acidic', 'neutral', 'carbonate'}
+# Each mechanism multiplies the rate by kin_state[key] ** parameter for these (key, parameter)
+# pairs; 'basic' is the P&K / Kinec base term (negative order in a(H+)), 'sodium' the
+# Na-catalysed term of Rimstidt (2015) with the total Na molality.
+_MECHANISM_ORDERS = {
+    'acidic': {'Act(H+)': 'n'},
+    'neutral': {},
+    'basic': {'Act(H+)': 'n'},
+    'carbonate': {'Act(CO2)': 'n'},
+    'carbonate_inhibited': {},
+    'sodium': {'Act(H+)': 'n', 'm(Na)': 'n_Na'},
+}
+# ... and divides it by 1 + Kc * (sum of these kin_state entries): the aqueous-carbonate
+# term of Oelkers & Addassi (2025)
+_MECHANISM_INHIBITORS = {'carbonate_inhibited': ('Act(HCO3-)', 'Act(CO3-2)')}
+_SUPPORTED_MECHANISMS = set(_MECHANISM_ORDERS)
 
 
 class LinearReactionSurfaceArea:
-    def __init__(self, initial_area_per_mol: float):
+    def __init__(self, initial_area_per_mol: float, area_basis: str | None = None):
         """
         Initialize the reaction surface area evaluator.
         :param initial_area_per_mol: initial area per mol [m2/mol]
         :type initial_area_per_mol: float
+        :param area_basis: 'BET' or 'geometric' area, None if unspecified
         """
         self.s_init = initial_area_per_mol
+        self.area_basis = area_basis
 
     def evaluate(self, vol_fraction):
         return self.s_init * vol_fraction
@@ -266,11 +293,26 @@ class ReactionMechanism:
     with chemical affinity term (1-SR**p)**q.
     """
 
-    def __init__(self, name, temperature_ref, k, Ea, n, p=1, q=1):
+    R_DEFAULT = 8.314472  # universal gas constant [J/mol/K]
+
+    def __init__(
+        self,
+        name,
+        temperature_ref,
+        k,
+        Ea,
+        *,
+        p=1,
+        q=1,
+        orders=None,
+        Kc=0.0,
+        inhibitors=(),
+        R=R_DEFAULT,
+    ):
         # maximum saturation ratio threshold for chemical affinity term
         self.SR_threshold = 100
         # universal gas constant [J/mol/K]
-        self.R = 8.314472
+        self.R = R
         # name of the mechanism
         self.name = name
         # reference temperature when rate parameters are given [K]
@@ -279,19 +321,24 @@ class ReactionMechanism:
         self.k = k
         # activation energy [J/mol]
         self.Ea = Ea
-        # reaction order with respect to given activity/anything
-        self.n = n
+        # reaction orders {kin_state key: order}
+        self.orders = orders or {}
+        # Langmuir inhibition 1 / (1 + Kc * sum of the inhibitor kin_state entries)
+        self.Kc, self.inhibitors = Kc, tuple(inhibitors)
         # chemical affinity parameter in (1-SR**p)**q term
         self.p = p
         # chemical affinity parameter in (1-SR**p)**q term
         self.q = q
 
-    def evaluate(self, temperature, activity, SR):
+    def evaluate(self, temperature, kin_state, SR, minimum=min):
         """
-        Evaluate the reaction rate for a given temperature, activity, and saturation ratio.
+        Evaluate the reaction rate for a given temperature, speciation, and saturation ratio.
         :param temperature: temperature [K]
-        :param activity: activity of the reactant relevant to the mechanism
+        :param kin_state: activities / molalities of the flash, by key
         :param SR: saturation ratio
+        :param minimum: minimum of two values; a composition on dual numbers or traced
+            values passes the ``A.minimum`` of its algebra
+            (:mod:`darts.physics.base.op_program`)
         :return: reaction rate [mol/s/m2]
         """
         # calculate the Arrhenius factor
@@ -299,11 +346,17 @@ class ReactionMechanism:
             (-self.Ea / self.R) * (1 / temperature - 1 / self.temperature_ref)
         )
         # impose maximum saturation ratio threshold on chemical affinity term
-        SR_bound = min(SR, self.SR_threshold)
+        SR_bound = minimum(SR, self.SR_threshold)
         # calculate the chemical affinity factor
         k_aff = (1 - SR_bound**self.p) ** self.q
+        # activity / concentration dependence
+        act = 1.0
+        for key, order in self.orders.items():
+            act = act * kin_state[key] ** order
+        if self.inhibitors:
+            act = act / (1.0 + self.Kc * sum(kin_state[k] for k in self.inhibitors))
         # calculate the reaction rate
-        rate = k_arr * k_aff * activity**self.n
+        rate = k_arr * k_aff * act
         return rate
 
 
@@ -320,6 +373,7 @@ class KineticRate:
         mechanisms,
         surface_area_ev,
         kinetic_database: str | Path = 'PalandriKharaka',
+        roughness: float | None = None,
     ):
         """Create a kinetic rate evaluator for a single mineral.
 
@@ -328,38 +382,74 @@ class KineticRate:
           its amount above it, and its amount up to the floor enters the accumulation at the
           mineral density, so a mineral held at the floor is inert
         - mineral_name: Mineral identifier, e.g. 'CaCO3'
-        - mechanisms: List of mechanism names, e.g. ['acidic','neutral']
+        - mechanisms: List of mechanism names, e.g. ['acidic','neutral'], or None for all
+          mechanisms the database lists for the mineral
         - surface_area_ev: Surface area evaluator, e.g. LinearReactionSurfaceArea
         - kinetic_database: Path or name of kinetics DB (without .json)
+        - roughness: BET / geometric area ratio, given exactly when the database and the
+          surface area evaluator state different 'area_basis'
         """
         self.min_z = min_z
         self.surface_area_ev = surface_area_ev
 
         db_path = _resolve_kinetic_db_path(kinetic_database)
-        registry = _load_kinetic_registry(db_path)
+        registry, meta = _load_kinetic_registry(db_path)
 
         self.mineral = self._validate_mineral(mineral_name, registry)
         mech_defs = registry[self.mineral]
         normalized_mechs = self._validate_mechanisms(mechanisms, mech_defs)
+        # TST affinity 1 - SR^(1/sigma) unless a mechanism gives p, q
+        sigma = mech_defs.get('sigma', 1.0)
         self.mechanisms = [
             ReactionMechanism(
                 name=mech,
                 temperature_ref=mech_defs[mech]['T_ref_K'],
                 k=mech_defs[mech]['k'],
                 Ea=mech_defs[mech]['Ea'],
-                n=mech_defs[mech]['n'],
-                p=mech_defs[mech]['p'],
-                q=mech_defs[mech]['q'],
+                p=mech_defs[mech].get('p', 1.0 / sigma),
+                q=mech_defs[mech].get('q', 1.0),
+                orders={
+                    key: mech_defs[mech][par]
+                    for key, par in _MECHANISM_ORDERS[mech].items()
+                },
+                Kc=mech_defs[mech].get('Kc', 0.0),
+                inhibitors=_MECHANISM_INHIBITORS.get(mech, ()),
+                R=meta.get('R', ReactionMechanism.R_DEFAULT),
             )
             for mech in normalized_mechs
         ]
+        self.area_factor = self._area_factor(
+            meta.get('area_basis'),
+            getattr(surface_area_ev, 'area_basis', None),
+            roughness,
+        )
+        # the default set-up (the shipped P&K database with all its mechanisms and no area
+        # conversion), whose OBL cache name carries no digest while its law is unchanged
+        default = (
+            db_path.resolve() == (_DEFAULT_DB_DIR / 'PalandriKharaka.json').resolve()
+            and set(normalized_mechs) == set(self._validate_mechanisms(None, mech_defs))
+            and self.area_factor == 1.0
+        )
+        self._default_law = self._law() if default else None
+
+    def _law(self):
+        return repr(
+            ([sorted(vars(m).items()) for m in self.mechanisms], self.area_factor)
+        )
+
+    @property
+    def cache_token(self):
+        """Identifies the law in the OBL cache signature: all mechanism attributes and the
+        area factor as they are when the cache is named; empty for the unchanged default."""
+        law = self._law()
+        return '' if law == self._default_law else law
 
     def evaluate(self, kin_state, solid_saturation, rho_s, temperature):
         """Compute kinetic rate [kmol/d/m3] for the configured mineral.
 
         Parameters
-        - kin_state: Dict-like with activities/saturation ratios from PHREEQC; expects keys
-          'Act(H+)', 'Act(CO2)', and 'SR_<mineral>'
+        - kin_state: Dict-like with activities/saturation ratios from the flash; expects
+          'SR_<mineral>' and the keys of the mechanisms (_MECHANISM_ORDERS/_INHIBITORS)
         - solid_saturation: Solid saturation (volume fraction) of the mineral
         - rho_s: Solid molar density [kmol/m3]
         - temperature: Temperature [K]
@@ -379,22 +469,53 @@ class KineticRate:
         kinetic_rate = kinetic_rate * 60 * 60 * 24 / 1000
         return kinetic_rate
 
-    def surface_rate(self, kin_state, temperature):
-        """Rate per unit mineral surface [mol/s/m2]: the sum over mechanisms of
-        k_j(T) * activity_j^n_j * (1 - min(SR, cap)^p)^q, a function of the fluid
-        speciation only (``kin_state`` activities and 'SR_<mineral>')."""
-        activity_by_mech = {
-            'acidic': kin_state['Act(H+)'],
-            'neutral': 1.0,
-            'carbonate': kin_state['Act(CO2)'],
-        }
+    def surface_rate(self, kin_state, temperature, minimum=min):
+        """Rate per unit mineral surface [mol/s/m2] of the surface area evaluator: the
+        sum over mechanisms of k_j(T) * prod(kin_state^orders) / (1 + Kc * inhibitors) *
+        (1 - min(SR, cap)^p)^q, a function of the fluid speciation only (the
+        :attr:`kin_state_keys` entries of ``kin_state``), times the BET / geometric
+        conversion factor. Plain arithmetic and ``minimum`` (see
+        :meth:`ReactionMechanism.evaluate`), so it also runs on dual numbers."""
         sr = kin_state['SR_' + self.mineral]
-        return sum(
+        return self.area_factor * sum(
             mech.evaluate(
-                temperature=temperature, activity=activity_by_mech[mech.name], SR=sr
+                temperature=temperature, kin_state=kin_state, SR=sr, minimum=minimum
             )
             for mech in self.mechanisms
         )
+
+    @property
+    def kin_state_keys(self):
+        """The ``kin_state`` entries :meth:`surface_rate` reads: 'SR_<mineral>', then the
+        keys of the mechanisms in their order."""
+        keys = [k for m in self.mechanisms for k in (*m.orders, *m.inhibitors)]
+        return list(dict.fromkeys(['SR_' + self.mineral] + keys))
+
+    @staticmethod
+    def _area_factor(db_basis, area_basis, roughness):
+        """Converts a rate per database area to a rate per surface-area-evaluator area."""
+        for basis in (db_basis, area_basis):
+            if basis not in (None, 'BET', 'geometric'):
+                raise ValueError(f"area_basis must be 'BET' or 'geometric': {basis!r}")
+        if db_basis is None or area_basis is None or db_basis == area_basis:
+            if roughness is not None:
+                raise ValueError(
+                    f"roughness converts between two stated, different area bases, got "
+                    f"{db_basis!r} (database) and {area_basis!r} (surface area)"
+                )
+            if db_basis is not None and area_basis is None:
+                warnings.warn(
+                    f"rates per {db_basis} area are applied unconverted: the surface "
+                    f"area evaluator states no area_basis",
+                    stacklevel=3,
+                )
+            return 1.0
+        if roughness is None or not roughness > 0:
+            raise ValueError(
+                f"rates per {db_basis} area on a {area_basis} surface area need the "
+                f"roughness (BET / geometric area) > 0, got {roughness!r}"
+            )
+        return roughness if db_basis == 'BET' else 1.0 / roughness
 
     @staticmethod
     def _validate_mineral(mineral_name: str, registry: dict) -> str:
@@ -410,6 +531,10 @@ class KineticRate:
 
     @staticmethod
     def _validate_mechanisms(mechanisms, mech_defs: dict) -> list[str]:
+        # the mineral's mechanisms; its other entries are metadata (phase, sigma)
+        available = [m for m, p in mech_defs.items() if isinstance(p, dict)]
+        if mechanisms is None:
+            mechanisms = available
         if not isinstance(mechanisms, list | tuple) or len(mechanisms) == 0:
             raise ValueError("'mechanisms' must be a non-empty list of strings")
         clean: list[str] = []
@@ -422,10 +547,10 @@ class KineticRate:
                     f"Unsupported mechanism '{mech}'. "
                     f"Supported: {sorted(_SUPPORTED_MECHANISMS)}"
                 )
-            if mk not in mech_defs:
+            if mk not in available:
                 raise ValueError(
                     f"Mechanism '{mk}' is not available for this mineral. "
-                    f"Available: {sorted(mech_defs.keys())}"
+                    f"Available: {sorted(available)}"
                 )
             if mk not in clean:
                 clean.append(mk)

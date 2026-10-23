@@ -1,0 +1,15 @@
+{
+  "_meta": {
+    "R": 8.314,
+    "law": "J = 0.646 exp(-74800/RT) + 6.64 exp(-88000/RT) m(Na)^0.331 a(H+)^-0.441 [mol m-2 s-1], times 1 - SR (assumed: the paper fits forward fluxes only, sigma = 1 of quartz). Area basis of the source data not stated.",
+    "references": [
+      "Rimstidt J.D. (2015) Rate equations for sodium catalyzed quartz dissolution. Geochim. Cosmochim. Acta 167, 195-204, Eq. 11"
+    ]
+  },
+  "SiO2": {
+    "phase": "Quartz",
+    "sigma": 1,
+    "neutral": {"A": 0.646, "Ea": 74800},
+    "sodium": {"A": 6.64, "Ea": 88000, "n": -0.441, "n_Na": 0.331}
+  }
+}

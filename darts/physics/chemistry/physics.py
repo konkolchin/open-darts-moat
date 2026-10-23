@@ -37,6 +37,7 @@ class ElementBasedReactiveFlow(PhysicsBase):
         cache: bool = True,
         fields_mode: str | None = None,
         composer: str = 'python',
+        kinetic_fields: str = 'rates',
     ):
         """
         Constructor for ElementBasedReactiveFlow class.
@@ -65,6 +66,15 @@ class ElementBasedReactiveFlow(PhysicsBase):
             fields table of the engine platform; needs ``fields_mode='table'``. The
             program keeps the constants of the laws as they are when the operators are
             created.
+        :param kinetic_fields: The kinetics in the fields when ``fields_mode`` is set
+            (ignored otherwise). ``'rates'``: the surface rate of each mineral, evaluated
+            at the table nodes and interpolated (default). ``'log_kin_state'``: log10 of
+            the saturation ratios and activities the kinetic laws read, the laws
+            evaluated per cell, which keeps the relations between the saturation ratios
+            of minerals that share species (e.g. calcite, dolomite and magnesite)
+            between the table nodes; a law then provides ``kin_state_keys`` and takes
+            the minimum as an argument of ``surface_rate()``, as ``KineticRate`` does.
+            See :mod:`darts.physics.chemistry.fluid_space`.
         """
         if composer not in ('python', 'native'):
             raise ValueError(f"composer must be 'python' or 'native', got {composer!r}")
@@ -73,6 +83,7 @@ class ElementBasedReactiveFlow(PhysicsBase):
         self.output_property_containers = {}
         self.fields_mode = fields_mode
         self.composer = composer
+        self.kinetic_fields = kinetic_fields
         self.fluid_fields_evaluators = {}
 
         super().__init__(
@@ -105,7 +116,7 @@ class ElementBasedReactiveFlow(PhysicsBase):
                 # fluid-space evaluation: the reservoir operators are composed from flash
                 # fields of the fluid sub-state (see _create_fluid_space_operators)
                 self.fluid_fields_evaluators[region] = FluidFieldsEvaluator(
-                    self.reservoir_operators[region]
+                    self.reservoir_operators[region], self.kinetic_fields
                 )
             self.initial_operators[region] = ConversionOperators(
                 self.property_containers[region],
@@ -119,6 +130,11 @@ class ElementBasedReactiveFlow(PhysicsBase):
                 extrapolation_flag=self.extrapolation_flag,
                 dz=self.dz,
             )
+            # the output rates use the same kinetic laws, so their cache name carries the
+            # same digest
+            self.property_operators[region].cache_version = self.reservoir_operators[
+                region
+            ].cache_version.removeprefix(ReservoirOperators.CACHE_VERSION)
 
         self.well_ctrl_operators = WellCtrlOperators(
             self.property_containers[self.regions[0]],

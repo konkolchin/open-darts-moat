@@ -144,8 +144,8 @@ def reference(ops, X):
     return vals
 
 
-def make_evaluator(ops, n_vars, h_rel=1e-7):
-    fields = FluidFieldsEvaluator(ops)
+def make_evaluator(ops, n_vars, h_rel=1e-7, kinetic_fields='rates'):
+    fields = FluidFieldsEvaluator(ops, kinetic_fields)
     return fields, FluidSpaceOperators(
         DirectFields(fields, h_rel=h_rel), fields.n_fields, fields, n_vars
     )
@@ -175,15 +175,18 @@ def test_dual_gradients_match_finite_differences():
     assert np.allclose(d.val, fn(*X.T))
 
 
+@pytest.mark.parametrize('kinetic_fields', ['rates', 'log_kin_state'])
 @pytest.mark.parametrize('gas', [True, False, 'threshold'])
-def test_composition_reproduces_reservoir_operators(gas):
+def test_composition_reproduces_reservoir_operators(gas, kinetic_fields):
     """Also with a gas phase reported with zero density ('threshold'): it is absent
     and its moles count as aqueous in both evaluations."""
     prop, ops = build(gas=gas)
     X = sample_states(20)
     n_vars = X.shape[1]
-    fields, evaluator = make_evaluator(ops, n_vars)
-    assert fields.y_axes == [0, 3, 4, 5, 6] and fields.n_fields == ops.n_ops + 1 + 2
+    fields, evaluator = make_evaluator(ops, n_vars, kinetic_fields=kinetic_fields)
+    # the two rates, or log10 of the two SR, a(H+) and a(CO2)
+    n_kin = {'rates': 2, 'log_kin_state': 4}[kinetic_fields]
+    assert fields.y_axes == [0, 3, 4, 5, 6] and fields.n_fields == ops.n_ops + 1 + n_kin
     assert (reference(ops, X)[:, ops.SAT_OP] > 0).any() == (gas is True)
     ref = reference(ops, X)
     assert (ref[:, ops.KIN_OP : ops.KIN_OP + prop.nc] != 0).any()  # the states do react

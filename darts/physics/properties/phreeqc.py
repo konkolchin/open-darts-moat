@@ -16,6 +16,23 @@ except ImportError:
 # Databases directory co-located with this module
 _DEFAULT_DB_DIR = Path(__file__).parent / 'databases'
 
+# kin_state entries after the saturation ratios: (key, PHREEQC BASIC expression); TOT("Na")
+# is the total dissolved Na molality (0 without Na) of the Rimstidt (2015) quartz law
+_KIN_PUNCH = (
+    ('Act(H+)', 'ACT("H+")'),
+    ('Act(CO2)', 'ACT("CO2")'),
+    ('Act(H2O)', 'ACT("H2O")'),
+    ('Act(HCO3-)', 'ACT("HCO3-")'),
+    ('Act(CO3-2)', 'ACT("CO3-2")'),
+    ('m(Na)', 'TOT("Na")'),
+)
+# aqueous species reported for fluid elements beyond Ca, Mg, C, O, H: {species: atoms}
+_EXTRA_SPECIES = {
+    'Si': {'H4SiO4': 9, 'H3SiO4-': 8, 'H2SiO4-2': 7},
+    'Na': {'Na+': 1, 'NaHCO3': 6, 'NaCO3-': 5, 'NaOH': 3},
+    'Cl': {'Cl-': 1},
+}
+
 
 class PhreeqcFlashError(FlashError):
     """
@@ -157,7 +174,8 @@ class Flash:
             self._gas_species_element_stoich[sp] = self._parse_formula_to_elements(
                 formula
             )
-        if set(self.minerals) == {'Solid_CaCO3'}:  # pure calcite
+        carbonates = set(self.minerals) - {'Solid_SiO2'}
+        if carbonates == {'Solid_CaCO3'}:  # pure calcite
             self.spec = 0
             self.aqueous_species = [
                 "OH-",
@@ -178,7 +196,7 @@ class Flash:
             self.species_2_element_moles = np.array(
                 [2, 1, 3, 5, 5, 3, 4, 6, 5, 6, 1, 3, 2, 2]
             )
-        elif set(self.minerals) == {
+        elif carbonates == {
             'Solid_CaCO3',
             'Solid_CaMg(CO3)2',
         }:  # calcite and dolomite
@@ -206,7 +224,7 @@ class Flash:
             self.species_2_element_moles = np.array(
                 [2, 1, 3, 5, 5, 3, 4, 6, 6, 5, 5, 6, 1, 3, 2, 1, 3, 2]
             )
-        elif set(self.minerals) == {
+        elif carbonates == {
             'Solid_CaCO3',
             'Solid_CaMg(CO3)2',
             'Solid_MgCO3',
@@ -235,6 +253,12 @@ class Flash:
             self.species_2_element_moles = np.array(
                 [2, 1, 3, 5, 5, 3, 4, 6, 6, 5, 5, 6, 1, 3, 2, 1, 3, 2]
             )
+        for el, species in _EXTRA_SPECIES.items():
+            if el in self.fc_idx:
+                self.aqueous_species = self.aqueous_species + list(species)
+                self.species_2_element_moles = np.append(
+                    self.species_2_element_moles, list(species.values())
+                )
 
         # Unify PHREEQC template across specs; use high_precision=false and dynamic sections
         fluid_elements_order = [
@@ -248,6 +272,7 @@ class Flash:
             'Solid_CaCO3': 'Calcite',
             'Solid_CaMg(CO3)2': 'Dolomite',
             'Solid_MgCO3': 'Magnesite',
+            'Solid_SiO2': 'Quartz',
         }
         mineral_labels = [mineral_label_map.get(m, m) for m in self.minerals]
         if len(mineral_labels) > 0:
@@ -259,6 +284,7 @@ class Flash:
 
         species_headings = " ".join([f'MOL("{sp}")' for sp in self.aqueous_species])
         species_punch = " ".join([f'MOL("{sp}")' for sp in self.aqueous_species])
+        kin_punch = " ".join(expr for _, expr in _KIN_PUNCH)
 
         # The first simulation primes the gas phase at the cell pressure: PHREEQC keeps the incipient-gas
         # state of its last calculation, and the gas-appearance test of GAS_PHASE 1 would otherwise depend
@@ -274,8 +300,8 @@ class Flash:
                 END
 
                 USER_PUNCH
-                -headings   {element_headings}   Vol_aq   {sr_headings}   ACT("H+") ACT("CO2") ACT("H2O") {species_headings}
-                10 PUNCH    {element_punch} SOLN_VOL {sr_punch} ACT("H+") ACT("CO2") ACT("H2O") {species_punch}
+                -headings   {element_headings}   Vol_aq   {sr_headings}   {kin_punch} {species_headings}
+                10 PUNCH    {element_punch} SOLN_VOL {sr_punch} {kin_punch} {species_punch}
 
                 SELECTED_OUTPUT
                 -selected_out    true
@@ -437,10 +463,10 @@ class Flash:
         for name in self.mineral_names:
             kin_state['SR_' + name] = results_array[counter]
             counter += 1
-        kin_state['Act(H+)'] = results_array[counter]
-        kin_state['Act(CO2)'] = results_array[counter + 1]
-        kin_state['Act(H2O)'] = results_array[counter + 2]
-        species_molalities = results_array[counter + 3 :]
+        for key, _ in _KIN_PUNCH:
+            kin_state[key] = results_array[counter]
+            counter += 1
+        species_molalities = results_array[counter:]
 
         species_aq_molar_fractions = (
             species_molalities * water_mass * self.species_2_element_moles

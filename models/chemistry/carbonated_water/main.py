@@ -30,12 +30,28 @@ def run_simulation(domain: str, max_ts: float, nx: int = 100, mesh_filename: str
                    ni_dt_increase_cutoff: int = 5, ni_dt_decrease_cutoff: int = 8, n_good_ts: int = 10, report_timesteps = None,
                    flash: str = 'phreeqc', database: str = 'phreeqc',
                    parallel_evaluation: bool = True, n_workers: int = 4,
-                   fields_mode: str = None, n_obl_axis_mult: list = None,
-                   obl_axis_clamp: bool = False, inert_fraction=0.):
+                   fields_mode: str = 'auto', n_obl_axis_mult: list = None,
+                   obl_axis_clamp: bool = False, inert_fraction=0.,
+                   kinetic_database: str = 'PalandriKharaka', roughness: float = None,
+                   kinetic_fields: str = None):
+    # fields_mode='auto': calcite + dolomite + magnesite run on the fluid-space table with the
+    # kinetic laws evaluated per cell on log10 saturation ratios and activities (interpolated
+    # rates convert the three carbonates into each other during the 365-day initialization,
+    # see darts.physics.chemistry.fluid_space), the other mineral sets on the OBL table of the
+    # full state (None). Any other fields_mode is used as given; kinetic_fields=None takes the
+    # layout 'auto' picks, else 'rates'.
+    if fields_mode == 'auto':
+        three = set(minerals) == {'calcite', 'dolomite', 'magnesite'}
+        fields_mode = 'table' if three else None
+        kinetic_fields = kinetic_fields or ('log_kin_state' if three else 'rates')
+    kinetic_fields = kinetic_fields or 'rates'
+
     # Make a folder
     if output_folder is None:
         output_folder = f'output_{domain}_{nx}_' + '_'.join(minerals) + \
-            '_' + '_'.join(kinetic_mechanisms) + f'_{interpolator}_{n_obl_mult}'
+            '_' + '_'.join(kinetic_mechanisms or ['all']) + f'_{interpolator}_{n_obl_mult}' + \
+            ('' if kinetic_database == 'PalandriKharaka' else f'_{kinetic_database}') + \
+            ('' if roughness is None else f'_r{roughness:g}')
     if not os.path.exists(output_folder): os.makedirs(output_folder)
 
     # Redirect output to log file
@@ -47,7 +63,8 @@ def run_simulation(domain: str, max_ts: float, nx: int = 100, mesh_filename: str
               co2_injection=co2_injection, h2o_injection=h2o_injection, inj_rate=inj_rate,
               perm_poro=perm_poro, flash=flash, database=database,
               fields_mode=fields_mode, n_obl_axis_mult=n_obl_axis_mult,
-              inert_fraction=inert_fraction)
+              inert_fraction=inert_fraction, kinetic_database=kinetic_database, roughness=roughness,
+              kinetic_fields=kinetic_fields)
 
     m.verbose = m.VERBOSE_TIMERS
 
@@ -94,7 +111,7 @@ def run_simulation(domain: str, max_ts: float, nx: int = 100, mesh_filename: str
         m.ni_dt_decrease_cutoff = ni_dt_decrease_cutoff
 
         # initialization without injection
-        if minerals == ['calcite']:
+        if minerals == ['calcite'] or set(minerals) == {'calcite', 'quartz'}:
             init_days = 0.1
             num_time_iterations = 7
         elif set(minerals) == set(['calcite', 'dolomite']):
@@ -107,15 +124,11 @@ def run_simulation(domain: str, max_ts: float, nx: int = 100, mesh_filename: str
         rate = m.inj_rate
         m.inj_rate = 0.0
         # Impose dt_max = 5 days for the INITIALIZATION run only (the injection phase below
-        # resets dt_max to max_ts). The adaptive controller otherwise grows dt_max past its
-        # set value once steps converge easily (the n_good_ts streak in Model.run), so freeze
-        # that growth here (n_good_ts huge) to make 5 a hard ceiling; it is restored before
-        # injection.
-        m.ts_control.dt_max = 5.0
-        _n_good_ts_saved = m.n_good_ts
-        m.n_good_ts = 10**18      # disable dt_max growth -> hard 5-day ceiling during init
+        # resets dt_max to max_ts). The adaptive controller grows dt_max once steps converge
+        # easily (the n_good_ts streak in Model.run): after a cut back up to 5 days, not past.
+        m.ts_control.dt_max = m.dt_max_ceiling = 5.0
         m.run(days=init_days)
-        m.n_good_ts = _n_good_ts_saved
+        m.dt_max_ceiling = np.inf
 
         # injection
         m.inj_rate = rate
@@ -279,7 +292,7 @@ def run_2d(output: bool=False, n_obl_mult: int=6, platform: str='cpu',
             output_folder: str=None, database: str='phreeqc', flash: str='phreeqc',
             minerals: list=['calcite'], two_phase_flag: bool=False,
             inj_rate: float=None, nx: int=25, poro_filename: str='input/spherical_25_2.txt',
-            n_workers: int=32, fields_mode: str=None, n_obl_axis_mult: list=None,
+            n_workers: int=32, fields_mode: str='auto', n_obl_axis_mult: list=None,
             obl_axis_clamp: bool=False, inert_fraction=0.):
 
     if inj_rate is None:
@@ -386,11 +399,12 @@ if __name__ == '__main__':
     # run_1d(two_phase_flag=False)
     # 2D
     # run_2d(platform='cpu')
-    # 2D, 3-mineral calcite-dolomite-magnesite system (reaktoro + supcrtbl).
+    # 2D, 3-mineral calcite-dolomite-magnesite system (reaktoro + supcrtbl), by default with
+    # fields_mode='table' and kinetic_fields='log_kin_state' (see run_simulation).
     # fields_mode='table' tabulates only the fluid sub-state (p, Ca, Mg, C, O: 5 axes
     # instead of 8) and composes the mineral dependence exactly; 'direct' skips the
     # table (per-cell flash + finite differences). Add to the call below, e.g.
-    #   fields_mode='table', obl_axis_clamp=True,
+    #   fields_mode='direct', obl_axis_clamp=True,
     n_obl_mult = 9
     run_2d(output=True, minerals=['calcite', 'dolomite', 'magnesite'], flash='reaktoro',
            database='supcrtbl', n_obl_mult=n_obl_mult, inj_rate=1e-4, n_workers=64)
