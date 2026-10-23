@@ -1,5 +1,22 @@
 {
+  "_meta": {
+    "R": 8.314472,
+    "law": "k(T) = 10^logk exp(-Ea/R (1/T - 1/T_ref)) per mechanism, times a(H+)^n (acidic) or a(CO2)^n (carbonate), times (1 - SR^p)^q. 10^logk [mol m-2 s-1] at T_ref per geometric area, Ea [J/mol]. 'area_basis' is not set, so these rates apply unconverted, without a warning, to a surface area of unstated basis.",
+    "notes": [
+      "P&K give the carbonate order n with respect to P(CO2) (Table 33, footnote d), but the calcite and dolomite constants are per a(H2CO3*) (Plummer et al. 1978; Busenberg & Plummer 1982), so the term uses a(CO2)."
+    ],
+    "references": [
+      "Palandri J.L., Kharaka Y.K. (2004) A compilation of rate parameters of water-mineral interaction kinetics for application to geochemical modeling. U.S. Geological Survey Open File Report 2004-1068, Table 33",
+      "Plummer L.N., Wigley T.M.L., Parkhurst D.L. (1978) The kinetics of calcite dissolution in CO2-water systems at 5 to 60 C and 0.0 to 1.0 atm CO2. Am. J. Sci. 278, 179-216",
+      "Talman S.J., Wiwchar B., Gunter W.D. (1990) Dissolution kinetics of calcite in the H2O-CO2 system along the steam saturation curve to 210 C. In: Fluid-Mineral Interactions: A Tribute to H.P. Eugster, 41-55",
+      "Busenberg E., Plummer L.N. (1982) The kinetics of dissolution of dolomite in CO2-H2O systems at 1.5 to 65 C and 0 to 1 atm P(CO2). Am. J. Sci. 282, 45-78",
+      "Chou L., Garrels R.M., Wollast R. (1989) Comparative study of the kinetics and mechanisms of dissolution of carbonate minerals. Chem. Geol. 78, 269-282",
+      "Pokrovsky O.S., Schott J. (1999) Processes at the magnesium-bearing carbonates/solution interface. II. Kinetics and mechanism of magnesite dissolution. Geochim. Cosmochim. Acta 63, 881-897"
+    ]
+  },
   "CaCO3": {
+    "phase": "Calcite",
+    "source": "Palandri & Kharaka (2004) Table 33, from Plummer et al. (1978) and Talman et al. (1990)",
     "acidic": {
       "logk": -0.3,
       "Ea": 14400,
@@ -26,6 +43,8 @@
     }
   },
   "CaMg(CO3)2": {
+    "phase": "Dolomite",
+    "source": "Palandri & Kharaka (2004) Table 33, sedimentary (disordered) set, from Busenberg & Plummer (1982)",
     "acidic": {
       "logk": -3.19,
       "Ea": 36100,
@@ -52,6 +71,9 @@
     }
   },
   "MgCO3": {
+    "phase": "Magnesite",
+    "source": "Palandri & Kharaka (2004) Table 33, from Chou et al. (1989) and Pokrovsky & Schott (1999), with the activation energies of calcite",
+    "note": "The carbonate term (log k -5.22, Ea 62.8 kJ/mol) has no documented source: calcite's carbonate Ea is 35.4 kJ/mol, and 62.8 kJ/mol is dawsonite's Ea in the row above. It is likely a transcription error.",
     "acidic": {
       "logk": -6.38,
       "Ea": 14400,
