@@ -274,7 +274,6 @@ class Model(DartsModel):
                                              Mw=Mw, eps_z=epsilon, temperature=1.)
 
         """ properties correlations """
-        property_container.flash_ev = ConstantK(len(self.components), K, self.zero)
         property_container.density_ev = dict([('gas', DensityBasic(compr=1e-3, dens0=200)),
                                               ('oil', DensityBasic(compr=1e-5, dens0=600))])
         property_container.viscosity_ev = dict([('gas', ConstFunc(0.1)),
@@ -286,6 +285,7 @@ class Model(DartsModel):
         max_p = 500.
         thermal = False
         state_spec = PhysicsBase.StateSpecification.PT if thermal else PhysicsBase.StateSpecification.P
+        property_container.flash_ev = {state_spec: ConstantK(len(self.components), K, self.zero)}
         grid_intervals = max(self.obl_points - 1, 1)
         p_step = (max_p - 40.0) / grid_intervals
         z_step = (1.0 - (n_comps - 1) * epsilon) / grid_intervals
