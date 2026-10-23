@@ -264,18 +264,18 @@ class Model(DartsModel):
         property_container.flash_ev = flash_ev
         # property_container.density_ev = dict([('V', self.physics.get_density_ev_from_flash(phase_idx=0)),
         #                                       ('L', self.physics.get_density_ev_from_flash(phase_idx=1))])
-        # property_container.density_ev = dict([('V', EoSDensity(flash_ev=flash_ev, phase_idx=0)),
-        #                                       ('L', EoSDensity(flash_ev=flash_ev, phase_idx=1))])
-        property_container.density_ev = dict([('V', EoSDensity(eos=flash_ev.eos["VL"], root_flag=EoS.RootFlag.MAX)),
-                                              ('L', EoSDensity(eos=flash_ev.eos["VL"], root_flag=EoS.RootFlag.MIN))])
+        # property_container.density_ev = dict([('V', EoSDensity(flash_ev=flash_ev[self.physics.state_spec], phase_idx=0, flash_results_getter=lambda: property_container.flash_results)),
+        #                                       ('L', EoSDensity(flash_ev=flash_ev[self.physics.state_spec], phase_idx=1, flash_results_getter=lambda: property_container.flash_results))])
+        property_container.density_ev = dict([('V', EoSDensity(eos=mixture.eos["VL"], root_flag=EoS.RootFlag.MAX)),
+                                              ('L', EoSDensity(eos=mixture.eos["VL"], root_flag=EoS.RootFlag.MIN))])
         property_container.viscosity_ev = dict([('V', Fenghour1998()),
                                                 ('L', Fenghour1998())])
         property_container.enthalpy_ev = dict([('V', self.physics.get_enthalpy_ev_from_flash(phase_idx=0)),
                                                ('L', self.physics.get_enthalpy_ev_from_flash(phase_idx=1))])
-        # property_container.enthalpy_ev = dict([('V', EoSEnthalpy(flash_ev=flash_ev, phase_idx=0)),
-        #                                        ('L', EoSEnthalpy(flash_ev=flash_ev, phase_idx=1))])
-        # property_container.enthalpy_ev = dict([('V', EoSEnthalpy(eos=flash_ev.eos["VL"], root_flag=EoS.RootFlag.MAX)),
-        #                                        ('L', EoSEnthalpy(eos=flash_ev.eos["VL"], root_flag=EoS.RootFlag.MIN))])
+        # property_container.enthalpy_ev = dict([('V', EoSEnthalpy(flash_ev=flash_ev[self.physics.state_spec], phase_idx=0, flash_results_getter=lambda: property_container.flash_results)),
+        #                                        ('L', EoSEnthalpy(flash_ev=flash_ev[self.physics.state_spec], phase_idx=1, flash_results_getter=lambda: property_container.flash_results))])
+        # property_container.enthalpy_ev = dict([('V', EoSEnthalpy(eos=mixture.eos["VL"], root_flag=EoS.RootFlag.MAX)),
+        #                                        ('L', EoSEnthalpy(eos=mixture.eos["VL"], root_flag=EoS.RootFlag.MIN))])
         property_container.rel_perm_ev = dict([('V', PhaseRelPerm("gas", swc=0.2)),
                                                ('L', PhaseRelPerm("oil", swc=0.2))])
         property_container.conductivity_ev = dict([('V', ConstFunc(10.)),
