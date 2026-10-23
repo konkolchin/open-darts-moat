@@ -221,12 +221,11 @@ int engine_base_gpu::post_newtonloop(value_t deltat, value_t time, index_t conve
 	return converged;
 }
 
-void engine_base_gpu::copy_wellhead_composition_to_device(ms_well& well)
+void engine_base_gpu::copy_wellhead_state_to_device(ms_well& well)
 {
-	const index_t wellhead_composition_index = well.well_head_idx * well.n_block_size + well.P_VAR + 1;
-	const index_t n_nonpressure_variables = well.n_vars - 1;  // composition and thermal variable
-	copy_data_to_device(X.data() + wellhead_composition_index, X_d + wellhead_composition_index, n_nonpressure_variables);
-	copy_data_to_device(Xn.data() + wellhead_composition_index, Xn_d + wellhead_composition_index, n_nonpressure_variables);
+	const index_t wellhead_index = well.well_head_idx * well.n_block_size + well.P_VAR;
+	copy_data_to_device(X.data() + wellhead_index, X_d + wellhead_index, well.n_vars);
+	copy_data_to_device(Xn.data() + wellhead_index, Xn_d + wellhead_index, well.n_vars);
 }
 
 int engine_base_gpu::assemble_linear_system(value_t deltat)

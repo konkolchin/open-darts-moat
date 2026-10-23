@@ -166,23 +166,21 @@ bool ms_well::update_injector_wellhead_composition(std::vector<value_t>& X, std:
     if (last_applied_injection_composition &&
         std::equal(prescribed_composition.begin(), prescribed_composition.begin() + n_independent_fractions, last_applied_injection_composition->begin()))
         return false;
-    last_applied_injection_composition.emplace(prescribed_composition.begin(), prescribed_composition.begin() + n_independent_fractions);
     if (n_independent_fractions == 0)
         return false;
 
-    // Initialize the prescribed composition and thermal variable using the control's initialization rules.
-    // For PH formulations, calculate enthalpy from the prescribed composition and injection temperature
-    // at the pressure selected by initialize_well_block. Copy only non-pressure variables below,
-    // retaining the current wellhead pressure.
+    // Initialize pressure, composition, and the thermal variable together. For PH formulations,
+    // the initialized enthalpy corresponds to the initialized pressure and prescribed stream.
     const index_t wellhead_index = well_head_idx * n_block_size + P_VAR;
     const auto wellbody_iter = X.begin() + well_body_idx * n_block_size + P_VAR;
     std::vector<value_t> wellhead_state(X.begin() + wellhead_index, X.begin() + wellhead_index + n_vars), wellbody_state(wellbody_iter, wellbody_iter + n_vars);
     control.initialize_well_block(wellhead_state, wellbody_state, ms_type == MS_Type::DFM);
 
-    // Update composition and the thermal variable in both X and Xn so timestep retries retain the prescribed stream.
-    // Leave pressure and physical segment states unchanged.
-    std::copy(wellhead_state.begin() + 1, wellhead_state.end(), X.begin() + wellhead_index + 1);
-    std::copy(wellhead_state.begin() + 1, wellhead_state.end(), Xn.begin() + wellhead_index + 1);
+    // Retain the complete initialized boundary state during timestep retries.
+    // Physical well segments and reservoir cells retain their states.
+    std::copy(wellhead_state.begin(), wellhead_state.end(), X.begin() + wellhead_index);
+    std::copy(wellhead_state.begin(), wellhead_state.end(), Xn.begin() + wellhead_index);
+    last_applied_injection_composition.emplace(prescribed_composition.begin(), prescribed_composition.begin() + n_independent_fractions);
     return true;
 }
 

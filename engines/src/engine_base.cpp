@@ -3173,7 +3173,7 @@ void engine_base::check_constraints_and_update_wellhead_compositions(value_t del
 	for (ms_well *w : wells)
 	{
 		if (w->check_constraints_and_update_wellhead_composition(deltat, X, Xn))
-			copy_wellhead_composition_to_device(*w);
+			copy_wellhead_state_to_device(*w);
 	}
 }
 
