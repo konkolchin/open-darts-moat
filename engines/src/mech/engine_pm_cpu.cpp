@@ -1595,9 +1595,9 @@ int engine_pm_cpu::assemble_linear_system(value_t deltat)
 {
 	newton_update_coefficient = 1.0;
 	// Check well constraints.
-	// Update injector wellhead compositions only when the prescribed injection compositions change.
+	// Update injector wellhead states only when the prescribed injection compositions change.
 	timer->node["jacobian assembly"].start();
-	check_constraints_and_update_wellhead_compositions(deltat);
+	check_constraints_and_update_wellhead_states(deltat);
 
 	// evaluate all operators and their derivatives
 	timer->node["jacobian assembly"].node["interpolation"].start();

@@ -1470,9 +1470,9 @@ template <uint8_t NC, uint8_t NP, bool THERMAL>
 int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_linear_system(value_t deltat)
 {
 	// Check well constraints.
-	// Update injector wellhead compositions only when the prescribed injection compositions change.
+	// Update injector wellhead states only when the prescribed injection compositions change.
 	timer->node["jacobian assembly"].start();
-	this->check_constraints_and_update_wellhead_compositions(deltat);
+	this->check_constraints_and_update_wellhead_states(deltat);
 
 	// evaluate all operators and their derivatives
 	timer->node["jacobian assembly"].node["interpolation"].start();

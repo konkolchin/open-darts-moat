@@ -1397,9 +1397,9 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_linear_system(value_t de
 {
 	newton_update_coefficient = 1.0;
 	// Check well constraints.
-	// Update injector wellhead compositions only when the prescribed injection compositions change.
+	// Update injector wellhead states only when the prescribed injection compositions change.
 	timer->node["jacobian assembly"].start();
-	this->check_constraints_and_update_wellhead_compositions(deltat);
+	this->check_constraints_and_update_wellhead_states(deltat);
 
 	// evaluate all operators and their derivatives
 	timer->node["jacobian assembly"].node["interpolation"].start();

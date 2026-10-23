@@ -231,10 +231,10 @@ void engine_base_gpu::copy_wellhead_state_to_device(ms_well& well)
 int engine_base_gpu::assemble_linear_system(value_t deltat)
 {
 	// Check well constraints.
-	// Update injector wellhead compositions only when the prescribed injection compositions change.
+	// Update injector wellhead states only when the prescribed injection compositions change.
 	timer->node["jacobian assembly"].start_gpu();
 
-	check_constraints_and_update_wellhead_compositions(deltat);
+	check_constraints_and_update_wellhead_states(deltat);
 
 	// evaluate all operators and their derivatives
 	timer->node["jacobian assembly"].node["interpolation"].start_gpu();
@@ -481,9 +481,9 @@ int engine_base_gpu::test_assembly(int n_times, int kernel_number, int dump_jaco
   timer->node["jacobian assembly"].node["interpolation"].timer = 0;
 
   // Check well constraints.
-  // Update injector wellhead compositions only when the prescribed injection compositions change.
+  // Update injector wellhead states only when the prescribed injection compositions change.
 
-  check_constraints_and_update_wellhead_compositions(deltat);
+  check_constraints_and_update_wellhead_states(deltat);
   // reset Jacobian and RHS values for correct dump result
 #ifdef OPENDARTS_LINEAR_SOLVERS
   cudaMemset(Jacobian->get_values_d(), 0, sizeof(double) * Jacobian->n_row_size * Jacobian->n_row_size * Jacobian->get_rows_ptr()[mesh->n_blocks]);

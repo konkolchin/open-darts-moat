@@ -184,7 +184,7 @@ bool ms_well::update_injector_wellhead_composition(std::vector<value_t>& X, std:
     return true;
 }
 
-bool ms_well::check_constraints_and_update_wellhead_composition(double dt, std::vector<value_t>& X, std::vector<value_t>& Xn)
+bool ms_well::check_constraints_and_update_wellhead_state(double dt, std::vector<value_t>& X, std::vector<value_t>& Xn)
 {
     // Evaluate constraints using the prescribed injection stream at the wellhead.
     bool wellhead_updated = update_injector_wellhead_composition(X, Xn);

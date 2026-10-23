@@ -90,8 +90,9 @@ public:
     bool update_injector_wellhead_composition(std::vector<value_t>& X, std::vector<value_t>& Xn);
     /// @brief Check constraints and keep the wellhead consistent with the active injection stream.
     /// Update X and Xn before checking constraints and again if the active stream changes.
-    /// @return True if either composition update changed the wellhead.
-    bool check_constraints_and_update_wellhead_composition(double dt, std::vector<value_t>& X, std::vector<value_t>& Xn);
+    /// State updates are triggered by changes in prescribed injection composition.
+    /// @return True if either state update changed the wellhead.
+    bool check_constraints_and_update_wellhead_state(double dt, std::vector<value_t>& X, std::vector<value_t>& Xn);
 
     int add_to_jacobian(double dt, std::vector<value_t>& X, value_t* jac_well_head, std::vector<value_t>& RHS);
 
