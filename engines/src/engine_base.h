@@ -2,6 +2,7 @@
 #define ENGINE_BASE_HPP
 
 #include <vector>
+#include <functional>
 #include <stdexcept>
 #include <unordered_map>
 #include <cmath>
@@ -343,6 +344,8 @@ public:
 
 	/// @brief report for one newton iteration
 	virtual int assemble_linear_system(value_t deltat);
+	/// @brief evaluate operators, call before_assembly, then assemble using those operators
+	int assemble_linear_system_with_callback(value_t deltat, const std::function<void()>& before_assembly);
 	virtual int solve_linear_equation();
 	/// @brief commit (converged) or roll back (failed) the timestep state;
 	/// the convergence decision is made by the Python nonlinear solver
