@@ -2346,5 +2346,9 @@ class Pipe:
 
         # Save phase specific kinetic energies block-wise
         nph = self.physics.property_containers[0].nph
-        self.phases_ske_seg0[0::nph] = gas_ske_seg0 * 1e-3  # convert J/kg to kJ/kg
-        self.phases_ske_seg0[1::nph] = liquid_ske_seg0 * 1e-3  # convert J/kg to kJ/kg
+        self.phases_ske_seg0[self.g_idx :: nph] = (
+            gas_ske_seg0 * 1e-3
+        )  # convert J/kg to kJ/kg
+        self.phases_ske_seg0[self.l_idx :: nph] = (
+            liquid_ske_seg0 * 1e-3
+        )  # convert J/kg to kJ/kg
