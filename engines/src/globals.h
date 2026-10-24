@@ -2,17 +2,13 @@
 #define GLOBALS_H
 
 #ifdef OPENDARTS_LINEAR_SOLVERS
-#include "openDARTS/auxiliary/timer_node.hpp"
+#include "timer_node.hpp"
 #else
 #include "timer_node.h"
 #endif // OPENDARTS_LINEAR_SOLVERS
 
 #include <fstream>
 #include <vector>
-
-#ifdef OPENDARTS_LINEAR_SOLVERS
-using namespace opendarts::auxiliary;
-#endif // OPENDARTS_LINEAR_SOLVERS
 
 #include <cstdint>
 using namespace std;
@@ -34,7 +30,19 @@ typedef double interp_value_t;
 static const double LOWER_LIMIT = 1.0e-12;
 static const double UPPER_LIMIT = 1.0 - LOWER_LIMIT;
 static std::ofstream log_stream;
-#define MAX_NC 8
+
+// Max number of components for engine template instantiation (engine_nc_*,
+// engine_super_*). Recursive_instantiator_nc / nc_np loops cover NC ∈ [2, MAX_NC].
+// Driven by the OPENDARTS_MAX_DIMS cmake variable (-DMAX_NC=N) so it stays in
+// sync with MAX_DIMS in interpolation_config.h — for thermal physics the
+// interpolator parameter-space dim is NC+1, so MAX_DIMS must be ≥ MAX_NC.
+//
+// Fail loudly rather than silently defaulting: a TU compiled without -DMAX_NC
+// would land at a different value than the rest of the binary and produce
+// ODR-incoherent template instantiations with silent runtime corruption.
+#ifndef MAX_NC
+#error "MAX_NC must be defined (typically via the OPENDARTS_MAX_DIMS CMake variable, propagated as -DMAX_NC=N)."
+#endif
 
 #define GET_RAND_I(START, END) \
   START + rand() / (RAND_MAX / (END - START + 1) + 1)
@@ -52,110 +60,6 @@ static std::ofstream log_stream;
 extern int device_num;
 #endif
 
-#ifdef _MSC_VER
-#include <__msvc_int128.hpp>
-
-struct __uint128_t : std::_Unsigned128
-{
-  // Inherit constructors
-  using std::_Unsigned128::_Unsigned128;
-
-  // Define a constructor from int to handle assignment from integer literals
-  constexpr __uint128_t(int x) : _Unsigned128(x) {};
-  constexpr __uint128_t(double x) : _Unsigned128(static_cast<int>(x)) {};
-  constexpr __uint128_t(const std::_Unsigned128& x) : _Unsigned128(x) {}
-
-  __uint128_t& operator=(const _Unsigned128& other) {
-    this->_Word[0] = other._Word[0];
-    this->_Word[1] = other._Word[1];
-    return *this;
-  }
-
-  template <typename T>
-  operator T() const
-  {
-    return static_cast<T>(this->_Word[0]) + static_cast<T>(this->_Word[1] * std::pow(2, 64));
-  };
-
-  __uint128_t operator*(int x) const
-  {
-    return *this * static_cast<__uint128_t>(x);
-  };
-
-  __uint128_t operator*(uint64_t x) const
-  {
-    return *this * static_cast<__uint128_t>(x);
-  };
-
-  __uint128_t operator*(const __uint128_t& other) const
-  {
-    return __uint128_t(static_cast<const std::_Unsigned128&>(*this) * static_cast<const std::_Unsigned128&>(other));
-  };
-};
-
-namespace std
-{
-  template<>
-  class numeric_limits<__uint128_t>
-  {
-  public:
-    static constexpr bool is_specialized = true;
-    static constexpr __uint128_t min() noexcept { return __uint128_t(0); }
-    static constexpr __uint128_t max() noexcept { return __uint128_t(~uint64_t(0), ~uint64_t(0)); }
-    static constexpr __uint128_t lowest() noexcept { return min(); }
-    static constexpr int digits = 128;
-    static constexpr int digits10 = 38; // ceil(log10(2^128))
-    static constexpr int max_digits10 = 0;
-    static constexpr bool is_signed = false;
-    static constexpr bool is_integer = true;
-    static constexpr bool is_exact = true;
-    static constexpr int radix = 2;
-    static constexpr __uint128_t epsilon() noexcept { return __uint128_t(0); }
-    static constexpr __uint128_t round_error() noexcept { return __uint128_t(0); }
-    static constexpr int min_exponent = 0;
-    static constexpr int min_exponent10 = 0;
-    static constexpr int max_exponent = 0;
-    static constexpr int max_exponent10 = 0;
-    static constexpr bool has_infinity = false;
-    static constexpr bool has_quiet_NaN = false;
-    static constexpr bool has_signaling_NaN = false;
-    static constexpr bool has_denorm_loss = false;
-    static constexpr bool has_denorm = false;
-    static constexpr float_denorm_style has_denorm_style = std::denorm_absent;
-    static constexpr bool is_iec559 = false;
-    static constexpr bool is_bounded = true;
-    static constexpr bool is_modulo = true;
-    static constexpr bool traps = false;
-    static constexpr bool tinyness_before = false;
-    static constexpr float_round_style round_style = std::round_toward_zero;
-  };
-};
-
-#elif defined(__GNUC__)
-#endif
-
-namespace std
-{
-  template <>
-  struct hash<__uint128_t>
-  {
-    size_t operator()(const __uint128_t& x) const noexcept
-    {
-#ifdef _MSC_VER
-      size_t h1 = std::hash<uint64_t>{}(x._Word[0]);
-      size_t h2 = std::hash<uint64_t>{}(x._Word[1]);
-#elif defined(__GNUC__)
-      size_t h1 = std::hash<uint64_t>{}(static_cast<uint64_t>(x));
-      size_t h2 = std::hash<uint64_t>{}(static_cast<uint64_t>(x >> 64));
-#endif
-      return h1 ^ (h2 * 0x9e3779b97f4a7c15 + 0x7f4a7c15);  // Use a large prime multiplier and a random offset
-    }
-  };
-
-  // Custom to_string for __uint128_t
-  std::string to_string(const __uint128_t& value);
-};
-
 /// Main simulation parameters including tolerances
 class sim_params
 {
@@ -165,8 +69,7 @@ public:
   {
     NEWTON_STD = 0,
     NEWTON_GLOBAL_CHOP,
-    NEWTON_LOCAL_CHOP,
-    NEWTON_INFLECTION_POINT
+    NEWTON_LOCAL_CHOP
   };
 
   enum linear_solver_t
@@ -177,6 +80,10 @@ public:
     CPU_SAMG,
     CPU_GMRES_ILU0,
     CPU_SUPERLU,
+    CPU_GMRES_MGR, // keep ALL CPU methods before the GPU block: several engines
+                   // classify a solver as GPU via `linear_type >= GPU_GMRES_CPR_AMG`
+                   // (device Jacobian copies etc.), so a CPU method placed after the
+                   // boundary would be silently mis-bucketed as GPU.
     GPU_GMRES_CPR_AMG, // <<<---- Should be the first GPU method for correct Jacobian treatment
     GPU_GMRES_ILU0,
     GPU_GMRES_CPR_AIPS,
@@ -185,9 +92,9 @@ public:
     GPU_GMRES_CPR_AMGX_AMGX,
     GPU_GMRES_AMGX,
     GPU_AMGX,
-    GPU_GMRES_CPR_NF,
     GPU_BICGSTAB_CPR_AMGX,
-    GPU_CUSOLVER
+    GPU_CUSOLVER,
+    GPU_CUDSS // cuDSS sparse direct solver (GPU build with WITH_CUDSS)
   };
 
   enum nonlinear_norm_t
@@ -200,78 +107,82 @@ public:
   sim_params()
   {
     // set default params
-    first_ts = 1;
-    max_ts = 10;
-    mult_ts = 2;
-    min_ts = 1e-12;
-
     max_i_linear = 50;
     tolerance_linear = 1e-5;
-    max_i_newton = 20;
-    min_i_newton = 0;
-    tolerance_newton = 1e-3;
-    well_tolerance_coefficient = 1e2;
-    stationary_point_tolerance = 1e-3;
-    newton_type = NEWTON_LOCAL_CHOP;
-    newton_params.push_back(0.1);
-    line_search = false;
+    gmres_restart = 50;
 
 #ifdef OPENDARTS_LINEAR_SOLVERS
     linear_type = CPU_SUPERLU;
 #else
     linear_type = CPU_GMRES_CPR_AMG;
 #endif
-    nonlinear_norm_type = L2;
+    linear_print_level = 0;
 
-    //Added for debugging purposes:
-    tot_newt_count = 0;
-    log_transform = 0;
-    interface_avg_tmult = 0;
     enable_permporo = false;
-    // obl_min_fac = 10;
     sim_eps = 1e-12;
     assembly_kernel = 0;
+    schur_elim_count = 0;
+    schur_elim_rows.clear();
+    schur_elim_cols.clear();
+    block_row_perm.clear();
 
     finalize_mpi = 1;
 
     phase_existence_tolerance = 1.e-6;
   }
 
-  value_t first_ts; // first time step length (days)
-  value_t max_ts;   // maximum time step length (days)
-  value_t mult_ts;  // multiplication ts factor
-  value_t min_ts;   // minimum time step length (days)
-
-  index_t max_i_newton;     // maximum number of newton iterations
-  index_t min_i_newton;     // minimum number of newton iterations
   index_t max_i_linear;     // maximum number of linear iterations
-  value_t tolerance_newton; // tolerance for newton solver
   value_t tolerance_linear; // tolerance for linear solver
-  value_t well_tolerance_coefficient; // tolerance multiplier for well newton tolerance
-  value_t stationary_point_tolerance; // stationary point tolerance
-  bool line_search;         // apply line search in newton iterations
+  int gmres_restart;        // Krylov subspace dimension of the outer restarted GMRES.
+                            // Consumed by the GPU engine solver factory; CPU chains take it
+                            // from GMRESSolverSpec.restart instead.
+                            //
+                            // Restarting discards the accumulated Krylov basis, so GMRES(m)
+                            // only converges once m exceeds the number of outlier eigenvalues
+                            // of the preconditioned operator. Measured on a calcite
+                            // dissolution model (237145 cells, NV=5) at a late, mineral-
+                            // depleted state where CPR stagnates: m=50 and m=75 never reach
+                            // 1e-5 (1000 iterations, residual 5.7e-2 and 8.8e-4), m=100 needs
+                            // 584 iterations / 2.14 s, m=150 needs 144 iterations / 0.70 s.
+                            // 144 < 150, i.e. that run never restarted; m=160 reproduces it
+                            // exactly. Early in the same run 40 iterations suffice and m=50
+                            // and m=150 are indistinguishable (0.2356 s both), so a larger
+                            // value costs GPU memory -- one basis vector is n_cells * NV *
+                            // sizeof(value_t), here 9.49 MB -- but no time when unused.
 
-  //Added for debugging purposes:
-  index_t tot_newt_count;      // total number of newton iterations (wasted + non-wasted)
-  index_t log_transform;       // 0 => normal comp (X=[P,Z1,...,Znc-1]), 1 => logtransform of comp (X=[P,log(Z1),...,log(Znc-1)])
-  index_t interface_avg_tmult; // 0 => normal trans-multiplier (in operator), 1 => interface weighted trans-multiplier (in engine)
   bool enable_permporo;        // flag enabling transmissibility multiplier in assembly
-  value_t obl_min_fac;         // factor used to determine z_min --> usually taken around 10, such that z_min = 10*z_OBL_min
   value_t sim_eps;             // offset from axes that solution should remain inside
   int assembly_kernel;         // select non-default assebly kernel (for GPU)
+  int schur_elim_count;     // K = number of cell-local (diagonal-block-only) equation/
+                               // unknown pairs to Schur-eliminate before preconditioning
+                               // (0 = off). Consumed by the GPU engine solver factory; CPU
+                               // chains use SchurEliminationSpec instead. The eliminated
+                               // (row, column) pairs are given explicitly by schur_elim_rows/
+                               // schur_elim_cols (each of length K); no built-in row/column
+                               // convention. (In a chemistry model these are the mineral
+                               // balances, but the transform is physics-agnostic.)
+  std::vector<int> schur_elim_rows;  // preferred eliminated equation rows (length K)
+  std::vector<int> schur_elim_cols;  // eliminated unknown columns (length K)
+  std::vector<int> block_row_perm;   // block-local EQUATION order handed to the GPU linear solver
+                               // (empty = off): entry r = original local equation placed in
+                               // local row r, length n_vars. The solver then works on P A x = P b
+                               // (same x). Needed when the first local equation does not couple
+                               // to pressure -- a non-flowing mineral balance: unpivoted block
+                               // ILU(0) then divides by d(mineral)/dp -> 0 and returns updates
+                               // whose TRUE residual is O(1) while GMRES reports 1e-5. The natural
+                               // order is the cyclic shift {n_vars-1, 0, .., n_vars-2}. Measurements
+                               // in linear_solvers/include/linsolv_block_row_perm.hpp. Every block
+                               // row except the well heads (control equations); well bodies carry
+                               // the same balances. Combines with schur_elim_count: the pairs stay in
+                               // the original numbering (translated here), the reduced system keeps
+                               // the permuted order and the Schur chain then uses the sign-only
+                               // pressure scaling of the default chain (see engine_base_gpu.h).
 
-  newton_solver_t newton_type;          // Newton solver type (more precisely, nonlinear update type - chopping strategies)
   linear_solver_t linear_type;          // Linear solver type
-  nonlinear_norm_t nonlinear_norm_type; // Nonlinear norm type, used to check for convergence
+  int linear_print_level;               // Linear solver verbosity (HYPRE print level)
 
-  std::vector<value_t> newton_params;
   std::vector<value_t> linear_params;
 
-  // for NF solver
-  std::vector<int> global_actnum;
-
-  // Global chop: 0 - solution increment/value (dX/X) ratio threshold (default 1)
-  // Local chop:  1 - composition increment is limited by max_dx (default 0.1)
 
   index_t finalize_mpi;         // flag to run MPI_Finalize in relevant solvers (required for multiple model run)
 
@@ -295,28 +206,6 @@ public:
     max_i_linear = 50;
     tolerance_linear = 1e-5;
   };
-};
-
-/// Main simulation statistics with active and wasted counts
-class sim_stat
-{
-public:
-  sim_stat()
-  {
-    n_newton_total = 0;     // total number of nonlinear iterations
-    n_linear_total = 0;     // total number of linear iterations
-    n_newton_wasted = 0;    // number of wasted nonlinear iterations
-    n_linear_wasted = 0;    // number of wasted linear iterations
-    n_timesteps_total = 0;  // total number of timetseps
-    n_timesteps_wasted = 0; // number of wasted timetseps
-  }
-
-  index_t n_newton_total;
-  index_t n_linear_total;
-  index_t n_newton_wasted;
-  index_t n_linear_wasted;
-  index_t n_timesteps_total;
-  index_t n_timesteps_wasted;
 };
 
 void write_vector_to_file(std::string file_name, std::vector<value_t> &v);
@@ -474,68 +363,7 @@ struct recursive_exposer_nc_np_t<exposer_t, pymodule_t, NC_STOP, NC_STOP, NP, TH
   }
 };
 
-// exposer helper class for <N_DiMS, N_OPS> template: N_OPS=N_DIMS*N_OPS_A + N_OPS_B
-
-template <template <uint8_t N_DIMS, uint8_t N_OPS> class exposer_t, typename pymodule_t, uint8_t N_DIMS, uint8_t N_OPS_A, uint8_t N_OPS_B>
-struct recursive_exposer_ndims_nops
-{
-  static void expose(pymodule_t &m)
-  {
-    exposer_t<N_DIMS, N_DIMS * N_OPS_A + N_OPS_B> e;
-
-    e.expose(m);
-
-    recursive_exposer_ndims_nops<exposer_t, pymodule_t, N_DIMS - 1, N_OPS_A, N_OPS_B>::expose(m);
-  }
-};
-
-template <template <uint8_t N_DIMS, uint8_t N_OPS> class exposer_t, typename pymodule_t, uint8_t N_DIMS, uint8_t N_OPS>
-struct recursive_exposer_ndims_nops2
-{
-    static void expose(pymodule_t& m)
-    {
-        exposer_t<N_DIMS, N_OPS> e;
-
-        e.expose(m);
-
-        recursive_exposer_ndims_nops2<exposer_t, pymodule_t, N_DIMS - 1, N_OPS>::expose(m);
-        recursive_exposer_ndims_nops2<exposer_t, pymodule_t, N_DIMS, N_OPS - 1>::expose(m);
-    }
-};
-
-// partial specialization to stop recusrion
-
-template <template <uint8_t N_DIMS, uint8_t N_OPS> class exposer_t, typename pymodule_t, uint8_t N_OPS_A, uint8_t N_OPS_B>
-struct recursive_exposer_ndims_nops<exposer_t, pymodule_t, 1, N_OPS_A, N_OPS_B>
-{
-  static void expose(pymodule_t &m)
-  {
-    exposer_t<1, 1 * N_OPS_A + N_OPS_B> e;
-
-    e.expose(m);
-  }
-};
-
-template <template <uint8_t N_DIMS, uint8_t N_OPS> class exposer_t, typename pymodule_t, uint8_t N_OPS>
-struct recursive_exposer_ndims_nops2<exposer_t, pymodule_t, 1, N_OPS>
-{
-    static void expose(pymodule_t& m)
-    {
-        exposer_t<1, N_OPS> e;
-
-        e.expose(m);
-    }
-};
-
-template <template <uint8_t N_DIMS, uint8_t N_OPS> class exposer_t, typename pymodule_t, uint8_t N_DIMS>
-struct recursive_exposer_ndims_nops2<exposer_t, pymodule_t, N_DIMS, 1>
-{
-    static void expose(pymodule_t& m)
-    {
-        exposer_t<N_DIMS, 1> e;
-
-        e.expose(m);
-    }
-};
+// Recursive exposer helpers moved to interpolation library (recursive_exposers.h).
+// Include that header directly where needed (e.g. via py_interpolator_exposer.hpp).
 
 #endif

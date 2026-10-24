@@ -1,10 +1,10 @@
-from darts.models.cicd_model import CICDModel
 from darts.models.darts_model import DartsModel
 from darts.engines import value_vector, ms_well
+from darts.nonlinear_solvers import NewtonSolver
 import numpy as np
 
-from darts.physics.super.physics import Compositional
-from darts.physics.super.property_container import PropertyContainer
+from darts.physics.base.physics import PhysicsBase
+from darts.physics.dead_oil import DeadOilProperties
 
 from darts.physics.properties.basic import ConstFunc, PhaseRelPerm
 from darts.physics.properties.density import DensityBasic
@@ -14,6 +14,7 @@ from reservoir import UnstructReservoir
 
 from darts.models.opt.opt_module_settings import OptModuleSettings
 from darts.engines import operator_set_evaluator_iface, index_vector
+
 
 class Model(DartsModel, OptModuleSettings):
     def __init__(self, discr_type, mesh_file, T=2000, report_step=100.0, customize_new_operator=False):
@@ -34,9 +35,19 @@ class Model(DartsModel, OptModuleSettings):
         self.set_physics()
         self.set_reservoir(mesh_file)
 
-        self.set_sim_params(first_ts=0.0001, mult_ts=2, max_ts=5, tol_newton=1e-3, tol_linear=1e-6)
+        # solver / time-stepping config moved to set_solver() (called at top of reset())
 
         self.timer.node["initialization"].stop()
+
+    def set_solver(self):
+        self.ts_control.dt_first = 0.0001
+        self.ts_control.dt_min = 1e-15
+        self.ts_control.dt_mult = 2
+        self.ts_control.dt_max = 5
+        self.ts_control.runtime = 1000
+        super().set_solver()  # platform default nonlinear + linear solvers
+        self.nonlinear_solver = NewtonSolver(tolerance=1e-3)
+        self.linear_solver.spec.tolerance = 1e-6
 
     def set_reservoir(self, mesh_file):
         self.reservoir = UnstructReservoir(self.discr_type, mesh_file, n_vars=self.physics.n_vars)
@@ -94,11 +105,10 @@ class Model(DartsModel, OptModuleSettings):
             y0 = 0.9 * Ly
             self.id2 = ((c[:,0] - x0) ** 2 + (c[:,1] - y0) ** 2 + c[:,2] ** 2).argmin()
 
-        well_type = ms_well.MS_Type.EPM
-        self.reservoir.add_well("P1", well_type, depth=0)
+        self.reservoir.add_well("P1", depth=0)
         self.reservoir.add_perforation(self.reservoir.wells[-1], int(self.id1), well_index=self.reservoir.well_index)
 
-        self.reservoir.add_well("I1", well_type, depth=0)
+        self.reservoir.add_well("I1", depth=0)
         self.reservoir.add_perforation(self.reservoir.wells[-1], int(self.id2), well_index=self.reservoir.well_index)
 
     def set_physics(self):
@@ -110,7 +120,8 @@ class Model(DartsModel, OptModuleSettings):
         self.cell_property = ['pressure'] + ['water']
         self.cell_property += ['temperature']
 
-        property_container = ModelProperties(phases_name=phases, components_name=components, eps_z=epsilon)
+        property_container = DeadOilProperties(phases_name=phases, components_name=components,
+                                               Mw=np.ones(len(phases)), eps_z=epsilon, temperature=None)
 
         # Define property evaluators based on custom properties
         property_container.density_ev = dict([('wat', DensityBasic(compr=1e-5, dens0=1014)),
@@ -128,13 +139,16 @@ class Model(DartsModel, OptModuleSettings):
 
         # create physics
         thermal = True
-        state_spec = Compositional.StateSpecification.PT if thermal else Compositional.StateSpecification.P
-        self.physics = Compositional(components, phases, self.timer, state_spec=state_spec,
-                                     n_points=400, min_p=0, max_p=1000, min_z=0., max_z=1., epsilon_z=epsilon,
-                                     min_t=273.15 + 20, max_t=273.15 + 200,  extrapolation_flag=True)
+        state_spec = PhysicsBase.StateSpecification.PT if thermal else PhysicsBase.StateSpecification.P
+        # [p, z_1, ..., z_{nc-1}, T]
+        nz = len(components) - 1
+        self.physics = PhysicsBase(components, phases, self.timer, state_spec=state_spec,
+                                     axes_step=[2.5] + [2.5e-3] * nz + [0.4511],
+                                     axes_origin=[0.0] + [epsilon] * nz + [273.15 + 20],
+                                     epsilon_z=epsilon, extrapolation_flag=True)
         self.physics.add_property_region(property_container)
 
-        self.runtime = 1000
+        self.ts_control.runtime = 1000
         self.p_init = 200
         self.init_temp = 350
         self.inj = value_vector([1 - zero, self.init_temp - 30])
@@ -176,11 +190,10 @@ class Model(DartsModel, OptModuleSettings):
             # customize your own operator, e.g. the Temperature
             temperature_etor = geothermal_customized_etor()
 
-            temperature_itor, _ = self.physics.create_interpolator(temperature_etor, axes_min=self.physics.axes_min,
-                                                                axes_max=self.physics.axes_max,
+            temperature_itor, _ = self.physics.create_interpolator(temperature_etor,
                                                                 timer_name="customized operator interpolation",
                                                                 n_ops=1, platform='cpu', algorithm='multilinear',
-                                                                mode='adaptive', precision='d')
+                                                                precision='d')
             self.physics.create_itor_timers(temperature_itor, "customized operator interpolation")
 
             self.physics.engine.customize_operator = self.customize_new_operator
@@ -270,39 +283,6 @@ class Model(DartsModel, OptModuleSettings):
 
             n_fm = len(cell_m_one_way) - len(self.reservoir.wells)  # minus the trans between well head and well body
             return n_fm
-
-
-class ModelProperties(PropertyContainer):
-    def __init__(self, phases_name, components_name, eps_z=1e-11):
-        # Call base class constructor
-        self.nph = len(phases_name)
-        Mw = np.ones(self.nph)
-        super().__init__(phases_name, components_name, Mw, eps_z=eps_z, temperature=None)
-
-    def run_flash(self, pressure, temperature, zc, evaluate_PT: bool = None):
-        # evaluate_PT argument is required in PropertyContainer but is not needed in this model
-
-        self.temperature = temperature
-        self.nu = zc
-        for i in range(self.nph):
-            self.x[i, i] = 1
-        ph = np.array([0, 1], dtype=np.intp)
-        return ph
-
-    def evaluate_at_cond(self, pressure, zc):
-
-        self.sat[:] = 0
-
-        ph = [0, 1]
-        for j in ph:
-            self.dens_m[j] = self.density_ev[self.phases_name[j]].evaluate(1, 0)
-
-        self.dens_m = [1025, 0.77]  # to match DO based on PVT
-
-        self.nu = zc
-        self.compute_saturation(ph)
-
-        return self.sat, self.dens_m
 
 
 class geothermal_customized_etor(operator_set_evaluator_iface):

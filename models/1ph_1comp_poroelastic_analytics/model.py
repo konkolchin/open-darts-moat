@@ -6,7 +6,7 @@ from darts.engines import sim_params
 from darts.reservoirs.mesh.transcalc import TransCalculations as TC
 from darts.reservoirs.unstruct_reservoir_mech import get_bulk_modulus, get_rock_compressibility, get_isotropic_stiffness
 from darts.reservoirs.unstruct_reservoir_mech import get_biot_modulus, bound_cond
-from darts.input.input_data import InputData, linear_solver_types
+from darts.input.input_data import InputData
 
 
 class Model(THMCModel):
@@ -16,21 +16,70 @@ class Model(THMCModel):
         self.discretizer_name = discretizer
         super().__init__()
 
-    def set_solver_params(self):
-        super().set_solver_params()
+    def set_solver(self):
+        # ts_control is used only for linear solver params for PETSc
+        self.ts_control = self.idata.sim.TimestepControl  # this needed as mech models have their own run_python implementation
 
-        if os.getenv('ODLS') != None and os.getenv('ODLS') == '-a':
-            linear_type = sim_params.cpu_gmres_fs_cpr
-        else:
-            linear_type = sim_params.cpu_superlu
+        # Open-source FS-CPR by default for BOTH discretizers -- inject the spec;
+        # the engine bypasses sim_params.linear_type. FS-CPR is a PRECONDITIONER
+        # (single application), not an outer Krylov loop -- wrap it in GMRES to
+        # mirror the proprietary path (bos_gmres + bos_fs_cpr).
+        #
+        # The two mechanics engines lay their Jacobian block out differently, and
+        # the FS-CPR must be told which block is pressure and which is
+        # displacement or it splits the wrong subsystem and never converges
+        # (displacement residual plateaus, linear cap exhausts every Newton step,
+        # dt collapses to ~0 -> the whole job hangs). engine_super_elastic_cpu
+        # (mech_discretizer) uses the spec's default convention (P_VAR=0, Z_VAR=1,
+        # U_VAR=NE); engine_pm_cpu (pm_discretizer) puts displacement first
+        # (U_VAR=0), pressure at ND=3, and carries no composition variable
+        # (Z_VAR=255 sentinel). Read the layout off the engine so this stays
+        # correct if the conventions change.
+        from darts.linear_solvers.specs import FSCPRSolverSpec, GMRESSolverSpec
+        engine = self.physics.engine
+        mesh = self.reservoir.mesh
+        n_blocks = mesh.n_blocks
+        n_res_blks = mesh.n_res_blocks
+        n_matrix = getattr(self.reservoir, 'n_matrix', n_res_blks)
+        n_fracs_mesh = getattr(self.reservoir, 'n_fracs', 0)
+        # Match proprietary engine_pm_cpu.cpp:136 convention:
+        #   n_res  = n_matrix + n_fracs  (matrix + fracture cells treated as "reservoir")
+        #   n_fracs= 0   (zero gap-DOF rows -- FS_UPG not yet supported)
+        #   n_wells= n_blocks - n_res_blocks
+        fs_cpr_kwargs = dict(
+            force_amg_asymmetric=True,
+            n_res=n_matrix + n_fracs_mesh,
+            n_fracs=0,
+            n_wells=n_blocks - n_res_blks,
+        )
+        if self.discretizer_name == 'pm_discretizer':
+            # ND = 3 (3D mechanics); for the isothermal poroelastic cases the
+            # flow subsystem is a single pressure equation (NE = N_VARS - ND = 1
+            # = NC). Thermoporoelasticity (bai) is gated off upstream.
+            fs_cpr_kwargs.update(
+                p_var=engine.P_VAR,
+                z_var=engine.Z_VAR,
+                u_var=engine.U_VAR,
+                nc=engine.get_n_vars() - 3,
+            )
+        fs_cpr = FSCPRSolverSpec(**fs_cpr_kwargs)
 
         if self.discretizer_name == 'mech_discretizer':
-            self.params.linear_type = linear_type
-        elif self.discretizer_name == 'pm_discretizer':
-            self.physics.engine.ls_params[-1].linear_type = linear_type
-
-        # data_ts is used only for linear solver params for PETSc
-        self.data_ts = self.idata.sim.DataTS  # this needed as mech models have their own run_python implementation
+            lin_tol, lin_max_it = 1e-10, 5000
+        else:
+            lin_tol, lin_max_it = 1e-12, 500
+        self.linear_solver.spec = GMRESSolverSpec(
+            prec=fs_cpr,
+            tolerance=lin_tol,
+            max_iterations=lin_max_it,
+            restart=50,
+            proprietary_linear_type=sim_params.cpu_gmres_fs_cpr,
+        )
+        super().set_solver()
+        # These tolerances sit at the round-off floor of FGMRES: a solve can stall just
+        # above it on an accurate iterate, and a smaller dt does not lower that floor,
+        # so cutting the timestep would only drive dt down without advancing.
+        self.nonlinear_solver.spec.on_linear_nonconvergence = 'accept'
 
     def set_reservoir(self):
         self.reservoir = UnstructReservoirCustom(timer=self.timer, idata=self.idata, case=self.case,
@@ -48,9 +97,12 @@ class Model(THMCModel):
 
         self.idata.other.case_name = self.case
 
-        self.idata.rock.density = 2650.
-        self.idata.fluid.Mw = 18.015
-        self.idata.fluid.density = self.idata.fluid.Mw  #TODO check
+        self.idata.rock.density = 2650.  # kg/m3
+        self.idata.fluid.Mw = 18.015  # kg/kmol molar density (water)
+        self.idata.fluid.density = self.idata.fluid.Mw
+        self.idata.fluid.heat_capacity = 167.2 # [kJ/kg/K] the same as for the rock
+        self.idata.fluid.heat_capacity *= self.idata.fluid.Mw / self.idata.fluid.density  # convert from [kJ/m3/K] to [kJ/kmol/K]
+        self.idata.fluid.thermal_conductivity = 0. # it is not used in the mech. engines
 
         self.bc_type = bound_cond()  # get predefined constants for boundary conditions
         NO_FLOW = self.bc_type.NO_FLOW  # short name
@@ -162,7 +214,7 @@ class Model(THMCModel):
                 biot=self.idata.rock.biot, poro0=self.idata.rock.porosity)
             self.idata.other.kd = get_bulk_modulus(self.idata.rock.E, self.idata.rock.nu)
             self.idata.other.M = get_biot_modulus(biot=self.idata.rock.biot, poro0=self.idata.rock.porosity,
-                                                  kd=self.idata.other.kd, cf=self.idata.rock.compressibility)
+                                                  kd=self.idata.other.kd, cf=self.idata.fluid.compressibility)
             self.idata.make_prop_arrays()
 
             self.idata.other.F = -100.0 # bar * m
@@ -190,7 +242,7 @@ class Model(THMCModel):
                 biot=self.idata.rock.biot, poro0=self.idata.rock.porosity)
             self.idata.rock.th_expn = 9.0 * 1.E-7  # [1/K]
             self.idata.rock.th_expn *= get_bulk_modulus(E=self.idata.rock.E, nu=self.idata.rock.nu) # # Couchy book formula 4.19a, 4.21a
-            self.idata.rock.conductivity = 0.836 * 86400.0 # [kJ/m/day/K]
+            self.idata.rock.thermal_conductivity = 0.836 * 86400.0 # [kJ/m/day/K]
             self.idata.rock.heat_capacity = 167.2 # [kJ/m3/K]
             self.idata.rock.th_expn_poro = 0.0   # mechanical term in porosity update
             self.idata.fluid.compressibility = 0.0
@@ -214,9 +266,7 @@ class Model(THMCModel):
 
         if case == 'terzaghi_two_layers':
             # short names
-            b = self.idata.rock.biot; nu = self.idata.rock.nu; E = self.idata.rock.E;
-            M = get_biot_modulus(biot=b, poro0=self.idata.rock.porosity, cf=self.idata.fluid.compressibility,
-                                 kd=get_bulk_modulus(E=self.idata.rock.E, nu=self.idata.rock.nu));
+            b = self.idata.rock.biot; nu = self.idata.rock.nu; E = self.idata.rock.E; M = self.idata.other.M
             # some numbers for analytics
             self.idata.other.m = m = (1 + nu) * (1 - 2 * nu) / E / (1 - nu)
             self.idata.other.skempton = b * m * M / (1 + b ** 2 * m * M)
@@ -232,23 +282,20 @@ class Model(THMCModel):
             max_dt = 30  # timestep length, days
             self.idata.sim.time_steps = np.logspace(-3, np.log10(max_dt), nt)
 
-        # optional: use PETSc linear solver
-        from darts.models.darts_model import DataTS
-        self.idata.sim.DataTS = DataTS(n_vars=0)
-        #self.idata.sim.DataTS.linear_type = linear_solver_types.CPU_PETSC_FS
-        #self.idata.sim.DataTS.linear_print_level = 0
+        # optional: use PETSc / Pardiso linear solver (set in set_solver())
+        #   from darts.linear_solvers import PETScSolverSpec, PardisoSolverSpec
+        #   self.linear_solver.spec = PETScSolverSpec(variant="fs")
+        #   self.linear_solver.spec = PardisoSolverSpec()
+        from darts.timestep_control import TimestepControl
+        self.idata.sim.TimestepControl = TimestepControl(n_vars=0)
 
-        # optional: use PARDISO linear solver
-        #self.idata.sim.DataTS.linear_type = linear_solver_types.CPU_PARDISO
-
-        self.idata.obl.n_points = 500
         self.idata.obl.zero = 1e-9
         self.idata.obl.epsilon_z = 1e-10
-        self.idata.obl.min_p = -5.
-        self.idata.obl.max_p = 500.
-        self.idata.obl.min_t = -10.
-        self.idata.obl.max_t = 100.
-        self.idata.obl.min_z = 0.
-        self.idata.obl.max_z = 1.
+        self.idata.obl.p_step = 1.0
+        self.idata.obl.p_origin = -5.
+        self.idata.obl.z_step = 2e-3
+        self.idata.obl.z_origin = 0.
+        self.idata.obl.t_step = 0.25
+        self.idata.obl.t_origin = -10.
 
         super().set_input_data()  # check

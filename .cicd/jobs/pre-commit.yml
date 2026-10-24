@@ -3,17 +3,25 @@ pre-commit:
     tags:
         - linux_tahiti_gpu
     variables:
-        PRE_COMMIT_HOME: ".cache/pre-commit"
+        # Job-private pre-commit store, fresh in every job: concurrent jobs on the runner
+        # cannot share one, as one job's cleanup removes the hook environments another
+        # one is still installing.
+        PRE_COMMIT_HOME: "${CI_PROJECT_DIR}/.pre-commit-cache"
+        CONDA_ENV: "precommit-${CI_JOB_ID}"
+        # Job-private conda package cache to avoid races on the shared
+        # /data/gitlab-runner/miniconda3/pkgs/ cache (concurrent jobs on the
+        # same runner have left half-extracted packages there, breaking
+        # later `conda create` with "Cannot link a source that does not exist").
+        CONDA_PKGS_DIRS: "${CI_PROJECT_DIR}/.conda-pkgs"
     before_script:
         - echo 'Setting up pre-commit on tahiti (conda env + cache)...'
         - spack env activate open_darts_gcc134
         - CONDA_BASE="/data/gitlab-runner/miniconda3"
         - . "${CONDA_BASE}/etc/profile.d/conda.sh"
-        - conda create -n precommit python=3.10 -q -y
-        - conda activate precommit
+        - conda create -n "${CONDA_ENV}" python=$DEFAULT_PY_VER -q -y
+        - conda activate "${CONDA_ENV}"
         - python -m pip install --upgrade pip
         - pip install pre-commit
-        - pre-commit clean || true
     script:
         - echo 'Running pre-commit checks (Python, YAML, TOML)...'
         - pre-commit --version
@@ -23,7 +31,7 @@ pre-commit:
           set -eu
           FILES="$(
             {
-              git ls-files -- 'darts' 'tests' 'helper_scripts' '.cicd' '.gitlab-ci.yml' '.pre-commit-config.yaml' 'pyproject.toml' 2>/dev/null || true
+              git ls-files -- 'darts' 'tests' 'helper_scripts' '.cicd' '.agents' '.gitlab-ci.yml' '.pre-commit-config.yaml' 'pyproject.toml' 2>/dev/null || true
             } | grep -E '\.(py|ya?ml|toml)$' || true
           )"
           echo $FILES
@@ -33,9 +41,15 @@ pre-commit:
           else
             echo "No files matched for pre-commit checks"; exit 0
           fi
+    after_script:
+        - CONDA_BASE="/data/gitlab-runner/miniconda3"
+        - . "${CONDA_BASE}/etc/profile.d/conda.sh"
+        - conda deactivate || true
+        - conda env remove -n "${CONDA_ENV}" -y || true
     artifacts:
         paths:
             - linting_output.log
+            - gitlab_ci_verify_report.json
         expire_in: 1 week
         when: always
     rules:

@@ -14,15 +14,14 @@
 #include "mech/contact.h"
 
 #ifdef OPENDARTS_LINEAR_SOLVERS
-#include "openDARTS/linear_solvers/csr_matrix.hpp"
-#include "openDARTS/linear_solvers/linsolv_iface.hpp"
+#include "csr_matrix.hpp"
+#include "linsolv_iface.hpp"
 #else
 #include "csr_matrix.h"
 #include "linsolv_iface.h"
 #endif // OPENDARTS_LINEAR_SOLVERS
 
 #ifdef OPENDARTS_LINEAR_SOLVERS
-using namespace opendarts::auxiliary;
 using namespace opendarts::linear_solvers;
 #endif // OPENDARTS_LINEAR_SOLVERS
 
@@ -56,10 +55,10 @@ public:
   const static uint8_t N_VARS_SQ = N_VARS * N_VARS;
 
   uint8_t get_n_vars() const override { return N_VARS; };
-  uint8_t get_n_ops() const override { return N_OPS; };
+  uint16_t get_n_ops() const override { return N_OPS; };
   uint8_t get_n_dim() const { return ND_; };
   uint8_t get_n_comps() const override { return NC_; };
-  uint8_t get_z_var() const override { return Z_VAR; };
+  uint8_t get_z_var_idx() const override { return Z_VAR; };
 
   engine_pm_cpu();
   ~engine_pm_cpu();
@@ -68,10 +67,12 @@ public:
 
   int init(conn_mesh *mesh_, std::vector<ms_well *> &well_list_,
            std::vector<operator_set_gradient_evaluator_iface *> &acc_flux_op_set_list_,
+           operator_set_gradient_evaluator_iface* thermal_var_etor_,
            sim_params *params_, timer_node *timer_);
 
   int init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_list_,
                 std::vector<operator_set_gradient_evaluator_iface *> &acc_flux_op_set_list_,
+                operator_set_gradient_evaluator_iface* thermal_var_etor_,
                 sim_params *params_, timer_node *timer_);
 
   int init_jacobian_structure_pm(csr_matrix_base *jacobian);
@@ -84,6 +85,7 @@ public:
   int solve_linear_equation();
   void apply_obl_axis_local_correction(std::vector<value_t> &X, std::vector<value_t> &dX);
   int assemble_linear_system(value_t deltat);
+  using engine_base::post_newtonloop;
   int post_newtonloop(value_t deltat, value_t time, index_t converged);
   int post_explicit(value_t deltat, value_t time);
   // fluxes at current and previous time steps, fluxes for reference state at current and previous time steps
@@ -106,13 +108,15 @@ public:
   std::vector<value_t> calc_newton_dev();
   int apply_newton_update(value_t dt);
   value_t dev_u, dev_p, dev_g, dev_u_prev, dev_p_prev, dev_g_prev, well_residual_prev_dt;
+  // well residual of the current timestep (engine-internal convergence tracking)
+  value_t well_residual_last_dt;
   int output_counter;
 
   std::vector<pm::contact> contacts;
   std::vector<index_t> geomechanics_mode;
   std::array<value_t, 2 * N_VARS_SQ> explicit_scheme_dummy_well_jacobian;
   std::vector<value_t> jacobian_explicit_scheme;
-  
+
   int adjoint_gradient_assembly(value_t dt, std::vector<value_t>& X, csr_matrix_base* jacobian, std::vector<value_t>& RHS);
 
   std::vector<linsolv_iface*> linear_solvers;
@@ -122,7 +126,7 @@ public:
 public:
   bool FIND_EQUILIBRIUM, TIME_DEPENDENT_DISCRETIZATION, EXPLICIT_SCHEME, SCALE_ROWS, SCALE_DIMLESS;
   pm::ContactSolver contact_solver;
-  
+
   value_t t_dim, x_dim, p_dim, m_dim;
 protected:
   void scale_rows();

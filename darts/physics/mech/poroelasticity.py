@@ -1,16 +1,16 @@
 import numpy as np
 
 from darts.engines import *
-from darts.physics.base.operators_base import (
+from darts.physics.base.operator_evaluator import *
+from darts.physics.base.operator_evaluator import (
     PropertyOperators,
-    WellControlOperators,
-    WellInitOperators,
+    ThermalVarOperator,
+    WellCtrlOperators,
 )
-from darts.physics.super.operator_evaluator import *
-from darts.physics.super.physics import Compositional, PhysicsBase
+from darts.physics.base.physics import PhysicsBase
 
 
-class Poroelasticity(Compositional):
+class Poroelasticity(PhysicsBase):
     """
     This is the Physics class for compositional poroelastic simulation.
 
@@ -26,82 +26,42 @@ class Poroelasticity(Compositional):
         components: list,
         phases: list,
         timer: timer_node,
-        n_points: int,
-        min_p: float,
-        max_p: float,
-        min_z: float,
-        max_z: float,
-        epsilon_z: float,
+        axes_step: list[float],
+        axes_origin: list[float] = None,
+        epsilon_z: float = 1e-9,
         sim_eps_multiplier: float = 10,
         extrapolation_flag: bool = True,
-        min_t: float = None,
-        max_t: float = None,
-        state_spec: Compositional.StateSpecification = Compositional.StateSpecification.P,
+        state_spec: PhysicsBase.StateSpecification = PhysicsBase.StateSpecification.P,
         cache: bool = False,
         discretizer: str = 'mech_discretizer',
-        axes_min=None,
-        axes_max=None,
-        n_axes_points=None,
     ):
         """
-        This is the constructor of the Compositional Physics class.
+        Constructor of the Poroelasticity Physics class. Defines the OBL grid for P-z
+        or P-T-z compositional simulation via PhysicsBase with mechanics added.
 
-        It defines the OBL grid for P-z or P-T-z compositional simulation.
-
-        :param components: List of components
-        :type components: list
-        :param phases: List of phases
-        :type phases: list
-        :param timer: Timer object
-        :type timer: :class:`darts.engines.timer_node`
-        :param n_points: Number of OBL points along axes
-        :type n_points: int
-        :param min_p, max_p: Minimum, maximum pressure
-        :type min_p, max_p: float
-        :param min_z, max_z: Minimum, maximum composition
-        :type min_z, max_z: float
-        :param min_t, max_t: Minimum, maximum temperature, default is None
-        :type min_t, max_t: float
-        :param epsilon_z: Epsilon value for composition OBL axes (min_axis_z, max_axis_z)
-        :type epsilon_z: float
-        :param sim_eps_multiplier: Multiplier to epsilon_z to obtain sim_eps (minimum offset of solution state from
-                                    OBL bounds, calculated as min_sim_z/max_sim_z in engine), default is 10
-        :type sim_eps_multiplier: float
-        :param extrapolation_flag: Switch to turn on extrapolation logic (z[last component] < 0 in case nc >= 3)
-        :type extrapolation_flag: bool
-        :param state_spec: State specification - 0) P (default), 1) PT, 2) PH
-        :type state_spec: bool
-        :param cache: Switch to cache operator values
-        :type cache: bool
-        :param discretizer: Name of discretizer
-        :type discretizer: str
-        :param axes_min: Minimum bounds of OBL axes
-        :type axes_min: list or np.ndarray
-        :param axes_max: Maximum bounds of OBL axes
-        :type axes_max: list or np.ndarray
-        :param n_axes_points: Number of points over OBL axes
-        :type n_axes_points: list or np.ndarray
+        :param components: List of components.
+        :param phases: List of phases.
+        :param timer: Timer object.
+        :param axes_step: Per-axis cell size (forwarded to PhysicsBase).
+        :param axes_origin: Per-axis grid origin (defaults via PhysicsBase).
+        :param epsilon_z: Composition axis offset (default 1e-9).
+        :param sim_eps_multiplier: Multiplier on epsilon_z to obtain sim_eps.
+        :param extrapolation_flag: Extrapolation logic for z[last] < 0 (nc >= 3).
+        :param state_spec: P (default), PT, or PH.
+        :param cache: Cache supporting points to disk between runs.
+        :param discretizer: 'mech_discretizer' (default) or 'pm_discretizer'.
         """
-        # Define nc, nph and (iso)thermal
         super().__init__(
             components=components,
             phases=phases,
             timer=timer,
-            n_points=n_points,
-            min_p=min_p,
-            max_p=max_p,
-            min_z=min_z,
-            max_z=max_z,
+            axes_step=axes_step,
+            axes_origin=axes_origin,
             epsilon_z=epsilon_z,
             sim_eps_multiplier=sim_eps_multiplier,
             extrapolation_flag=extrapolation_flag,
-            min_t=min_t,
-            max_t=max_t,
             state_spec=state_spec,
             cache=cache,
-            axes_min=axes_min,
-            axes_max=axes_max,
-            n_axes_points=n_axes_points,
         )
 
         self.n_dim = 3
@@ -116,6 +76,48 @@ class Poroelasticity(Compositional):
         else:  # if self.discretizer_name == 'pm_discretizer':
             self.n_ops = 2 * self.n_vars
             assert not self.thermal
+
+    def get_engine_interpolator_state(self, n_blocks: int = None) -> np.ndarray:
+        """
+        Return the OBL interpolator state for the mechanics engine.
+
+        Unlike the flow engines, the poroelastic ``engine.X`` stores ``n_dim`` displacement
+        degrees of freedom per cell in addition to the flow unknowns, so the per-cell stride is
+        returned by ``engine.get_n_vars()`` (not the physics' flow ``n_vars`` that the base
+        implementation assumes -- that would mix displacements into the state and fail to
+        reshape). Rather than hard-code the field order per discretizer, we read the layout
+        straight from the engine: the flow unknowns form a contiguous block of ``n_vars``
+        columns starting at ``engine.P_VAR``
+        (``mech_discretizer``: ``P_VAR == 0`` -> flow first; ``pm_discretizer``:
+        ``P_VAR == n_dim`` -> flow last, matching ``UnstructReservoirMech.cell_property``).
+
+        We reshape to ``(-1, engine.get_n_vars())``, slice the
+        ``[P_VAR : P_VAR + n_vars)`` flow columns, and append any history fields before
+        flattening (so the layout matches the reservoir/well interpolators that consume
+        ``[X | Xhistory]``).
+
+        :param n_blocks: Number of reservoir blocks. When ``None``, inferred from
+                         ``engine.X.size // engine.get_n_vars()``
+        :type n_blocks: int, optional
+        :returns: One-dimensional array of length ``n_blocks * n_state`` with primary flow vars
+                  and history values interleaved per cell (displacements stripped)
+        :rtype: numpy.ndarray
+        """
+        # Per-cell width in engine.X = flow unknowns + displacement degrees of freedom.
+        stride = self.engine.get_n_vars()
+        if n_blocks is None:
+            n_blocks = self.engine.X.size // stride
+        # flow unknowns are a contiguous block of n_vars columns starting at P_VAR
+        flow_cols = slice(self.engine.P_VAR, self.engine.P_VAR + self.n_vars)
+        X = np.asarray(self.engine.X, copy=False).reshape(-1, stride)[
+            :n_blocks, flow_cols
+        ]
+        if not self.history_fields:
+            return X.flatten()
+        Xhistory = np.asarray(self.engine.Xhistory, copy=False).reshape(
+            -1, self.n_history
+        )[:n_blocks]
+        return np.concatenate([X, Xhistory], axis=1).flatten()
 
     def set_engine(self, discretizer: str = 'mech_discretizer', platform: str = 'cpu'):
         """
@@ -142,7 +144,7 @@ class Poroelasticity(Compositional):
     def set_operators(self):
         """
         Function to set operator objects: :class:`ReservoirOperators` for each of the reservoir regions,
-        :class:`WellOperators` for the well segments, :class:`WellControlOperators` for well control
+        :class:`WellOperators` for the well segments, :class:`WellCtrlOperators` for well controls
         and a :class:`PropertyOperator` for the evaluation of properties.
         """
         if self.discretizer_name == "pm_discretizer":
@@ -186,13 +188,14 @@ class Poroelasticity(Compositional):
                 dz=self.dz,
             )
 
-        self.well_ctrl_operators = WellControlOperators(
+        self.well_ctrl_operators = WellCtrlOperators(
             self.property_containers[self.regions[0]],
             self.thermal,
             extrapolation_flag=self.extrapolation_flag,
             dz=self.dz,
         )
-        self.well_init_operators = WellInitOperators(
+
+        self.thermal_var_operator = ThermalVarOperator(
             self.property_containers[self.regions[0]],
             self.thermal,
             is_pt=(self.state_spec <= PhysicsBase.StateSpecification.PT),
@@ -204,20 +207,20 @@ class Poroelasticity(Compositional):
 
     def init_wells(self, wells):
         """ ""
-        Function to initialize the well rates for each well
-        Arguments:
-            -wells: well_object array
+        Function to initialize physics of wells for poromechanics
+
+        :param wells: List of :class:`ms_well` objects
         """
         for w in wells:
             assert isinstance(w, ms_well)
-            w.init_mech_rate_parameters(
-                self.engine.N_VARS,
+            w.init_mech_physics(
+                self.engine.get_n_vars(),
                 self.engine.P_VAR,
                 self.n_vars,
                 self.n_ops,
                 self.phases,
                 self.well_ctrl_itor,
-                self.well_init_itor,
+                self.thermal_var_itor,
                 self.thermal,
             )
 

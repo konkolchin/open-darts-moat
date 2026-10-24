@@ -1,4 +1,5 @@
 import os
+import warnings
 
 import numpy as np
 from scipy.interpolate import griddata
@@ -185,6 +186,14 @@ class StructReservoir(ReservoirBase):
         # copy the values of mesh.volume instead of using the pointer
         self.global_data["volume"] = np.array(mesh.volume, copy=True)
 
+        # Give a warning if there is more than one cell in the vertical direction and the depths of all the layers are the same.
+        if self.nz > 1 and np.all(depth == depth[0]):
+            warnings.warn(
+                "The reservoir contains more than one cell in the vertical direction (nz > 1), "
+                "but all layers have identical depth values!",
+                stacklevel=1,
+            )
+
         return mesh
 
     def set_boundary_volume(self, boundary_volumes: dict):
@@ -218,11 +227,15 @@ class StructReservoir(ReservoirBase):
         segment_direction: str = "z_axis",
         skin: float = 0.0,
         ms_epm: bool = None,
-        with_peaceman_for_coupled_well_reservoir: bool = False,
+        with_peaceman_for_dfm_well: bool = False,
         verbose: bool = False,
     ):
         """
         Function to add a perforation to the well
+
+        :param with_peaceman_for_dfm_well: If True and the well is of type DFM, it uses the modified Darcy's law based
+                                           on the Peaceman model. Otherwise, it uses the Darcy's law without modification.
+        :type with_peaceman_for_dfm_well: bool
         """
         well = self.get_well(well_name)
 
@@ -232,8 +245,8 @@ class StructReservoir(ReservoirBase):
             assert well_seg_idx is None, (
                 "If the well is of the EPM type, well_seg_idx must not be specified!"
             )
-            assert with_peaceman_for_coupled_well_reservoir is False, (
-                "Coupled well-reservoir can be used only if the well type if DFM!"
+            assert with_peaceman_for_dfm_well is False, (
+                "with_peaceman_for_dfm_well can be True only if the well type is DFM!"
             )
             res_block_local, wi, wid = self.discretizer.calc_well_index(
                 i,
@@ -250,16 +263,14 @@ class StructReservoir(ReservoirBase):
             assert ms_epm is None, (
                 "If the well is of the DFM type, ms_epm must not be specified!"
             )
-            res_block_local, wi, wid = (
-                self.discretizer.calc_well_index_for_coupled_well_reservoir(
-                    i,
-                    j,
-                    k,
-                    well_diameter=well_diameter,
-                    segment_direction=segment_direction,
-                    with_peaceman=with_peaceman_for_coupled_well_reservoir,
-                    skin=skin,
-                )
+            res_block_local, wi, wid = self.discretizer.calc_well_index_for_dfm_well(
+                i,
+                j,
+                k,
+                well_diameter=well_diameter,
+                segment_direction=segment_direction,
+                with_peaceman=with_peaceman_for_dfm_well,
+                skin=skin,
             )
 
         if well_index is None:
@@ -275,6 +286,7 @@ class StructReservoir(ReservoirBase):
             else:
                 well_block = 0
         elif well.ms_type == ms_well.MS_Type.DFM:
+            # Subtract 2 from the specified well_seg_idx because the index is 1-based here and DFM wells don't have the ghost cell.
             well_block = well_seg_idx - 2
 
         # add completion only if target block is active
@@ -315,9 +327,11 @@ class StructReservoir(ReservoirBase):
                         f'Neglected duplicate perforation for well {well.name} to block [{i:d}, {j:d}, {k:d}]'
                     )
                     return
+
             well.perforations = well.perforations + [
                 (well_block, res_block_local, well_index, well_indexD)
             ]
+
             if verbose:
                 print(
                     f'Added perforation for well {well.name} to block {res_block_local:d} '
@@ -514,9 +528,7 @@ class StructReservoir(ReservoirBase):
 
                 self.vtkobj.Write2VTU(mesh_filename)
                 if len(self.vtk_filenames_and_times) == 0:
-                    for key, _data in self.global_data.items():
-                        self.vtkobj.VTK_Grids.GetCellData().RemoveArray(key)
-                    self.vtkobj.VTK_Grids.GetCellData().RemoveArray("cellNormals")
+                    self.vtkobj.cell_data.clear()
         return
 
     def output_to_vtk(
@@ -528,7 +540,7 @@ class StructReservoir(ReservoirBase):
         data: dict,
     ):
         """
-        Function to export results of structured reservoir at timestamp t into `.vtk` format.
+        Function to export reservoir results of structured reservoir at timestamp t into `.vtk` format.
 
         :param ith_step: i'th reporting step
         :type ith_step: int
@@ -572,9 +584,7 @@ class StructReservoir(ReservoirBase):
 
             vtk_file_name = self.vtkobj.Write2VTU(vtk_file_name)
             if len(self.vtk_filenames_and_times) == 0:
-                for key, _data in self.global_data.items():
-                    self.vtkobj.VTK_Grids.GetCellData().RemoveArray(key)
-                self.vtkobj.VTK_Grids.GetCellData().RemoveArray("cellNormals")
+                self.vtkobj.cell_data.clear()
 
         # in order to have correct timesteps in Paraview, write down group file
         # since the library in use (pyevtk) requires the group file to call .save() method in the end,

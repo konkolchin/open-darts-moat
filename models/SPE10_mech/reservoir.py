@@ -43,8 +43,9 @@ class UnstructReservoirCustom(UnstructReservoirMech):
         self.set_uniform_initial_conditions(idata=idata)
         self.set_boundary_conditions(idata=idata)
         self.init_mech_discretizer(idata=idata)
-        self.grav = -9.80665e-5
-        self.init_gravity(gravity_on=True, gravity_coeff=self.grav)
+        self.grav = 9.80665e-5
+        self.init_gravity(gravity_on=True, gravity_coeff=self.grav,
+                          gravity_direction=self.gravity_direction_from_z_axis(idata.mesh.z_axis_direction))
 
         # specify initial temperature
         if self.thermoporoelasticity:
@@ -125,7 +126,7 @@ class UnstructReservoirCustom(UnstructReservoirMech):
             self.discr.biots.append(disc_matrix33(idata.rock.biot))
             self.discr.stfs.append(disc_stiffness(lam[cell_id], mu[cell_id]))
             if self.thermoporoelasticity:
-                self.discr.heat_conductions.append(disc_matrix33(idata.rock.conductivity))
+                self.discr.heat_conductions.append(disc_matrix33(idata.rock.thermal_conductivity))
                 self.discr.thermal_expansions.append(disc_matrix33(idata.rock.th_expn[cell_id]))
 
     def write_to_vtk(self, output_directory, ith_step, engine):

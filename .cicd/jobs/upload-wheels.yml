@@ -1,26 +1,11 @@
-upload_wheels:
-    stage: deploy
-    image: python:3.10
-    rules:
-        - if: $UPLOAD_WHEELS == "1"
-    tags:
-        - linux
-    before_script:
-        - apt-get update -qq && apt-get install -y -qq smbclient
-    script:
-        - ./helper_scripts/rename_whls.sh # rename linux whls to make uploadable to test-pypi
-        - export wheel=`ls ./dist/*linux*`
-        - smbclient -U $SMBLOGIN%$SMBPASS //$SMBNAME/darts-private-artifacts -c "put $wheel" -D=wheels_iter
-        - export wheel=`ls ./dist/*win*`
-        - smbclient -U $SMBLOGIN%$SMBPASS //$SMBNAME/darts-private-artifacts -c "put $wheel" -D=wheels_iter
-    dependencies:
-        # get the wheels from the build stage
-        - build-linux-3.10
-        - build-windows-3.10
+# NOTE (MR280 CI consolidation): the former `upload_wheels` job uploaded the
+# proprietary (`-a`) wheels to the `wheels_iter` SMB share. Its source build
+# was dropped together with the non-ODLS CI jobs, so the job is removed;
+# downstream consumers of `wheels_iter` should switch to `wheels_odls`.
 
-.upload_wheels_oahu:
+upload_wheels_oahu:
     stage: deploy
-    image: python:3.10
+    image: "python:$DEFAULT_PY_VER"
     rules:
         - if: $UPLOAD_WHEELS == "1"
     tags:
@@ -31,11 +16,11 @@ upload_wheels:
         - cp $wheel $GSEWHEELSPATH
     dependencies:
         # get the wheels from the build stage
-        - build-linux-oahu-3.10-gpu
+        - build-linux-oahu-gpu
 
 upload_wheels_odls:
     stage: deploy
-    image: python:3.10
+    image: "python:$DEFAULT_PY_VER"
     rules:
         - if: $UPLOAD_WHEELS == "1"
     tags:
@@ -44,11 +29,12 @@ upload_wheels_odls:
         - apt-get update -qq && apt-get install -y -qq smbclient
     script:
         - ./helper_scripts/rename_whls.sh # rename linux whls to make uploadable to test-pypi
-        - export wheel=`ls ./dist/*linux*`
+        - export DEFAULT_PY_TAG="cp${DEFAULT_PY_VER/./}"
+        - export wheel=`ls ./dist/*${DEFAULT_PY_TAG}*linux*`
         - smbclient -U $SMBLOGIN%$SMBPASS //$SMBNAME/darts-private-artifacts -c "put $wheel" -D=wheels_odls
-        - export wheel=`ls ./dist/*win*`
+        - export wheel=`ls ./dist/*${DEFAULT_PY_TAG}*win*`
         - smbclient -U $SMBLOGIN%$SMBPASS //$SMBNAME/darts-private-artifacts -c "put $wheel" -D=wheels_odls
     dependencies:
         # get the wheels from the build stage
-        - build-linux-3.10-ODLS
-        - build-windows-3.10-ODLS
+        - build-linux
+        - build-windows

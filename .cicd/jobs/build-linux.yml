@@ -1,88 +1,45 @@
 include:
   - local: '.cicd/jobs/build-linux-base.yml'
 
-build-linux-3.13:
-    rules:
-        - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
-        - if: $TEST_ALL_PYTHONS == "1"
+# Linux CPU builds. The unsuffixed `build-linux` is the in-tree open-source
+# solvers (formerly "build-linux-ODLS"); `build-linux-BOS` is the proprietary
+# BOS-solvers twin (formerly the unsuffixed build-linux). See MR280_MASTER_PLAN.md §F.
+build-linux:
     extends: .build-linux
+    # Individual rules are anchored so the -BOS twin below can reuse them verbatim
+    # (single source of truth) while prepending its RUN_BOS_JOBS gate.
+    rules: &python_version_rules
+        - &rule_default_py_ver
+          if: '$PY_VER == $DEFAULT_PY_VER && ($CI_COMMIT_REF_PROTECTED == "true" || $CI_PIPELINE_SOURCE == "merge_request_event" || $TEST_CUSTOM_BRANCH == "1")'
+        - &rule_main_or_release_tag
+          if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
+        - &rule_all_pythons
+          if: $TEST_ALL_PYTHONS == "1"
     variables:
-        PY_VER: '3.13'        # for python image selection in .build-linux
-        PY_SUF: 'cp313-cp313' # for python path selection in .build-linux
-        ODLS: '-a'
+        ODLS: ''              # in-tree open-darts linear solvers (open-source)
+    parallel:
+        matrix:
+            - PY_VER: '3.10'
+            - PY_VER: '3.11'
+            - PY_VER: '3.12'
+            - PY_VER: '3.13'
 
-build-linux-3.12:
-    rules:
-        - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
-        - if: $TEST_ALL_PYTHONS == "1"
+# Proprietary BOS-solvers build (ENABLE_BOS_SOLVERS=ON, via the `-a` build-script
+# flag -> BOS_SOLVERS_DIR=engines/lib/darts_linear_solvers).
+build-linux-BOS:
     extends: .build-linux
-    variables:
-        PY_VER: '3.12'        # for python image selection in .build-linux
-        PY_SUF: 'cp312-cp312' # for python path selection in .build-linux
-        ODLS: '-a'
-
-build-linux-3.11:
+    # Gated by RUN_BOS_JOBS (see .gitlab-ci.yml): skipped unless it is "1".
     rules:
-        - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
-        - if: $TEST_ALL_PYTHONS == "1"
-    extends: .build-linux
+        - if: $RUN_BOS_JOBS != "1"
+          when: never
+        - *rule_default_py_ver
+        - *rule_main_or_release_tag
+        - *rule_all_pythons
     variables:
-        PY_VER: '3.11'        # for python image selection in .build-linux
-        PY_SUF: 'cp311-cp311' # for python path selection in .build-linux
-        ODLS: '-a'
-
-build-linux-3.10:
-    rules:
-        - if: $CI_COMMIT_REF_PROTECTED == "true"
-        - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-        - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
-        - if: $TEST_CUSTOM_BRANCH == "1"
-        - if: $TEST_ALL_PYTHONS == "1"
-    extends: .build-linux
-    variables:
-        PY_VER: '3.10'        # for python image selection in .build-linux
-        PY_SUF: 'cp310-cp310' # for python path selection in .build-linux
-        ODLS: '-a'
-
-build-linux-3.13-ODLS:
-    rules:
-        - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
-        - if: $TEST_ALL_PYTHONS == "1"
-    extends: .build-linux
-    variables:
-        PY_VER: '3.13'        # for python image selection in .build-linux
-        PY_SUF: 'cp313-cp313' # for python path selection in .build-linux
-        ODLS: ''              # build with open-darts linear solvers
-
-build-linux-3.12-ODLS:
-    rules:
-        - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
-        - if: $TEST_ALL_PYTHONS == "1"
-    extends: .build-linux
-    variables:
-        PY_VER: '3.12'        # for python image selection in .build-linux
-        PY_SUF: 'cp312-cp312' # for python path selection in .build-linux
-        ODLS: ''              # build with open-darts linear solvers
-
-build-linux-3.11-ODLS:
-    rules:
-        - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
-        - if: $TEST_ALL_PYTHONS == "1"
-    extends: .build-linux
-    variables:
-        PY_VER: '3.11'        # for python image selection in .build-linux
-        PY_SUF: 'cp311-cp311' # for python path selection in .build-linux
-        ODLS: ''              # build with open-darts linear solvers
-
-build-linux-3.10-ODLS:
-    rules:
-        - if: $CI_COMMIT_REF_PROTECTED == "true"
-        - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-        - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
-        - if: $TEST_CUSTOM_BRANCH == "1"
-        - if: $TEST_ALL_PYTHONS == "1"
-    extends: .build-linux
-    variables:
-        PY_VER: '3.10'        # for python image selection in .build-linux
-        PY_SUF: 'cp310-cp310' # for python path selection in .build-linux
-        ODLS: ''              # build with open-darts linear solvers
+        ODLS: '-a'           # proprietary BOS linear solvers (ENABLE_BOS_SOLVERS=ON)
+    parallel:
+        matrix:
+            - PY_VER: '3.10'
+            - PY_VER: '3.11'
+            - PY_VER: '3.12'
+            - PY_VER: '3.13'

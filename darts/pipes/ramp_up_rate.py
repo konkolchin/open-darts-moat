@@ -1,6 +1,5 @@
 import numpy as np
 
-from darts.physics.super.physics import Compositional
 from darts.pipes.define_pipe_geometry import PipeGeometry
 
 
@@ -20,6 +19,7 @@ class RampUpRate:
         target_molar_rate: float,
         ramp_up_period: float,
         inj_fluid_props: dict = None,
+        verbose: bool = False,
     ):
         """
         :param pipe_name: Name of the pipe for which the ramp-up rate is going to be defined
@@ -27,7 +27,7 @@ class RampUpRate:
         :param pipe_geom: Pipe geometry object of the pipe for which the RampUpRate is going to be defined. It is used for assertion purposes.
         :type pipe_geom: PipeGeometry
         :param physics: physics object is used for assertion purposes and for evaluation of molar enthalpy for thermal scenarios
-        :param first_ts_size: Size of the first time step from the class DataTS in darts_model.py [day]
+        :param first_ts_size: Size of the first time step from the class TimestepControl in darts_model.py [day]
         :type first_ts_size: float
         :param segment_idx: The index of the segment which fluid will be injected into or produced from
         :type segment_idx: int
@@ -44,6 +44,8 @@ class RampUpRate:
                 Method 1: "pressure", "temperature", "phase_name"
                 Method 2: "molar_enthalpy"
         :type inj_fluid_props: dict
+        :param verbose: Whether to display extra info about RampUpRate
+        :type verbose: bool
         """
         assert pipe_name == pipe_geom.pipe_name, (
             "Pipe names for PipeGeometry and RampUpRate are not identical!"
@@ -83,6 +85,7 @@ class RampUpRate:
         )
         assert ramp_up_period >= 0, "ramp_up_period must not be negative!"
         self.ramp_up_period = ramp_up_period
+        pc = physics.property_containers[0]
 
         if inflow_or_outflow == "inflow":
             assert isinstance(inj_fluid_props, dict), "inj_fluid_props must be a dict!"
@@ -122,17 +125,17 @@ class RampUpRate:
                     assert isinstance(inj_fluid_props["temperature"], float), (
                         "Specified temperature must be a float!"
                     )
-                    assert inj_fluid_props["temperature"] > 273.15, (
+                    assert inj_fluid_props["temperature"] > 200.0, (
                         "Specified temperature must be in Kelvin!"
                     )
 
                 if "phase_name" in inj_fluid_props:
                     ph_name = inj_fluid_props["phase_name"]
                     assert isinstance(ph_name, str), (
-                        "Specified phase_name is not a string!"
+                        "The specified phase is not a string!"
                     )
-                    assert ph_name in physics.phases, (
-                        "Specified phase_name is not in the list of the phase names in physics!"
+                    assert ph_name in pc.phases_name[: pc.np_fl], (
+                        f'The specified phase "{ph_name}" is not in the list of mobile phases defined in the physics!'
                     )
 
                 if "molar_enthalpy" in inj_fluid_props:
@@ -154,7 +157,7 @@ class RampUpRate:
                         .evaluate(
                             inj_fluid_props["pressure"],
                             inj_fluid_props["temperature"],
-                            inj_fluid_props["composition"],
+                            inj_fluid_props["composition"][: pc.nc_fl],
                         )
                     )
                     inj_fluid_props["molar_enthalpy"] = injected_fluid_molar_enthalpy
@@ -176,7 +179,7 @@ class RampUpRate:
             assert inj_fluid_props is None, (
                 "For outflow, inj_fluid_props must not be specified!"
             )
-            assert physics.state_spec == Compositional.StateSpecification.PH, (
+            assert physics.state_spec == physics.StateSpecification.PH, (
                 "Thermal production only work with the PH formulation for multiphase flow accurately!"
             )
 
@@ -188,6 +191,11 @@ class RampUpRate:
         # Rate starts from zero, so initial rate is zero:
         elif ramp_up_period > 0.0:
             self.current_rate = 0.0
+
+        if verbose:
+            print(
+                f'** RampUpRate for the segment index {segment_idx} of the pipe "{pipe_geom.pipe_name}" is defined!'
+            )
 
     def update_current_molar_rate(self, simulation_time):
         """

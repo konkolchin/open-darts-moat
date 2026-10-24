@@ -5,7 +5,7 @@ import os
 from model import Model
 from darts.engines import value_vector, redirect_darts_output
 import matplotlib.pyplot as plt
-from darts.physics.base.operators_base import PropertyOperators as props
+from darts.physics.base.operator_evaluator import PropertyOperators as props
 from matplotlib import cm
 
 def plot_sol(n):
@@ -63,6 +63,14 @@ if __name__ == '__main__':
 
         # compute and save well time data
         time_data_dict = n.output.store_well_time_data(save_output_files=True)
+        n.output.plot_well_time_data(
+            # phase_molar_rate = False,
+            # phase_mass_rate = False,
+            phase_volumetric_rate = True,
+            # component_molar_rate = False,
+            # component_mass_rate  = False,
+            # energy_rate = False,
+                )
 
     else:
         # n.load_restart_data()

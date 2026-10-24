@@ -5,7 +5,7 @@ from darts.engines import redirect_darts_output
 from model import Model
 
 
-redirect_darts_output('binary.log')
+redirect_darts_output('run.log')
 
 m = Model(logspace=True)
 m.init()
@@ -18,15 +18,15 @@ max_ts = [1e-3, 0.01, 0.02, 0.5, 1., 5.] + [20] * 9
 
 for j, ts in enumerate(timesteps[:2]):
 
-    m.data_ts.dt_mult = 2
-    m.data_ts.dt_max = max_ts[j]
-    m.data_ts.eta[-1] = 100
+    m.ts_control.dt_mult = 2
+    m.ts_control.dt_max = max_ts[j]
+    m.ts_control.eta[-1] = 100
 
     if data_dt is not None:
         data_dt.dt_max = max_ts[j]
         m.run(data_dt, ts)
     else:
-        # m.set_sim_params(max_ts=max_ts[j])
+        # m.linear_solver.set_sim_params(max_ts=max_ts[j])
         m.run(ts)
 
 """ Define output """
@@ -44,6 +44,7 @@ logx = True
 m.output.output_to_plt(sol_filepath=m.output.sol_filepath,  # if not provided, it will plot last timestep from engine
                        output_properties=output_props, lims=lims, plot_zeros=False,
                        aspect_ratio=aspect, logx=logx, cmap=cmap)
+m.output.output_to_vtk(output_properties=output_props)
 
 # compute and save well time data in m.output.output_folder
 m.output.store_well_time_data(save_output_files=True)

@@ -175,7 +175,7 @@ public:
   int add_conn(index_t block_m, index_t block_p,
     value_t trans, value_t transD, bool is_dfm_conn);
   int add_conn_block(index_t block_m, index_t block_p,
-    value_t trans, value_t transD, const uint8_t P_VAR);
+    value_t trans, value_t transD, const uint8_t P_VAR, value_t grav_rhs = 0.0);
 
   /// @brief reverse connections and sort them by both row and col
   int reverse_and_sort();
@@ -201,7 +201,7 @@ public:
 
   /// @brief discretize ms wells into reservoir
   int add_wells(std::vector<ms_well*> &wells);
-  int add_wells_mpfa(std::vector<ms_well*> &wells, const uint8_t P_VAR);
+  int add_wells_mpfa(std::vector<ms_well*> &wells, const uint8_t P_VAR, value_t g_constant = 9.80665e-5);
   void add_connection_for_lateral_heat_exchange_for_dfm(ms_well* &well);
   void store_wellhead_conn_idx(index_t n_res_conns, std::vector<ms_well*> &wells);
   int connect_segments(ms_well* well1, ms_well* well2, int iseg1, int iseg2, int verbose=0);
@@ -313,6 +313,10 @@ public:
   std::vector<value_t> bc_ref;
   /// [nc * n_bounds] array of pressures and (inflow) fractions at boundaries
   std::vector<value_t> pz_bounds;
+  /// [n_history * n_bounds] array of boundary history-variable values used in the extended OBL
+  /// state (currently sg_max for Killough hysteresis). Empty when the physics has no OBL
+  /// history axes.
+  std::vector<value_t> Xhistory_bounds;
   /// [n_blocks] array of rock compressibility of mesh blocks for mechanical models
   std::vector<value_t> rock_compressibility;
   /// [n_blocks] array of calculated fluxes

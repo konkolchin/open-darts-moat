@@ -2,22 +2,34 @@
 #define ENGINE_BASE_HPP
 
 #include <vector>
+#include <stdexcept>
 #include <unordered_map>
 #include <cmath>
 #include <iostream>
 
 #include "globals.h"
 #include "conn_mesh.h"
-#include "interpolator_base.hpp"
-#include "pybind11/py_globals.h"
+#include "evaluator_iface.h"
+
+#include <pybind11/numpy.h>
+namespace py = pybind11;
+
+template <typename T>
+inline py::array_t<T> get_raw_array(T* arr, size_t size) {
+  return py::array_t<T>(
+    { size },
+    { sizeof(T) },
+    arr,
+    py::capsule(arr, [](void* /*f*/) {})
+  );
+}
 
 #ifdef OPENDARTS_LINEAR_SOLVERS
-#include "openDARTS/linear_solvers/data_types.hpp"
-#include "openDARTS/linear_solvers/linsolv_bos_gmres.hpp"
-#include "openDARTS/linear_solvers/linsolv_bos_bilu0.hpp"
-#include "openDARTS/linear_solvers/linsolv_bos_cpr.hpp"
-#include "openDARTS/linear_solvers/linsolv_bos_fs_cpr.hpp"
-#include "openDARTS/linear_solvers/csr_matrix.hpp"
+#include "linear_solvers_data_types.hpp"
+#include "csr_matrix.hpp"
+#include "block_csr_matrix.hpp"
+#include "linsolv_superlu.hpp"
+#include "linsolv_mgr.hpp"
 using namespace opendarts::linear_solvers;
 #else
 #include "linsolv_bos_gmres.h"
@@ -25,40 +37,40 @@ using namespace opendarts::linear_solvers;
 #include "linsolv_bos_cpr.h"
 #include "linsolv_bos_fs_cpr.h"
 #include "csr_matrix.h"
-#endif // OPENDARTS_LINEAR_SOLVERS
-
-#ifdef WITH_GPU
-#include "linsolv_bos_cpr_gpu.h"
-#include "linsolv_aips.h"
-#include "linsolv_amgx.h"
-#include "linsolv_adgprs_nf.h"
-#include "linsolv_cusparse_ilu.h"
-#include "linsolv_cusolver.h"
-#endif
-
-#ifdef OPENDARTS_LINEAR_SOLVERS
-#include "openDARTS/linear_solvers/linsolv_bos_amg.hpp"
-// #include "openDARTS/linear_solvers/linsolv_amg1r5.h"
-#include "openDARTS/linear_solvers/linsolv_superlu.hpp"
-#else
 #include "linsolv_bos_amg.h"
 #include "linsolv_amg1r5.h"
 #include "linsolv_superlu.h"
+#include "linsolv_hypre_amg.h"
 #endif // OPENDARTS_LINEAR_SOLVERS
 
-#ifdef WITH_HYPRE
-#include "linsolv_hypre_amg.h"
+#ifdef WITH_GPU
+#ifdef OPENDARTS_LINEAR_SOLVERS
+// Open-source GPU solver wrappers. aips has no open-source counterpart and
+// is intentionally not included here.
+#include "linsolv_cpr_gpu.hpp"
+#include "linsolv_cusparse_ilu.hpp"
+#include "linsolv_cusolv.hpp"
+#include "linsolv_bicgstab.hpp"
+#ifdef WITH_AMGX
+#include "linsolv_amgx.hpp"
 #endif
+#else
+#include "linsolv_cpr_gpu.h"
+#include "linsolv_aips.h"
+#include "linsolv_amgx.h"
+#include "linsolv_cusparse_ilu.h"
+#include "linsolv_cusolver.h"
+#endif // OPENDARTS_LINEAR_SOLVERS
+// AMGX solver availability: bos_solvers always ships AMGX; with the
+// open-source solvers it is opt-in via the CMake option WITH_AMGX.
+#if !defined(OPENDARTS_LINEAR_SOLVERS) || defined(WITH_AMGX)
+#define OPENDARTS_GPU_HAS_AMGX
+#endif
+#endif // WITH_GPU
 
 #ifdef WITH_SAMG
 #include "linsolv_samg.h"
 #endif
-
-#ifdef OPENDARTS_LINEAR_SOLVERS
-using namespace opendarts::auxiliary;
-using namespace opendarts::linear_solvers;
-#endif // OPENDARTS_LINEAR_SOLVERS
-
 
 class ms_well;
 class operator_set_gradient_evaluator_iface;
@@ -67,6 +79,15 @@ class operator_set_gradient_evaluator_iface;
 /// This class defines infrastructure for simulation
 class engine_base
 {
+public:
+	enum class StateSpecification
+	{
+		P = 0,
+		PT,
+		PH,
+		PS,
+	};
+
 	// methods
 public:
 	engine_base()
@@ -76,6 +97,8 @@ public:
 
 		//adjoint method
 		linear_solver_ad = 0;
+		linear_solver_ad_owned = true;
+		linear_solver_ad_uses_jacobian_transpose = false;
 		dg_dx_n_temp = 0;
 
         dg_dx_T = 0;
@@ -89,17 +112,23 @@ public:
 		is_fickian_energy_transport_on = true;
 		newton_update_coefficient = 1.0;
 		n_solid = 0;
+		linear_solver_owned = true;  // By default, we own the solver
+		newton_chop_mode = sim_params::NEWTON_LOCAL_CHOP;
+		newton_chop_factor = 0.1;
+		log_transform = 0;
+		residual_norm_type = sim_params::L2;
 	};
 
 	~engine_base()
 	{
-		if (linear_solver != nullptr)
+		if (linear_solver != nullptr && linear_solver_owned)
 			delete linear_solver;
 		if (Jacobian != nullptr)
 			delete Jacobian;
 
 		//adjoint method
-		delete linear_solver_ad;
+		if (linear_solver_ad != nullptr && linear_solver_ad_owned)
+			delete linear_solver_ad;
 		delete dg_dx_n_temp;
 
         delete dg_dx_T;
@@ -111,24 +140,121 @@ public:
 	// get the number of primary unknowns (per block)
 	virtual uint8_t get_n_vars() const = 0;
 
-	// get the number of operators (per block)
-	virtual uint8_t get_n_ops() const = 0;
+	// get the number of operators (per block) — widened to uint16_t: super-engine
+	// N_OPS up to 272 (273 for super-elastic) at NC=30 / NP=3 thermal exceeds uint8_t.
+	// Every override across CPU/GPU/elastic/mech engines must match this signature.
+	virtual uint16_t get_n_ops() const = 0;
 
 	// get the number of components
 	virtual uint8_t get_n_comps() const = 0;
 	virtual uint8_t get_n_fl_var() const { return 0; };
 
 	// get the index of Z variable
-	virtual uint8_t get_z_var() const = 0;
+	virtual uint8_t get_z_var_idx() const = 0;
 
 	// get the number of solid/mineral species
 	virtual uint8_t get_n_solid() const { return n_solid; };
 
+	// Number of per-cell history variables fed to OBL interpolation but not part of the Newton
+	// system (e.g. trapped/max-gas saturation for Killough hysteresis). Python sets this before
+	// engine.init() via `engine.n_history_runtime = k`; 0 disables the Xop / Xhistory code paths.
+	uint8_t n_history_runtime = 0;
+
+	virtual uint8_t get_n_history() const { return n_history_runtime; };
+
+	// get the dimension of the OBL interpolation state: Newton unknowns + history variables
+	virtual uint8_t get_n_state() const { return get_n_vars() + get_n_history(); };
+
+	// Allocate / resize the history-aware scratch buffers used by build_Xop and project_xop_ders.
+	// No-op when no history variables are active.
+	// n_ops_ widened to uint16_t to receive super-engine N_OPS up to 273 without truncation.
+	void ensure_history_buffers(const index_t n_total, const uint16_t n_ops_)
+	{
+		const uint8_t n_history = get_n_history();
+		if (n_history == 0)
+			return;
+
+		const uint8_t n_state = get_n_state();
+		if (Xhistory.size() < (size_t)n_total * n_history)
+			Xhistory.assign((size_t)n_total * n_history, 0.0);
+		Xop.resize((size_t)n_total * n_state);
+		op_ders_arr_ext.resize((size_t)n_total * n_ops_ * n_state);
+	}
+
 	// initialization
-	virtual int init(conn_mesh *mesh_, std::vector<ms_well *> &well_list_, std::vector<operator_set_gradient_evaluator_iface *> &acc_flux_op_set_list_, sim_params *params, timer_node *timer_) = 0;
+	virtual int init(conn_mesh *mesh_, std::vector<ms_well *> &well_list_, std::vector<operator_set_gradient_evaluator_iface *> &acc_flux_op_set_list_, operator_set_gradient_evaluator_iface* thermal_var_etor_, sim_params *params, timer_node *timer_) = 0;
 
 	template <uint8_t N_VARS>
-	int init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_list_, std::vector<operator_set_gradient_evaluator_iface *> &acc_flux_op_set_list_, sim_params *params, timer_node *timer_);
+	int init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_list_, std::vector<operator_set_gradient_evaluator_iface *> &acc_flux_op_set_list_, operator_set_gradient_evaluator_iface* thermal_var_etor_, sim_params *params, timer_node *timer_);
+
+	// Set external linear solver (from Python). The optional name is a
+	// human-readable label (e.g. the LinearSolverSpec registry name) used for
+	// the "Linear solver type is ..." log line in the open-source build, where
+	// the solver is injected rather than selected by the linear_type enum.
+	void set_linear_solver(std::shared_ptr<linsolv_iface> solver, const std::string &name = "")
+	{
+		// If we previously owned a solver, delete it
+		if (linear_solver != nullptr && linear_solver_owned)
+		{
+			delete linear_solver;
+		}
+
+		// Store the external solver
+		linear_solver_external = solver;
+		linear_solver = solver.get();
+		linear_solver_owned = false;  // We don't own it, Python does
+		external_solver_name = name;
+
+		// If engine is already initialized, wire timers and initialize solver
+		if (linear_solver != nullptr && Jacobian != nullptr && params != nullptr)
+		{
+			if (timer != nullptr)
+			{
+				linear_solver->init_timer_nodes(&timer->node["linear solver setup"], &timer->node["linear solver solve"]);
+			}
+			linear_solver->init(Jacobian, params->max_i_linear, params->tolerance_linear);
+			// The engine was already initialised, so this call replaces the
+			// solver selected at init time (e.g. a model that swaps in MGR after
+			// init()). Report the new type so the log reflects the solver that
+			// is actually used.
+			if (!name.empty())
+				std::cout << "Linear solver type is " << name << std::endl;
+		}
+	}
+
+	// Set external adjoint linear solver (from Python).
+	// The legacy adjoint path assembles a scalar transposed matrix dg_dx_T.
+	// MGR/CPR-style adjoint solvers can instead keep the simulator block
+	// structure and solve Jacobian^T x = b through solve_transposed().
+	void set_adjoint_linear_solver(std::shared_ptr<linsolv_iface> solver, bool use_jacobian_transpose = false)
+	{
+		if (linear_solver_ad != nullptr && linear_solver_ad_owned)
+		{
+			delete linear_solver_ad;
+		}
+
+		linear_solver_ad_external = solver;
+		linear_solver_ad = solver.get();
+		linear_solver_ad_owned = false;
+		linear_solver_ad_uses_jacobian_transpose = use_jacobian_transpose;
+
+		csr_matrix_base *adjoint_matrix = linear_solver_ad_uses_jacobian_transpose ? Jacobian : dg_dx_T;
+		if (linear_solver_ad != nullptr && adjoint_matrix != nullptr && params != nullptr)
+		{
+			if (timer != nullptr)
+			{
+				linear_solver_ad->init_timer_nodes(&timer->node["linear solver for adjoint method - setup"],
+				                                   &timer->node["linear solver for adjoint method - solve"]);
+			}
+			linear_solver_ad->init(adjoint_matrix, params->max_i_linear, params->tolerance_linear);
+		}
+	}
+
+	/** Build and attach the native GPU CPRA adjoint stack (device GMRES +
+	 *  CPR with AMGX pressure solves on P and P^T + cuSPARSE block-ILU(0)),
+	 *  with use_jacobian_transpose = true. Overridden by the GPU super engine
+	 *  when AMGX is built; the base returns -1 ("unsupported"). */
+	virtual int set_adjoint_solver_cpra_gpu(int /*restart*/ = 150) { return -1; }
 
 	virtual int init_jacobian_structure(csr_matrix_base *jacobian);
 
@@ -163,22 +289,64 @@ public:
 	void apply_global_chop_correction_new(std::vector<value_t> &X, std::vector<value_t> &dX);
 	void apply_local_chop_correction_new(std::vector<value_t> &X, std::vector<value_t> &dX);
 
+	virtual void apply_thermal_var_correction(std::vector<value_t>& X, std::vector<value_t>& dX);
+
+	// Staged nonlinear-update kernels operating on the engine's own X/dX.
+	// Each guards its own applicability; the Python nonlinear solver composes
+	// them into the pre-update pipeline prescribed by the solver spec.
+	void correct_composition();
+	void correct_chop_global();
+	void correct_chop_local();
+	void correct_obl_axes();
+	void correct_thermal();
+	/// @brief plain Newton update X -= newton_update_coefficient * dX (resets the coefficient)
+	virtual int apply_update(value_t dt);
+
+	/// @brief legacy composite: correction pipeline selected by newton_chop_mode + apply_update
 	virtual int apply_newton_update(value_t dt);
 
 	// Here we make the same thing as inside interpolation, but during Newton update
 	// It is correct from architectural point of view - X should be changed by engine, not inside interpolator
 	virtual void apply_obl_axis_local_correction(std::vector<value_t> &X, std::vector<value_t> &dX);
+	/// @brief Install persistent per-variable OBL axis bounds and clamp the current solution once.
+	///
+	/// Populates every region's op_axis_min/op_axis_max with the given bounds and applies
+	/// apply_obl_axis_local_correction immediately. The bounds PERSIST, so the size()>0 gate
+	/// in apply_newton_update keeps clamping the solution after every subsequent Newton update
+	/// (CPU and GPU -- the GPU engine reuses the host composite). Signature-compatible with the
+	/// nonlinear_refactoring (MR327) overload -- both branches implemented this
+	/// identically, so the merge keeps a single virtual definition; it is the one
+	/// the spec-driven pipeline calls (OBLBoundsSpec.axis_min/axis_max, where
+	/// +/-inf entries leave an axis unbounded). If either vector's size differs
+	/// from n_vars, a warning is printed and nothing is installed.
+	///
+	/// @param axis_min lower bound per state variable, size n_vars
+	/// @param axis_max upper bound per state variable, size n_vars
+	virtual void correct_obl_axes(const std::vector<value_t> &axis_min, const std::vector<value_t> &axis_max);
 
 	// output routines
 
-	virtual int print_timestep(value_t time, value_t deltat);
+	virtual int print_timestep(value_t time, value_t deltat, index_t n_newton, index_t n_linear,
+							   value_t newton_residual, value_t well_residual);
 
 	int print_header();
+
+	// Build Xop = [X | Xhistory] for reservoir + boundary cells when n_history > 0. No-op otherwise.
+	// mesh->Xhistory_bounds supplies the history values to use at boundary cells.
+	void build_Xop();
+
+	// After interpolating into op_ders_arr_ext (sized by n_state), copy the first n_vars derivative
+	// columns into op_ders_arr (the Newton-sized buffer) so the assembly kernels can consume it
+	// with the standard compile-time N_VARS stride. Derivatives w.r.t. history are dropped, which is
+	// correct because history values are not Newton unknowns.
+	void project_xop_ders();
 
 	/// @brief report for one newton iteration
 	virtual int assemble_linear_system(value_t deltat);
 	virtual int solve_linear_equation();
-	virtual int post_newtonloop(value_t deltat, value_t time);
+	/// @brief commit (converged) or roll back (failed) the timestep state;
+	/// the convergence decision is made by the Python nonlinear solver
+	virtual int post_newtonloop(value_t deltat, value_t time, index_t converged);
 
 	/// @brief reports complete information about well regimes
 	virtual int report();
@@ -202,7 +370,9 @@ public:
 	  // maximum values
 	  std::fill_n(max_row_values_inv.data(), n_blocks * N_VARS, 0.0);
 
+#ifdef _OPENMP
 	  #pragma omp parallel for
+#endif
 	  for (index_t i = 0; i < n_blocks; i++)
 	  {
 		index_t csr_start = rows[i];
@@ -239,7 +409,9 @@ public:
 	  }
 
 	  // scaling
+#ifdef _OPENMP
 	  #pragma omp parallel for
+#endif
 	  for (index_t i = 0; i < n_blocks; i++)
 	  {
 		index_t csr_start = rows[i];
@@ -294,9 +466,6 @@ public:
 	/// @brief simulation parameters
 	sim_params *params;
 
-	/// @brief simulation statistics
-	sim_stat stat;
-
 	/// @brief vector of wells
 	std::vector<ms_well *> wells;
 
@@ -326,18 +495,25 @@ public:
 	/// @} // end of Parameters
 
 	linsolv_iface *linear_solver;
+	std::shared_ptr<linsolv_iface> linear_solver_external;  // For externally provided solvers (Python)
+	std::string external_solver_name;  // human-readable label for an injected solver (open-source build)
+	bool linear_solver_owned;  // True if we own the solver (need to delete), false if external
 
-	//operator_set_gradient_evaluator_iface* acc_flux_op_set;
-	std::vector<operator_set_gradient_evaluator_iface *> acc_flux_op_set_list;
+	// operator interfaces
+	std::vector<operator_set_gradient_evaluator_iface*> acc_flux_op_set_list;
+	operator_set_gradient_evaluator_iface* thermal_var_etor;
 
 	uint8_t n_vars;
-	uint8_t n_ops;
+	// Widened to uint16_t: caches get_n_ops() up to 273 at NC=30 / NP=3 thermal. Used as
+	// stride into op_vals_arr / op_ders_arr; uint8_t would silently truncate to 16 mod 256.
+	uint16_t n_ops;
 	uint8_t nc;
-	uint8_t z_var;
+	uint8_t z_var_idx;
 	// number of mineral/solid species
 	uint8_t n_solid;
-	double min_axis_z;  // OBL axis min
-	double max_axis_z;  // OBL axis max
+	StateSpecification state_spec;
+	double min_axis_z;  // OBL axis min for composition
+	double max_axis_z;  // OBL axis max for composition
 	double min_sim_z;   // Min composition to remain well above OBL min_axis_z and physical bounds (0): min_axis_z + params->sim_eps
 	double max_sim_z;   // Max composition to remain well below OBL max_axis_z and physical bounds (1): max_axis_z - params->sim_eps
 	std::vector<value_t> old_z, new_z; // [NC] array for local chop
@@ -354,10 +530,25 @@ public:
 	std::vector<value_t> op_vals_arr;	// [N_OPS * n_blocks] array of values of operators
 	std::vector<value_t> op_ders_arr;	// [N_OPS * N_VARS * n_blocks] array of dedrivatives of operators
 	std::vector<value_t> op_vals_arr_n; // [N_OPS * n_blocks] array of values of operators from the last timestep
+	// GPU engines keep op_vals_arr_n on the device (op_vals_arr_n_d) and skip the
+	// 260MB-class host mirror assignment in post_newtonloop.
+	bool keep_host_op_vals_n_mirror = true;
+	// Called at the start of the accepted-timestep path, before host op_vals_arr
+	// consumers (ms_well::calc_rates, FIPS). GPU engines refresh the host mirror
+	// here; keeping the hook inside the converged branch makes it follow the
+	// convergence verdict wherever that logic lives (C++ or the Python
+	// NonlinearSolver of the nonlinear refactoring).
+	virtual void sync_host_data_for_accepted_step() {}
 
 	std::vector<value_t> darcy_velocities;	// [NP * n_res_blocks * ND] array of phase (Darcy) velocities for every reservoir cell
 	std::vector<value_t> molar_weights;		// [n_regions * NC] molar weights of components
 	std::vector<value_t> dispersivity;		// [n_regions * NP * NC] dispersion coefficients
+	// History variables: per-cell quantities that feed OBL interpolation but are not Newton unknowns.
+	// Used for path-dependent state such as sg_max in Killough hysteresis, while keeping the storage
+	// generic for future OBL history variables.
+	std::vector<value_t> Xhistory;				// [(n_blocks + n_bounds) * n_history] history values (reservoir cells then boundary cells)
+	std::vector<value_t> Xop;				// [(n_blocks + n_bounds) * n_state] extended state vector fed to interpolator; empty unless n_history > 0
+	std::vector<value_t> op_ders_arr_ext;	// [(n_blocks + n_bounds) * n_ops * n_state] scratch for interpolator derivative output when n_history > 0
 
 	// rates, bhps, FIPs, etc
 	std::unordered_map<std::string, std::vector<value_t>> time_data_report;
@@ -377,12 +568,45 @@ public:
 
 	// statistics
 	value_t CFL_max; // maximum value of CFL for last Jacobian assebly
-	index_t n_newton_last_dt, n_linear_last_dt;
-	double newton_residual_last_dt;
-	double well_residual_last_dt;
-	int linear_solver_error_last_dt;
+
+	/// @brief linear iterations/residual of the last solve_linear_equation() call
+	/// (accumulated per timestep by the Python nonlinear solver)
+	index_t last_linear_iters;
+	value_t last_linear_residual;
+
+	index_t get_last_linear_iters() const { return last_linear_iters; }
+	value_t get_last_linear_residual() const { return last_linear_residual; }
+
+	/// @brief Translate a linear_solver::solve() status into the engine status
+	/// every solve_linear_equation() override reports to the Python nonlinear
+	/// solver. Single point of truth for the mapping, shared by all engines:
+	///   0  -> 0  converged
+	///  >0  -> 3  budget exhausted on a usable iterate; the nonlinear
+	///            on_linear_nonconvergence policy decides accept-vs-cut
+	///  <0  -> 2  hard failure; never apply the iterate
+	/// In a proprietary (BOS) build the solvers do not implement the unified
+	/// convention, so any nonzero stays a conservative hard failure.
+	int classify_linear_solve_status(int r_code)
+	{
+#ifdef OPENDARTS_LINEAR_SOLVERS
+		if (r_code > 0)
+		{
+			last_linear_iters = linear_solver->get_n_iters();
+			last_linear_residual = linear_solver->get_residual();
+			return 3;
+		}
+#endif // OPENDARTS_LINEAR_SOLVERS
+		return r_code ? 2 : 0;
+	}
 
 	value_t newton_update_coefficient; // Newton update coefficient for line search
+
+	// nonlinear update controls, owned by the Python nonlinear solver spec
+	// (darts.nonlinear_solvers) and synced before every timestep solve
+	index_t newton_chop_mode;   // sim_params::newton_solver_t: 0 = none, 1 = global chop, 2 = local chop
+	value_t newton_chop_factor; // max composition change per nonlinear update
+	index_t log_transform;      // 1 = log-transformed composition variables
+	index_t residual_norm_type; // sim_params::nonlinear_norm_t: 0 = L1, 1 = L2, 2 = LINF
 
 	timer_node *timer;
 	timer_node full_step_timer;
@@ -417,11 +641,23 @@ public:
 
 	// initialize dg_dT_general, which is similar to the jacobian initialization
 	int init_adjoint_structure(csr_matrix_base* init_adjoint);
+	/// Allocates the adjoint matrices/solver (host side). Shared by the CPU
+	/// (engine_base::init_base) and GPU (engine_base_gpu::init_base) engines.
+	void init_adjoint_base();
+	/// Allocates the customized-operator arrays/block lists (host side).
+	/// Shared by the CPU and GPU init_base, like init_adjoint_base().
+	void init_customized_operator_base();
 
 	// assemble dg_dx_n, dg_dT, dj_dx. This is similar to "init_jacobian_structure" in the forward simulation
 	virtual int adjoint_gradient_assembly(value_t dt, std::vector<value_t>& X, csr_matrix_base* jacobian, std::vector<value_t>& RHS) = 0;
 
 	bool opt_history_matching = false;
+	/// Selects the adjoint-gradient assembly implementation on the GPU super
+	/// engine: true (default) = device kernel (adjoint_gradient_assembly_kernel);
+	/// false = the host reference loop (super_engine_adjoint_assembly). The CPU
+	/// engine ignores this and always assembles on the host. Exposed to Python
+	/// for testing/benchmarking the two implementations against each other.
+	bool adjoint_assembly_on_gpu = true;
 	bool optimize_component_rate = false;
 	bool optimize_phase_rate = false;
 
@@ -462,6 +698,9 @@ public:
 	index_t upstream_index, downstream_index;
 
 	linsolv_iface* linear_solver_ad;
+	std::shared_ptr<linsolv_iface> linear_solver_ad_external;
+	bool linear_solver_ad_owned;
+	bool linear_solver_ad_uses_jacobian_transpose;
 
 	// the total number of the cell interfaces,
     // including 1. res to res (trans), 2. res to well_body (WI), 3. well_body to well_head
@@ -619,6 +858,7 @@ public:
 template <uint8_t N_VARS>
 int engine_base::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_list_,
 						   std::vector<operator_set_gradient_evaluator_iface *> &acc_flux_op_set_list_,
+						   operator_set_gradient_evaluator_iface* thermal_var_etor_,
 						   sim_params *params_, timer_node *timer_)
 {
 	time_t rawtime;
@@ -628,42 +868,61 @@ int engine_base::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_list_,
 	mesh = mesh_;
 	wells = well_list_;
 	acc_flux_op_set_list = acc_flux_op_set_list_;
+	thermal_var_etor = thermal_var_etor_;
 	params = params_;
 	timer = timer_;
 
 	// Instantiate Jacobian
 	if (!Jacobian)
 	{
+#ifdef OPENDARTS_LINEAR_SOLVERS
+		Jacobian = new block_csr_matrix; // unified block-CSR matrix (section 12)
+#else
 		Jacobian = new csr_matrix<N_VARS>;
 		Jacobian->type = MATRIX_TYPE_CSR_FIXED_STRUCTURE;
+#endif
 	}
 
-	// figure out if this is GPU engine from its name.
-	int is_gpu_engine = engine_name.find(" GPU ") != std::string::npos;
-
-	// allocate Jacobian
-	// if (!is_gpu_engine)
-	{
-		// for CPU engines we need full init
-		(static_cast<csr_matrix<N_VARS> *>(Jacobian))->init(mesh_->n_blocks, mesh_->n_blocks, N_VARS, mesh_->n_conns + mesh_->n_blocks);
-	}
-	// else
-	// {
-	//   // for GPU engines we need only structure - rows_ptr and cols_ind
-	//   // they are filled on CPU and later copied to GPU
-	//   (static_cast<csr_matrix<N_VARS> *>(Jacobian))->init_struct(mesh_->n_blocks, mesh_->n_blocks, mesh_->n_conns + mesh_->n_blocks);
-	// }
+	// allocate Jacobian: the structure arrays are filled in place afterwards
+	// by init_jacobian_structure().
+#ifdef OPENDARTS_LINEAR_SOLVERS
+	(static_cast<block_csr_matrix *>(Jacobian))->init(mesh_->n_blocks, mesh_->n_blocks, N_VARS, mesh_->n_conns + mesh_->n_blocks);
+	Jacobian->type = MATRIX_TYPE_CSR_FIXED_STRUCTURE; // set after init() (init resets type)
+#else
+	(static_cast<csr_matrix<N_VARS> *>(Jacobian))->init(mesh_->n_blocks, mesh_->n_blocks, N_VARS, mesh_->n_conns + mesh_->n_blocks);
+#endif
 #ifdef WITH_GPU
 	if (params->linear_type >= params->GPU_GMRES_CPR_AMG)
 	{
+#ifndef OPENDARTS_LINEAR_SOLVERS
 		(static_cast<csr_matrix<N_VARS> *>(Jacobian))->init_device(mesh_->n_blocks, mesh_->n_conns + mesh_->n_blocks);
+#endif
+		// block_csr_matrix allocates device storage lazily (dual_array) -- no init_device.
 	}
 #endif
 
 	std::string linear_solver_type_str;
 	// create linear solver
-	if (!linear_solver)
+	// Check if external solver was provided (from Python) - if so, use it instead of creating new one
+	if (!linear_solver && !linear_solver_external)
 	{
+		// Everything the factory allocates below is engine-owned and deleted in
+		// ~engine_base; re-establish the flag that set_linear_solver() clears.
+		linear_solver_owned = true;
+#ifdef OPENDARTS_LINEAR_SOLVERS
+		// Open-source build: the enum-driven factory below builds the
+		// proprietary bos solvers, which are not available here. The linear
+		// solver must be injected from Python, built from a LinearSolverSpec
+		// via the open-source registry; see LinearSolver._apply_solver().
+		// Throw instead of exit(1): engine init is entered through pybind11,
+		// which translates the exception into a Python RuntimeError -- the
+		// previous exit killed the host process (including Jupyter kernels).
+		throw std::runtime_error(
+		    "no linear solver was provided for " + engine_name +
+		    ". The open-source build requires a linear solver injected via "
+		    "set_solver() (a LinearSolverSpec built through the "
+		    "darts.linear_solvers registry).");
+#else
 		switch (params->linear_type)
 		{
 		case sim_params::CPU_GMRES_CPR_AMG:
@@ -711,6 +970,14 @@ int engine_base::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_list_,
 			linear_solver_type_str = "CPU_SUPERLU";
 			break;
 		}
+#ifdef OPENDARTS_LINEAR_SOLVERS
+		case sim_params::CPU_GMRES_MGR:
+		{
+			// MGR solver is provided externally (Python) via set_linear_solver.
+			linear_solver_type_str = "CPU_GMRES_MGR (external pending)";
+			break;
+		}
+#endif
 
 #ifdef WITH_GPU
 		case sim_params::GPU_GMRES_CPR_AMG:
@@ -718,16 +985,18 @@ int engine_base::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_list_,
 			if constexpr (N_VARS > 1)
 			{
 			linear_solver = new linsolv_bos_gmres<N_VARS>(1);
-			linsolv_iface *cpr = new linsolv_bos_cpr_gpu<N_VARS>;
-			((linsolv_bos_cpr_gpu<N_VARS> *)cpr)->p_solver_setup_gpu = 0;
-			((linsolv_bos_cpr_gpu<N_VARS> *)cpr)->p_solver_solve_gpu = 0;
-			((linsolv_bos_cpr_gpu<N_VARS> *)cpr)->p_solver_requires_diag_first = 1;
+			linsolv_iface *cpr = new linsolv_cpr_gpu<N_VARS>;
+			((linsolv_cpr_gpu<N_VARS> *)cpr)->p_solver_setup_gpu = 0;
+			((linsolv_cpr_gpu<N_VARS> *)cpr)->p_solver_solve_gpu = 0;
+			((linsolv_cpr_gpu<N_VARS> *)cpr)->p_solver_requires_diag_first = 1;
 			cpr->set_prec(new linsolv_bos_amg<1>);
 			linear_solver->set_prec(cpr);
 			linear_solver_type_str = "GPU_GMRES_CPR_AMG";
 			}
 			else
 			{
+			  // N_VARS == 1: CPR collapses to pure AMG, still needs the GMRES outer solver
+			  linear_solver = new linsolv_bos_gmres<N_VARS>(1);
 			  linear_solver->set_prec(new linsolv_bos_amg<1>);
 			  linear_solver_type_str = "GPU_GMRES_AMG";
 			}
@@ -739,10 +1008,10 @@ int engine_base::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_list_,
 			if constexpr (N_VARS > 1)
 			{
 			linear_solver = new linsolv_bos_gmres<N_VARS>(1);
-			linsolv_iface *cpr = new linsolv_bos_cpr_gpu<N_VARS>;
-			((linsolv_bos_cpr_gpu<N_VARS> *)cpr)->p_solver_setup_gpu = 1;
-			((linsolv_bos_cpr_gpu<N_VARS> *)cpr)->p_solver_solve_gpu = 1;
-			((linsolv_bos_cpr_gpu<N_VARS> *)cpr)->p_solver_requires_diag_first = 0;
+			linsolv_iface *cpr = new linsolv_cpr_gpu<N_VARS>;
+			((linsolv_cpr_gpu<N_VARS> *)cpr)->p_solver_setup_gpu = 1;
+			((linsolv_cpr_gpu<N_VARS> *)cpr)->p_solver_solve_gpu = 1;
+			((linsolv_cpr_gpu<N_VARS> *)cpr)->p_solver_requires_diag_first = 0;
 
 			int n_terms = 10;
 			bool print_radius = false;
@@ -771,15 +1040,16 @@ int engine_base::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_list_,
 			break;
 		}
 #endif //WITH_AIPS
+#ifdef OPENDARTS_GPU_HAS_AMGX
 		case sim_params::GPU_GMRES_CPR_AMGX_ILU:
 		{
 			if constexpr (N_VARS > 1)
 			{
 			linear_solver = new linsolv_bos_gmres<N_VARS>(1);
-			linsolv_iface *cpr = new linsolv_bos_cpr_gpu<N_VARS>;
-			((linsolv_bos_cpr_gpu<N_VARS> *)cpr)->p_solver_setup_gpu = 1;
-			((linsolv_bos_cpr_gpu<N_VARS> *)cpr)->p_solver_solve_gpu = 1;
-			((linsolv_bos_cpr_gpu<N_VARS> *)cpr)->p_solver_requires_diag_first = 0;
+			linsolv_iface *cpr = new linsolv_cpr_gpu<N_VARS>;
+			((linsolv_cpr_gpu<N_VARS> *)cpr)->p_solver_setup_gpu = 1;
+			((linsolv_cpr_gpu<N_VARS> *)cpr)->p_solver_solve_gpu = 1;
+			((linsolv_cpr_gpu<N_VARS> *)cpr)->p_solver_requires_diag_first = 0;
 
 			cpr->set_p_system_prec(new linsolv_amgx<1>(device_num));
 			// set full system prec
@@ -789,61 +1059,14 @@ int engine_base::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_list_,
 			}
 			else
 			{
+			  // N_VARS == 1: CPR collapses to pure AMGX, still needs the GMRES outer solver
+			  linear_solver = new linsolv_bos_gmres<N_VARS>(1);
 			  linear_solver->set_prec(new linsolv_amgx<1>);
 			  linear_solver_type_str = "GPU_GMRES_AMGX";
 			}
 			break;
 		}
-#ifdef WITH_ADGPRS_NF
-		case sim_params::GPU_GMRES_CPR_NF:
-		{
-			if constexpr (N_VARS > 1)
-			{
-			linear_solver = new linsolv_bos_gmres<N_VARS>(1);
-			linsolv_iface *cpr = new linsolv_bos_cpr_gpu<N_VARS>;
-			// NF was initially created for CPU-based solver, so keeping unnesessary GPU->CPU->GPU copies so far for simplicity
-			((linsolv_bos_cpr_gpu<N_VARS> *)cpr)->p_solver_setup_gpu = 0;
-			((linsolv_bos_cpr_gpu<N_VARS> *)cpr)->p_solver_solve_gpu = 0;
-			((linsolv_bos_cpr_gpu<N_VARS> *)cpr)->p_solver_requires_diag_first = 1;
-
-			int nx, ny, nz;
-			int n_colors = 4;
-			int coloring_scheme = 3;
-			bool is_ordering_reversed = true;
-			bool is_factorization_twisted = true;
-			if (params->linear_params.size() < 3)
-			{
-				printf("Error: Missing nx, ny, nz parameters, required for NF solver\n");
-				exit(-3);
-			}
-
-			nx = params->linear_params[0];
-			ny = params->linear_params[1];
-			nz = params->linear_params[2];
-			if (params->linear_params.size() > 3)
-			{
-				n_colors = params->linear_params[3];
-				if (params->linear_params.size() > 4)
-				{
-					coloring_scheme = params->linear_params[4];
-					if (params->linear_params.size() > 5)
-					{
-						is_ordering_reversed = params->linear_params[5];
-						if (params->linear_params.size() > 6)
-						{
-							is_factorization_twisted = params->linear_params[6];
-						}
-					}
-				}
-			}
-
-			cpr->set_prec(new linsolv_adgprs_nf<1>(nx, ny, nz, params->global_actnum, n_colors, coloring_scheme, is_ordering_reversed, is_factorization_twisted));
-			linear_solver->set_prec(cpr);
-			}
-			linear_solver_type_str = "GPU_GMRES_CPR_NF";
-			break;
-		}
-#endif //WITH_ADGPRS_NF
+#endif // OPENDARTS_GPU_HAS_AMGX
 		case sim_params::GPU_GMRES_ILU0:
 		{
 			linear_solver = new linsolv_bos_gmres<N_VARS>(1);
@@ -853,32 +1076,41 @@ int engine_base::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_list_,
 #endif
 		default:
 		{
-		    std::cerr << "Linear solver type " << params->linear_type << " is not supported for " << engine_name << std::endl << std::flush;
-		    exit(1);
+		    throw std::runtime_error("Linear solver type " +
+		        std::to_string(static_cast<int>(params->linear_type)) +
+		        " is not supported for " + engine_name);
 		}
 
 		}
+#endif // OPENDARTS_LINEAR_SOLVERS
 	}
 
+	// In the open-source build the solver is injected via set_linear_solver()
+	// (built from data_ts.linear_solver through the darts.solvers registry), so
+	// the enum-based naming above never ran and linear_solver_type_str is empty.
+	// Fall back to the injected label, or a generic note if none was provided.
+	if (linear_solver_type_str.empty())
+	{
+		linear_solver_type_str = external_solver_name.empty()
+		    ? std::string("external (injected via set_linear_solver)")
+		    : external_solver_name;
+	}
 	std::cout << "Linear solver type is " << linear_solver_type_str << std::endl;
 
 	n_vars = get_n_vars();
 	n_ops = get_n_ops();
 	nc = get_n_comps();
-	z_var = get_z_var();
+	z_var_idx = get_z_var_idx();
 
 	// Sync mesh n_vars with engine n_vars (needed for reverse_and_sort_one_way with IS_DERS=true)
 	mesh->n_vars = n_vars;
-	if (params->log_transform == 0)
-	{
-		min_axis_z = acc_flux_op_set_list[0]->get_axis_min(z_var);
-		max_axis_z = acc_flux_op_set_list[0]->get_axis_max(z_var);
-	}
-	else if (params->log_transform == 1)
-	{
-		min_axis_z = std::exp(acc_flux_op_set_list[0]->get_axis_min(z_var));
-		max_axis_z = std::exp(acc_flux_op_set_list[0]->get_axis_max(z_var));
-	}
+
+	// Composition is clipped to the physical simplex [0, 1] ± sim_eps. The adaptive
+	// interpolator cache grows on demand outside the prescribed OBL window, so the
+	// solver may freely explore state space; (min_axis_z, max_axis_z) now reflect
+	// only the physical bound, not the OBL grid.
+	min_axis_z = 0.0;
+	max_axis_z = 1.0;
 	min_sim_z = min_axis_z + params->sim_eps;
 	max_sim_z = max_axis_z - params->sim_eps;
 
@@ -903,12 +1135,16 @@ int engine_base::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_list_,
 	op_vals_arr.resize(n_ops * mesh->n_blocks);
 	op_ders_arr.resize(n_ops * n_vars * mesh->n_blocks);
 
+	// History buffers: allocated only if the engine reports n_history > 0 (see engine_base::get_n_history).
+	// Xhistory stores per-cell history values for reservoir cells followed by boundary cells; boundary
+	// entries are seeded from mesh->Xhistory_bounds by build_Xop.
+	ensure_history_buffers(mesh->n_blocks + mesh->n_bounds, n_ops);
+
 	t = 0;
 
 	time(&rawtime);
 	timeinfo = localtime(&rawtime);
 
-	stat = sim_stat();
 
 	print_header();
 
@@ -926,9 +1162,17 @@ int engine_base::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_list_,
 	}
 #endif
 
-	linear_solver->init_timer_nodes(&timer->node["linear solver setup"], &timer->node["linear solver solve"]);
-	// initialize linear solver
-	linear_solver->init(Jacobian, params->max_i_linear, params->tolerance_linear);
+	if (linear_solver)
+	{
+		linear_solver->init_timer_nodes(&timer->node["linear solver setup"], &timer->node["linear solver solve"]);
+		// initialize linear solver
+		linear_solver->init(Jacobian, params->max_i_linear, params->tolerance_linear);
+	}
+	else
+	{
+		std::cerr << "WARNING: Linear solver not set yet; call engine.set_linear_solver(...) before run."
+		          << std::endl;
+	}
 
 	//Xn.resize (n_vars * mesh->n_blocks);
 	RHS.resize(n_vars * mesh->n_blocks);
@@ -939,16 +1183,17 @@ int engine_base::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_list_,
 
 	for (ms_well *w : wells)
 	{
-		// initialize the state of well blocks of the type EPM
+		// initialize the state of well segments
 		if (w->ms_type == ms_well::MS_Type::EPM)
-			w->initialize_control(X_init);
-		// initialize the state of well blocks of the type DFM
-		else if (w->ms_type == ms_well::MS_Type::DFM)
+			w->initialize_control_epm(X_init);
+		else if (w->ms_type == ms_well::MS_Type::DFM && w->control.get_well_control_type() > well_control_iface::WellControlType::NONE)
+			w->initialize_control_dfm(X_init);
+		else if (w->ms_type == ms_well::MS_Type::DFM && w->control.get_well_control_type() == well_control_iface::WellControlType::NONE)
 			std::copy(w->init_state.begin(), w->init_state.end(), X_init.begin() + w->well_head_idx * n_vars);
 	}
 
 	Xn = X = X_init;
-	dt = params->first_ts;
+	dt = 0.0; // timestep sizing is owned by the Python driver
 	prev_usual_dt = dt;
 
 	// initialize arrays for every operator set
@@ -956,18 +1201,14 @@ int engine_base::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_list_,
 	op_axis_min.resize(acc_flux_op_set_list.size());
 	op_axis_max.resize(acc_flux_op_set_list.size());
 
-	// initialize arrays for every operator set
-
+	// op_axis_min/op_axis_max are intentionally left empty (default-constructed inner
+	// vectors with .size() == 0). The size() == 0 check in apply_newton_update gates
+	// apply_obl_axis_local_correction, so leaving these empty disables the per-axis
+	// clamp — Newton may freely explore state space and the adaptive cache grows on
+	// demand. The per-region block_idxs map below is still populated normally.
 	for (int r = 0; r < acc_flux_op_set_list.size(); r++)
 	{
 		block_idxs[r].clear();
-		op_axis_min[r].resize(n_vars);
-		op_axis_max[r].resize(n_vars);
-		for (int j = 0; j < n_vars; j++)
-		{
-			op_axis_min[r][j] = acc_flux_op_set_list[r]->get_axis_min(j);
-			op_axis_max[r][j] = acc_flux_op_set_list[r]->get_axis_max(j);
-		}
 	}
 
 	// create a block list for every operator set
@@ -977,8 +1218,18 @@ int engine_base::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_list_,
 		block_idxs[op_region].emplace_back(idx++);
 	}
 
-	for (int r = 0; r < acc_flux_op_set_list.size(); r++)
-		acc_flux_op_set_list[r]->evaluate_with_derivatives(X, block_idxs[r], op_vals_arr, op_ders_arr);
+	if (get_n_history() > 0)
+	{
+		build_Xop();
+		for (int r = 0; r < (int)acc_flux_op_set_list.size(); r++)
+			acc_flux_op_set_list[r]->evaluate_with_derivatives(Xop, block_idxs[r], op_vals_arr, op_ders_arr_ext);
+		project_xop_ders();
+	}
+	else
+	{
+		for (int r = 0; r < (int)acc_flux_op_set_list.size(); r++)
+			acc_flux_op_set_list[r]->evaluate_with_derivatives(X, block_idxs[r], op_vals_arr, op_ders_arr);
+	}
 	op_vals_arr_n = op_vals_arr;
 
 	time_data.clear();
@@ -988,90 +1239,13 @@ int engine_base::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_list_,
 
 	if (opt_history_matching)
 	{
-		n_interfaces = mesh->n_conns / 2;
-
-		// prepare dg_dx_n_temp
-		init_adjoint_structure(dg_dx_n_temp);
-
-		// here we remove wells.size() transmissibility between well head and well body (i.e. well_transmissibility)
-		// because there is no need to optimize well_transmissibility, which is usually a large value of 100000
-		std::vector<int> Temp_1(n_interfaces - wells.size(), 0);
-		col_dT_du = Temp_1;
-
-
-		// initialization of linear solver
-		if (!linear_solver_ad)
-		{
-			if (0)
-			{
-				// so far these preconditioner and the linear solver can't be applied to adjoint for some reason
-				linear_solver_ad = new linsolv_bos_gmres<1>;
-				linear_solver_ad->set_prec(new linsolv_bos_bilu0<1>);
-
-			}
-			else
-				linear_solver_ad = new linsolv_superlu<1>;
-		}
-		linear_solver_ad->init_timer_nodes(&timer->node["linear solver for adjoint method - setup"], &timer->node["linear solver for adjoint method - solve"]);
-
-		well_head_idx_collection.clear();
-		for (ms_well* w : wells)
-		{
-			well_head_idx_collection.push_back(w->well_head_idx);
-		}
-
-		dg_dx_T = new csr_matrix<1>;
-		dg_dx_T->type = MATRIX_TYPE_CSR_FIXED_STRUCTURE;
-
-		dg_dx_n = new csr_matrix<1>;
-		dg_dx_n->type = MATRIX_TYPE_CSR_FIXED_STRUCTURE;
-
-		//dg_dT = new csr_matrix<1>;
-		//dg_dT->type = MATRIX_TYPE_CSR_FIXED_STRUCTURE;
-
-		dg_dT_general = new csr_matrix<1>;
-		dg_dT_general->type = MATRIX_TYPE_CSR_FIXED_STRUCTURE;
-
-		(static_cast<csr_matrix<1>*>(dg_dx_T))->init(mesh->n_blocks * n_vars, mesh->n_blocks * n_vars, 1, (mesh->n_conns + mesh->n_blocks) * n_vars * n_vars);
-		(static_cast<csr_matrix<1>*>(dg_dx_n))->init(mesh->n_blocks * n_vars, mesh->n_blocks * n_vars, 1, (mesh->n_conns + mesh->n_blocks) * n_vars * n_vars);
-		//(static_cast<csr_matrix<1>*>(dg_dT))->init(mesh->n_blocks * n_vars, n_interfaces - wells.size(), 1, ((mesh->n_blocks) * 2 - 2 * wells.size()) * n_vars);
-		(static_cast<csr_matrix<1>*>(dg_dT_general))->init(mesh->n_blocks * n_vars, n_interfaces, 1, (mesh->n_conns) * n_vars);
-		//init_adjoint_structure(dg_dT);
-		init_adjoint_structure(dg_dT_general);
-
-
-		dT_du = new csr_matrix<1>;
-		dT_du->type = MATRIX_TYPE_CSR_FIXED_STRUCTURE;
-
-		//(static_cast<csr_matrix<1>*>(dT_du))->init(n_interfaces - wells.size(), n_control_vars, 1, n_interfaces - wells.size());
-		(static_cast<csr_matrix<1>*>(dT_du))->init(n_interfaces - wells.size(), n_interfaces - wells.size(), 1, n_interfaces - wells.size());
-
+		init_adjoint_base();
 	}
 
 
 	if (customize_operator)
 	{
-		time_data_report_customized.clear();
-		time_data_customized.clear();
-
-		// WARNING: this variable shadows a member variable of a different type
-        index_t n_ops = 1;  // here '1' is to distinguish the size of the customized operator with the ordinary operator
-
-		op_vals_arr_customized.resize(n_ops * mesh->n_blocks);   // [1 * n_blocks] array of values of operators
-		op_ders_arr_customized.resize(n_ops * n_vars * mesh->n_blocks);   // [1 * N_VARS * n_blocks] array of dedrivatives of operators
-
-		// create a block list for the customized operator
-		customize_block_idxs.resize(acc_flux_op_set_list.size());
-		for (auto op_region : customize_op_num)
-		{
-			customize_block_idxs[op_region].clear();
-		}
-
-		index_t idx = 0;
-		for (auto op_region : customize_op_num)
-		{
-			customize_block_idxs[op_region].emplace_back(idx++);
-		}
+		init_customized_operator_base();
 	}
 
 	well_control_arr.clear();

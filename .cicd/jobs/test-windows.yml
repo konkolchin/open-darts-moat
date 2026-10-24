@@ -18,7 +18,10 @@
         # enable unbuffered output so that everything goes to log file in a correct order
         - $env:PYTHONUNBUFFERED = 1
         - $env:PYTHONLEGACYWINDOWSSTDIO = 1
-        - $WHEEL_NAME=python -c "import os; print(os.listdir('dist')[0])"
+        - $PY_TAG = "cp$($env:PY_VER.Replace('.', ''))"
+        - $WHEEL = Get-ChildItem -Path .\dist\ -Filter "*$PY_TAG*win*.whl" | Select-Object -First 1
+        - if (-not $WHEEL) { throw "Wheel for python $env:PY_VER not found in .\\dist" }
+        - $WHEEL_NAME = $WHEEL.Name
         # upgrade pip package first
         - python -m pip install --upgrade pip
         # remove flash installed by its pipelines, and get one from pip
@@ -26,21 +29,27 @@
         # force reinstall of darts wheel only (need to force because darts wheel version is not incremented)
         - pip install --force-reinstall --no-deps .\dist\$WHEEL_NAME
         # force-reinstall of dependencies takes too much time, lets only upgrade (eagerly!) them
-        - pip install --upgrade --upgrade-strategy eager .\dist\$WHEEL_NAME
+        - pip install --upgrade --upgrade-strategy eager ".\dist\$WHEEL_NAME[test]"
     script:
         # run simulation fot test models set
         - cd models
         # passing additional argument to trigger verbose check performance
-        - darts run_test_suite2.py LOG
-        - cd ..
-        # test interpolators
-        - cd tests\engines\src\interpolation
-        - python test_interpolation.py
-        - cd ..\..\..\..
+        # keep the status so the tests below still run when models fail (1 if darts does not start)
+        - Set-Variable -Scope Global LASTEXITCODE 1
+        - darts run_test_suite2.py LOG; Set-Variable MODELS_STATUS $LASTEXITCODE; echo "run_test_suite2 returned $MODELS_STATUS"
+        # Run the interpolator and geomechanics tests from a scratch CWD outside the checkout so Python
+        # imports the installed wheel. From the repo root the in-source darts/ package
+        # (which has no compiled extensions on Windows) shadows the site-packages wheel,
+        # so `import darts.engines/interpolators` fails during collection. The tests
+        # write nothing to CWD, so a shared scratch dir is safe. Mirrors test-linux.yml.
+        - cd $env:TEMP
+        - python -m pytest "$env:CI_PROJECT_DIR\tests\interpolators" "$env:CI_PROJECT_DIR\tests\geomechanics_nucleus_of_strain" -v
+        - cd $env:CI_PROJECT_DIR
         # test discretizer
         - cd discretizer\tests\compare_discretizers
         - python main.py
         - cd ..\..\..
+        - exit $MODELS_STATUS
     after_script:
         # delete the conda env
         - if (-not ($env:PATH.Split(';') -contains $env:CONDA_BIN_PATH)) { $env:PATH = "$env:CONDA_BIN_PATH;$env:PATH" }`
@@ -63,104 +72,54 @@
       when: always
       expire_in: 1 week
 
-test-windows-3.13:
-    rules:
-        - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
-        - if: $TEST_ALL_PYTHONS == "1"
+# Windows test jobs. The unsuffixed `test-windows` is the in-tree open-source
+# solvers (formerly "test-windows-ODLS"); `test-windows-BOS` is the proprietary
+# BOS-solvers twin. See MR280_MASTER_PLAN.md §F.
+test-windows:
     extends: .test-windows
+    # Individual rules are anchored so the -BOS twin below can reuse them verbatim
+    # (single source of truth) while prepending its RUN_BOS_JOBS gate.
+    rules: &python_version_rules
+        - &rule_default_py_ver
+          if: '$PY_VER == $DEFAULT_PY_VER && ($CI_COMMIT_REF_PROTECTED == "true" || $CI_PIPELINE_SOURCE == "merge_request_event" || $TEST_CUSTOM_BRANCH == "1")'
+        - &rule_main_or_release_tag
+          if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
+        - &rule_all_pythons
+          if: $TEST_ALL_PYTHONS == "1"
     variables:
-        PY_VER: '3.13'
-        PYTHONPATH: 'D:\Python313'
-        ODLS: '-a'
-    needs:
-        - build-windows-3.13
-
-test-windows-3.12:
-    rules:
-        - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
-        - if: $TEST_ALL_PYTHONS == "1"
-    extends: .test-windows
-    variables:
-        PY_VER: '3.12'
-        PYTHONPATH: 'D:\Python312'
-        ODLS: '-a'
-    needs:
-        - build-windows-3.12
-
-test-windows-3.11:
-    rules:
-        - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
-        - if: $TEST_ALL_PYTHONS == "1"
-    extends: .test-windows
-    variables:
-        PY_VER: '3.11'
-        PYTHONPATH: 'D:\Python311'
-        ODLS: '-a'
-    needs:
-        - build-windows-3.11
-
-test-windows-3.10:
-    rules:
-        - if: $CI_COMMIT_REF_PROTECTED == "true"
-        - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-        - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
-        - if: $TEST_CUSTOM_BRANCH == "1"
-        - if: $TEST_ALL_PYTHONS == "1"
-    extends: .test-windows
-    variables:
-        PY_VER: '3.10'
-        PYTHONPATH: 'D:\Python310'
-        ODLS: '-a'
-    needs:
-        - build-windows-3.10
-
-test-windows-3.13-ODLS:
-    rules:
-        - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
-        - if: $TEST_ALL_PYTHONS == "1"
-    extends: .test-windows
-    variables:
-        PY_VER: '3.13'
-        PYTHONPATH: 'D:\Python313'
         ODLS: ''
     needs:
-        - build-windows-3.13-ODLS
+        - job: build-windows
+          parallel:
+              matrix:
+                  - PY_VER: ['$[[ matrix.PY_VER ]]']
+    parallel:
+        matrix:
+            - PY_VER: '3.10'
+            - PY_VER: '3.11'
+            - PY_VER: '3.12'
+            - PY_VER: '3.13'
 
-test-windows-3.12-ODLS:
-    rules:
-        - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
-        - if: $TEST_ALL_PYTHONS == "1"
+# Proprietary BOS-solvers test twin (consumes the build-windows-BOS wheels).
+test-windows-BOS:
     extends: .test-windows
-    variables:
-        PY_VER: '3.12'
-        PYTHONPATH: 'D:\Python312'
-        ODLS: ''
-    needs:
-        - build-windows-3.12-ODLS
-
-test-windows-3.11-ODLS:
+    # Gated by RUN_BOS_JOBS (see .gitlab-ci.yml): skipped unless it is "1".
     rules:
-        - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
-        - if: $TEST_ALL_PYTHONS == "1"
-    extends: .test-windows
+        - if: $RUN_BOS_JOBS != "1"
+          when: never
+        - *rule_default_py_ver
+        - *rule_main_or_release_tag
+        - *rule_all_pythons
     variables:
-        PY_VER: '3.11'
-        PYTHONPATH: 'D:\Python311'
-        ODLS: ''
+        ODLS: '-a'
     needs:
-        - build-windows-3.11-ODLS
-
-test-windows-3.10-ODLS:
-    rules:
-        - if: $CI_COMMIT_REF_PROTECTED == "true"
-        - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-        - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG =~ /^v?[0-9]+\.[0-9]+\.[0-9]+/
-        - if: $TEST_CUSTOM_BRANCH == "1"
-        - if: $TEST_ALL_PYTHONS == "1"
-    extends: .test-windows
-    variables:
-        PY_VER: '3.10'
-        PYTHONPATH: 'D:\Python310'
-        ODLS: ''
-    needs:
-        - build-windows-3.10-ODLS
+        - job: build-windows-BOS
+          parallel:
+              matrix:
+                  - PY_VER: ['$[[ matrix.PY_VER ]]']
+    parallel:
+        matrix:
+            - PY_VER: '3.10'
+            - PY_VER: '3.11'
+            - PY_VER: '3.12'
+            - PY_VER: '3.13'

@@ -27,7 +27,7 @@ struct engine_super_exposer
     long_name += "CPU simulator engine for " + std::to_string(NC) + " components and " + std::to_string(NP) + " phases with diffusion and kinetic reaction";
     py::class_<engine_super_cpu<NC, NP, THERMAL>, engine_base>(m, short_name.c_str(), long_name.c_str())   \
         .def(py::init<>()) \
-        .def("init", (int (engine_super_cpu<NC, NP, THERMAL>::*)(conn_mesh*, std::vector<ms_well*> &, std::vector<operator_set_gradient_evaluator_iface*> &, sim_params*, timer_node*)) & engine_super_cpu<NC, NP, THERMAL>::init, "Initialize simulator by mesh, tables and wells", py::keep_alive<1, 5>());
+        .def("init", (int (engine_super_cpu<NC, NP, THERMAL>::*)(conn_mesh*, std::vector<ms_well*> &, std::vector<operator_set_gradient_evaluator_iface*> &, operator_set_gradient_evaluator_iface*, sim_params*, timer_node*)) & engine_super_cpu<NC, NP, THERMAL>::init, "Initialize simulator by mesh, tables and wells", py::keep_alive<1, 6>());
 	}
 };
 
@@ -51,6 +51,11 @@ void pybind_engine_super_cpu(py::module &m)
 
   recursive_exposer_nc_np_t<engine_super_exposer, py::module, 2, MAX_NC, 3, true> re5;
   re5.expose(m);
+
+  // necessary for models containing 4 phases, e.g., liquid CO2 injection in
+  // depleted reservoirs (vapor CO2, liquid CO2, aqueous, and hydrate or ice)
+  recursive_exposer_nc_np_t<engine_super_exposer, py::module, 2, 3, 4, true> re6;
+  re6.expose(m);
 }
 
 #endif //PYBIND11_ENABLED

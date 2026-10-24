@@ -222,7 +222,7 @@ class UnstructReservoir:
             # Store volumes and depth to single numpy arrays:
             self.unstr_discr.store_volume_all_cells()
             self.unstr_discr.store_depth_all_cells()
-            self.unstr_discr.store_centroid_all_cells()
+            self.unstr_discr.store_centroids_all_cells()
 
     def set_boundary_conditions(self, physical_tags):
         bc_flow = BoundaryCondition()
@@ -270,16 +270,17 @@ class UnstructReservoir:
 
         return bc_flow, bc_heat
 
-    def add_well(self, name, ms_well_type, depth, wellbore_diameter=0.15):
+    def add_well(self, name, depth, wellbore_diameter=0.15):
         """
         Class method which adds wells heads to the reservoir (Note: well head is not equal to a perforation!)
         :param name:
         :param depth:
+        :param wellbore_diameter:
         :return:
         """
         well = ms_well()
         well.name = name
-        well.ms_type = ms_well_type
+        well.ms_type = ms_well.MS_Type.EPM
         well.segment_volume =  pi * wellbore_diameter ** 2 / 4
         well.well_head_depth = depth
         well.well_body_depth = depth

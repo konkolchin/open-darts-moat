@@ -32,7 +32,7 @@ add_library(engines_global OBJECT "")
 
 # We need to specify OPENDARTS_LINEAR_SOLVERS so that the compile is with
 # the opendarts linear solvers, otherwise it uses the old linear solvers
-if(NOT DEFINED BOS_SOLVERS_DIR)
+if(NOT ENABLE_BOS_SOLVERS)
   target_compile_definitions(engines_global PUBLIC OPENDARTS_LINEAR_SOLVERS)
 endif()
 
@@ -45,7 +45,7 @@ target_sources(engines_global
 target_link_libraries(engines_global
   PUBLIC
     opendarts_compiler_flags
-    linear_solvers # gets auxiliary and config via linear_solver. Kept like this for compatibility with old linear solvers
+    linear_solvers
 )
 
 if (CUDA)
@@ -69,7 +69,7 @@ source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR}/.. FILES ${OD_ENGINES_GLOBAL_PUBLI
 
 # Install the library file of engines_global
 install(TARGETS engines_global
-  CONFIGURATIONS RELEASE
+  CONFIGURATIONS RELEASE RELWITHDEBINFO
   DESTINATION lib
 )
 
@@ -87,13 +87,22 @@ install(TARGETS engines_global
 # ------------------------------------------------------------------------------
 
 
-# --- Include interpolators ----------------------------------------------------
-add_subdirectory(interpolation)
+# --- Interpolation header paths -----------------------------------------------
+# Engines uses only the abstract interface (evaluator_iface.h) from the
+# interpolation library — no link dependency, headers only.
+set(INTERPOLATION_INCLUDE_DIRS
+  ${CMAKE_SOURCE_DIR}/interpolation/include
+)
 # ------------------------------------------------------------------------------
 
 
 # --- Include mechanics --------------------------------------------------------
 add_subdirectory(mech)
+# ------------------------------------------------------------------------------
+
+
+# --- Include nucleus-of-strain geomechanics proxy (separate _proxygeomech module)
+add_subdirectory(mech_nucleus_of_strain)
 # ------------------------------------------------------------------------------
 
 
@@ -116,7 +125,7 @@ add_library(engines_build_info OBJECT "")
 
 # We need to specify OPENDARTS_LINEAR_SOLVERS so that the compile is with
 # the opendarts linear solvers, otherwise it uses the old linear solvers
-if(NOT DEFINED BOS_SOLVERS_DIR)
+if(NOT ENABLE_BOS_SOLVERS)
   target_compile_definitions(engines_build_info PUBLIC OPENDARTS_LINEAR_SOLVERS)
 endif()
 
@@ -145,7 +154,7 @@ target_include_directories(engines_build_info
 
 # Install the library file of engines_build_info
 install(TARGETS engines_build_info
-  CONFIGURATIONS RELEASE
+  CONFIGURATIONS RELEASE RELWITHDEBINFO
   DESTINATION lib
 )
 
@@ -181,7 +190,7 @@ add_library(engines_conn_mesh OBJECT "")
 
 # We need to specify OPENDARTS_LINEAR_SOLVERS so that the compile is with
 # the opendarts linear solvers, otherwise it uses the old linear solvers
-if(NOT DEFINED BOS_SOLVERS_DIR)
+if(NOT ENABLE_BOS_SOLVERS)
   target_compile_definitions(engines_conn_mesh PUBLIC OPENDARTS_LINEAR_SOLVERS)
 endif()
 
@@ -195,9 +204,13 @@ target_link_libraries(engines_conn_mesh
   PUBLIC
     engines_global
     engines_wells
-    engines_interpolator
     opendarts_compiler_flags
     linear_solvers
+)
+
+target_include_directories(engines_conn_mesh
+  PUBLIC
+    ${INTERPOLATION_INCLUDE_DIRS}
 )
 
 # Define the include directories required internally (BUILD_INTERFACE)
@@ -214,7 +227,7 @@ source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR}/.. FILES ${OD_ENGINES_CONN_MESH_PU
 
 # Install the library file of engines_conn_mesh
 install(TARGETS engines_conn_mesh
-  CONFIGURATIONS RELEASE
+  CONFIGURATIONS RELEASE RELWITHDEBINFO
   DESTINATION lib
 )
 
@@ -252,7 +265,7 @@ add_library(engines_wells OBJECT "")
 
 # We need to specify OPENDARTS_LINEAR_SOLVERS so that the compile is with
 # the opendarts linear solvers, otherwise it uses the old linear solvers
-if(NOT DEFINED BOS_SOLVERS_DIR)
+if(NOT ENABLE_BOS_SOLVERS)
   target_compile_definitions(engines_wells PUBLIC OPENDARTS_LINEAR_SOLVERS)
 endif()
 
@@ -266,7 +279,11 @@ target_link_libraries(engines_wells
   PUBLIC
     opendarts_compiler_flags
     linear_solvers
-    engines_interpolator
+)
+
+target_include_directories(engines_wells
+  PUBLIC
+    ${INTERPOLATION_INCLUDE_DIRS}
 )
 
 # Define the include directories required internally (BUILD_INTERFACE)
@@ -283,7 +300,7 @@ source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR}/.. FILES ${OD_ENGINES_WELLS_PUBLIC
 
 # Install the library file of engines_wells
 install(TARGETS engines_wells
-  CONFIGURATIONS RELEASE
+  CONFIGURATIONS RELEASE RELWITHDEBINFO
   DESTINATION lib
 )
 
@@ -306,8 +323,6 @@ install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../include/
 # First the source files (private headers should also go here)
 set(OD_ENGINES_ENGINES_SRC_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/engine_base.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/engine_nc_cg_cpu.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/engine_nce_g_cpu.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/engine_nc_nl_cpu.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/logging.cpp
 )
@@ -316,8 +331,6 @@ set(OD_ENGINES_ENGINES_SRC_FILES
 # Then the public headers
 set(OD_ENGINES_ENGINES_PUBLIC_HEADER_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/engine_base.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/engine_nc_cg_cpu.hpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/engine_nce_g_cpu.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/engine_nc_nl_cpu.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/engine_super_cpu.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/engine_super_cpu.tpp
@@ -338,15 +351,13 @@ if (CUDA)
 
   target_sources(engines_engines PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/engine_base_gpu.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine_nc_cg_gpu.cu
-    ${CMAKE_CURRENT_SOURCE_DIR}/engine_nce_g_gpu.cu
   )
 endif()
 
 
 # We need to specify OPENDARTS_LINEAR_SOLVERS so that the compile is with
 # the opendarts linear solvers, otherwise it uses the old linear solvers
-if(NOT DEFINED BOS_SOLVERS_DIR)
+if(NOT ENABLE_BOS_SOLVERS)
   target_compile_definitions(engines_engines PUBLIC OPENDARTS_LINEAR_SOLVERS)
 endif()
 
@@ -361,9 +372,13 @@ target_link_libraries(engines_engines
   PUBLIC
     opendarts_compiler_flags
     linear_solvers
-    engines_interpolator
 	HYPRE::HYPRE
     pybind11::pybind11
+)
+
+target_include_directories(engines_engines
+  PUBLIC
+    ${INTERPOLATION_INCLUDE_DIRS}
 )
 
 # Define the include directories required internally (BUILD_INTERFACE)
@@ -380,7 +395,7 @@ source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR}/.. FILES ${OD_ENGINES_ENGINES_PUBL
 
 # Install the library file of engines_engines
 install(TARGETS engines_engines
-  CONFIGURATIONS RELEASE
+  CONFIGURATIONS RELEASE RELWITHDEBINFO
   DESTINATION lib
 )
 

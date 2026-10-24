@@ -4,7 +4,7 @@ import sys, os
 from model import Model
 from darts.engines import value_vector, redirect_darts_output
 import matplotlib.pyplot as plt
-from darts.physics.base.operators_base import PropertyOperators as props
+from darts.physics.base.operator_evaluator import PropertyOperators as props
 
 def plot_sol(n):
     Xn = np.array(n.physics.engine.X, copy=False)
@@ -48,8 +48,8 @@ if __name__ == '__main__':
 
     redirect_darts_output('run.log')
     n = Model()
-    # n.params.linear_type = n.params.linear_solver_t.cpu_superlu
     n.init()
+    # n.physics.engine.print_linear_system = True
     n.set_output()
 
 
@@ -64,7 +64,7 @@ if __name__ == '__main__':
         time_data_dict = n.output.store_well_time_data(save_output_files=True)
 
         # plot well time data
-        n.output.plot_well_time_data(types_of_well_rates=["phases_volumetric_rates"])
+        n.output.plot_well_time_data(phase_volumetric_rate=True)
 
     else:
         # n.load_restart_data()
