@@ -3172,6 +3172,11 @@ int engine_base::test_spmv(int n_times, int kernel_number, int dump_result)
 
 int engine_base::assemble_linear_system(value_t deltat)
 {
+	return assemble_linear_system_with_callback(deltat, {});
+}
+
+int engine_base::assemble_linear_system_with_callback(value_t deltat, const std::function<void()>& before_assembly)
+{
 	// switch constraints if needed
 	timer->node["jacobian assembly"].start();
 	for (ms_well *w : wells)
@@ -3206,6 +3211,8 @@ int engine_base::assemble_linear_system(value_t deltat)
 	timer->node["jacobian assembly"].node["interpolation"].stop();
 
 	// assemble jacobian
+	if (before_assembly)
+		before_assembly();
 	assemble_jacobian_array(deltat, X, Jacobian, RHS);
 
 	//Jacobian->write_matrix_to_file("jac_tpfa.txt");
