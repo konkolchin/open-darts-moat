@@ -82,15 +82,16 @@ fresh build), `member_seconds`, `build(paths, realization)`, `apply(model, reali
 `run(model, report_times)`, `observe(model, observation)`; for optimize studies `objectives`
 (objectives beyond `workflows/objectives.py`) and `infeasible(realization)` (why a candidate breaks a
 rule of the model; refused candidates are not simulated). Shipped: `workflows.adapters.brugge_proxy`
-for `models/Uniform_Brugge` (431 cells, ~10 s per member, BHP-controlled wells) and
+for `models/Uniform_Brugge` (431 cells, ~10 s per member, BHP-controlled wells),
 `workflows.adapters.testbench` for the Egg and Johansen models and the CO2-WAG bed on UNISIM-I-D of
 an open-DARTS testbench checkout (`model_dir` = `<testbench>/models/egg`, `.../johansen` or
-`.../unisim`, data from `TESTBENCH_STORE`) and `workflows.adapters.georising` for the geothermal
-doublet `models/GeoRising` (objective `heat_npv`). The realization keys and observed quantities of
-the last two are listed in their module docstrings, those of the Brugge proxy in the table above;
-`estimate`, `run` and `truth` refuse, in every workflow, a realization key (a target or a derived
-key) that the adapter does not declare. For any other model write an adapter first and prove it
-with one member before designing a study.
+`.../unisim`, data from `TESTBENCH_STORE`), `workflows.adapters.georising` for the geothermal
+doublet `models/GeoRising` (objective `heat_npv`) and `workflows.adapters.egs` for the EGS doublets
+of the fevro model (`model_dir` a fevro folder; objective `lcoe`, minimized). The realization keys
+and observed quantities of the last three are listed in their module docstrings, those of the
+Brugge proxy in the table above; `estimate`, `run` and `truth` refuse, in every workflow, a
+realization key (a target or a derived key) that the adapter does not declare. For any other model
+write an adapter first and prove it with one member before designing a study.
 
 ## Execution model (invariants, not tunables)
 

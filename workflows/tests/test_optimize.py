@@ -188,6 +188,19 @@ class GridDriverTests(unittest.TestCase):
         self.assertAlmostEqual(summary["best"]["details"]["x"], 2.0)
         self.assertAlmostEqual(summary["best_minus_second"]["mean"], 3.0)
 
+    def test_a_minimized_objective_ranks_lowest_first(self):
+        design = {"decisions": {"x": [1, 2]}, "objective": {"name": "cost"}}
+        design["constraints"] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = run_grid(
+                toy_spec(**design), Path(tmp) / "s", executor=SerialExecutor()
+            )
+        self.assertEqual(summary["sense"], "min")
+        self.assertEqual(summary["best"]["decisions"], {"x": 2})
+        # margins and gains are reductions: positive when the best costs less
+        self.assertAlmostEqual(summary["best_minus_second"]["mean"], 1.0)
+        self.assertAlmostEqual(summary["gain_over_baseline"]["mean"], 4.0)
+
     def test_an_objective_error_is_recorded_not_raised(self):
         design = {"decisions": {"x": [0, 1, 2]}, "objective": {"name": "fragile"}}
         design["constraints"] = []
@@ -251,6 +264,12 @@ class GridDriverTests(unittest.TestCase):
         with self.assertRaises(SpecError) as caught:
             grid_plan(spec, toy_adapter.Adapter(Path(__file__).parent))
         self.assertIn("non-empty", caught.exception.problems[0])
+        # an adapter that declares what it observes refuses other names
+        adapter = toy_adapter.Adapter(Path(__file__).parent)
+        adapter.observables = {"W:q"}
+        with self.assertRaises(SpecError) as caught:
+            grid_plan(toy_spec(constraints=[]), adapter)
+        self.assertIn("does not observe ['W:p']", caught.exception.problems[0])
 
     def test_spec_rules_of_a_grid_design(self):
         data = toy_spec().to_dict()

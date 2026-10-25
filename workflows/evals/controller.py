@@ -51,6 +51,12 @@ class AgentRunner(Protocol):
 
 TIME_BIN = "/usr/bin/time"
 OPENAI_API = "https://api.openai.com/v1"
+# prompt placeholders of folders outside the repository and the variables naming them
+PLACEHOLDERS = {
+    "{testbench}": "WORKFLOWS_TESTBENCH",
+    "{store}": "TESTBENCH_STORE",
+    "{models}": "WORKFLOWS_MODELS",
+}
 # An outer agent session marks the commands it runs (Claude Code's CLAUDECODE and
 # CLAUDE_CODE_CHILD_SESSION turn off a nested session's transcript; Codex sets CODEX_*), and an
 # inherited API key or base URL takes precedence over a login.
@@ -206,6 +212,7 @@ class ClaudeCliRunner:
             self.ALLOWED_TOOLS,
             "--setting-sources",
             "project",
+            "--strict-mcp-config",  # no MCP servers, the account's claude.ai connectors included
         ]
         if budget.get("max_usd"):
             argv += ["--max-budget-usd", str(float(budget["max_usd"]))]
@@ -417,15 +424,14 @@ def run_case(
 ) -> dict:
     """Execute one evaluation case; returns the run record (also written as ``run.json``).
 
-    The prompt may use ``{repo}``, ``{python}``, ``{run_dir}``, ``{testbench}`` and ``{store}``;
-    the testbench checkout (``WORKFLOWS_TESTBENCH``) and data store (``TESTBENCH_STORE``) are
-    mounted read-only when set, and a prompt that names one needs it set."""
+    The prompt may use ``{repo}``, ``{python}``, ``{run_dir}``, ``{testbench}``, ``{store}`` and
+    ``{models}``; the testbench checkout (``WORKFLOWS_TESTBENCH``), data store (``TESTBENCH_STORE``)
+    and a folder of other models (``WORKFLOWS_MODELS``) are mounted read-only when set, and a prompt
+    that names one needs it set. An MPS pipe directory (``CUDA_MPS_PIPE_DIRECTORY``) is bound
+    read-write, so the agent's GPU members can share the GPU."""
     unset = [
         name
-        for key, name in (
-            ("{testbench}", "WORKFLOWS_TESTBENCH"),
-            ("{store}", "TESTBENCH_STORE"),
-        )
+        for key, name in PLACEHOLDERS.items()
         if key in case["prompt"] and not os.environ.get(name)
     ]
     if unset:  # the agent would get an empty path and search the machine for the data
@@ -453,15 +459,14 @@ def run_case(
     results_dir.mkdir(parents=True, exist_ok=True)
     # the agent reads finished studies read-only; only the broker writes there
     shared = {
-        key: os.environ[key]
-        for key in ("WORKFLOWS_TESTBENCH", "TESTBENCH_STORE")
-        if os.environ.get(key)
+        key: os.environ[key] for key in PLACEHOLDERS.values() if os.environ.get(key)
     }
     sandbox.extra_ro_binds = tuple(sandbox.extra_ro_binds) + (results_dir,)
     sandbox.extra_ro_binds += tuple(Path(path) for path in shared.values())
     socket_dir = Path(tempfile.mkdtemp(prefix="wfb-", dir="/tmp"))
     socket_path = socket_dir / "s"
-    sandbox.extra_binds = (socket_dir,)
+    mps = os.environ.get("CUDA_MPS_PIPE_DIRECTORY")
+    sandbox.extra_binds = (socket_dir,) + ((Path(mps),) if mps else ())
     broker = Broker(socket_path, results_dir)
     broker.serve_in_thread()
     try:
@@ -475,12 +480,9 @@ def run_case(
             "PYTHONDONTWRITEBYTECODE": "1",
             **shared,
         }
-        values = dict(
-            repo=sandbox.repo,
-            python=sys.executable,
-            run_dir=run_dir,
-            testbench=shared.get("WORKFLOWS_TESTBENCH", ""),
-            store=shared.get("TESTBENCH_STORE", ""),
+        values = dict(repo=sandbox.repo, python=sys.executable, run_dir=run_dir)
+        values.update(
+            {k.strip("{}"): shared.get(v, "") for k, v in PLACEHOLDERS.items()}
         )
         prompt = case["prompt"]
         for key, value in values.items():

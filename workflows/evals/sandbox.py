@@ -3,7 +3,8 @@
 The repository and the conda environment are mounted read-only; the hidden truth and scorer
 paths are masked after the repository bind, and so is ``.git`` unless ``git`` is set, because the
 truths are in the git history; one per-run directory is writable; a scratch HOME carries a
-read-only bind of the CLI credentials. Two backends mount the same manifest: ``bwrap``,
+read-only bind of the CLI credentials. The NVIDIA devices of the host are visible, so members may
+run on the GPU (the caller binds an MPS pipe directory). Two backends mount the same manifest: ``bwrap``,
 and ``apptainer`` where the host refuses ``bwrap`` an unprivileged user namespace (Ubuntu 24.04
 does unless an AppArmor profile allows it; Apptainer installs one). Neither filters egress, so
 outbound network stays shared and is recorded as unrestricted. Both pass the caller's
@@ -124,6 +125,8 @@ class SandboxSpec:
             "--tmpfs",
             "/tmp",
         ]
+        for device in sorted(Path("/dev").glob("nvidia*")):
+            cmd += ["--dev-bind", str(device), str(device)]
         for mode, source, target in self.mounts():
             if mode == "mask":
                 cmd += (
@@ -166,6 +169,8 @@ class SandboxSpec:
         for name in ("passwd", "group"):
             (root / "etc" / name).touch()
         cmd = ["apptainer", "--quiet", "exec", "--contain", "--pid", "--ipc"]
+        if Path("/dev/nvidia0").exists():
+            cmd.append("--nv")
         cmd += ["--home", str(home), "--pwd", chdir]
         for mode, source, target in self.mounts():
             if mode == "mask":

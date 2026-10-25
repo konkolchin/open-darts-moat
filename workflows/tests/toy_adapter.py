@@ -25,9 +25,17 @@ def fragile(observed, realization):
     return {"value": observed["values"]["W:q"][-1]}
 
 
+def cost(observed, realization):
+    """-W:q at the end: a cost, lowest at x = 2, y = 1 (a minimized objective)."""
+    return {"value": -observed["values"]["W:q"][-1]}
+
+
+cost.sense = "min"
+
+
 class Adapter(ModelAdapter):
     member_seconds = (0.0, 0.1)
-    objectives = {"scaled_final": scaled_final, "fragile": fragile}
+    objectives = {"scaled_final": scaled_final, "fragile": fragile, "cost": cost}
 
     def realization_keys(self):
         return {"x", "y", "noise", "fail"}

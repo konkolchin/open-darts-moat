@@ -12,7 +12,7 @@ PYTHONPATH=$REPO /home/avnovikov/miniconda3/envs/skills/bin/python -m pytest -q 
 Status: implementation steps 2-8 of the design are in place. `spec.py` (study document, schema,
 identities, seed ledger), `journal.py` (study directory, atomic manifests, journal, provenance),
 `cost.py` (simulation counts, worker sizing, estimates), `adapter.py` + `adapters/`
-(model lifecycle; Brugge proxy, testbench Egg, Johansen and the UNISIM CO2-WAG bed, GeoRising doublet), `members.py` (parameter families, log-perm field),
+(model lifecycle; Brugge proxy, testbench Egg, Johansen and the UNISIM CO2-WAG bed, GeoRising doublet, fevro EGS doublets), `members.py` (parameter families, log-perm field),
 `executor.py` (one process per simulation, walltime, retries, rusage), `ensemble.py` (LHS, Sobol,
 Morris, Saltelli; bootstrap percentiles, indices without intervals), `esmda.py` (ES-MDA over
 dageo, map errors whitened with their correlation, spatial localization, twin truths, gates), `optimize.py` (exhaustive well placement; a grid over decisions on common scenarios with constraints),
@@ -41,10 +41,12 @@ PYTHONPATH=$REPO $PY -m workflows.evals.controller --runner claude --model claud
 # (OPENAI_BASE_URL points it at another OpenAI-compatible server)
 ```
 
-- A prompt may use `{repo}`, `{python}`, `{run_dir}`, `{testbench}` and `{store}`. The questions
-  of the agent tests are in `workflows/evals/prompts/`: uncertainty quantification on the doublet and
-  Johansen (`*-uq.md`) and optimization of the doublet NPV, the Johansen injector and the CO2-WAG
-  schedule (`doublet-npv.md`, `johansen-opt.md`, `co2eor-wag.md`).
+- A prompt may use `{repo}`, `{python}`, `{run_dir}`, `{testbench}`, `{store}` and `{models}` (a
+  folder of models outside the repository, `WORKFLOWS_MODELS`). The questions of the agent tests are
+  in `workflows/evals/prompts/`: uncertainty quantification on the doublet and Johansen (`*-uq.md`)
+  and optimization of the doublet NPV, the Johansen injector, the CO2-WAG schedule and the EGS
+  design for the lowest LCOE on fevro (`doublet-npv.md`, `johansen-opt.md`, `co2eor-wag.md`,
+  `egs-lcoe.md`).
 - Limits: `--max-turns` (default 200), `--max-usd` (Claude only), `--timeout-s` (wall time).
   `--reasoning-effort` sets the Codex `model_reasoning_effort` (`gpt-6-luna`: none, low, medium,
   high, xhigh, max).
@@ -63,8 +65,10 @@ PYTHONPATH=$REPO $PY -m workflows.evals.controller --runner claude --model claud
   every model call with its tokens and actions, the failed commands, and the tokens per task
   (read, write, estimate, run, analyze, inspect, answer). It also writes the full context sent
   before the first call to `context.md`.
-- Members run on CPU cores; the sandbox has no GPU. The testbench checkout and the data store are
-  mounted read-only when their variables are set.
+- The sandbox sees the GPU (Apptainer `--nv`; bwrap binds `/dev/nvidia*`), so members may run on it
+  (`compute.gpu_workers`); with `CUDA_MPS_PIPE_DIRECTORY` exported, that pipe directory is bound
+  read-write, so several GPU members can share the GPU under a running MPS daemon. The testbench
+  checkout, the data store and the models folder are mounted read-only when their variables are set.
 
 ## Where things are
 

@@ -9,7 +9,8 @@ best is the reference optimum of the design's evaluation cases; ``regret`` is re
 the adapter refuses candidates that break a rule of the model before they are simulated. Every
 candidate and the baseline run on the same ``n_scenarios`` draws of the study's parameters (common
 random numbers, a Latin hypercube); the objective (``workflows.objectives``) is computed per member
-and averaged over the scenarios, which ranks the candidates. A candidate is feasible when at least
+and averaged over the scenarios, which ranks the candidates (highest first; lowest first for an objective
+with ``sense = "min"``, such as a cost, whose margins and gains are then reductions). A candidate is feasible when at least
 ``feasible_share`` of its scenarios ran and kept every constraint (bounds on observed quantities at
 all report times). A member is named after its realization, so a study run again with other
 decision values reuses every member it already simulated (the baseline among them).
@@ -297,6 +298,13 @@ def grid_plan(spec: StudySpec, adapter, geometry: dict | None = None) -> dict:
         for q in dict.fromkeys(quantities)
         if q not in observed
     ]
+    # an adapter that declares what it observes refuses other names before a member runs
+    known = getattr(adapter, "observables", None)
+    if known and (unknown := sorted(observed - set(known))):
+        module = type(adapter).__module__
+        problems.append(
+            f"$.observations: {module} does not observe {unknown}; it observes {sorted(known)}"
+        )
     if reason := adapter.infeasible(d.get("baseline", {})):
         problems.append(f"$.design.baseline: {reason}")
     if problems:
@@ -357,11 +365,12 @@ def _stats(rows: list, n_scenarios: int, share: float) -> dict:
     return out
 
 
-def _paired(rows: list, other: list) -> dict | None:
-    """Mean and standard error of the objective difference over the scenarios both ran."""
+def _paired(rows: list, other: list, sign: float = 1.0) -> dict | None:
+    """Mean and standard error of the objective difference over the scenarios both ran, times
+    ``sign`` (-1 for a minimized objective: a better first candidate gives a positive margin)."""
     a = {r["scenario"]: r["value"] for r in rows if "value" in r}
     b = {r["scenario"]: r["value"] for r in other if "value" in r}
-    diff = np.array([a[k] - b[k] for k in a if k in b])
+    diff = sign * np.array([a[k] - b[k] for k in a if k in b])
     if not diff.size:
         return None
     se = float(diff.std(ddof=1) / np.sqrt(diff.size)) if diff.size > 1 else None
@@ -392,6 +401,7 @@ def run_grid(spec: StudySpec, study_root, executor=None, resume: bool = True) ->
         else {"workflow_run_hash": spec.workflow_run_hash()}
     )
     scenarios, (objective, params) = plan["scenarios"], plan["objective"]
+    sign = -1.0 if getattr(objective, "sense", "max") == "min" else 1.0
     groups = [("base", dict(d.get("baseline", {})))] + [
         (f"c{i:04d}", c["decisions"])
         for i, c in enumerate(plan["candidates"])
@@ -479,11 +489,14 @@ def run_grid(spec: StudySpec, study_root, executor=None, resume: bool = True) ->
         **_stats(rows["base"], len(scenarios), share),
     }
     ranked = sorted(
-        (e for e in table if e["feasible"] and "mean" in e), key=lambda e: -e["mean"]
+        (e for e in table if e["feasible"] and "mean" in e),
+        key=lambda e: -sign * e["mean"],
     )
     best = ranked[0] if ranked else None
     second = (
-        _paired(ranked[0]["members"], ranked[1]["members"]) if len(ranked) > 1 else None
+        _paired(ranked[0]["members"], ranked[1]["members"], sign)
+        if len(ranked) > 1
+        else None
     )
     brief = (
         "candidate",
@@ -499,6 +512,7 @@ def run_grid(spec: StudySpec, study_root, executor=None, resume: bool = True) ->
     attempts = [e for e in store.events() if e.get("stage") == "member"]
     summary = {
         "objective": d["objective"],
+        "sense": "min" if sign < 0 else "max",
         "constraints": constraints,
         "feasible_share": share,
         "n_candidates": len(plan["candidates"]),
@@ -523,7 +537,9 @@ def run_grid(spec: StudySpec, study_root, executor=None, resume: bool = True) ->
         "baseline": {
             k: baseline[k] for k in ("decisions", "feasible", *full) if k in baseline
         },
-        "gain_over_baseline": _paired(best["members"], rows["base"]) if best else None,
+        "gain_over_baseline": _paired(best["members"], rows["base"], sign)
+        if best
+        else None,
         "refused": [
             {"decisions": c["decisions"], "reason": c["refused"]}
             for c in plan["candidates"]
