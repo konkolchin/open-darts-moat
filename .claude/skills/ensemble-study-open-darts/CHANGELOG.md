@@ -1,5 +1,7 @@
 # ensemble-study-open-darts
 
+- 0.4 (2026-10-24): `workflows.adapters.egs` (EGS doublets of the fevro model) among the adapters,
+  with `geothermal-knowledge` to read first.
 - 0.3 (2026-10-15): `LogPermField` `range_m` stated as an e-folding length (practical range
   3·`range_m`); no S2 from `second_order`; a `GeostatField` seed in Morris and Saltelli designs,
   indices without intervals, `energy_fraction` not written; the BHP-limit flag by the

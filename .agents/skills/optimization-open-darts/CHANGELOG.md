@@ -1,5 +1,12 @@
 # optimization-open-darts
 
+- 0.4 (2026-10-24): `references/egs.md` for EGS doublets (`workflows.adapters.egs`, fevro): keys,
+  site cards, one stage per fluid, baseline, the minimized `lcoe`, the injector cap, refusals and
+  failures, what the adapter does not compute, compute, a `study.json`; grid.md: `lcoe` and
+  `sense` (min ranks lowest first, gains are reductions); `geothermal-knowledge` named for EGS
+  design; from the EGS agent runs: refine on the levels the question allows, report counts and
+  failures from the summary files (a crash retried on CPU shows only in `n_attempts_total`), one
+  study at a time beside a local LLM, never stop the shared MPS daemon.
 - 0.3 (2026-10-15): `feasible_share` has no sampling margin, and grid.md maps a chance constraint
   of the knowledge skill to it; members held at a cap are not counted by the summary, the agent
   counts them from the members' `range` in `candidates.json` (the delivered-mass gate on the

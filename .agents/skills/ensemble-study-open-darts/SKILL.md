@@ -92,6 +92,7 @@ Adapters (`model.adapter` in `study.json`): `workflows.adapters.brugge_proxy` (`
 `workflows.adapters.testbench` (Egg and Johansen of a testbench checkout, `model_dir` =
 `<testbench>/models/egg` or `.../johansen`, needs `TESTBENCH_STORE`; `$WORKFLOWS_TESTBENCH` in
 `model_dir` is expanded), `workflows.adapters.georising` (geothermal doublet `models/GeoRising`),
+`workflows.adapters.egs` (EGS doublets in a fevro `model_dir`; read `geothermal-knowledge` first),
 and the adapters of the application repository (`clrm.adapters.johansen4d`: Johansen with seismic
 maps). The realization keys and the observed quantities of the testbench and doublet adapters are
 listed in their module docstrings (Brugge proxy: `workflows/docs/study-substrate.md`); read them

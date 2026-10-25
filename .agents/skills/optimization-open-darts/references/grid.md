@@ -31,6 +31,7 @@ near faults, the UNISIM BHP limits, not the Johansen cap: Rules) and the simulat
 | `final` | `terms` `{"<well>:<quantity>": weight}` | weighted sum at the last report time: cumulative masses and in-place quantities (Johansen `INJ:co2_injected_kg` and `INJ:co2_mass_fault_columns_kg`; CO2-WAG `FIELD:co2_stored_t`); weights also scale units (1e-9: kg to Mt) |
 | `cumulative` | `terms` as above | weighted time integrals of rates over the report times; weights carry the sign of the rates as the adapter reports them (open-DARTS producer rates, Brugge proxy: negative; Eclipse vectors, Egg WOPR: positive) |
 | `heat_npv` (doublet adapter) | prices, discount rate, costs (defaults: Willems et al. 2017; docstring) | net present value in million euro over the report times, with CAPEX, heat, pump, OPEX and lifetime as details |
+| `lcoe` (EGS adapter) | `market` (`"EU"` default, `"US"`) | levelized cost of electricity in EUR/MWh, NOAK, minimized (`references/egs.md`) |
 
 Every quantity named in `terms` or `constraints` must be in `observations` (wells x quantities).
 `heat_npv` needs `INJ`, `PRD` x `BHP`, `BHT`. An objective over time (NPV, cumulatives) is
@@ -64,10 +65,14 @@ report times and scenarios),
 `best_minus_second` and `gain_over_baseline` (paired differences over the common
 scenarios: mean and `se`), `baseline` (as `best`, with `feasible`: a current configuration that breaks
 a constraint is reported as such), `refused`, `objective_errors`, `n_attempts` (this run),
-`n_attempts_total` and `member_s_total` (all runs of the folder). `candidates.json` holds every
+`n_attempts_total` and `member_s_total` (all runs of the folder); `n_failed` counts members that
+failed after their retries, so a crash retried successfully (a GPU member rerun on CPU) shows only
+as `n_attempts_total` above `n_members` and in `journal.jsonl`. `candidates.json` holds every
 candidate with its members (value, violations, `final`, and `range` over the member's report
 times). A member is named after its realization (`m<hash>`). Observe the quantities the question
-asks for (a sweep efficiency, a pressure) so that they appear in `final`.
+asks for (a sweep efficiency, a pressure) so that they appear in `final`. `sense` is `max`, or `min`
+for a minimized objective (`lcoe`): candidates then rank lowest first, and `best_minus_second` and
+`gain_over_baseline` are reductions, positive when the best is lower.
 
 ## Rules
 

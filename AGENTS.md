@@ -35,6 +35,7 @@
 - Property-field priors (`geology-knowledge`, `geomodel-open-darts` for `GeostatField`) and time-lapse seismic (`seismic-monitoring-knowledge`, `seismic-monitoring-clrm`) are skills of the application repository agentic-clrm (`.agents/skills`); load them from there for such studies.
 - Use `$data-assimilation-knowledge` before any history match or calibration, then `$history-matching-open-darts` to run ES-MDA (well and map data) or the adjoint spike.
 - Use `$optimization-knowledge` before any placement or control optimization, then `$optimization-open-darts` to run the search.
+- Use `$geothermal-knowledge` (with `$optimization-knowledge` or `$reservoir-simulation-knowledge`) before any EGS design, uncertainty or optimization study, then the tooling skill (`$optimization-open-darts` or `$ensemble-study-open-darts`).
 
 ### Knowledge and tooling skills
 
