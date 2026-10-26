@@ -1,5 +1,9 @@
 # history-matching-open-darts
 
+- 0.5 (2026-10-25): `observations.map_times` (maps at the vintages only, dense well series beside
+  them), `sigma_abs` per quantity or series, hm-esmda design keys and values checked when the spec
+  is loaded; the Johansen-4D and SPE11B-4D twins at 600 members and 8 steps with observation wells
+  (Johansen) and well series every 2.5 years.
 - 0.4 (2026-10-18): well series are no longer tapered by the Gaspari-Cohn localization (a pressure has no
   distance scale; the map elements keep it); open-darts-flash in the dependency lock and its libraries in
   the engine fingerprint (member keys of studies run before differ); the SPE11B-4D case of agentic-clrm

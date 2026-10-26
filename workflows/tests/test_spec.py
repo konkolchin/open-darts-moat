@@ -181,5 +181,121 @@ class StudySpecTests(unittest.TestCase):
         self.assertEqual(result.engine_stats, {})
 
 
+class ObservationContractTests(unittest.TestCase):
+    def joint(self, **obs) -> dict:
+        data = make_spec(workflow="hm-esmda", design={"ne": 4, "n_steps": 2}).to_dict()
+        data["observations"] = {
+            "wells": ["INJ", "OBS1"],
+            "quantities": ["bhp", "sg"],
+            "report_times": [365.25, 730.5, 1095.75],
+            "sigma_abs": {"bhp": 1.0, "sg": 0.05},
+            "maps": {"SEIS:dip": {"sigma_abs": 0.005}},
+            "map_times": [730.5, 1095.75],
+            **obs,
+        }
+        return data
+
+    def test_map_times_and_series_noise_validate(self):
+        spec = StudySpec.from_dict(self.joint())
+        self.assertEqual(spec.observations.vintages(), [1, 2])
+        self.assertEqual(spec.to_dict()["observations"]["map_times"], [730.5, 1095.75])
+        problems = [
+            ({"map_times": [500.0]}, "not one of the report times"),
+            ({"map_times": [1095.75, 730.5]}, "strictly increasing"),
+            ({"sigma_abs": {"bhp": 1.0}}, "no noise for the series"),
+            ({"sigma_abs": {"INJ:bhp": 1.0, "sg": 0.05}}, "['OBS1:bhp']"),
+            ({"sigma_abs": {"bhp": 1.0, "sg": 0.05, "rate": 1.0}}, "neither observed"),
+            (
+                {"sigma_abs": {"bhp": 1.0, "sg": 0.05, "P9:bhp": 1.0}},
+                "neither observed",
+            ),
+            # a malformed quantity is a schema problem, not a crash of the noise rules
+            (
+                {"quantities": [{"name": "bhp"}], "sigma_abs": {"bhp": 1.0}},
+                "quantities",
+            ),
+        ]
+        series = StudySpec.from_dict(
+            self.joint(sigma_abs={"bhp": 0.25, "INJ:bhp": 1.0, "sg": 0.05})
+        )
+        self.assertEqual(series.observations.sigma_abs["INJ:bhp"], 1.0)
+        for change, text in problems:
+            with self.assertRaises(SpecError) as caught:
+                StudySpec.from_dict(self.joint(**change))
+            self.assertIn(text, str(caught.exception))
+
+    def test_map_time_is_the_nearest_report_time(self):
+        spec = StudySpec.from_dict(
+            self.joint(
+                report_times=[1.0, 1.0000000005, 2.0], map_times=[1.0000000005, 2.0]
+            )
+        )
+        self.assertEqual(spec.observations.vintages(), [1, 2])
+        # a contract built in code is not validated: repeated map times still raise
+        spec.observations.map_times = [2.0, 2.0]
+        with self.assertRaises(ValueError):
+            spec.observations.vintages()
+
+    def test_specs_without_map_times_keep_their_identity(self):
+        spec = make_spec()
+        document = spec.to_dict()
+        self.assertNotIn("map_times", document["observations"])
+        self.assertEqual(spec.observations.vintages(), [0, 1])
+        again = StudySpec.from_dict(json.loads(json.dumps(document)))
+        # the identities this spec had before map_times and per-series noise existed
+        self.assertEqual(
+            again.workflow_run_hash(),
+            "3b63a5c87e257bfcab8ce1f049f5c8a8bb9eadaf1cbdd2bd18b845a1c0e4f930",
+        )
+        self.assertEqual(
+            again.truth_generation_hash(PROVENANCE),
+            "2691fb71f673f491880588a9f95712b4ad52cb599c2594a9bf4ae540f0d5a354",
+        )
+
+    def test_esmda_design_keys_are_checked(self):
+        def design(**d):
+            return make_spec(workflow="hm-esmda", design=d).to_dict()
+
+        StudySpec.from_dict(design(ne=60, n_steps=4, localization_length_m=4000.0))
+        StudySpec.from_dict(design(ne=60.0, n_steps=4.0))  # integral numbers, as before
+        StudySpec.from_dict(design(ne=60, n_steps=4, alphas=[28 / 3, 7, 4, 2]))
+        StudySpec.from_dict(
+            design(ne=60, n_steps=4, alphas=4)
+        )  # the default, as before
+        StudySpec.from_dict(design(ne=10**400, n_steps=4))  # no float overflow
+        inf = float("inf")
+        for d, text in (
+            ({"ne": 60, "n_steps": 4, "localisation_length_m": 4000.0}, "unknown keys"),
+            ({"ne": 60}, "$.design.n_steps"),
+            ({"ne": 0, "n_steps": 4}, "$.design.ne"),
+            ({"ne": 60.5, "n_steps": 4}, "$.design.ne"),
+            ({"ne": True, "n_steps": 4}, "$.design.ne"),
+            ({"ne": 60, "n_steps": 4, "alphas": 2}, "nor the integer n_steps"),
+            ({"ne": 60, "n_steps": 2, "alphas": [1.0, inf]}, "$.design.alphas"),
+            (
+                {"ne": 60, "n_steps": 4, "alphas": [4, 4, 4]},
+                "one positive inflation factor",
+            ),
+            (
+                {"ne": 60, "n_steps": 4, "alphas": [2, 2, 2, 2]},
+                "inverses must sum to 1",
+            ),
+            (
+                {"ne": 60, "n_steps": 4, "localization_length_m": -600.0},
+                "$.design.localization_length_m",
+            ),
+            ({"ne": 60, "n_steps": 4, "bounds_sigma": 0}, "$.design.bounds_sigma"),
+            ({"ne": 60, "n_steps": 4, "bounds_sigma": None}, "$.design.bounds_sigma"),
+            ({"ne": 60, "n_steps": 4, "bounds_sigma": inf}, "$.design.bounds_sigma"),
+            (
+                {"ne": 60, "n_steps": 4, "localization_length_m": inf},
+                "$.design.localization_length_m",
+            ),
+        ):
+            with self.assertRaises(SpecError) as caught:
+                StudySpec.from_dict(design(**d))
+            self.assertIn(text, str(caught.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

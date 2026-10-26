@@ -3,7 +3,7 @@
 The parameter vector of the smoother is the field's score vector (``GeostatField``) or its log10
 values (``LogPermField``); the realization of a member follows from the family (``physical``, or
 ``10 ** x``). Data are the well series of the observation contract and, when declared, its map
-quantities (one vector per report time, a reduced attribute map of a vintage). The errors of a
+quantities (one vector per map time, a reduced attribute map of a vintage). The errors of a
 map vintage are correlated: a Gaussian covariance with the practical range ``noise_range_m``
 (0.05 at that distance) plus an independent share ``MAP_NUGGET`` per element. The update whitens
 the map data with the symmetric inverse square root of that covariance, so it assumes the errors
@@ -69,14 +69,18 @@ def gaspari_cohn(distance: np.ndarray, length: float) -> np.ndarray:
 
 class ObservationLayout:
     """Fixed order of the observation vector: well series by (well, quantity, report time), then
-    map quantities by (quantity, report time, element). An entry is ``(key, k, j)`` with the
-    element ``j`` -1 for a well series; ``map_sizes`` gives the elements of each map quantity."""
+    map quantities by (quantity, map time, element). An entry is ``(key, k, j)`` with ``k`` the
+    index of the report time and the element ``j`` -1 for a well series; ``map_sizes`` gives the
+    elements of each map quantity. An adapter returns a map quantity as one vector per map time
+    (``ObservationSpec.map_times``, every report time without it)."""
 
     def __init__(self, observation: ObservationSpec, map_sizes: dict | None = None):
         self.observation = observation
         times = list(observation.report_times)
         n_train = max(1, int(round(len(times) * (1.0 - observation.held_out_fraction))))
         self.map_sizes = {k: int(v) for k, v in (map_sizes or {}).items()}
+        self.vintages = observation.vintages()  # report-time index of each map time
+        self.map_position = {k: m for m, k in enumerate(self.vintages)}
         self.entries = [
             (f"{w}:{q}", k, -1)
             for w in observation.wells
@@ -87,9 +91,7 @@ class ObservationLayout:
             if key not in self.map_sizes:
                 raise ValueError(f"map quantity {key!r} has no size (not observed yet)")
             self.entries += [
-                (key, k, j)
-                for k in range(len(times))
-                for j in range(self.map_sizes[key])
+                (key, k, j) for k in self.vintages for j in range(self.map_sizes[key])
             ]
         self.train = np.array([k < n_train for (_, k, _) in self.entries])
         self.is_map = np.array([j >= 0 for (_, _, j) in self.entries])
@@ -109,9 +111,14 @@ class ObservationLayout:
 
     def vector(self, observed: dict) -> np.ndarray:
         values = observed["values"]
+        for key in self.observation.maps:
+            if len(values[key]) != len(self.vintages):
+                raise ValueError(
+                    f"{key}: {len(values[key])} map vectors for {len(self.vintages)} map times"
+                )
         return np.array(
             [
-                values[key][k] if j < 0 else values[key][k][j]
+                values[key][k] if j < 0 else values[key][self.map_position[k]][j]
                 for (key, k, j) in self.entries
             ],
             dtype=float,
@@ -128,10 +135,21 @@ class ObservationLayout:
         return np.array(out, dtype=float)
 
     def sigma(self, clean: np.ndarray) -> np.ndarray:
-        """Per entry: ``max(sigma_abs, sigma_rel * |d|, sigma_floor)`` for well series, the
-        declared ``sigma_abs`` of a map quantity for its elements."""
+        """Per entry: ``max(sigma_abs, sigma_rel * |d|, sigma_floor)`` for well series (from a
+        mapping: the series' own value, else its quantity's), the declared ``sigma_abs`` of a map
+        quantity for its elements."""
         obs = self.observation
-        sigma = np.full(clean.shape, obs.sigma_abs or 0.0, dtype=float)
+        if isinstance(obs.sigma_abs, dict):
+            m = obs.sigma_abs
+            sigma = np.zeros(len(self.entries))
+            for n, (key, _, j) in enumerate(self.entries):
+                if j < 0:
+                    value = m.get(key, m.get(key.split(":", 1)[1]))
+                    if value is None:
+                        raise ValueError(f"sigma_abs has no noise for {key}")
+                    sigma[n] = value
+        else:
+            sigma = np.full(clean.shape, obs.sigma_abs or 0.0, dtype=float)
         if obs.sigma_rel:
             sigma = np.maximum(sigma, obs.sigma_rel * np.abs(clean))
         sigma = np.maximum(sigma, obs.sigma_floor)
@@ -181,7 +199,7 @@ class ObservationLayout:
             if corr is None:
                 continue
             factor = np.linalg.cholesky(corr)
-            for k in range(len(self.times)):
+            for k in self.vintages:
                 rows = self._vintage_rows(key, k)
                 noise[rows] = factor @ rng.standard_normal(len(rows))
         return noise
@@ -198,10 +216,23 @@ class ObservationLayout:
             values, vectors = np.linalg.eigh(corr)
             root = (vectors / np.sqrt(values)) @ vectors.T
             white = np.eye(len(self.entries)) if white is None else white
-            for k in range(len(self.times)):
+            for k in self.vintages:
                 rows = self._vintage_rows(key, k)
                 white[np.ix_(rows, rows)] = root
         return white
+
+
+def taper(layout, geometry, centroids, length: float, entries=None) -> np.ndarray:
+    """Gaspari-Cohn localization matrix (cells x entries) on the horizontal distance between the
+    cell centroids and each map element; the well series are not tapered (1). ``entries`` (a
+    boolean mask over the layout) keeps only those columns, e.g. the assimilated data."""
+    keep = np.ones(len(layout.entries), dtype=bool) if entries is None else entries
+    xy = np.asarray(centroids, dtype=float)[:, :2]
+    positions = layout.positions(geometry)[keep]
+    dist = np.sqrt(((xy[:, None, :] - positions[None, :, :]) ** 2).sum(axis=2))
+    out = gaspari_cohn(dist, float(length))
+    out[:, ~layout.is_map[keep]] = 1.0
+    return out
 
 
 class FieldModel:
@@ -452,7 +483,10 @@ def run_esmda(spec: StudySpec, study_root, executor=None, resume: bool = True) -
     history = {"data": [], "params": []}
 
     white = layout.whitening(geometry)
-    white = None if white is None else white[np.ix_(train, train)]
+    if white is not None and (train & layout.is_map).any():
+        white = white[np.ix_(train, train)]
+    else:  # no map datum assimilated: none declared, or every vintage held out
+        white = None
 
     def forward_all(params):
         return np.array([layout.vector(o) for o in forward_raw(params)])
@@ -462,16 +496,12 @@ def run_esmda(spec: StudySpec, study_root, executor=None, resume: bool = True) -
         history["data"].append(full)
         return full[:, train] if white is None else full[:, train] @ white.T
 
-    localization = None
     length = d.get("localization_length_m")
-    if length:
-        centroids = field.centroids[:, :2]
-        positions = layout.positions(geometry)[train]
-        dist = np.sqrt(
-            ((centroids[:, None, :] - positions[None, :, :]) ** 2).sum(axis=2)
-        )
-        localization = gaspari_cohn(dist, float(length))
-        localization[:, ~layout.is_map[train]] = 1.0  # well series: no distance scale
+    localization = (
+        taper(layout, geometry, field.centroids, float(length), train)
+        if length
+        else None
+    )
 
     def clip(models):
         np.clip(models, lo, hi, out=models)
@@ -538,9 +568,10 @@ def run_esmda(spec: StudySpec, study_root, executor=None, resume: bool = True) -
         }
         if layout.is_map.any():
             maps = train & layout.is_map
-            step["chi2_train_maps"] = gates.chi2(
-                data[:, maps], d_obs[maps], sigma[maps]
-            )
+            if maps.any():  # none when every vintage is held out
+                step["chi2_train_maps"] = gates.chi2(
+                    data[:, maps], d_obs[maps], sigma[maps]
+                )
             for name, mask in (("train", train & plume), ("held_out", held & plume)):
                 if not mask.any():
                     continue

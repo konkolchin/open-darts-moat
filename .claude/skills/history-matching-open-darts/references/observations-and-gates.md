@@ -2,13 +2,20 @@
 
 `observations` in the spec: `wells`, `quantities` (`oil_rate`, `wat_rate`, `gas_rate`, `bhp`,
 `bht`, and what the adapter's docstring lists), `report_times` in days, `held_out_fraction`, the
-noise `sigma_abs`, `sigma_rel`, `sigma_floor`, and `maps`: `{"SEIS:dip_rel": {"sigma_abs": 0.005,
-"noise_range_m": 2600}}`, one vector per report time from an adapter that returns maps
-(`seismic-monitoring-clrm`). Values are the adapter's `observe` rows at the report times in the
-simulator's sign convention (production rates are negative on the Brugge proxy); the truth and
-the ensemble use the same convention, so no sign handling is needed in the spec.
-Noise per entry: `max(sigma_abs, sigma_rel·|d|, sigma_floor)` for well series, the map's
-`sigma_abs` for its elements.
+noise `sigma_abs` (one number, or a mapping per quantity or per series, the series' own value
+first: `{"bhp": 0.25, "INJ:bhp": 1.0, "sg": 0.05}`; every observed series needs one, other keys
+are refused),
+`sigma_rel`, `sigma_floor`, and `maps`:
+`{"SEIS:dip_rel": {"sigma_abs": 0.005, "noise_range_m": 2600}}`, one vector per map time from an
+adapter that returns maps (`seismic-monitoring-clrm`); `map_times` (days, an increasing subset
+of `report_times`; default every report time) are the vintages, so the well series can be as dense
+as `data-assimilation-knowledge` asks while the maps are taken at the surveys. The held-out split
+is by report time, so a vintage after the last assimilated report time is held out. Values are
+the adapter's `observe` rows at the report times in the simulator's sign convention (production
+rates are negative on the Brugge proxy); the truth and the ensemble use the same convention, so no
+sign handling is needed in the spec.
+Noise per entry: `max(sigma_abs, sigma_rel·|d|, sigma_floor)` for well series (the series' or
+else the quantity's `sigma_abs`), the map's `sigma_abs` for its elements.
 
 `noise_range_m` is the practical range r of the error correlation between the elements of one
 vintage of a map quantity: 0.95·exp(-3d²/r²) (0.05 of that share at r) plus an independent 5 %
@@ -34,7 +41,7 @@ gates of `data-assimilation-knowledge` (a rising parameter error of a twin is no
 | Key | What the tool computes | Gate of `data-assimilation-knowledge` |
 |---|---|---|
 | `chi2_train` | mean over members of the reduced chi² on all training data together | training misfit (defined there as the member median, per well and data type) |
-| `chi2_train_maps` | the same on the map part of the training data | training misfit of the maps |
+| `chi2_train_maps` | the same on the map part of the training data (absent when every vintage is held out) | training misfit of the maps |
 | `held_out_rmse` | normalized RMSE of the ensemble mean on the held-out data | held-out error |
 | `coverage80_held_out` | share of held-out data inside the 80 % band of the predictive distribution (every member blurred by its noise) | coverage |
 | `spread_ratio` | mean posterior over mean prior standard deviation of all parameters, far from the data included | spread ratio (defined there near the data) |
@@ -69,7 +76,8 @@ report them as not computed.
 `directions_above_noise` (the count of squared singular values s² above 1 of the noise-whitened
 prior-predictive spread), `largest_s2` and `dof_signal` (the degrees of freedom for signal,
 Σ s²/(1+s²)), as `data-assimilation-knowledge` defines and reads them; a map quantity of the
-Johansen-4D twins has 588 training elements against 100 members.
+Johansen-4D twins of protocol v2 has 588 training elements (three vintages of 196 blocks) against
+600 members.
 The global gates are dominated by the quiet map elements; read the plume-region gates for the maps.
 
 Report all of them; their reading and the remedies are in `data-assimilation-knowledge`.

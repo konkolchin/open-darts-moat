@@ -363,7 +363,7 @@ def analyze(study_root: str | Path) -> dict:
         if len(missing) < len(rows)
         else []
     )
-    # map quantities (a vector per report time) have no percentiles
+    # map quantities (a vector per map time) have no percentiles
     keys = [k for k in keys if k not in spec.observations.maps]
     for key in keys:
         matrix = np.array(

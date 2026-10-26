@@ -196,7 +196,9 @@ class ModelAdapter(abc.ABC):
 
     @abc.abstractmethod
     def observe(self, model, observation: ObservationSpec | None) -> dict:
-        """Return ``{"time": [...], "values": {"<well>:<quantity>": [...]}}`` at the report times."""
+        """Return ``{"time": [...], "values": {"<well>:<quantity>": [...]}}`` at the report times;
+        a map quantity of ``observation.maps`` is one vector per map time
+        (``observation.vintages()``: indices of the report times that are vintages)."""
 
     def cost_hint(self) -> tuple:
         return self.member_seconds

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -112,22 +113,57 @@ class ParameterSpec:
 class ObservationSpec:
     """Observation contract: which well quantities, at which report times, with which noise.
 
-    ``maps`` names the map quantities an adapter returns as one vector per report time (a reduced
-    attribute map of a vintage), each with its own absolute noise and the practical range of its
-    lateral correlation within a vintage (Gaussian, 0.05 at that distance, on all but the
-    independent share ``esmda.MAP_NUGGET``), which a twin truth draws and the update assumes:
-    ``{"SEIS:dip_rel": {"sigma_abs": 0.005, "noise_range_m": 2600}}``. Ensemble analysis skips
-    them; history matching assimilates them.
+    ``sigma_abs`` is one absolute noise for every well quantity, or a mapping from a quantity or a
+    well series to its noise, a series' own value before its quantity's
+    (``{"bhp": 0.25, "INJ:bhp": 1.0, "sg": 0.05}``). ``maps`` names the map
+    quantities an adapter returns as one vector per map time (a reduced attribute map of a
+    vintage), each with its own absolute noise and the practical range of its lateral correlation
+    within a vintage (Gaussian, 0.05 at that distance, on all but the independent share
+    ``esmda.MAP_NUGGET``), which a twin truth draws and the update assumes:
+    ``{"SEIS:dip_rel": {"sigma_abs": 0.005, "noise_range_m": 2600}}``. ``map_times`` are the
+    report times that are vintages (a subset of ``report_times``; None: every report time), so
+    well series can be dense while the maps are taken at the surveys. Ensemble analysis skips
+    the maps; history matching assimilates them.
     """
 
     wells: list
     quantities: list
     report_times: list
     held_out_fraction: float = 0.2
-    sigma_abs: float | None = None
+    sigma_abs: float | dict | None = None
     sigma_rel: float | None = None
     sigma_floor: float = 1e-12
     maps: dict = field(default_factory=dict)
+    map_times: list | None = None
+
+    def vintages(self) -> list:
+        """Indices into ``report_times`` of the map times (every report time without
+        ``map_times``); ValueError unless they are increasing report times."""
+        if self.map_times is None:
+            return list(range(len(self.report_times)))
+        index = [_time_index(self.report_times, t) for t in self.map_times]
+        if any(b <= a for a, b in zip(index, index[1:], strict=False)):
+            raise ValueError(f"map_times {self.map_times} are not increasing")
+        return index
+
+    def to_dict(self) -> dict:
+        """The contract as a document; ``map_times`` only when set, so that the identities of
+        specs written before it existed do not change."""
+        out = asdict(self)
+        if out["map_times"] is None:
+            del out["map_times"]
+        return out
+
+
+def _time_index(times: list, t: float) -> int:
+    """Index of the report time nearest to ``t``, which must equal it to 1e-9 relative;
+    ValueError if none does."""
+    if times:
+        k = min(range(len(times)), key=lambda i: abs(float(times[i]) - float(t)))
+        r = float(times[k])
+        if abs(r - float(t)) <= 1e-9 * max(1.0, abs(r)):
+            return k
+    raise ValueError(f"map time {t} is not a report time")
 
 
 @dataclass
@@ -197,7 +233,10 @@ class StudySpec:
     spec_version: int = SPEC_VERSION
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        out = asdict(self)
+        if self.observations is not None:
+            out["observations"] = self.observations.to_dict()
+        return out
 
     @classmethod
     def from_dict(cls, data: dict, rules: bool = True) -> StudySpec:
@@ -265,7 +304,7 @@ class StudySpec:
             "spec_version": self.spec_version,
             "model": asdict(self.model),
             "parameters": [asdict(p) for p in self.parameters],
-            "observations": asdict(self.observations) if self.observations else None,
+            "observations": self.observations.to_dict() if self.observations else None,
             "reference": self.reference,
             "seed_root": self.seed_root,
             "provenance": {k: provenance[k] for k in TRUTH_PROVENANCE_KEYS},
@@ -336,7 +375,11 @@ STUDY_SCHEMA: dict = {
                     "minimum": 0,
                     "exclusiveMaximum": 1,
                 },
-                "sigma_abs": {"type": ["number", "null"], "minimum": 0},
+                "sigma_abs": {
+                    "type": ["number", "null", "object"],
+                    "minimum": 0,
+                    "additionalProperties": {"type": "number", "minimum": 0},
+                },
                 "sigma_rel": {"type": ["number", "null"], "minimum": 0},
                 "sigma_floor": {"type": "number", "minimum": 0},
                 "maps": {
@@ -350,6 +393,11 @@ STUDY_SCHEMA: dict = {
                             "noise_range_m": {"type": ["number", "null"], "minimum": 0},
                         },
                     },
+                },
+                "map_times": {
+                    "type": ["array", "null"],
+                    "items": {"type": "number"},
+                    "minItems": 1,
                 },
             },
         },
@@ -500,10 +548,115 @@ def _short_message(message: str) -> str:
     return message if len(message) <= 200 else f"{message[:80]} ... {message[-110:]}"
 
 
+HM_ESMDA_DESIGN_KEYS = {
+    "ne",
+    "n_steps",
+    "alphas",
+    "localization_length_m",
+    "bounds_sigma",
+}
+
+
+def _esmda_design_problems(design: dict) -> list:
+    """Keys of an hm-esmda design: the known ones only, ``ne`` and ``n_steps`` positive integers,
+    ``alphas`` one positive inflation factor per step with inverses summing to 1 (or the integer
+    ``n_steps``, the default), a localization length of at least 0 and a positive
+    ``bounds_sigma``, all finite."""
+
+    def real(value) -> bool:  # a finite number, not a bool
+        if isinstance(value, bool):
+            return False
+        return isinstance(value, int) or (
+            isinstance(value, float) and math.isfinite(value)
+        )
+
+    problems = []
+    if unknown := sorted(set(design) - HM_ESMDA_DESIGN_KEYS):
+        problems.append(
+            f"$.design: unknown keys {unknown} for hm-esmda "
+            f"(known: {sorted(HM_ESMDA_DESIGN_KEYS)})"
+        )
+    for key in ("ne", "n_steps"):
+        value = design.get(key)
+        if key not in design:
+            problems.append(f"$.design.{key}: required (a positive integer)")
+        elif not (real(value) and value == int(value) and value >= 1):
+            problems.append(f"$.design.{key}: {value!r} is not a positive integer")
+    alphas, n_steps = design.get("alphas"), design.get("n_steps")
+    if isinstance(alphas, list):
+        if not (all(real(a) and a > 0 for a in alphas) and len(alphas) == n_steps):
+            problems.append(
+                "$.design.alphas: one positive inflation factor per step of n_steps"
+            )
+        elif abs(sum(1.0 / a for a in alphas) - 1.0) > 0.01:
+            problems.append("$.design.alphas: the inverses must sum to 1")
+    elif alphas is not None and not (
+        isinstance(alphas, int) and not isinstance(alphas, bool) and alphas == n_steps
+    ):
+        problems.append(
+            f"$.design.alphas: {alphas!r} is neither a list of factors nor the integer n_steps"
+        )
+    length = design.get("localization_length_m")
+    if length is not None and not (real(length) and length >= 0):
+        problems.append(
+            f"$.design.localization_length_m: {length!r} is not a length >= 0"
+        )
+    bound = design.get("bounds_sigma")
+    if "bounds_sigma" in design and not (real(bound) and bound > 0):
+        problems.append(f"$.design.bounds_sigma: {bound!r} is not a positive number")
+    return problems
+
+
+def _observation_problems(obs: dict, times: list) -> list:
+    """Rules of the observation contract the schema cannot express: map times among the report
+    times, increasing; a noise for every well series and no other keys when ``sigma_abs`` is a
+    mapping."""
+    problems = []
+    map_times = obs.get("map_times")
+    if isinstance(map_times, list) and all(
+        isinstance(t, int | float) for t in map_times
+    ):
+        index = []
+        for t in map_times:
+            try:
+                index.append(_time_index(times, t))
+            except ValueError:
+                problems.append(
+                    f"$.observations.map_times: {t} is not one of the report times"
+                )
+        steps = zip(index, index[1:], strict=False)
+        if len(index) == len(map_times) and any(b <= a for a, b in steps):
+            problems.append("$.observations.map_times: must be strictly increasing")
+    sigma = obs.get("sigma_abs")
+    quantities, wells = obs.get("quantities"), obs.get("wells")
+    if (
+        isinstance(sigma, dict)
+        and isinstance(quantities, list)
+        and isinstance(wells, list)
+        and all(isinstance(name, str) for name in quantities + wells)
+    ):
+        series = {f"{w}:{q}" for w in wells for q in quantities}
+        missing = sorted(
+            name
+            for name in series
+            if name not in sigma and name.split(":", 1)[1] not in sigma
+        )
+        extra = sorted(set(sigma) - set(quantities) - series)
+        if missing:
+            problems.append(
+                f"$.observations.sigma_abs: no noise for the series {missing}"
+            )
+        if extra:
+            problems.append(
+                f"$.observations.sigma_abs: {extra} are neither observed quantities nor series"
+            )
+    return problems
+
+
 def validate(data: dict, rules: bool = True) -> None:
     """Validate a study document against ``STUDY_SCHEMA`` and, with ``rules``, the rules the
-    schema cannot express (report times, design keys and sizes of ensembles and optimizations); a
-    study that already ran is read with the schema only.
+    schema cannot express (report times, map times and the noise mapping, design keys and sizes of
+    ensembles, optimizations and hm-esmda); a study that already ran is read with the schema only.
 
     Raises ``SpecError`` with the problems found (the schema itself is never printed).
     """
@@ -520,6 +673,7 @@ def validate(data: dict, rules: bool = True) -> None:
                 problems.append(
                     "$.observations.report_times: must be positive and strictly increasing (days)"
                 )
+            problems += _observation_problems(obs, times)
         design = data.get("design", {})
         parameters = data.get("parameters")
         n_parameters = len(parameters) if isinstance(parameters, list) else 0
@@ -533,6 +687,8 @@ def validate(data: dict, rules: bool = True) -> None:
             )
         if data.get("workflow") == "ensemble" and isinstance(design, dict):
             problems += _design_problems(design)
+        if data.get("workflow") == "hm-esmda" and isinstance(design, dict):
+            problems += _esmda_design_problems(design)
         if data.get("workflow") == "optimize" and isinstance(design, dict):
             problems += _keys_problems(
                 design, OPTIMIZE_DESIGN_KEYS, "driver", "exhaustive"
