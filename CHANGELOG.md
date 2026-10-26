@@ -1,3 +1,6 @@
+# #.#.# [Future]
+- When the injection composition of a rate-controlled injector changes during a run (e.g. CO2/water switches in WAG), its complete wellhead state is reinitialized (pressure, composition and, in thermal models, temperature or enthalpy), preventing failures caused by a stale injector wellhead state during control switches ([!378](https://gitlab.com/open-darts/open-darts/-/merge_requests/378)). Changing only the injection temperature updates the temperature target enforced during Newton iterations, but does not automatically reinitialize the wellhead temperature or enthalpy in `X` and `Xn`. Single-component injectors also skip this automatic reinitialization.
+
 # 2.1.0 [26-10-2026]
 - **PT evaluation for saturation initialization is now inferred automatically.** `PropertyContainer.compute_saturation(state_pt=None, evaluate_PT_from_PHflash=False)` is now `compute_saturation(state_pt=None)`. When `state_pt` is supplied, PH/PS flash objects automatically use their direct PT evaluation path. **Migration:** `compute_saturation(state, evaluate_PT_from_PHflash=True)` → `compute_saturation(state)`.
 - Add OLGA-style linear IPR support for controlling injectivity/productivity of DFM wells ([!305](https://gitlab.com/open-darts/open-darts/-/merge_requests/305))
