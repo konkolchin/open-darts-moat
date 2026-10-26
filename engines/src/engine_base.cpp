@@ -3104,12 +3104,10 @@ int engine_base::test_assembly(int n_times, int kernel_number, int dump_jacobian
 	timer->node["jacobian assembly"].node["kernel"].timer = 0;
 	timer->node["jacobian assembly"].node["interpolation"].timer = 0;
 
-	// switch constraints if needed
+	// Check well constraints.
+	// Update injector wellhead states when the prescribed injection compositions change.
+	check_constraints_and_update_wellhead_states(deltat);
 
-	for (ms_well *w : wells)
-	{
-		w->check_constraints(deltat, X);
-	}
 	timer->node["jacobian assembly"].start();
 	// evaluate all operators and their derivatives
 	timer->node["jacobian assembly"].node["interpolation"].start();
@@ -3170,6 +3168,15 @@ int engine_base::test_spmv(int n_times, int kernel_number, int dump_result)
 	return 0;
 }
 
+void engine_base::check_constraints_and_update_wellhead_states(value_t deltat)
+{
+	for (ms_well *w : wells)
+	{
+		if (w->check_constraints_and_update_wellhead_state(deltat, X, Xn))
+			copy_wellhead_state_to_device(*w);
+	}
+}
+
 int engine_base::assemble_linear_system(value_t deltat)
 {
 	return assemble_linear_system_with_callback(deltat, {});
@@ -3177,12 +3184,10 @@ int engine_base::assemble_linear_system(value_t deltat)
 
 int engine_base::assemble_linear_system_with_callback(value_t deltat, const std::function<void()>& before_assembly)
 {
-	// switch constraints if needed
+	// Check well constraints.
+	// Update injector wellhead states only when the prescribed injection compositions change.
 	timer->node["jacobian assembly"].start();
-	for (ms_well *w : wells)
-	{
-		w->check_constraints(deltat, X);
-	}
+	check_constraints_and_update_wellhead_states(deltat);
 
 	// evaluate all operators and their derivatives
 	timer->node["jacobian assembly"].node["interpolation"].start();
