@@ -7,28 +7,55 @@ Engines
      operator_set_evaluator_iface, operator_set_gradient_evaluator_iface, property_evaluator_iface
    :show-inheritance:
 
+Linear Solvers
+##############
+
+The :mod:`darts.linear_solvers` package selects and configures the open-source linear
+solvers through typed, documented specification classes. ``spec.build(block_size)``
+produces a configured C++ solver through the solver registry -- the single,
+enum-free way to choose a linear solver from Python. An
+:class:`~darts.linear_solvers.adaptive.AdaptiveSolverSpec` additionally switches the
+solver mid-run according to a policy.
+
+Solver specifications
+*********************
+
+.. automodule:: darts.linear_solvers.specs
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :special-members: __init__
+
+Python-resident solvers (PETSc / Pardiso)
+*****************************************
+
+.. automodule:: darts.linear_solvers.python_solvers
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :special-members: __init__
+
+Adaptive solver switching
+*************************
+
+.. automodule:: darts.linear_solvers.adaptive
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :special-members: __init__
+
+MGR configuration enums
+***********************
+
+.. automodule:: darts.linear_solvers.enums
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 Physics
 #######
 
-.. autoclass:: darts.physics.base.physics_base.PhysicsBase
-   :members:
-   :undoc-members:
-   :show-inheritance:
-   :special-members: __init__
-
-Geothermal
-***********
-
-.. autoclass:: darts.physics.geothermal.physics.Geothermal
-   :members:
-   :undoc-members:
-   :show-inheritance:
-   :special-members: __init__
-
-Super
-******
-
-.. autoclass:: darts.physics.super.physics.Compositional
+.. autoclass:: darts.physics.base.physics.PhysicsBase
    :members:
    :undoc-members:
    :show-inheritance:
@@ -55,7 +82,7 @@ Poromechanics
 Properties
 ***********
 
-.. automodule:: darts.physics.super.property_container
+.. automodule:: darts.physics.base.property_container
    :members:
    :undoc-members:
    :show-inheritance:
@@ -127,7 +154,7 @@ Kinetics Properties
 Operators
 *********
 
-.. automodule:: darts.physics.super.operator_evaluator
+.. automodule:: darts.physics.base.operator_evaluator
    :members:
    :undoc-members:
    :show-inheritance:
@@ -137,6 +164,12 @@ Models
 ######
 
 .. autoclass:: darts.models.darts_model.DartsModel
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :special-members: __init__
+
+.. autoclass:: darts.models.dfm_model.DFMWellModel
    :members:
    :undoc-members:
    :show-inheritance:

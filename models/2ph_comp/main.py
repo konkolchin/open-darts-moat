@@ -5,7 +5,7 @@ import numpy as np
 from darts.engines import redirect_darts_output
 from model import Model
 
-from darts.physics.base.operators_base import PropertyOperators as props
+from darts.physics.base.operator_evaluator import PropertyOperators as props
 
 
 def parse_args():
@@ -71,8 +71,8 @@ if __name__ == '__main__':
     args = parse_args()
     redirect_darts_output(f'run_{args.transport_scheme}.log')
     n = Model(transport_scheme=args.transport_scheme, nx=args.nx, runtime=args.runtime)
-    # n.params.linear_type = n.params.linear_solver_t.cpu_superlu
-    n.init()
+    n.init(platform=args.platform)
+    # n.physics.engine.print_linear_system = True
     n.set_output()
 
     n.run(args.runtime)
@@ -81,7 +81,7 @@ if __name__ == '__main__':
 
     n.output.store_well_time_data(save_output_files=True)
     if not args.no_plots:
-        n.output.plot_well_time_data(phase_volumetric_rates=True)
+        n.output.plot_well_time_data(phase_volumetric_rate=True)
 
     if not args.no_plots:
         Xn = np.array(n.physics.engine.X, copy=False)

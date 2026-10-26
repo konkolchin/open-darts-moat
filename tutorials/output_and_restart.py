@@ -13,7 +13,7 @@ import importlib.util
 
 from darts.tools.hdf5_tools import *
 from darts.engines import value_vector, redirect_darts_output
-from darts.physics.base.operators_base import PropertyOperators as props
+from darts.physics.base.operator_evaluator import PropertyOperators as props
 from darts.print_build_info import *
 
 #%%
@@ -155,7 +155,7 @@ for mdir in accepted_dirs:
     time_data_dict = n.output.store_well_time_data(save_output_files=True)
 
     # plot well time data
-    n.output.plot_well_time_data(phase_volumetric_rates=True)
+    n.output.plot_well_time_data(phase_volumetric_rate=True)
 
     """ ------------------------ POST PROCESSING ------------------------ """
     m = model.Model() # a new model

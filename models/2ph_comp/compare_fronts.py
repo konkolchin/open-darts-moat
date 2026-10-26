@@ -1,4 +1,6 @@
-"""Run and visualize matched SPU/WENO2 front-propagation experiments."""
+"""
+Run and visualize matched SPU/WENO2 front-propagation experiments.
+"""
 
 import argparse
 import csv
@@ -14,6 +16,8 @@ import numpy as np
 from darts.engines import redirect_darts_output, sim_params
 from model import Model
 from scipy.signal import find_peaks, peak_widths
+
+from darts.linear_solvers import SuperLUSolverSpec
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
@@ -43,7 +47,7 @@ def _run_summary(
     wall_seconds: float,
 ) -> dict:
     engine = model.physics.engine
-    stat = engine.stat
+    stat = model.nonlinear_solver.stats
     return {
         "scheme": scheme,
         "linear_solver": linear_solver,
@@ -87,7 +91,9 @@ def simulate(args: argparse.Namespace) -> None:
     redirect_darts_output(str(output_dir / "darts_native.log"))
     model = Model(transport_scheme=args.scheme, nx=args.nx, runtime=args.runtime)
     if args.linear_solver == "superlu":
-        model.params.linear_type = sim_params.linear_solver_t.cpu_superlu
+        model.linear_solver.spec = SuperLUSolverSpec(
+            proprietary_linear_type=sim_params.linear_solver_t.cpu_superlu
+        )
 
     started = time.perf_counter()
     try:
@@ -111,7 +117,7 @@ def simulate(args: argparse.Namespace) -> None:
                 verbose=0,
             )
             previous_target = float(target)
-            stat = model.physics.engine.stat
+            stat = model.nonlinear_solver.stats
             print(
                 f"[{args.scheme}] report {report_index:03d}/{len(targets):03d} "
                 f"t={target:g} d, TS={stat.n_timesteps_total}, "

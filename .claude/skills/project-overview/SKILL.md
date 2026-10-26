@@ -11,7 +11,7 @@ When the planned work leads to build, install, test, debug, docs, or lint comman
 ## Steps
 
 1. Read `references/project-overview.md` to identify the relevant subsystem.
-2. Map requested changes to concrete paths (`darts/`, `engines/`, `interpolation/`, `discretizer/`, `solvers/`, `models/`, `tests/`, `docs/`).
+2. Map requested changes to concrete paths (`darts/`, `engines/`, `interpolation/`, `discretizer/`, `linear_solvers/`, `models/`, `tests/`, `docs/`).
 3. Confirm the execution path (build, lint, tests) and the session conda environment plan before editing.
 
 ## Conventions
@@ -20,7 +20,10 @@ When the planned work leads to build, install, test, debug, docs, or lint comman
   run tools with the intent of changing EOL style unless the user explicitly
   requests an EOL change.
 - Write Python docstrings with the opening and closing triple quotation marks on separate lines.
-- Document Python input and output arguments with `:param name:`, `:type name:`, `:return:`, and `:rtype:` fields.
+- Put Python argument and return types in function signatures. In docstrings,
+  document behavior, units, constraints, and return meaning with `:param name:`
+  and `:return:` fields only; do not duplicate signature types with `:type` or
+  `:rtype:` fields.
 
 ## Output
 

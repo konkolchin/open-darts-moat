@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 # this is the name of the package: name that will appear if one `pip list` or `pip install open-darts`
 name = "open-darts"
 # This version has to be incremented manually for every new release.
-version = "1.5.0"
+version = "2.0.1"
 authors = [
     {name = "Denis Voskov", email = "D.V.Voskov@tudelft.nl"}
 ]
@@ -19,9 +19,12 @@ readme = "README.md"
 keywords = ["energy transition", "modeling of CO2 sequestration", "geothermal energy production"]
 requires-python = ">=3.10"
 # Here we specify open-darts dependencies, at the moment we do not specify versions of each one of those, but that can be the case.
-
+# Versions pinned only for CI reproducibility (scipy, whose interpolation changes shift the reference results;
+# pandas, whose major versions cannot read the reference pickles)
+# live in .cicd/constraints.txt, not here, so users can install open-darts next to other scipy and pandas versions.
 dependencies = ['numba', 'scipy', 'pandas', 'meshio', 'gmsh<=4.13', 'iapws', 'openpyxl', 'pyevtk', 'matplotlib',
-    'shapely', 'igraph', 'sympy', 'opmcpg', 'xarray', 'netCDF4==1.7.2', 'h5py==3.14.0', 'open-darts-flash==0.12.2', 'phreeqpy']
+    'shapely', 'igraph', 'sympy', 'opmcpg', 'xarray', 'netCDF4==1.7.2', 'h5py==3.14.0', 'open-darts-flash==0.14.0', 'phreeqpy']
+
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE", "LICENSE.md"]
 
@@ -47,11 +50,11 @@ dev = ["ruff", "pre-commit"]
 # running the test suite (pytest):
 test = ["pytest"]
 # linear solver packages using python interface:
-solvers = ["pypardiso"]
+linear_solvers = ["pypardiso"]
 # 3D vizualization
 viz = ['vtk', 'pyvista']
 # install all user related modules
-all = ["open-darts[solvers,viz]"]
+all = ["open-darts[linear_solvers,viz]"]
 
 # add compiled binaries (shared libraries) and some other files
 [tool.setuptools]
@@ -60,10 +63,12 @@ include-package-data = true
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["darts*"]
-exclude = ["discretizer", "engines", "models", "solvers", "docs", "thirdparty"]
+exclude = ["discretizer", "engines", "models", "linear_solvers", "docs", "thirdparty"]
 
 [tool.setuptools.package-data]
 darts = ['*.pyd', '*.so', '*.dll', 'CHANGELOG.md', 'build_info.txt', 'libstdc++.so.6']
+"darts.linear_solvers" = ['*.pyd', '*.so', '*.dll', 'libcudss.so*', 'LICENSE.cuDSS.txt']
+"darts.physics.geomechanics.nucleus_of_strain" = ['*.pyd', '*.so']
 "darts.physics.properties" = ["databases/*"]
 
 # include darts command line interface (cli.py)

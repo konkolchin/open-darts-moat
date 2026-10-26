@@ -1,9 +1,13 @@
-from darts.models.darts_model import DartsModel
+# for regression tests:
+from darts.tools.vtk_io import compare_vtk_with_ref, read_vtk
+# Fault properties compared with the reference solution: local traction and gap,
+# friction coefficient and pressure.
+REF_PROPS = ['f_local', 'g_local', 'mu', 'p']
+REF_TIMESTEP = 1  # reported timestep to compare (the last one of the test configuration)
 
 from model import Model
 from darts.engines import *
 import numpy as np
-import meshio
 import os
 from math import fabs
 
@@ -18,10 +22,10 @@ def run_python(m, days=0, restart_dt=0, log_3d_body_path=0, init_step = False):
     if days:
         runtime = days
     else:
-        runtime = m.runtime
+        runtime = m.ts_control.runtime
 
-    mult_dt = m.params.mult_ts
-    max_dt = m.params.max_ts
+    mult_dt = m.ts_control.dt_mult
+    max_dt = m.ts_control.dt_max
     m.e = m.physics.engine
 
     # get current engine time
@@ -51,20 +55,20 @@ def run_python(m, days=0, restart_dt=0, log_3d_body_path=0, init_step = False):
             m.reservoir.update_trans(dt, m.physics.engine.X)
             m.timer.node["update"].stop()
 
-        converged = run_timestep_python(m, dt, t)
+        converged = m.nonlinear_solver.run_timestep(dt, t)
 
         if converged:
             t += dt
             ts = ts + 1
             print("# %d \tT = %3g\tDT = %2g\tNI = %d\tLI=%d"
-                   % (ts, t, dt, m.e.n_newton_last_dt, m.e.n_linear_last_dt))
+                   % (ts, t, dt, m.nonlinear_solver.status.n_newton, m.nonlinear_solver.status.n_linear))
             if not init_step:
                 m.reservoir.write_to_vtk(m.output_directory, m.ith_step + 1, m.physics.engine, dt)
                 m.ith_step += 1
                 if m.ith_step > 1000:
                     exit(0)
 
-            if m.physics.engine.n_newton_last_dt < 4:
+            if m.nonlinear_solver.status.n_newton < 4:
                 dt *= 1.5
             if dt > max_dt:
                dt = max_dt
@@ -83,7 +87,17 @@ def run_python(m, days=0, restart_dt=0, log_3d_body_path=0, init_step = False):
                 m.physics.engine.momentum_inertia = 2406.0
                 dt = 5.e-4 / 86400 # 500 microseconds
                 max_dt = 5.e-4 / 86400 # 500 microseconds
-                m.physics.engine.active_linear_solver_id = 1
+                m.solver_phase = 'dynamic'
+                if m.linear_solver.open_source_solvers_available():
+                    # Dynamic (inertial) stage: tighten the live GMRES+FS-CPR
+                    # stack in place -- the open-source equivalent of the
+                    # proprietary ls_params[1] switch (cpu_gmres_ilu0,
+                    # tol 1e-12, 500 iters). update_solver() reconfigures the
+                    # injected solver without touching the Jacobian.
+                    m.linear_solver.update_solver(tolerance=1.e-12, max_iterations=500)
+                else:
+                    # Proprietary build: legacy engine-side solver bank switch.
+                    m.physics.engine.active_linear_solver_id = 1
                 print("Fully dynamic mode enabled!!!")
 
             print("Cut timestep to %.5e" % dt)
@@ -97,7 +111,7 @@ def run_python(m, days=0, restart_dt=0, log_3d_body_path=0, init_step = False):
         #         m.ith_step - m.ith_step_ready_for_reinjection > 500:
         #     m.physics.engine.momentum_inertia = 0.0
         #     dt = 0.001
-        #     m.params.max_ts = max_dt = 0.005
+        #     m.ts_control.dt_max = max_dt = 0.005
         #     m.enable_dynamic_mode = False
         #     m.reservoir.wells[0].control = m.physics.new_rate_prod(0.0)
         #     #X = np.array(m.physics.engine.X, copy = False)
@@ -109,74 +123,10 @@ def run_python(m, days=0, restart_dt=0, log_3d_body_path=0, init_step = False):
     # update current engine time
     m.e.t = runtime
 
-    print("TS = %d(%d), NI = %d(%d), LI = %d(%d)" % (m.e.stat.n_timesteps_total, m.e.stat.n_timesteps_wasted,
-                                                        m.e.stat.n_newton_total, m.e.stat.n_newton_wasted,
-                                                        m.e.stat.n_linear_total, m.e.stat.n_linear_wasted))
-def run_timestep_python(m, dt, t):
-    self = m
-    max_newt = self.params.max_i_newton
-    self.e.n_linear_last_dt = 0
-    well_tolerance_coefficient = 1e2
-    self.timer.node['simulation'].start()
-    res_history = []
-
-    for i in range(max_newt + 1):
-        self.e.assemble_linear_system(dt)
-        res = self.e.calc_newton_dev()
-        self.e.dev_p = res[0]
-        self.e.dev_u = res[1]
-        if len(res) > 2 and res[2] == res[2]:       self.e.dev_g = res[2]
-        else:                                       self.e.dev_g = 0.0
-        res_history.append((res[0], res[1], res[2]))
-
-        self.e.newton_residual_last_dt = np.sqrt(self.e.dev_u ** 2 + self.e.dev_p ** 2 + self.e.dev_g ** 2)
-        #self.e.newton_residual_last_dt = self.e.calc_newton_residual()
-        self.e.well_residual_last_dt = self.e.calc_well_residual()
-        print(str(i) + ': ' + 'rp = ' + str(self.e.dev_p) + '\t' + 'ru = ' + str(self.e.dev_u) + '\t' + \
-                    'rg = ' + str(self.e.dev_g) + '\t' + 'rwell = ' + str(self.e.well_residual_last_dt))
-        self.e.n_newton_last_dt = i
-        #  check tolerance if it converges
-        if ((self.e.dev_p < self.params.tolerance_newton and
-             self.e.dev_u < self.params.tolerance_newton and
-             self.e.dev_g < self.params.tolerance_newton and
-             self.e.well_residual_last_dt < well_tolerance_coefficient * self.params.tolerance_newton )
-              or self.e.n_newton_last_dt == self.params.max_i_newton):
-            if (i > 0):  # min_i_newton
-                if i < max_newt:
-                    converged = 1
-                else:
-                    converged = 0
-                break
-        if self.e.dev_g > m.cut_off_gap_residual:
-            converged = 0
-            print('Restart newton iterations due to exceed of contact residual cut-off exceeded!!!')
-            break
-
-        r_code = self.e.solve_linear_equation()
-        self.timer.node["newton update"].start()
-        self.e.apply_newton_update(dt)
-        self.timer.node["newton update"].stop()
-        if i < max_newt:
-            converged = 1
-
-    if not hasattr(m, 'slip_area'):
-        m.slip_area = [0.0]
-
-    cur_area = m.reservoir.calc_slip_areas(engine=m.physics.engine)[0]  # only one fault here, so take 0-th index
-    print('slip area = ' + str(cur_area))
-
-    if m.enable_dynamic_mode:
-        if cur_area - m.slip_area[-1] > 4.2 * m.min_area:
-            converged *= 0
-        else:
-            m.slip_area.append(cur_area)
-            converged *= 1
-
-    converged = self.e.post_newtonloop(dt, t, converged)
-
-    self.timer.node['simulation'].stop()
-    return converged
-
+    stats = m.nonlinear_solver.stats
+    print("TS = %d(%d), NI = %d(%d), LI = %d(%d)" % (stats.n_timesteps_total, stats.n_timesteps_wasted,
+                                                        stats.n_newton_total, stats.n_newton_wasted,
+                                                        stats.n_linear_total, stats.n_linear_wasted))
 def get_output_folder(config={'mode': 'quasi_static', 'depletion': {'mode': 'uniform'}, 'friction_law': 'static'}):
     return 'sol_' + config['mode'] + '_' + config['depletion']['mode'] + '_' + config['friction_law']
 def run_and_plot(config: dict, plot_analytics: bool=False, compare_with_ref=False):
@@ -218,7 +168,7 @@ def run_and_plot(config: dict, plot_analytics: bool=False, compare_with_ref=Fals
     # m.physics.engine.t_dim = 1.0
     # m.physics.engine.m_dim = 1.0
 
-    m.params.first_ts = 1.0
+    m.ts_control.dt_first = 1.0
     run_python(m, 1.0, init_step=True)
     m.reinit(zero_conduction=True)
     m.physics.engine.dt1 = 0.0
@@ -238,8 +188,8 @@ def run_and_plot(config: dict, plot_analytics: bool=False, compare_with_ref=Fals
     time = 0
     for ith_step, dt in enumerate(t):
         time += dt
-        m.params.max_ts = dt
-        m.params.mult_ts = 10.0
+        m.ts_control.dt_max = dt
+        m.ts_control.dt_mult = 10.0
         run_python(m, dt)
         ith_step += 1
 
@@ -253,48 +203,12 @@ def run_and_plot(config: dict, plot_analytics: bool=False, compare_with_ref=Fals
 
     ret_flag = 0
     if compare_with_ref:
-        ret_flag = compare_solution_with_ref(m)
+        vtk_fname = 'solution_fault' + str(REF_TIMESTEP) + '.vtu'  # fault data
+        ret_flag = compare_vtk_with_ref(os.path.join(m.output_directory, vtk_fname),
+                                        os.path.join('ref', m.output_directory, vtk_fname),
+                                        props=REF_PROPS)
     return ret_flag
 
-
-def compare_solution_with_ref(m : DartsModel, verbose = True):
-    ith_step = 1  # compare only the last timestep result
-    ith_step = str(ith_step)
-
-    vtk_fname = 'solution_fault' + ith_step + '.vtu'  # a filename to read and compare (fault data)
-    vtk_ref_fname = os.path.join(os.path.join('ref', m.output_directory), vtk_fname)
-    vtk_cur_fname = os.path.join(m.output_directory, vtk_fname)
-
-    props=['f_local', 'g_local', 'mu', 'p']  # property list (need for printing purposes)
-
-    ref = read_vtk(vtk_ref_fname, props)  # the reference solution
-    cur = read_vtk(vtk_cur_fname, props)  # the current solution
-    names = ['centers', 'cell_data', 'points', 'point_data']  # object names to be compared
-
-    rel_diff_tolerance = 1e-6
-    abs_diff_tolerance = 1e-8
-    eps_div = 1e-15  # to avoid division by zero
-    ret_flag = 0
-    for n, r, c in zip(names, ref, cur):
-        if type(r) == dict: # cell_data is a dict, so check each item there
-            if len(r) == 0:  # point_data is empty, skip it
-                continue
-            ns, rs, cs = r.keys(), r.values(), c.values()  # dict to list
-        else:
-            ns, rs, cs =  [n], [r], [c]  # create a list just to have a loop below for both cases
-        for ni, ri, ci in zip(ns, rs, cs):
-            r1 = np.array(ri)
-            c1 = np.array(ci)
-            diff = np.fabs(r1 - c1) / (np.fabs(r1) + eps_div) # relative difference
-            diff_max = diff.max()
-            if np.isclose(r1, c1, rtol=rel_diff_tolerance, atol=abs_diff_tolerance).all():
-                if verbose:
-                    print('Comparing', ni, 'diff', diff_max)
-            else:
-                ret_flag = 1
-                print('There is a rel.difference', diff_max, 'for', ni)
-    print('compare:', 'OK' if ret_flag == 0 else 'FAILED')
-    return ret_flag
 
 def run_test(args: dict, platform='cpu'):
     return run_and_plot(config=args, compare_with_ref=True), 0.0
@@ -309,29 +223,6 @@ def read_pvd(filename):
         timesteps.append(float(step.getAttribute('timestep')))
         files.append(step.getAttribute('file'))
     return timesteps, files
-def read_vtk(filename, props):
-    import meshio
-
-    mesh = meshio.read(filename=filename)
-
-    # cell data
-    centers = np.empty([0, 3])
-    cell_data = {}
-    for geom_name, geom in mesh.cells_dict.items():
-        centers = np.append(centers, np.average(mesh.points[geom], axis=1), axis=0)
-        for prop in props:
-            if prop in mesh.cell_data_dict:
-                if prop not in cell_data: cell_data[prop] = []
-                cell_data[prop].append(mesh.cell_data_dict[prop][geom_name])
-
-    # point data
-    points = mesh.points
-    point_data = {}
-    for prop_name, prop in mesh.point_data.items():
-        if prop_name in props:
-            point_data[prop_name] = prop
-
-    return centers, cell_data, points, point_data
 def plot_profiles(data_folder: str, labels: list, analytics=None, animate: bool=False):
     from matplotlib import pyplot as plt
     ls = 13
@@ -606,6 +497,8 @@ def run_tests():
               'friction_law': 'static',
               'mesh_file': 'meshes/new_setup_coarse.geo',
               'cache_discretizer': False}
+    # optional: Pardiso (pypardiso / Intel MKL) direct solve instead of the default GMRES + FS-CPR
+    #config['use_pardiso'] = True
     config[0] = config['friction_law']  # to make work arg[0] in for_each_model
     test_args_fault += [config]
     config = {'mode': 'quasi_static',

@@ -7,19 +7,23 @@ from darts.engines import (
     linear_solver_params,
     mech_operators,
     sim_params,
-    value_vector,
+    timer_node,
 )
 from darts.models.darts_model import DartsModel
+from darts.physics.base.property_container import PropertyContainer
 from darts.physics.mech.poroelasticity import Poroelasticity
 from darts.physics.properties.basic import ConstFunc
 from darts.physics.properties.density import DensityBasic
 from darts.physics.properties.enthalpy import EnthalpyBasic
 from darts.physics.properties.flash import SinglePhase
-from darts.physics.super.property_container import PropertyContainer
 from darts.reservoirs.unstruct_reservoir_mech import UnstructReservoirMech
 
 
 class THMCModel(DartsModel):
+    # Mechanics engines select their linear solver through params.linear_type /
+    # engine.ls_params (see set_solver below), not through a LinearSolverSpec.
+    linear_solver_from_engine_factory = True
+
     def __init__(self):
         try:
             from darts.engines import get_num_threads
@@ -37,13 +41,18 @@ class THMCModel(DartsModel):
         self.timer.node["initialization"].start()
         self.set_input_data()
         self.set_physics()
+
+        self.timer.node["initialization"].node["set_reservoir"] = timer_node()
+        self.timer.node["initialization"].node["set_reservoir"].start()
         self.set_reservoir()
+        self.timer.node["initialization"].node["set_reservoir"].stop()
         self.reservoir.P_VAR = self.physics.engine.P_VAR
         self.reservoir.U_VAR = self.physics.engine.U_VAR
         if hasattr(self, 'idata'):
             if self.idata.type_mech == 'thermoporoelasticity':
                 self.reservoir.T_VAR = self.physics.engine.T_VAR
-        self.set_solver_params()
+        # Solver/Newton config is set by set_solver(), called from the base
+        # DartsModel.reset() (at the top, before engine.init).
         self.timer.node["initialization"].stop()
 
     def reinit(self, zero_conduction):
@@ -55,7 +64,11 @@ class THMCModel(DartsModel):
         self.reservoir.eps_vol_ref[:] = self.physics.engine.eps_vol[:]
         self.physics.engine.t = 0.0
 
-        if self.discretizer_name == 'pm_discretizer':
+        # Contact mechanics is optional: a pm_discretizer model without fault contacts
+        # (no reservoir.contacts, hence no setup_contact_friction) has nothing to set up here
+        if self.discretizer_name == 'pm_discretizer' and getattr(
+            self.reservoir, 'contacts', None
+        ):
             self.physics.engine.contact_solver = (
                 contact_solver.RETURN_MAPPING
             )  # local_iterations # flux_from_previous_iteration # return_mapping
@@ -70,30 +83,54 @@ class THMCModel(DartsModel):
             fluid_vars=self.physics.vars,
         )
 
-    def set_solver_params(self):
-        self.params.tolerance_newton = (
-            1e-6  # Tolerance of newton residual norm ||residual||<tol_newt
-        )
-        self.params.newton_type = (
-            sim_params.newton_global_chop
-        )  # Type of newton method (related to chopping strategy?)
-        self.params.newton_params = value_vector([0.2])  # Probably chop-criteria(?)
-        self.params.max_i_newton = 10
+    def set_solver(self):
+        # Unified per-model solver hook (!280): called from the base reset(),
+        # before engine.init. Mechanics models drive the LINEAR solver through
+        # params.linear_type / engine.ls_params (a direct cpu_superlu by
+        # default), NOT through a self.linear_solver spec -- so they do NOT call
+        # super().set_solver() (which would select the flow CPR/AMG default) and
+        # leave self.linear_solver at the untouched platform default.
+        # The NONLINEAR solver is configured through its spec (!327).
+        super().set_solver()
+        spec = self.nonlinear_solver.spec
+        spec.tolerance = 1e-6  # Tolerance of newton residual norm ||residual||<tol_newt
+        spec.chop.mode = "global"
+        spec.chop.factor = 0.2
+        spec.max_iterations = 10
+        # geomechanics engines converge on a deviatoric per-component residual and
+        # apply the C++ apply_newton_update composite directly: swap the runtime to
+        # the shared MechanicsNewtonSolver (replaces the per-model copied loops).
+        from darts.nonlinear_solvers import MechanicsNewtonSolver
 
+        self.nonlinear_solver = MechanicsNewtonSolver(spec)
+        self.nonlinear_solver.bind(self)
+
+        # Per-engine default (decision 2026-06-12): in a BOS build
+        # (ENABLE_BOS_SOLVERS, no open-source registry) mechanics engines
+        # default to the proprietary fixed-stress CPR -- the flow-tuned
+        # CPU_GMRES_CPR_AMG factory default is not supported on mechanics
+        # engines. The open-source build keeps the direct SuperLU default
+        # (the in-tree 'fs_cpr' registry solver is opt-in via FSCPRSolverSpec).
+        mech_default = (
+            sim_params.cpu_superlu
+            if self.linear_solver.open_source_solvers_available()
+            else sim_params.cpu_gmres_fs_cpr
+        )
         if self.discretizer_name == 'mech_discretizer':
             self.params.tolerance_linear = (
                 1e-10  # Tolerance for linear solver ||Ax - b||<tol_linslv
             )
-            self.params.linear_type = (
-                sim_params.cpu_superlu
-            )  # cpu_gmres_fs_cpr # cpu_superlu
+            self.params.linear_type = mech_default
             self.params.max_i_linear = 5000
         elif self.discretizer_name == 'pm_discretizer':
-            ls1 = linear_solver_params()
-            ls1.linear_type = sim_params.cpu_superlu  # cpu_gmres_fs_cpr # cpu_superlu
-            ls1.tolerance_linear = 1.0e-12
-            ls1.max_i_linear = 500
-            self.physics.engine.ls_params.append(ls1)
+            # Idempotent: set_solver() runs on every reset(), but ls_params is
+            # appended once (subclasses then tune ls_params[-1]).
+            if len(self.physics.engine.ls_params) == 0:
+                ls1 = linear_solver_params()
+                ls1.linear_type = mech_default
+                ls1.tolerance_linear = 1.0e-12
+                ls1.max_i_linear = 500
+                self.physics.engine.ls_params.append(ls1)
 
     def set_input_data(self):
         self.idata.check()
@@ -207,6 +244,7 @@ class THMCModel(DartsModel):
         return
 
     def init(self):
+        engine_n_vars = self.physics.engine.get_n_vars()
         if self.discretizer_name == 'pm_discretizer':
             self.reservoir.mech_operators = mech_operators()
             self.reservoir.mech_operators.init(
@@ -215,7 +253,7 @@ class THMCModel(DartsModel):
                 self.physics.engine.P_VAR,
                 self.physics.engine.Z_VAR,
                 self.physics.engine.U_VAR,
-                self.physics.engine.N_VARS,
+                engine_n_vars,
                 self.physics.engine.N_OPS,
                 self.physics.engine.NC,
                 self.physics.engine.ACC_OP,
@@ -251,10 +289,10 @@ class THMCModel(DartsModel):
             self.reservoir, 'contacts'
         ):
             for contact in self.reservoir.contacts:
-                contact.N_VARS = self.physics.engine.N_VARS
+                contact.N_VARS = engine_n_vars
                 contact.U_VAR = self.physics.engine.U_VAR
                 contact.P_VAR = self.physics.engine.P_VAR
-                contact.NT = self.physics.engine.N_VARS
+                contact.NT = engine_n_vars
                 contact.U_VAR_T = self.physics.engine.U_VAR
                 contact.P_VAR_T = self.physics.engine.P_VAR
                 contact.init_friction(self.reservoir.pm, self.reservoir.mesh)
@@ -327,35 +365,38 @@ class THMCModel(DartsModel):
         Function to get the needed performance data
         """
         perf_data = dict()
-        perf_data['solution'] = np.copy(self.physics.engine.X)
-        perf_data['variables'] = ['ux', 'uy', 'uz', 'p']
+        engine = self.physics.engine
+        perf_data['solution'] = np.copy(engine.X)
+        # names of the unknowns in engine order: [p, (z..), (T), ux, uy, uz] or [ux, uy, uz, p]
+        # get_n_vars() is the binding these engines expose; there is no N_VARS attribute
+        variables = ['z'] * engine.get_n_vars()
+        variables[engine.P_VAR] = 'p'
+        # T_VAR equals U_VAR in isothermal engines
+        t_var = getattr(engine, 'T_VAR', engine.U_VAR)
+        if t_var < engine.U_VAR and t_var != engine.P_VAR:
+            variables[t_var] = 'T'
+        variables[engine.U_VAR : engine.U_VAR + 3] = ['ux', 'uy', 'uz']
+        perf_data['variables'] = variables
         perf_data['reservoir blocks'] = self.reservoir.mesh.n_blocks
 
         if is_last_ts:
             perf_data['OBL axes_step'] = list(self.physics.axes_step)
             perf_data['OBL axes_origin'] = list(self.physics.axes_origin)
             perf_data['operators'] = self.physics.n_ops
-            perf_data['timesteps'] = self.physics.engine.stat.n_timesteps_total
-            perf_data['wasted timesteps'] = self.physics.engine.stat.n_timesteps_wasted
-            perf_data['newton iterations'] = self.physics.engine.stat.n_newton_total
+            perf_data['timesteps'] = self.nonlinear_solver.stats.n_timesteps_total
+            perf_data['wasted timesteps'] = (
+                self.nonlinear_solver.stats.n_timesteps_wasted
+            )
+            perf_data['newton iterations'] = self.nonlinear_solver.stats.n_newton_total
             perf_data['wasted newton iterations'] = (
-                self.physics.engine.stat.n_newton_wasted
+                self.nonlinear_solver.stats.n_newton_wasted
             )
-            perf_data['linear iterations'] = self.physics.engine.stat.n_linear_total
+            perf_data['linear iterations'] = self.nonlinear_solver.stats.n_linear_total
             perf_data['wasted linear iterations'] = (
-                self.physics.engine.stat.n_linear_wasted
+                self.nonlinear_solver.stats.n_linear_wasted
             )
-
-            sim = self.timer.node['simulation']
-            jac = sim.node['jacobian assembly']
-            perf_data['simulation time'] = sim.get_timer()
-            perf_data['linearization time'] = jac.get_timer()
-            perf_data['linear solver time'] = (
-                sim.node['linear solver solve'].get_timer()
-                + sim.node['linear solver setup'].get_timer()
-            )
-            interp = jac.node['interpolation']
-            perf_data['interpolation incl. generation time'] = interp.get_timer()
+            # No wall-clock timings: they vary from run to run and would make reference
+            # files differ between runs with identical results. Read them from self.timer.
 
         return perf_data
 
@@ -463,7 +504,8 @@ class THMCModel(DartsModel):
                     )
                     fail += 1
 
-            if not fail:
-                return 0
-            else:
-                return 1
+        # decide after all parameters are checked
+        if not fail:
+            return 0
+        else:
+            return 1

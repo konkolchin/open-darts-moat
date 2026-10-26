@@ -158,7 +158,7 @@ namespace dis
 		};
 		std::vector<index_t> find_connections_to_reconstruct_gradient(const index_t cell_id, const index_t cur_conn_id);
 	public:
-		Mesh* mesh;
+		Mesh* mesh = nullptr;
 		void set_mesh(Mesh* _mesh);
 		virtual void init();
 

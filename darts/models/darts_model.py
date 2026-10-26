@@ -1,15 +1,7 @@
 import os
-import warnings
 from math import fabs
 
 import numpy as np
-
-from darts.models.output import Output
-
-try:
-    from darts.engines import copy_data_to_device
-except ImportError:
-    pass
 
 from darts.discretizer import print_build_info as discretizer_pbi
 from darts.engines import (
@@ -17,47 +9,19 @@ from darts.engines import (
     ms_well_vector,
     sim_params,
     timer_node,
-    value_vector,
 )
 from darts.engines import print_build_info as engines_pbi
-from darts.input.input_data import linear_solver_types
 from darts.interpolators import op_vector
-from darts.pipes.add_lateral_heat_exchange import SemiAnalyticalWellLateralHeatTransfer
+from darts.linear_solvers import (
+    AMGXCPRSolverSpec,
+    CPRSolverSpec,
+    GMRESSolverSpec,
+    LinearSolver,
+)
+from darts.models.output import Output
+from darts.nonlinear_solvers import ChopSpec, NewtonSolver, Norm, OBLBoundsSpec
 from darts.print_build_info import print_build_info as package_pbi
-
-
-class DataTS:
-    def __init__(self, n_vars):
-        self.eta = (
-            1e20 * np.ones(n_vars)
-        )  # controls the timestep by the variable change from the previous newton iteration
-        # dX = Xn - X . Eta has a size of number of DOFs per cell. It set to a large value by default, so doesn't affect the timestep choice
-
-        # default values
-        self.dt_first = 1.0  # initial timestep [days]
-        self.dt_min = 1e-12  # minimal allowed timestep [days]
-        self.dt_mult = 2.0  # timestep multiplier, affects the next timestep choice
-        self.dt_max = 10.0  # maximal allowed timestep [days]
-        self.newton_tol = 1e-2  # newton solver residual
-        self.newton_tol_wel_mult = 100.0  # used to compute the newton solver residual for wells = tol_res * tol_wel_mult
-        self.newton_tol_stationary = 1e-3  # tolerance for stationary point detection in the newton solver (by residual)
-        self.newton_max_iter = 20  # maximum newton iterations allowed
-        self.linear_tol = 1e-5
-        self.linear_max_iter = 50  # maximum linear iterations allowed
-        self.linear_type = None  # linear solver and preconditioner type
-        self.linear_print_level = None  # linear solver messages printing level (used only for PETSC option), 0 - no messages, 10 - all messages
-        #
-        self.line_search = False
-        self.min_line_search_update = 1e-4
-
-        # For coupled well-reservoir model
-        self.coupled_well_res_norm_method = 1
-
-    def print(self):
-        print("Simulation parameters:")
-        for k in self.__dict__.keys():
-            value = self.__getattribute__(k)
-            print("\t", k, "=", value)
+from darts.timestep_control import TimestepControl
 
 
 class DartsModel:
@@ -76,9 +40,30 @@ class DartsModel:
     :type params: :class:`darts.engines.sim_params`
     """
 
+    #: True when the model configures its LINEAR solver through the engine
+    #: factory (``params.linear_type`` / ``engine.ls_params``) instead of a
+    #: :class:`~darts.linear_solvers.LinearSolverSpec` -- the mechanics / THMC
+    #: path. :meth:`_apply_solver` then leaves the engine in charge *unless* the
+    #: model explicitly chose a spec. (Before !327 this was discriminated by
+    #: ``ts_control is None``; ``ts_control`` now always exists as a plain member, so
+    #: the intent is stated explicitly here.)
+    linear_solver_from_engine_factory = False
+
+    #: Whether this model declares OBL history-state fields (e.g. ``sg_max`` for
+    #: Killough hysteresis) on its physics. Off by default so existing models that
+    #: never touch ``history_fields`` are unaffected; a model that wants hysteresis
+    #: support overrides this -- e.g. as a constructor parameter it assigns to
+    #: ``self.hysteresis`` -- before calling :meth:`set_physics`, and passes
+    #: ``history_fields=[...] if self.hysteresis else []`` into ``PhysicsBase``.
+    hysteresis = False
+
     # Verbosity levels accepted by :meth:`run` (and other ``verbose`` switches).
     # ``verbose`` is an integer; legacy ``bool`` values map to 0/1 transparently
     # (Python ``False``/``True`` are ``0``/``1``), so existing callers are unaffected.
+    # This scale gates what reaches the CONSOLE. The end-of-run TS/NI/LI totals
+    # also go to the darts output stream at every level (SolverStats.log()), so
+    # a redirected run keeps them in its log; their own switch is the logging
+    # level (INFO by default).
     VERBOSE_SILENT = 0  # no per-timestep or end-of-run output
     VERBOSE_DEFAULT = 1  # per-timestep lines + end-of-run statistics (legacy True)
     VERBOSE_TIMERS = 2  # additionally print timers at the end of every run() call
@@ -118,9 +103,6 @@ class DartsModel:
         self.reservoir = None
         self.physics = None
 
-        # Create member variable wells (it is needed only for DFM wells)
-        self.wells = None
-
         # Single source of truth for verbosity. Methods with a ``verbose`` parameter
         # default to ``None`` and fall back to this attribute, so the level is set once
         # (here or by the caller) instead of being re-supplied at every call. See the
@@ -155,9 +137,32 @@ class DartsModel:
         # Create sim_params object to set simulation parameters
         self.params = sim_params()
 
-        self.time = []
-        self.n_newton_iters = []
-        self.time_step_size = []
+        # The single source of truth for the linear solver: a composed LinearSolver instance,
+        # created once here and never reassigned afterward (mirrors nonlinear_solver's binding
+        # pattern, except LinearSolver takes its model at construction, so no separate bind()
+        # step is needed). It owns ALL linear-solver settings:
+        # - self.linear_solver.spec: solver + preconditioner choice
+        # - tolerance, max_iterations, print_level)
+        # Its own _apply_solver() builds, injects and mirrors into sim_params before engine.init(),
+        # plus the solver-binding/orchestration and deprecated set_sim_params() methods.
+        # The platform-default spec is materialized lazily by set_solver(); a model may instead
+        # assign its own spec before/after calling set_solver() via
+        # self.linear_solver.spec = <LinearSolverSpec>.
+        self.linear_solver = LinearSolver(model=self)
+
+        # Nonlinear solver instance (a NewtonSolver; see darts.nonlinear_solvers)
+        # built from its declarative spec. Assigned lazily by set_solver() and
+        # bound to this model in init(). Its input spec is DartsModel
+        # .nonlinear_solver.spec (retrievable for tracing/serialization).
+        self.nonlinear_solver = None
+
+        # Timestep-control structure (see darts.timestep_control.TimestepControl): a plain
+        # settings holder, unlike the two solvers above it has no bind/build step,
+        # so it's just a regular member -- constructed here with n_vars=0 and
+        # resized to the physics' actual n_vars by init() (physics doesn't exist
+        # yet at this point). Read/write directly,
+        # e.g. self.ts_control.dt_first = ..., self.ts_control.runtime = ....
+        self.ts_control = TimestepControl()
 
         # Stop recording "initialization" time
         self.timer.node["initialization"].stop()
@@ -207,7 +212,6 @@ class DartsModel:
         platform: str = "cpu",
         restart: bool = False,
         verbose: int | None = None,
-        itor_mode: str = "adaptive",
         itor_type: str = "multilinear",
         is_barycentric: bool = False,
         n_solid: int = None,
@@ -232,8 +236,6 @@ class DartsModel:
         :param verbose: Verbosity level (``int``; ``bool`` accepted for backward
             compatibility). Defaults to ``None``, meaning inherit :attr:`self.verbose`.
         :type verbose: int
-        :param itor_mode: specifies either 'static' or 'adaptive' interpolator
-        :type itor_mode: str
         :param itor_type: specifies either 'linear' or 'multilinear' interpolator
         :type itor_type: str
         :param is_barycentric: Flag which turn on barycentric interpolation on Delaunay simplices
@@ -269,12 +271,13 @@ class DartsModel:
             well.ms_type == ms_well.MS_Type.DFM for well in self.reservoir.wells
         )
         if self.has_dfm_well:
-            self.timer.node["simulation"].node["dfm_well_velocity_calculation"] = (
-                timer_node()
-            )
-        else:
-            # If there are no DFM wells, no Python well objects are needed.
-            self.wells = None
+            from darts.models.dfm_model import DFMWellModel
+
+            if not isinstance(self, DFMWellModel):
+                raise TypeError(
+                    "A model with DFM wells must derive from "
+                    "darts.models.dfm_model.DFMWellModel instead of DartsModel."
+                )
 
         # Initialize physics and Engine object
         assert self.physics is not None, "Physics object has not been defined"
@@ -290,7 +293,6 @@ class DartsModel:
             discr_type=discr_type,
             platform=platform,
             verbose=bool(verbose),
-            itor_mode=itor_mode,
             itor_type=itor_type,
             is_barycentric=is_barycentric,
             n_solid=n_solid,
@@ -326,6 +328,24 @@ class DartsModel:
         self.set_boundary_conditions()
         self.set_well_controls()
 
+        # Materialize the solvers (and default specs/ts_control if the model did
+        # not configure them) before the engine is initialized.
+        # ts_control was constructed in __init__ with n_vars=0 (physics did not exist
+        # yet), so eta is still empty. Size it BEFORE set_solver(): overrides tune
+        # individual degrees of freedom (self.ts_control.eta[i] = ...), which needs
+        # the array to have its final length already.
+        self.ts_control.resize(self.physics.n_vars)
+        self.set_solver()
+        # ...and again afterwards, in case set_solver() replaced ts_control outright
+        # (the mechanics models install one from their idata).
+        self.ts_control.resize(self.physics.n_vars)
+        # fail loudly on an obviously-broken timestepping config, matching the
+        # per-timestep spec.validate() the Newton loop already does
+        self.ts_control.validate()
+
+        # bind the (possibly detached) solver to this model
+        self.nonlinear_solver.bind(self)
+
         # when restarting the initial conditions are set in self.load_restart_data() and the engine is reset.
         self.restart = restart
         if restart is False:
@@ -338,24 +358,39 @@ class DartsModel:
             self.reset()
             init_timer.node["engine init"].stop()
             self.initialize_history_fields()
-        self.data_ts.print()
-        if (
-            self.params.linear_type == sim_params.linear_solver_t.cpu_superlu
-            and self.reservoir.mesh.n_res_blocks > 30000
-        ):
-            warnings.warn(
-                "The number of cells looks too big to use a direct linear solver: "
-                + str(self.reservoir.mesh.n_res_blocks)
-                + ' > 30000',
-                stacklevel=2,
-            )
+        self.ts_control.print()
+        self.linear_solver._warn_if_direct_solver_oversized()
 
         init_timer.stop()
 
     def reset(self):
         """
-        Function to initialize the engine by calling 'engine.init()' method.
+        Configure the solver/time-stepping via set_solver(), then initialize the engine.
+
+        set_solver() runs first -- the reservoir/mesh and the engine object already
+        exist (so block sizes and n_res_blocks are final), but engine.init() has not
+        run yet. So any timestepping/Newton/linear params it sets feed engine.init().
+
+        The linear solver (``self.linear_solver``, a runtime
+        :class:`darts.linear_solvers.LinearSolver` instance whose declarative spec is
+        ``linear_solver.spec``; the default spec is materialized in :meth:`set_solver`) is
+        always already bound to this model (constructed once in ``__init__``) and is
+        built and injected by :meth:`_apply_solver` before ``engine.init``, so the
+        engine adopts its ``handle`` and bypasses its own factory. The nonlinear
+        solver is (re)bound here too: ``set_solver()`` runs a second time (the first
+        was in ``init()``, right after the reservoir/mesh and engine object exist),
+        and a model's override may unconditionally
+        reassign ``self.nonlinear_solver`` on every call (no existing-instance
+        guard), leaving a fresh, unbound instance otherwise -- unlike
+        ``linear_solver``, whose constructor takes the model directly, so
+        reassigning it (e.g. ``self.linear_solver.spec = ...``, or replacing it
+        outright with ``model=self``) never leaves it unbound. In proprietary / GPU
+        builds no linear backend is built and the engine factory selects the solver
+        from ``params.linear_type``.
         """
+        self.set_solver()
+        self.nonlinear_solver.bind(self)
+        self.linear_solver._apply_solver()
         self.physics.engine.init(
             self.reservoir.mesh,
             ms_well_vector(self.reservoir.wells),
@@ -365,21 +400,195 @@ class DartsModel:
             self.timer.node["simulation"],
         )
 
+    def set_solver(self):
+        """Configure the model's solvers and time-stepping (override hook).
+
+        This is the single per-model place to declare all time-stepping,
+        nonlinear-solver and linear-solver settings. It is called at the start of
+        :meth:`reset` (after the reservoir/mesh and engine object exist, before
+        ``engine.init``), so it may freely:
+
+        * set ``self.ts_control.dt_first`` / ``.dt_mult`` / ``.dt_max`` / ``.runtime``
+          etc. (time-stepping only);
+        * set ``self.nonlinear_solver = <NonlinearSolver>`` (a
+          :class:`~darts.nonlinear_solvers.NewtonSolver`, which accepts a
+          ``NewtonSpec`` positionally or its keyword arguments);
+        * set ``self.linear_solver.spec = <LinearSolverSpec>`` -- the **build-safe**
+          way to pick a solver (``SuperLUSolverSpec``,
+          ``GMRESSolverSpec(prec=CPRSolverSpec())``, ``MGRSolverSpec``,
+          ``AdaptiveSolverSpec([...])``, ...). In proprietary / GPU builds no
+          backend is built and the engine factory uses ``params.linear_type``, so a
+          spec is safe in any build;
+        * for fine control a model may still build a raw C++ solver object and assign
+          it directly to ``self.linear_solver.handle`` (e.g.
+          ``linear_solvers.create_mgr_solver_for_block_size(...)``), valid only in the
+          open-source build (guard with
+          :meth:`~darts.linear_solvers.LinearSolver.open_source_solvers_available`);
+          ``self.linear_solver.label`` names it in the log.
+
+        ``self.linear_solver`` (a :class:`darts.linear_solvers.LinearSolver`, mirror
+        of ``nonlinear_solver`` holding a ``NewtonSolver``) is constructed once in
+        ``__init__`` and never reassigned, so it always exists and is already bound
+        to this model -- unlike ``nonlinear_solver``, whose constructor takes no
+        ``model`` argument. Only its declarative ``spec`` is left unset until this
+        method's own default-construction below, or a subclass assigning
+        ``self.linear_solver.spec = <LinearSolverSpec>``.
+
+        The default implementation is idempotent and lazy: it keeps any spec a
+        subclass already assigned and otherwise materializes the defaults below --
+        which spell out **every** default parameter explicitly, so the effective
+        configuration of a model that does not override it is readable here instead
+        of being hidden in the spec dataclass defaults.
+
+        Override in a model either by replacing a solver::
+
+            def set_solver(self):
+                super().set_solver()
+                self.nonlinear_solver = NewtonSolver(tolerance=1e-4,
+                                                     chop=ChopSpec(mode='global'))
+                self.linear_solver.spec = MGRSolverSpec(tolerance=1e-4)
+
+        or by tuning the spec of the default::
+
+            def set_solver(self):
+                self.ts_control.dt_first = ...                  # time-stepping (not restricted to self.set_solver())
+                self.ts_control.dt_max = ...
+                super().set_solver()                            # default solvers
+                self.nonlinear_solver.spec.tolerance = 1e-4
+                self.linear_solver.spec.tolerance = 1e-6
+
+        or by assigning the whole spec up front, skipping the platform default::
+
+            def set_solver(self):
+                self.linear_solver.spec = MGRSolverSpec(tolerance=1e-4)
+                super().set_solver()
+        """
+        # ------------------------------------------------------------ nonlinear
+        if getattr(self, "nonlinear_solver", None) is None:
+            # Default nonlinear solver, with every parameter stated explicitly.
+            # These values mirror the NewtonSpec/NonlinearSolverSpec field
+            # defaults — keep the two in sync when changing a default.
+            self.nonlinear_solver = NewtonSolver(
+                tolerance=1e-3,  # reservoir-block residual tolerance
+                well_tolerance_multiplier=100.0,  # well tol = tolerance * this
+                max_iterations=20,  # max Newton iterations per timestep
+                stationary_point_tolerance=1e-3,  # residual-stagnation detection
+                norm=Norm.L2,  # residual norm
+                coupled_well_res_norm_method=1,  # DFM coupled well-res norm (1 or 2)
+                on_linear_nonconvergence="cut",  # non-converged linear solve with a
+                # usable iterate: 'cut' the timestep (historical MGR) or 'accept'
+                # the inexact-Newton step (historical FGMRES+CPR behaviour)
+                chop=ChopSpec(
+                    mode="local",  # 'local' | 'global' | None
+                    factor=0.1,  # max composition change per iteration
+                    log_transform=False,  # solve in log-composition variables
+                ),
+                obl_bounds=OBLBoundsSpec(
+                    mode="obl_axes",  # None (off) | 'obl_axes'
+                    axis_min=[1e-6] + [None] * (self.physics.n_vars - 1),
+                    axis_max=None,  # per-state-variable upper bounds
+                ),
+            )
+            # pre_routines / post_routines / fallbacks default to empty lists
+
+        # --------------------------------------------------------------- linear
+        # self.linear_solver is constructed once in __init__ and never reassigned,
+        # so it's always bound to this model here already
+        # only the platform default spec is still materialized lazily, below.
+
+        # Platform default with every parameter stated explicitly (mirrors the spec
+        # dataclass field defaults — keep the two in sync). _default_spec marks
+        # this solver as unchosen, so _apply_solver() leaves the engine factory in
+        # charge for proprietary builds and models with
+        # linear_solver_from_engine_factory = True (mechanics / THMC).
+        if self.linear_solver.spec is None:
+            if getattr(self, "platform", "cpu") == "gpu":
+                # GPU default: GMRES + AMGX-CPR (AMGX on the pressure subsystem +
+                # ILU on the full system). A GPUSolverSpec builds no C++ solver: it
+                # names the params.linear_type enum (gpu_gmres_cpr_amgx_ilu) the GPU
+                # engine factory consumes. The AMG configuration lives in the engine
+                # factory / AMGX JSON, so the only Python knobs are the ones below.
+                spec = AMGXCPRSolverSpec(
+                    tolerance=1e-5,  # linear residual tolerance
+                    max_iterations=50,  # max Krylov iterations per solve
+                    print_level=0,  # solver verbosity
+                    proprietary_linear_type=None,  # enum for non-registry builds
+                    schur_elim_count=0,  # cell-local equations to Schur-eliminate (0 = off)
+                    schur_elim_rows=None,  # eliminated equation rows (len == count)
+                    schur_elim_cols=None,  # eliminated unknown columns (len == count)
+                )
+            else:
+                # CPU default: FGMRES around the two-stage CPR preconditioner
+                # (HYPRE BoomerAMG on the pressure subsystem + ILU(0) on the full
+                # system). Unlike the GPU spec, CPR is built from Python through the
+                # solver registry, so every BoomerAMG knob is a settable field below.
+                spec = GMRESSolverSpec(
+                    tolerance=1e-5,  # linear residual tolerance
+                    max_iterations=50,  # max Krylov iterations per solve
+                    print_level=0,  # solver verbosity
+                    proprietary_linear_type=None,  # enum for non-registry builds
+                    restart=50,  # FGMRES restart (Krylov subspace dimension)
+                    prec=CPRSolverSpec(
+                        tolerance=1e-5,  # unused: CPR runs as a preconditioner
+                        max_iterations=50,  # unused: single application per solve
+                        print_level=0,  # preconditioner verbosity
+                        proprietary_linear_type=None,
+                        amg_max_iters=1,  # AMG V-cycles on the pressure stage
+                        ilu_fill_level=0,  # ILU(0) on the full system (stage 2)
+                        weight_scheme=1,  # 1 = True-IMPES pressure weights
+                        stage2_type=1,  # 1 = ILU second stage
+                        eager_adjoint=False,  # build the transpose stack up front
+                        # --- HYPRE BoomerAMG configuration of the pressure stage ---
+                        amg_coarsen_type=8,  # PMIS coarsening
+                        amg_interp_type=8,  # extended+i interpolation
+                        amg_relax_type=3,  # hybrid Gauss-Seidel smoother
+                        amg_relax_order=1,  # C/F relaxation ordering
+                        amg_num_sweeps=1,  # smoother sweeps per level
+                        amg_strong_threshold=0.75,  # strength-of-connection threshold
+                        amg_agg_num_levels=0,  # aggressive-coarsening levels
+                        amg_agg_interp_type=6,  # interpolation on aggressive levels
+                        amg_agg_pmax_elmts=20,  # max elements/row, aggressive levels
+                        amg_pmax_elmts=0,  # max elements/row (0 = unlimited)
+                        amg_trunc_factor=0.0,  # interpolation truncation factor
+                        amg_max_levels=-1,  # max levels (-1 = HYPRE default)
+                        amg_cycle_type=-1,  # cycle type (-1 = HYPRE default, V)
+                        amg_max_coarse_size=100,  # stop coarsening below this size
+                        amg_coarse_relax_type=9,  # Gaussian elimination on the coarsest level
+                        amg_relax_wt=-1.0,  # relaxation weight (-1 = HYPRE default)
+                        # --- hierarchy reuse across Newton iterations ---
+                        reuse_amg_hierarchy=False,  # reuse the AMG setup
+                        adaptive_amg_rebuild=False,  # rebuild when iterations degrade
+                        adaptive_iter_threshold=15,  # LI above which to rebuild
+                        adaptive_consecutive_bad=2,  # bad solves before rebuilding
+                    ),
+                )
+            self.linear_solver.spec = spec
+            self.linear_solver._default_spec = spec
+
+        # Deprecated set_sim_params(tol_newton=/tol_linear=...) kwargs deferred from
+        # before the solvers existed: apply them now that both specs are materialized.
+        # Model tuning after super().set_solver() runs later and still wins.
+        pending = self.__dict__.pop("_pending_legacy_solver_kwargs", None)
+        if pending:
+            self.linear_solver._migrate_legacy_solver_kwargs(pending)
+
     def initialize_history_fields(self):
         """Seed ``engine.Xhistory`` with the per-field default value for every reservoir cell.
 
-        No-op when the physics has no ``history_fields`` configured (the engine then also has
-        ``n_history_runtime == 0`` and no ``Xhistory`` buffer). Called by :meth:`init` right after
+        OBL history state is off by default (``physics.has_history is False``), so for almost
+        every model this returns immediately -- the engine then also has
+        ``n_history_runtime == 0`` and no ``Xhistory`` buffer. Called by :meth:`init` right after
         :meth:`reset`, which is where the C++ engine allocates ``Xhistory``.
 
         :returns: None
         """
-        if not getattr(self.physics, "history_fields", None):
+        if not self.physics.has_history:
             return
 
         n_blocks = self.reservoir.mesh.n_blocks
-        for field in self.physics.history_fields:
-            self.physics.set_engine_history_array(
+        for field in self.physics.history.fields:
+            self.physics.history.set_engine_history_array(
+                self.physics.engine,
                 field.label,
                 field.default,
                 n_blocks=n_blocks,
@@ -401,8 +610,9 @@ class DartsModel:
 
         The base implementation is a no-op. Subclasses backing a hysteretic physics should
         override this to read the current Newton state, compute the updated history value
-        per cell, and write it back via :meth:`PhysicsBase.set_engine_history_array` (or by
-        mutating the underlying ``engine.Xhistory`` vector directly).
+        per cell, and write it back via :meth:`HistoryStateSupport.set_engine_history_array`
+        (``self.physics.history.set_engine_history_array(...)``, or by mutating the
+        underlying ``engine.Xhistory`` vector directly).
 
         :returns: None
         """
@@ -432,12 +642,12 @@ class DartsModel:
         )
 
         # Split columns: primary Newton unknowns (self.physics.vars) go through
-        # set_initial_conditions_from_array; OBL history columns (self.physics.history_fields)
-        # go through set_engine_history_array so sg_max and friends survive restart.
+        # set_initial_conditions_from_array; OBL history columns (self.physics.history.fields)
+        # go through history.set_engine_history_array so sg_max and friends survive restart.
+        # history.fields is empty unless the physics opted into history state
+        # (physics.has_history), so this set is empty for almost every model.
         primary_names = list(self.physics.vars)
-        history_labels = set()
-        if hasattr(self.physics, "history_fields"):
-            history_labels = {h.label for h in self.physics.history_fields}
+        history_labels = {h.label for h in self.physics.history.fields}
 
         initial_values = {}
         history_values = {}
@@ -460,7 +670,8 @@ class DartsModel:
         # Push the restored history columns into engine.Xhistory. reset() has already allocated
         # the buffer, so set_engine_history_array only needs to overwrite its contents.
         for label, values in history_values.items():
-            self.physics.set_engine_history_array(
+            self.physics.history.set_engine_history_array(
+                self.physics.engine,
                 label,
                 values,
                 n_blocks=self.reservoir.mesh.n_res_blocks,
@@ -524,7 +735,6 @@ class DartsModel:
             compression=compression,
             compression_level=compression_level,
             verbose=bool(verbose),
-            wells=self.wells,
             has_dfm_well=self.has_dfm_well,
         )
 
@@ -578,190 +788,45 @@ class DartsModel:
         self.op_list = [
             self.physics.acc_flux_itor[region] for region in self.physics.regions
         ] + [self.physics.acc_flux_w_itor]
-        self.op_num = np.array(self.reservoir.mesh.op_num, copy=False)
+        self.op_num = np.asarray(self.reservoir.mesh.op_num)
         self.op_num[self.reservoir.mesh.n_res_blocks :] = len(self.op_list) - 1
 
-    def set_sim_params_data_ts(self, data_ts):
-        self.data_ts = DataTS(self.physics.n_vars)
-        # copy attributes except eta
-        for k in data_ts.__dict__.keys():
-            if k == "eta":
-                continue
-            value = data_ts.__getattribute__(k)
-            self.data_ts.__setattr__(k, value)
-        self.copy_data_ts_to_sim_params()
+    def print_config(self):
+        """Print the effective solver configuration in one place — timestepping
+        (``ts_control``) + nonlinear (``nonlinear_solver.spec``) + linear
+        (``linear_solver.spec``) — using the same ``to_dict()`` serialization each
+        family exposes. Available after ``set_solver()`` / ``init()``."""
+        print("=== Effective configuration ===")
+        print("Timestepping (ts_control):")
+        for k, v in self.ts_control.to_dict().items():
+            print(f"\t{k} = {v}")
+        ns = getattr(self, "nonlinear_solver", None)
+        ns_spec = getattr(ns, "spec", None) if ns is not None else None
+        if ns_spec is not None and hasattr(ns_spec, "to_dict"):
+            print("Nonlinear solver (nonlinear_solver.spec):")
+            for k, v in ns_spec.to_dict().items():
+                print(f"\t{k} = {v}")
+        ls = getattr(self, "linear_solver", None)
+        ls_spec = getattr(ls, "spec", None) if ls is not None else None
+        if ls_spec is not None and hasattr(ls_spec, "to_dict"):
+            print("Linear solver (linear_solver.spec):")
+            for k, v in ls_spec.to_dict().items():
+                print(f"\t{k} = {v}")
 
-    def set_sim_params(
-        self,
-        first_ts: float = None,
-        mult_ts: float = None,
-        min_ts=1e-15,
-        max_ts: float = None,
-        runtime: float = 1000,
-        tol_newton: float = None,
-        tol_linear: float = None,
-        it_newton: int = None,
-        it_linear: int = None,
-        newton_type=None,
-        newton_params=None,
-        line_search: bool = False,
-        coupled_well_res_norm_method: int = 1,
-    ):
+    def run_simple(self, physics, ts_control, days, restart_dt=0.0):
+        """Removed. Use :meth:`run` after configuring the model normally.
+
+        ``run_simple()`` re-assigned ``self.physics`` / ``self.ts_control`` from its
+        arguments, which a run method must not do. Configure the model (physics,
+        ``ts_control``, ``set_solver()``) and call ``run(days)`` instead.
+
+        .. deprecated::
+            Scheduled for deletion after one deprecation cycle.
         """
-        Function to set simulation parameters.
-
-        :param first_ts: First timestep
-        :type first_ts: float
-        :param mult_ts: Timestep multiplier
-        :type mult_ts: float
-        :param max_ts: Maximum timestep
-        :type max_ts: float
-        :param runtime: Total runtime in days, default is 1000
-        :type runtime: float
-        :param tol_newton: Tolerance for Newton iterations
-        :type tol_newton: float
-        :param tol_linear: Tolerance for linear iterations
-        :type tol_linear: float
-        :param it_newton: Maximum number of Newton iterations
-        :type it_newton: int
-        :param it_linear: Maximum number of linear iterations
-        :type it_linear: int
-        :param newton_type:
-        :param newton_params:
-        :param coupled_well_res_norm_method: Method of norm evaluation of residuals for the coupled well-reservoir model
-        :type coupled_well_res_norm_method: int
-        """
-        self.data_ts = DataTS(self.physics.n_vars)
-
-        # Time stepping parameters. if None, default value will be used
-        self.data_ts.dt_first = (
-            first_ts if first_ts is not None else self.data_ts.dt_first
+        raise NotImplementedError(
+            "DartsModel.run_simple() was removed: it re-wired the model from its "
+            "arguments. Configure the model and call run(days) instead."
         )
-        self.data_ts.dt_min = min_ts if min_ts is not None else self.data_ts.dt_min
-        self.data_ts.dt_max = max_ts if max_ts is not None else self.data_ts.dt_max
-        self.data_ts.dt_mult = mult_ts if mult_ts is not None else self.data_ts.dt_mult
-
-        # Non linear solver parameters. if None, default value will be used
-        self.data_ts.newton_max_iter = (
-            it_newton if it_newton is not None else self.data_ts.newton_max_iter
-        )
-        self.data_ts.newton_tol = (
-            tol_newton if tol_newton is not None else self.data_ts.newton_tol
-        )
-
-        self.params.newton_type = (
-            newton_type if newton_type is not None else self.params.newton_type
-        )
-        self.params.newton_params = (
-            newton_params if newton_params is not None else self.params.newton_params
-        )
-
-        self.data_ts.line_search = line_search
-
-        # Linear solver parameters. if None, default value will be used
-        self.data_ts.linear_tol = (
-            tol_linear if tol_linear is not None else self.data_ts.linear_tol
-        )
-        self.data_ts.linear_max_iter = (
-            it_linear if it_linear is not None else self.data_ts.linear_max_iter
-        )
-
-        assert coupled_well_res_norm_method in [1, 2], (
-            "Method number for calculating the norm of coupled "
-            "well-reservoir residuals must be either 1 or 2."
-        )
-        self.data_ts.coupled_well_res_norm_method = coupled_well_res_norm_method
-
-        self.runtime = runtime
-
-        self.copy_data_ts_to_sim_params()
-
-    def copy_data_ts_to_sim_params(self):
-        self.params.first_ts = self.data_ts.dt_first
-        self.params.max_ts = self.data_ts.dt_max
-        self.params.mult_ts = self.data_ts.dt_mult
-        self.params.tolerance_newton = self.data_ts.newton_tol
-        self.params.max_i_newton = self.data_ts.newton_max_iter
-        self.params.tolerance_linear = self.data_ts.linear_tol
-        self.params.max_i_linear = self.data_ts.linear_max_iter
-        if self.data_ts.linear_type is not None:
-            if (
-                type(self.data_ts.linear_type) is not linear_solver_types
-            ):  # it's not needed to copy it to params for PETSC option
-                self.params.linear_type = self.data_ts.linear_type
-
-    def run_simple(self, physics, data_ts, days, restart_dt=0.0):
-        """
-        Run simulation for specified time. Optional argument to specify dt to restart simulation with.
-
-        :param physics:
-        :param data_ts:
-        :param days: Time increment [days]
-        :type days: float
-        :param restart_dt: Restart value for timestep size [days, optional]
-        :type restart_dt: float
-        """
-        self.physics = physics
-        self.data_ts = data_ts
-
-        days = days if days is not None else self.runtime
-        assert days > 0, "Time must be a positive value!"
-
-        verbose = False
-
-        # get current engine time
-        t = self.physics.engine.t
-        stop_time = t + days
-
-        # same logic as in engine.run
-        if fabs(t) < 1e-15:
-            dt = self.data_ts.dt_first
-        elif restart_dt > 0.0:
-            dt = restart_dt
-        else:
-            dt = min(self.prev_dt * self.data_ts.dt_mult, self.data_ts.dt_max)
-        self.prev_dt = dt
-
-        ts = 0
-
-        while t < stop_time:
-            converged = self.run_timestep(dt, t, verbose)
-
-            if converged:
-                t += dt
-                ts += 1
-                self.after_converged_timestep()
-                if verbose:
-                    print(
-                        f"# {ts:d}\tT = {t:3g}\tDT = {dt:2g}\tNI = {self.physics.engine.n_newton_last_dt:d}\tLI={self.physics.engine.n_linear_last_dt:d}"
-                    )
-
-                dt = min(dt * self.data_ts.dt_mult, self.data_ts.dt_max)
-
-                # if the current dt almost covers the rest time amount needed to reach the stop_time, add the rest
-                # to not allow the next time step be smaller than min_ts
-                if np.fabs(t + dt - stop_time) < self.data_ts.dt_min:
-                    dt = stop_time - t
-
-                if t + dt > stop_time:
-                    dt = stop_time - t
-                else:
-                    self.prev_dt = dt
-
-            else:
-                dt /= self.data_ts.dt_mult
-                if verbose:
-                    print(f"Cut timestep to {dt:2.10f}")
-                if dt < self.data_ts.dt_min:
-                    break
-
-        # update current engine time
-        self.physics.engine.t = stop_time
-
-        if verbose:
-            print(
-                f"TS = {self.physics.engine.stat.n_timesteps_total:d}({self.physics.engine.stat.n_timesteps_wasted:d}), NI = {self.physics.engine.stat.n_newton_total:d}({self.physics.engine.stat.n_newton_wasted:d}), LI = {self.physics.engine.stat.n_linear_total:d}({self.physics.engine.stat.n_linear_wasted:d})"
-            )
 
     def run(
         self,
@@ -787,6 +852,11 @@ class DartsModel:
             ``>=2`` (:attr:`VERBOSE_TIMERS`) additionally print timers at the end of
             every ``run()`` invocation (otherwise timers are only printed when
             :meth:`print_timers` is called manually, usually from ``main.py``).
+
+            This is the console side. The end-of-run TS/NI/LI totals also go to
+            the darts output stream at every level, so a run redirected with
+            ``redirect_darts_output()`` keeps them in its log (see
+            :meth:`~darts.nonlinear_solvers.base.SolverStats.log`).
         :type verbose: int
         :param save_well_data: if True save states of well blocks at every time step to 'well_data.h5', default is True
         :type save_well_data: bool
@@ -800,10 +870,10 @@ class DartsModel:
             "self.output does not exist, please call m.set_output() after m.init()"
         )
 
-        days = days if days is not None else self.runtime
+        days = days if days is not None else self.ts_control.runtime
         assert days > 0, "Time must be a positive value!"
 
-        data_ts = self.data_ts
+        ts_control = self.ts_control
 
         if save_well_data_after_run:
             if not hasattr(self, "_well_output_configured"):
@@ -823,12 +893,15 @@ class DartsModel:
         stop_time = t + days
 
         # same logic as in engine.run
+        clipped = False  # the attempt's dt was shortened to end exactly at stop_time
         if fabs(t) < 1e-15 or not hasattr(self, "prev_dt"):
-            dt = min(data_ts.dt_first, days)
+            dt = min(ts_control.dt_first, days)
         elif restart_dt > 0.0:
             dt = restart_dt
         else:
-            dt = min(self.prev_dt * data_ts.dt_mult, days, data_ts.dt_max)
+            dt = min(self.prev_dt * ts_control.dt_mult, ts_control.effective_dt_max())
+            clipped = dt > days
+            dt = min(dt, days)
 
         self.prev_dt = dt
 
@@ -836,11 +909,11 @@ class DartsModel:
         nb = self.reservoir.mesh.n_res_blocks
         max_dx = np.zeros(nc)
 
-        if np.fabs(data_ts.dt_mult - 1) < 1e-10:
+        if np.fabs(ts_control.dt_mult - 1) < 1e-10:
             omega = 0.0
         else:
             # inversion assuming mult = (1 + omega) / omega
-            omega = 1 / (data_ts.dt_mult - 1)
+            omega = 1 / (ts_control.dt_mult - 1)
 
         ts_counter = 0
 
@@ -854,6 +927,8 @@ class DartsModel:
             xn = np.array(self.physics.engine.Xn, copy=True)[: nb * nc]
             overhead.stop()
             converged = self.run_timestep(dt, t, verbose)
+            ts_control.notify_result(dt, converged, clipped=clipped)
+            self.linear_solver._maybe_switch_linear_solver(converged, dt=dt)
 
             overhead.start()
             if converged:
@@ -862,12 +937,12 @@ class DartsModel:
                 ts_counter += 1
                 self.after_converged_timestep()
 
-                x = np.array(self.physics.engine.X, copy=False)[: nb * nc]
-                dt_mult_new = data_ts.dt_mult
+                x = np.asarray(self.physics.engine.X)[: nb * nc]
+                dt_mult_new = ts_control.dt_mult
                 for i in range(nc):
                     max_dx[i] = np.max(abs(xn[i::nc] - x[i::nc]))
-                    mult = ((1 + omega) * data_ts.eta[i]) / (
-                        max_dx[i] + omega * data_ts.eta[i]
+                    mult = ((1 + omega) * ts_control.eta[i]) / (
+                        max_dx[i] + omega * ts_control.eta[i]
                     )
                     if mult < dt_mult_new:
                         dt_mult_new = mult
@@ -875,15 +950,16 @@ class DartsModel:
                 if verbose:
                     max_dx_str = '[' + ', '.join(f'{v:.1e}' for v in max_dx) + ']'
                     print(
-                        f"#{ts_counter:d}\tT={t:3g}\tDT={dt:2g}\tNI={self.physics.engine.n_newton_last_dt:d}\tLI={self.physics.engine.n_linear_last_dt:d}\tDT_MULT={dt_mult_new:3.3g}\tdX={max_dx_str}"
+                        f"#{ts_counter:d}\tT={t:3g}\tDT={dt:2g}\tNI={self.nonlinear_solver.status.n_newton:d}\tLI={self.nonlinear_solver.status.n_linear:d}\tDT_MULT={dt_mult_new:3.3g}\tdX={max_dx_str}"
                     )
 
-                dt = min(dt * dt_mult_new, data_ts.dt_max)
+                dt = min(dt * dt_mult_new, ts_control.effective_dt_max())
 
-                if np.fabs(t + dt - stop_time) < data_ts.dt_min:
+                if np.fabs(t + dt - stop_time) < ts_control.dt_min:
                     dt = stop_time - t
 
-                if t + dt > stop_time:
+                clipped = t + dt > stop_time
+                if clipped:
                     dt = stop_time - t
                 else:
                     self.prev_dt = dt
@@ -899,7 +975,7 @@ class DartsModel:
                 if save_well_data_after_run:
                     # store well data to save later
                     self.output.well_time_labels.append(self.physics.engine.t)
-                    X = np.array(self.physics.engine.X, copy=False)
+                    X = np.asarray(self.physics.engine.X)
 
                     self.output.well_data.append(
                         X.reshape(self.reservoir.mesh.n_blocks, self.physics.n_vars)[
@@ -909,14 +985,20 @@ class DartsModel:
                     self.output.well_cfl.append(self.physics.engine.CFL_max)
 
             else:
-                dt /= data_ts.dt_mult
+                dt /= ts_control.dt_mult
+                clipped = False
                 if verbose:
                     print(f"Cut timestep to {dt:2.10f}")
-                if dt <= data_ts.dt_min:
+                    if ts_control.regrowth_hold_steps > 0:
+                        print(
+                            f"dt regrowth limited: <= {ts_control.effective_dt_max():.4g} "
+                            f"for the next {ts_control.regrowth_hold_steps} accepted steps"
+                        )
+                if dt <= ts_control.dt_min:
                     overhead.stop()  # keep the bracket balanced before the assert aborts
-                assert dt > data_ts.dt_min, (
+                assert dt > ts_control.dt_min, (
                     "Stop simulation. Reason: reached min. timestep "
-                    + str(data_ts.dt_min)
+                    + str(ts_control.dt_min)
                     + " dt="
                     + str(dt)
                 )
@@ -954,12 +1036,16 @@ class DartsModel:
             self.physics.write_cache()
             self.timer.node["cache I/O"].stop()
 
+        # The cumulative totals of every run() invocation go to the darts output
+        # stream whatever `verbose` is: a redirected run keeps its log on that
+        # stream, and the log is what a finished (or crashed) run is read back
+        # from, while print() writes to Python's stdout, which no redirect
+        # captures. The console copy stays gated on `verbose` -- in a
+        # redirected run the two land in different places, in an unredirected one
+        # both are the terminal, so the line is then said twice.
+        self.nonlinear_solver.stats.log()
         if verbose:
-            print(
-                f"----- TS = {self.physics.engine.stat.n_timesteps_total:d}({self.physics.engine.stat.n_timesteps_wasted:d}), "
-                f"NI = {self.physics.engine.stat.n_newton_total:d}({self.physics.engine.stat.n_newton_wasted:d}), "
-                f"LI = {self.physics.engine.stat.n_linear_total:d}({self.physics.engine.stat.n_linear_wasted:d}) -----"
-            )
+            self.nonlinear_solver.stats.print()
 
         # At higher verbosity, print the timer breakdown at the end of every run()
         # invocation (the default behaviour only prints timers when print_timers() is
@@ -973,7 +1059,10 @@ class DartsModel:
 
     def run_timestep(self, dt: float, t: float, verbose: int | None = None):
         """
-        Solve Newton loop for specified timestep
+        Solve the nonlinear loop for the specified timestep.
+
+        Delegates to the runtime nonlinear solver built from
+        :attr:`nonlinear_solver` (see :mod:`darts.nonlinear_solvers`).
 
         :param dt: Timestep size [days]
         :type dt: float
@@ -983,383 +1072,39 @@ class DartsModel:
             ``None``, meaning inherit :attr:`self.verbose`.
         :type verbose: int
         """
-        verbose = self.verbose if verbose is None else verbose
-        assert dt > 0, "Time step size must be a positive value!"
-
-        max_newt = self.data_ts.newton_max_iter
-        max_residual = np.zeros(max_newt + 1)
-        self.physics.engine.n_linear_last_dt = 0
-        self._linear_solver_rc_last = 0
-        self.timer.node["simulation"].start()
-
-        residual_history = []
-        for i in range(max_newt + 1):
-            # Update well phase velocities and derivatives if DFM wells are used
-            if self.has_dfm_well:
-                self.update_dfm_well_vels_and_ders(dt, t, i)
-
-            # assemble Jacobian and residual of reservoir and well blocks
-            self.physics.engine.assemble_linear_system(dt)
-
-            # apply RHS flux
-            self.apply_rhs_flux(dt, t)
-
-            if self.has_dfm_well:
-                self.apply_dfm_well_lateral_heat_flux(dt, t)
-
-            if self.platform == "gpu":
-                copy_data_to_device(
-                    self.physics.engine.RHS, self.physics.engine.get_RHS_d()
-                )
-
-            if not self.has_dfm_well:
-                self.physics.engine.newton_residual_last_dt = (
-                    self.physics.engine.calc_newton_residual()
-                )  # calc norm of residual
-            elif self.has_dfm_well:
-                # Method is either 1 or 2
-                self.physics.engine.newton_residual_last_dt = (
-                    self.physics.engine.calc_coupled_well_reservoir_residual(
-                        self.data_ts.coupled_well_res_norm_method
-                    )
-                )
-
-            max_residual[i] = self.physics.engine.newton_residual_last_dt
-            counter = 0
-            for j in range(i):
-                denom = max(np.fabs(max_residual[i]), np.finfo(float).eps)
-                if (
-                    abs(max_residual[i] - max_residual[j]) / denom
-                    < self.data_ts.newton_tol_stationary
-                ):
-                    counter += 1
-            if counter > 2:
-                if verbose:
-                    print("Stationary point detected!")
-                break
-
-            self.physics.engine.well_residual_last_dt = (
-                self.physics.engine.calc_well_residual()
-            )
-            residual_history.append(
-                (
-                    self.physics.engine.newton_residual_last_dt,  # matrix residual
-                    self.physics.engine.well_residual_last_dt,  # well residual
-                    1.0,
-                )
-            )  # Newton update coefficient
-
-            self.physics.engine.n_newton_last_dt = i
-            #  check tolerance if it converges
-            if (
-                self.physics.engine.newton_residual_last_dt < self.data_ts.newton_tol
-                and self.physics.engine.well_residual_last_dt
-                < self.data_ts.newton_tol * self.data_ts.newton_tol_wel_mult
-            ) or self.physics.engine.n_newton_last_dt == max_newt:
-                if i > 0:  # min_i_newton
-                    break
-
-            # line search
-            if (
-                self.data_ts.line_search
-                and i > 0
-                and residual_history[-1][0] > 0.9 * residual_history[-2][0]
-            ):
-                coef = np.array([0.0, 1.0])
-                history = np.array([residual_history[-2], residual_history[-1]])
-                residual_history[-1] = self.line_search(
-                    dt, t, coef, history, verbose, iter_counter=i
-                )
-                max_residual[i] = residual_history[-1][0]
-
-                # check stationary point after line search
-                counter = 0
-                for j in range(i):
-                    denom = max(np.fabs(max_residual[i]), np.finfo(float).eps)
-                    if (
-                        abs(max_residual[i] - max_residual[j]) / denom
-                        < self.data_ts.newton_tol_stationary
-                    ):
-                        counter += 1
-                if counter > 2:
-                    if verbose:
-                        print("Stationary point detected!")
-                    break
-            else:
-                if isinstance(self.data_ts.linear_type, linear_solver_types):
-                    # solvers via Python interface
-                    if self.data_ts.linear_type in [
-                        linear_solver_types.CPU_PETSC_CPR,
-                        linear_solver_types.CPU_PETSC_FS,
-                    ]:
-                        self.petsc_solve_linear_equation()
-                    elif self.data_ts.linear_type in [linear_solver_types.CPU_PARDISO]:
-                        self.pardiso_solve_linear_equation()
-                    else:
-                        raise Exception(
-                            "Unknown linear solver type", self.data_ts.linear_type
-                        )
-                else:
-                    # compile-time C++ linear solvers
-                    rc = self.physics.engine.solve_linear_equation()
-                    if rc != 0:
-                        # Abort the Newton loop on a failed linear solve so that
-                        # post_newtonloop sees linear_solver_error_last_dt != 0 and
-                        # returns converged=0 without burning the full max_newt
-                        # budget on stale dX updates.
-                        self._linear_solver_rc_last = rc
-                        break
-                self.timer.node["newton update"].start()
-                self.physics.engine.apply_newton_update(dt)
-                self.timer.node["newton update"].stop()
-
-        # End of newton loop
-        converged = self.physics.engine.post_newtonloop(dt, t)
-
-        self.time.append(t)
-        self.n_newton_iters.append(self.physics.engine.n_newton_last_dt)
-        self.time_step_size.append(dt)
-
-        self.timer.node["simulation"].stop()
-        return converged
-
-    def update_dfm_well_vels_and_ders(self, dt, t, iter_counter):
-        """
-        Update phase velocities and their corresponding derivatives in DFM wells
-
-        :param dt: Time step size [day]
-        :type dt: float
-        :param t: Simulation time [day]
-        :type t: float
-        :param iter_counter: Newton-Raphson iteration counter for the current time step
-        :type iter_counter: int
-        """
-        self.timer.node["simulation"].node["dfm_well_velocity_calculation"].start()
-        for w in self.reservoir.wells:
-            if w.ms_type == ms_well.MS_Type.DFM:
-                start = w.well_head_idx * self.physics.n_vars
-                stop = (w.well_head_idx + w.num_segments) * self.physics.n_vars
-
-                Xn_dfm_well = np.asarray(self.physics.engine.Xn)[start:stop]
-                X_dfm_well = np.asarray(self.physics.engine.X)[start:stop]
-                well_phase_v, well_phase_v_d = self.wells[
-                    w.name
-                ].eval_phase_vels_and_ders(Xn_dfm_well, X_dfm_well, dt, t, iter_counter)
-                w.phases_vels = value_vector(well_phase_v)
-                w.phases_vels_ders = value_vector(well_phase_v_d)
-        self.timer.node["simulation"].node["dfm_well_velocity_calculation"].stop()
-
-    def apply_dfm_well_lateral_heat_flux(self, dt, t):
-        for well in self.reservoir.wells:
-            if (
-                well.ms_type == ms_well.MS_Type.DFM
-                and self.wells[well.name].lateral_heat_rate_eval is not None
-            ):
-                # Get temperatures of segments
-                if self.physics.state_spec == self.physics.StateSpecification.PT:
-                    T_segments = self.physics.engine.X[
-                        well.well_head_idx * self.physics.n_vars
-                        + (self.physics.n_vars - 1) : (
-                            well.well_head_idx + well.num_segments
-                        )
-                        * self.physics.n_vars
-                        + (self.physics.n_vars - 1) : self.physics.n_vars
-                    ]
-                elif self.physics.state_spec == self.physics.StateSpecification.PH:
-                    T_segments = np.zeros(well.num_segments)
-                    for i in range(well.num_segments):
-                        state = self.physics.engine.X[
-                            (well.well_head_idx + i) * self.physics.n_vars : (
-                                well.well_head_idx + i + 1
-                            )
-                            * self.physics.n_vars
-                        ]
-                        self.physics.property_containers[0].evaluate(state)
-                        T_segments[i] = self.physics.property_containers[0].temperature
-
-                # Evaluate lateral heat rates and add them to the rhs
-                if isinstance(
-                    self.wells[well.name].lateral_heat_rate_eval,
-                    SemiAnalyticalWellLateralHeatTransfer,
-                ):
-                    well_lateral_heat_rate = self.wells[
-                        well.name
-                    ].lateral_heat_rate_eval.evaluate(T_segments, t + dt)
-                    rhs = np.array(self.physics.engine.RHS, copy=False)
-                    rhs[
-                        well.well_head_idx * self.physics.n_vars
-                        + (self.physics.n_vars - 1) : (
-                            well.well_head_idx + well.num_segments
-                        )
-                        * self.physics.n_vars
-                        + (self.physics.n_vars - 1) : self.physics.n_vars
-                    ] -= well_lateral_heat_rate * dt
-                else:
-                    raise TypeError(
-                        f"The provided lateral heat rate evaluator for the well {well.name} is not recognized!"
-                    )
-
-    def line_search(
-        self,
-        dt: float,
-        t: float,
-        coef: np.ndarray,
-        history: list | np.ndarray,
-        verbose: int | None = None,
-        iter_counter: int = None,
-    ):
-        """
-        Perform a line search to find the optimal coefficient that minimizes residuals.
-
-        :param dt: Time step for the update process.
-        :param t: Current time.
-        :param coef: Array of current coefficients used in the line search.
-        :param history: Historical residuals, where each entry contains residuals for 'r_mat' and 'r_well'.
-        :param verbose: Verbosity level (``int``; ``bool`` accepted). Defaults to
-            ``None``, meaning inherit :attr:`self.verbose`. Nonzero prints detailed
-            line-search debug information during execution.
-        :param iter_counter: Newton-Raphson iteration counter for the current time step. Used by DFM well velocity updates.
-
-        :return: Tuple containing the minimum residual achieved, a placeholder value (0.0), and the coefficient
-                 corresponding to the minimum residual.
-        :rtype: tuple(float, float, float)
-        """
-        verbose = self.verbose if verbose is None else verbose
-        newton_iter_counter = (
-            self.physics.engine.n_newton_last_dt
-            if iter_counter is None
-            else iter_counter
-        )
-
-        if verbose:
-            print(
-                "LS: "
-                + str(coef[0])
-                + "\t"
-                + "r_mat = "
-                + str(history[0][0])
-                + "\tr_well = "
-                + str(history[0][1])
-            )
-            print(
-                "LS: "
-                + str(coef[1])
-                + "\t"
-                + "r_mat = "
-                + str(history[1][0])
-                + "\tr_well = "
-                + str(history[1][1])
-            )
-        res_history = np.array([history[0][0], history[1][0]])
-
-        for _iter in range(5):
-            if coef.size > 2:
-                idx_min = res_history.argmin()
-                closest_left = np.where(coef < coef[idx_min])[0]
-                closest_right = np.where(coef > coef[idx_min])[0]
-                if closest_left.size and closest_right.size:
-                    left = closest_left[coef[closest_left].argmax()]
-                    right = closest_right[coef[closest_right].argmin()]
-                    if res_history[left] < res_history[idx_min]:
-                        coef = np.append(coef, (coef[idx_min] + coef[left]) / 2)
-                    elif res_history[right] < res_history[idx_min]:
-                        coef = np.append(coef, (coef[idx_min] + coef[right]) / 2)
-                    else:
-                        if res_history[left] < res_history[right]:
-                            coef = np.append(
-                                coef, coef[idx_min] - (coef[idx_min] - coef[left]) / 4
-                            )
-                        else:
-                            coef = np.append(
-                                coef, coef[idx_min] + (coef[right] - coef[idx_min]) / 4
-                            )
-                elif closest_left.size:
-                    left = closest_left[coef[closest_left].argmax()]
-                    if res_history[left] < res_history[idx_min]:
-                        coef = np.append(coef, (coef[idx_min] + coef[left]) / 2)
-                    else:
-                        coef = np.append(
-                            coef, coef[idx_min] + (coef[idx_min] - coef[left]) / 2
-                        )
-                elif closest_right.size:
-                    right = closest_right[coef[closest_right].argmin()]
-                    if res_history[right] < res_history[idx_min]:
-                        coef = np.append(coef, (coef[idx_min] + coef[right]) / 2)
-                    else:
-                        coef = np.append(
-                            coef, coef[idx_min] - (coef[right] - coef[idx_min]) / 2
-                        )
-                if coef[-1] <= 0:
-                    coef[-1] = self.data_ts.min_line_search_update
-                if coef[-1] >= 1:
-                    coef[-1] = 1.0 - self.data_ts.min_line_search_update
-            else:
-                coef = np.append(coef, coef[-1] / 2)
-
-            self.physics.engine.newton_update_coefficient = coef[-1] - coef[-2]
-            self.timer.node["newton update"].start()
-            self.physics.engine.apply_newton_update(dt)
-            self.timer.node["newton update"].stop()
-            if self.has_dfm_well:
-                self.update_dfm_well_vels_and_ders(dt, t, newton_iter_counter)
-            self.physics.engine.assemble_linear_system(dt)
-            self.apply_rhs_flux(dt, t)
-            if self.has_dfm_well:
-                self.apply_dfm_well_lateral_heat_flux(dt, t)
-            if self.platform == "gpu":
-                copy_data_to_device(
-                    self.physics.engine.RHS, self.physics.engine.get_RHS_d()
-                )
-            if self.has_dfm_well:
-                res = (
-                    self.physics.engine.calc_coupled_well_reservoir_residual(
-                        self.data_ts.coupled_well_res_norm_method
-                    ),
-                    self.physics.engine.calc_well_residual(),
-                )
-            else:
-                res = (
-                    self.physics.engine.calc_newton_residual(),
-                    self.physics.engine.calc_well_residual(),
-                )
-            res_history = np.append(res_history, res[0])
-            if verbose:
-                print(
-                    "LS: "
-                    + str(coef[-1])
-                    + "\t"
-                    + "r_mat = "
-                    + str(res[0])
-                    + "\tr_well = "
-                    + str(res[1])
-                )
-
-        final_id = res_history.argmin()
-        self.physics.engine.newton_update_coefficient = coef[final_id] - coef[-1]
-        self.timer.node["newton update"].start()
-        self.physics.engine.apply_newton_update(dt)
-        self.timer.node["newton update"].stop()
-        if self.has_dfm_well:
-            # The accepted line-search coefficient can differ from the last tested coefficient.
-            # Recompute DFM velocities and derivatives so stored well data matches the accepted state.
-            self.update_dfm_well_vels_and_ders(dt, t, newton_iter_counter)
-
-        return res_history[final_id], 0.0, coef[final_id]
+        return self.nonlinear_solver.solve_timestep(dt, t, verbose)
 
     def do_after_step(self):
         """
-        can be overrided by an user to be executed in the 'run_simulation()'
+        Hook for per-report-step actions (e.g. reporting, saving); can be
+        overridden by a user to be executed in run_simulation().
         """
         pass
 
     def run_simulation(self):
+        """
+        Run the reporting loop over idata.sim.time_steps: for every report
+        step, apply the idata well controls (well control switch can be defined in idata),
+        and invoke the do_after_step hook.
+
+        :return: 0 on success, 1 if :meth:`run` failed on some step
+        :rtype: int
+        """
+        # simulation time at the START of the current report step, [days]
         time = 0.0
+        # idata.sim.time_steps holds report-step LENGTHS, not absolute times
         for ith_step, dt in enumerate(self.idata.sim.time_steps):
+            # apply the well controls scheduled for this point in time
             self.set_well_controls_idata(time=time)
+
+            # advance by one report step -- run() drives its own adaptive
+            # timestepping inside dt and returns non-zero if it could not finish
             ret = self.run(dt)
             if ret != 0:
                 print("run() failed for the step=", ith_step, "dt=", dt)
                 return 1
+
+            # per-report-step user hook (reporting, saving, ...)
             self.do_after_step()
             time += dt
         return 0
@@ -1381,7 +1126,7 @@ class DartsModel:
         """
         Function to apply modifications to RHS vector.
 
-        If self.set_rhs_flux() is defined in Model, this function will add its values to rhs
+        If self.set_rhs_flux() is defined in Model, this function will add its values to rhs.
 
         :param dt: timestep [days]
         :type dt: float
@@ -1389,9 +1134,8 @@ class DartsModel:
         :type t: float
         """
         if type(self).set_rhs_flux is DartsModel.set_rhs_flux:
-            # If the function has not been overloaded, pass
             return
-        rhs = np.array(self.physics.engine.RHS, copy=False)
+        rhs = np.asarray(self.physics.engine.RHS)
         rhs += self.set_rhs_flux(t) * dt
         return
 
@@ -1420,6 +1164,12 @@ class DartsModel:
         """
         Function to print the statistics information, including total timesteps, Newton iteration, linear iteration, etc..
         """
+        stats = self.nonlinear_solver.stats
+        print(
+            f"Total steps {stats.n_timesteps_total} ({stats.n_timesteps_wasted}) "
+            f"newton {stats.n_newton_total} ({stats.n_newton_wasted}) "
+            f"linear {stats.n_linear_total} ({stats.n_linear_wasted})"
+        )
         self.physics.engine.print_stat()
 
     def reconstruct_velocities(self):
@@ -1602,179 +1352,3 @@ class DartsModel:
                 and "rate" in w.control.get_well_control_type_str()
             ):
                 print('A constraint for the well ' + w.name + ' is not initialized!')
-
-    def get_linear_system(self):
-        # returns scipy sparse matrix and pointers to RHS and dX
-        from scipy.sparse import bsr_matrix
-
-        # get current jacobian and rhs from the engine
-        indptr = np.asarray(self.physics.engine.jac_rows)
-        indices = np.asarray(self.physics.engine.jac_cols)
-        data = np.asarray(self.physics.engine.jac_vals)
-
-        rhs = np.array(self.physics.engine.RHS, copy=False)
-        sol = np.array(self.physics.engine.dX, copy=False)
-
-        nonzeros = indices.size
-
-        if nonzeros == 0:
-            print(f'linear solver type is {self.data_ts.linear_type}')
-
-        assert nonzeros > 0, (
-            'Jacobian is not exposed to python! Probably superlu set as a linear solver!'
-        )
-
-        b = int(np.sqrt(data.size / nonzeros))
-        data = data.reshape(nonzeros, b, b)
-
-        mat = bsr_matrix((data, indices, indptr))
-
-        mat_csr = mat.tocsr()  # TODO  avoid this conversion to non-blocked matrix
-
-        # print('mat', mat)
-        # print('mat_csr', mat_csr)
-
-        return mat_csr, rhs, sol
-
-    def petsc_solve_linear_equation(self):
-        print_level = self.data_ts.linear_print_level
-
-        mat, rhs, sol = self.get_linear_system()
-
-        # TODO the variable might be used somewhere, but could not set it here since it was not exposed to python
-        # self.physics.engine.linear_solver_error_last_dt = 0
-
-        import petsc4py
-
-        # Petsc Command-Line arguments, there are different ways to pass them as well
-        args = ""
-        # Monitor residual
-        if print_level >= 2:
-            args += "-ksp_monitor_short "
-        if print_level >= 5:
-            args += "-omp_view "  # print number of OpenMP threads
-        # Right preconditioner
-        args += "-ksp_pc_side right "
-        # Iteration limit and tolerance
-        args += "-ksp_max_it " + str(self.data_ts.linear_max_iter) + " "
-        args += "-ksp_rtol " + str(self.data_ts.linear_tol) + " "
-
-        if self.data_ts.linear_type == linear_solver_types.CPU_PETSC_CPR:
-            # Setting up CPR as a composite pc. 1st stage - fieldsplit, 2nd stage - ilu
-            args += "-pc_type composite -pc_composite_type multiplicative -pc_composite_pcs fieldsplit,ilu "
-            # 1st stage will do AMG on pressure block and "nothing" on transport block
-            args += "-sub_0_pc_fieldsplit_type schur -sub_0_pc_fieldsplit_schur_fact_type upper "
-            # We build a schur complement diagonal approximation to "decouple" pressure from transport
-            args += "-sub_0_pc_fieldsplit_schur_precondition selfp "
-            # transport subsolver (for some reason "do nothing" does not work, so do one jacobi iteration)
-            args += "-sub_0_fieldsplit_transport_ksp_type preonly "
-            args += "-sub_0_fieldsplit_transport_pc_type jacobi "
-            # # pressure subsolver (do AMG)
-            args += "-sub_0_fieldsplit_pressure_ksp_type preonly "
-            args += "-sub_0_fieldsplit_pressure_pc_type gamg "
-        elif self.data_ts.linear_type == linear_solver_types.CPU_PETSC_FS:
-            # Use U^-1 D^-1 as a preconditioner in block LDU factorization
-            args += "-pc_type fieldsplit -pc_fieldsplit_type schur -pc_fieldsplit_schur_fact_type upper "
-            # Use diagonal to approximate S. This should be replaced by the fixed stress approx.
-            args += "-pc_fieldsplit_schur_precondition selfp "
-            # displacement subsolver
-            args += "-fieldsplit_displacement_ksp_type preonly "
-            args += "-fieldsplit_displacement_pc_type gamg "
-            # pressure subsolver
-            args += "-fieldsplit_pressure_ksp_type preonly "
-            args += "-fieldsplit_pressure_pc_type gamg "
-        else:
-            raise AssertionError('Unknown linear solver type for PETSC')
-
-        petsc4py.init(args)
-        # Important to import PETSc after petsc4py.init
-        from petsc4py import PETSc
-
-        # Create matrix
-        petsc_mat = PETSc.Mat().createAIJ(
-            size=mat.shape, csr=(mat.indptr, mat.indices, mat.data)
-        )
-        petsc_mat.setFromOptions()
-        petsc_mat.setUp()
-
-        # Create rhs
-        petsc_rhs = PETSc.Vec().createWithArray(rhs, rhs.size)
-        petsc_rhs.setFromOptions()
-        petsc_rhs.setUp()
-
-        # Create sol
-        petsc_sol = PETSc.Vec().createWithArray(sol, sol.size)
-        petsc_sol.setFromOptions()
-        petsc_sol.setUp()
-
-        # Create petsc linear solver
-        petsc_ksp = PETSc.KSP().create()
-        petsc_ksp.setFromOptions()
-        petsc_ksp.setOperators(petsc_mat, petsc_mat)
-
-        # Inform petsc about our fields
-        if self.data_ts.linear_type == linear_solver_types.CPU_PETSC_CPR:
-            pressure_idx = np.arange(0, mat.shape[0], 2)
-            transport_idx = np.arange(1, mat.shape[0], 2)
-            petsc_is_pressure = PETSc.IS().createGeneral(pressure_idx.astype("int32"))
-            petsc_is_transport = PETSc.IS().createGeneral(transport_idx.astype("int32"))
-
-            # Getting Composite PC
-            petsc_pc = petsc_ksp.getPC()
-            petsc_pc.setUp()
-            # Getting the 1st stage (fieldsplit)
-            petsc_pc_1st_stage = petsc_pc.getCompositePC(0)
-            petsc_pc_1st_stage.setFieldSplitIS(
-                ("transport", petsc_is_transport), ("pressure", petsc_is_pressure)
-            )
-
-            # Here, AMG setup happens
-            petsc_pc_1st_stage.setOperators(petsc_mat, petsc_mat)
-            petsc_pc_1st_stage.setUp()
-            # ILU setup
-            petsc_pc_2nd_stage = petsc_pc.getCompositePC(1)
-            petsc_pc_2nd_stage.setUp()
-        elif self.data_ts.linear_type == linear_solver_types.CPU_PETSC_FS:
-            pressure_idx = np.arange(0, mat.shape[0], 4)
-            displacement_idx = np.stack(
-                [
-                    np.arange(1, mat.shape[0], 4),
-                    np.arange(2, mat.shape[0], 4),
-                    np.arange(3, mat.shape[0], 4),
-                ]
-            ).ravel(order="F")
-            petsc_is_pressure = PETSc.IS().createGeneral(pressure_idx.astype("int32"))
-            petsc_is_displacement = PETSc.IS().createGeneral(
-                displacement_idx.astype("int32")
-            )
-            # Displacement is a vector problem
-            petsc_is_displacement.setBlockSize(3)
-
-            # Setting fieldsplit fields
-            petsc_pc = petsc_ksp.getPC()
-            petsc_pc.setFromOptions()
-            petsc_pc.setFieldSplitIS(
-                ("displacement", petsc_is_displacement), ("pressure", petsc_is_pressure)
-            )
-
-        petsc_ksp.setUp()
-
-        # This prints the solver information to stdout
-        if print_level >= 4:
-            petsc_ksp.view()
-
-        if print_level >= 1:
-            print("PETSC: start solving")
-
-        petsc_ksp.solve(petsc_rhs, petsc_sol)
-
-        if print_level >= 1:
-            print('PETSC: True residual =', np.linalg.norm(mat.dot(sol) - rhs))
-
-        # TODO check when solver fails https://petsc.org/main/petsc4py/reference/petsc4py.PETSc.KSP.html#petsc4py.PETSc.KSP.solve
-
-    def pardiso_solve_linear_equation(self):
-        import pypardiso
-
-        mat, rhs, sol = self.get_linear_system()
-        sol[:] = pypardiso.spsolve(mat, rhs)

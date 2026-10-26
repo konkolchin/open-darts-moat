@@ -1,4 +1,5 @@
 #include "conn_mesh.h"
+#include <cmath>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -8,6 +9,7 @@
 #include <numeric>
 #include <stdexcept>
 #include <type_traits>
+#include <stdexcept>
 #include <stdlib.h>
 #include <assert.h>
 
@@ -620,7 +622,7 @@ conn_mesh::add_conn(index_t block_m, index_t block_p, value_t trans, value_t tra
 }
 
 int
-conn_mesh::add_conn_block(index_t block_m, index_t block_p, value_t trans, value_t transD, const uint8_t P_VAR)
+conn_mesh::add_conn_block(index_t block_m, index_t block_p, value_t trans, value_t transD, const uint8_t P_VAR, value_t grav_rhs)
 {
   // for pm_discretizer output
   vector<value_t> tblock_pos(n_vars * n_vars, 0.0), tblock_neg(n_vars * n_vars, 0.0),
@@ -670,10 +672,10 @@ conn_mesh::add_conn_block(index_t block_m, index_t block_p, value_t trans, value
   }
   if (one_way_darcy.size())
   {
-	// darcy
+	// darcy — m->p direction; reverse direction gets negated gravity RHS
 	one_way_darcy.push_back(-trans);
 	one_way_darcy.push_back(trans);
-	one_way_darcy_rhs.push_back(0.0);
+	one_way_darcy_rhs.push_back(grav_rhs);
 	// hooke
 	one_way_hooke.insert(one_way_hooke.end(), hooke_zeros.begin(), hooke_zeros.end());
 	one_way_hooke.insert(one_way_hooke.end(), hooke_zeros.begin(), hooke_zeros.end());
@@ -738,10 +740,10 @@ conn_mesh::add_conn_block(index_t block_m, index_t block_p, value_t trans, value
   }
   if (one_way_darcy.size())
   {
-	// darcy
+	// darcy — p->m direction; negate the m->p gravity RHS
 	one_way_darcy.push_back(-trans);
 	one_way_darcy.push_back(trans);
-	one_way_darcy_rhs.push_back(0.0);
+	one_way_darcy_rhs.push_back(-grav_rhs);
 	// hooke
 	one_way_hooke.insert(one_way_hooke.end(), hooke_zeros.begin(), hooke_zeros.end());
 	one_way_hooke.insert(one_way_hooke.end(), hooke_zeros.begin(), hooke_zeros.end());
@@ -2144,7 +2146,14 @@ int conn_mesh::init_spe(value_t grav_acceleration_for_spe)
 	// Calculate and store specific potential energy (spe) at cell centroids
 	cell_spe.assign(n_blocks, 0);
 
-	for (size_t i = 0; i < depth.size(); i++)
+	// depth can be LONGER than n_blocks: the boundary-aware (MPFA) init_* overloads
+	// size it n_res_blocks + n_bounds, and add_wells_mpfa never shrinks it. Bound
+	// the loop by the vector actually written -- iterating depth.size() overflowed
+	// cell_spe on MPFA meshes (heap corruption -> malloc()/0xC0000005 aborts; see
+	// 2ph_do_thermal_mpfa). Only cell_spe[block < n_blocks] is ever read by the
+	// engines, so clamping is lossless.
+	const size_t n_spe = std::min(static_cast<size_t>(n_blocks), depth.size());
+	for (size_t i = 0; i < n_spe; i++)
 	{
 		// It is multiplied by -1 because for spe height needs to be used instead of depth
 		// It is multiplied by 1e-3 to convert Joule to kilo Joule
@@ -2362,6 +2371,23 @@ int conn_mesh::add_wells(std::vector<ms_well *> &wells)
 	  else if (wells[iw]->ms_type == ms_well::MS_Type::DFM)
 	  {
 		  std::copy(wells[iw]->segment_depths.begin(), wells[iw]->segment_depths.end(), depth.begin() + well_head_idx);
+		  // DFM perforations must connect a well segment and reservoir block at the same depth.
+		  for (index_t p = 0; p < wells[iw]->perforations.size(); p++)
+		  {
+			  index_t i_w, r_i;
+			  value_t wi, wid;
+			  std::tie(i_w, r_i, wi, wid) = wells[iw]->perforations[p];
+			  const index_t w_i = well_head_idx + i_w + 1;
+			  if (std::fabs(depth[w_i] - depth[r_i]) > static_cast<value_t>(1.0e-3))
+			  {
+				  std::ostringstream msg;
+				  msg << "DFM well '" << wells[iw]->name << "' perforation " << p
+				      << " is not aligned with its reservoir cell: depth[" << w_i
+				      << "] = " << depth[w_i] << " m, depth[" << r_i
+				      << "] = " << depth[r_i] << " m.";
+				  throw std::runtime_error(msg.str());
+			  }
+		  }
 		  std::copy(wells[iw]->segment_volumes.begin(), wells[iw]->segment_volumes.end(), volume.begin() + well_head_idx);
 		  std::fill(poro.begin() + well_head_idx, poro.begin() + well_head_idx + wells[iw]->num_segments, 1);
 		  std::fill(op_num.begin() + well_head_idx, op_num.begin() + well_head_idx + wells[iw]->num_segments, 0);
@@ -2455,13 +2481,13 @@ int conn_mesh::connect_segments(ms_well* well1, ms_well* well2, int iseg1, int i
 	return 0;
 }
 
-int conn_mesh::add_wells_mpfa(std::vector<ms_well *> &wells, const uint8_t P_VAR)
+int conn_mesh::add_wells_mpfa(std::vector<ms_well *> &wells, const uint8_t P_VAR, value_t g_constant)
 {
 	index_t well_head_idx = n_res_blocks;
 	n_perfs = 0;
 
-	// calculate number of additional unknowns will be added
-	index_t dofs_num = 0, n_segments, i_w, i_r;
+	index_t dofs_num = 0;  // number of degrees of freedom
+	index_t n_segments, i_w, i_r;
 	value_t wi, wid;
 	for (index_t iw = 0; iw < wells.size(); iw++)
 	{
@@ -2506,29 +2532,62 @@ int conn_mesh::add_wells_mpfa(std::vector<ms_well *> &wells, const uint8_t P_VAR
 		wells[iw]->well_body_idx = well_head_idx + 1; // well body
 
 		n_segments = 0;
+		for (index_t p = 0; p < wells[iw]->perforations.size(); p++)
+		{
+			std::tie(i_w, i_r, wi, wid) = wells[iw]->perforations[p];
+			n_segments = max(n_segments, i_w + 1);
+		}
+		wells[iw]->n_segments = n_segments;
+		wells[iw]->well_bottom_idx = wells[iw]->well_head_idx + wells[iw]->n_segments;
+
+		// Set depths of well nodes BEFORE creating chain connections so that
+		// the hydrostatic gravity correction can be computed from depth differences.
+		depth[well_head_idx] = wells[iw]->well_head_depth;
+		// Segment p takes its depth from perforations[p], so the first n_segments perforations
+		// must lie on segments 0, 1, ..., n_segments - 1 in this order. add_perforation produces
+		// that (ms_epm=True: one perforation per segment; ms_epm=False: one segment); any other
+		// layout would give wrong hydrostatic terms along the well, or read past the perforations.
+		if (n_segments > (index_t)wells[iw]->perforations.size())
+			throw std::runtime_error("add_wells_mpfa: well " + wells[iw]->name + " has " +
+			                         std::to_string(n_segments) + " segments but only " +
+			                         std::to_string(wells[iw]->perforations.size()) + " perforations");
+		for (index_t p = 0; p < n_segments; p++)
+		{
+			if (std::get<0>(wells[iw]->perforations[p]) != p)
+				throw std::runtime_error("add_wells_mpfa: well " + wells[iw]->name + ": perforation " +
+				                         std::to_string(p) + " is on segment " +
+				                         std::to_string(std::get<0>(wells[iw]->perforations[p])) +
+				                         ", expected segment " + std::to_string(p));
+			// Align depth of each body segment with its perforated reservoir block
+			int r_i = std::get<1>(wells[iw]->perforations[p]);
+			depth[well_head_idx + p + 1] = depth[r_i];
+		}
+
 		// connections between well segments and reservoir
 		for (index_t p = 0; p < wells[iw]->perforations.size(); p++)
 		{
 			std::tie(i_w, i_r, wi, wid) = wells[iw]->perforations[p];
 			add_conn_block(i_w + well_head_idx + 1, i_r, wi, wid, P_VAR);
 			n_perfs++;
-			n_segments = max(n_segments, i_w + 1);
 		}
-		// connections between segments
+		// connections between segments — include hydrostatic gravity correction so that
+		// the equilibrium pressure gradient along the chain matches the reservoir.
 		for (index_t p = 0; p < n_segments; p++)
 		{
-			add_conn_block(well_head_idx + p, well_head_idx + p + 1, wells[iw]->well_transmissibility, 0, P_VAR);
+			// The Darcy stencil is T * (p_parent - p_child), so hydrostatic balance
+			// requires the opposing child-to-parent coordinate difference here.
+			value_t dz = depth[well_head_idx + p + 1] - depth[well_head_idx + p];
+			value_t grav_rhs = wells[iw]->well_transmissibility * g_constant * dz;
+			add_conn_block(well_head_idx + p, well_head_idx + p + 1,
+			               wells[iw]->well_transmissibility, 0, P_VAR, grav_rhs);
 		}
 		well_head_idx += n_segments + 1;
-		wells[iw]->n_segments = n_segments;
 	}
 
 	for (index_t iw = 0; iw < wells.size(); iw++)
 	{
 		const index_t well_head_idx = wells[iw]->well_head_idx;
 
-		// depth of the well head block - well controls work at this depth
-		depth[well_head_idx] = wells[iw]->well_head_depth;
 		for (index_t p = 0; p < wells[iw]->n_segments + 1; p++)
 		{
 			volume[well_head_idx + p] = wells[iw]->segment_volume;
@@ -2538,13 +2597,6 @@ int conn_mesh::add_wells_mpfa(std::vector<ms_well *> &wells, const uint8_t P_VAR
 			op_num[well_head_idx + p] = 0;
 			heat_capacity[well_head_idx + p] = 0;
 			rock_cond[well_head_idx + p] = 0;
-			if (p > 0)
-			{
-				int r_i = std::get<1>(wells[iw]->perforations[p - 1]);
-				int w_i = well_head_idx + p;
-				// Align depth of perforated well segment with reservoir block
-				depth[w_i] = depth[r_i];
-			}
 		}
 	}
 

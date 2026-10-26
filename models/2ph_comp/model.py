@@ -1,47 +1,56 @@
 from darts.engines import sim_params, well_control_iface
 
-from darts.models.cicd_model import CICDModel
+from darts.linear_solvers import (
+    BCSRCPRSpec,
+    BILU0Spec,
+    LocalCorrectionSpec,
+    MGRLevelSpec,
+    MGRSolverSpec,
+    PressureAMGSpec,
+)
+from darts.linear_solvers.enums import (
+    BCSRCPRReduction,
+    CoarseGrid,
+    CompositeMode,
+    FRelaxation,
+    GlobalSmoother,
+    Interpolation,
+    LocalFallback,
+    LocalPreconditioner,
+    Restriction,
+    VariableRole,
+)
+from darts.models.darts_model import DartsModel
+from darts.nonlinear_solvers import ChopSpec, NewtonSolver
+from darts.physics.base.physics import PhysicsBase
+from darts.physics.base.property_container import PropertyContainer
 from darts.physics.properties.basic import ConstFunc, PhaseRelPerm
 from darts.physics.properties.density import DensityBasic
 from darts.physics.properties.flash import ConstantK
-from darts.physics.super.physics import Compositional
-from darts.physics.super.property_container import PropertyContainer
 from darts.reservoirs.struct_reservoir import StructReservoir
 
 
-class Model(CICDModel):
+class Model(DartsModel):
     def __init__(
         self,
         transport_scheme: str = "spu",
         nx: int = 1000,
         runtime: float = 1000.0,
     ):
-        # Call base class constructor
         super().__init__()
 
-        # Measure time spend on reading/initialization
         self.timer.node["initialization"].start()
 
+        self.runtime = runtime
         self.set_reservoir(nx)
         self.set_physics()
-
-        self.set_sim_params(
-            first_ts=0.001,
-            mult_ts=2,
-            max_ts=1,
-            runtime=runtime,
-            tol_newton=1e-2,
-            tol_linear=1e-3,
-            it_newton=10,
-            it_linear=50,
-            newton_type=sim_params.newton_local_chop,
-        )
         schemes = {"spu": sim_params.spu, "weno2": sim_params.weno2}
         try:
-            self.params.transport_scheme = schemes[transport_scheme.lower()]
+            normalized_scheme = transport_scheme.lower()
+            self.params.transport_scheme = schemes[normalized_scheme]
         except KeyError as error:
             raise ValueError("transport_scheme must be 'spu' or 'weno2'") from error
-        self.transport_scheme = transport_scheme.lower()
+        self.transport_scheme = normalized_scheme
 
         self.timer.node["initialization"].stop()
 
@@ -103,16 +112,16 @@ class Model(CICDModel):
         """ Activate physics """
         thermal = False
         state_spec = (
-            Compositional.StateSpecification.PT
+            PhysicsBase.StateSpecification.PT
             if thermal
-            else Compositional.StateSpecification.P
+            else PhysicsBase.StateSpecification.P
         )
         # axes_step-based API: per-axis cell size + per-axis origin. The adaptive
         # multi-index-keyed interpolator caches cells on demand wherever the solver
         # lands; no axes_max, no n_points, no min_p needed.
         p_step = (300 - 1) / (200 - 1)
         z_step = (1 - 3 * epsilon) / (200 - 1)
-        self.physics = Compositional(
+        self.physics = PhysicsBase(
             components,
             phases,
             self.timer,
@@ -131,6 +140,117 @@ class Model(CICDModel):
 
         self.physics.add_property_region(property_container)
 
+        return
+
+    def set_solver(self):
+        self.ts_control.dt_first = 0.001
+        self.ts_control.dt_min = 1e-15
+        self.ts_control.dt_mult = 2
+        self.ts_control.dt_max = 1
+        self.ts_control.runtime = self.runtime
+        self.params.linear_print_level = 0  # 0 = quiet, 1 = basic, 2 = verbose
+
+        # Pressure is followed by the independent component fractions in each block.
+        block_size = self.physics.n_vars
+        mesh = getattr(self.reservoir, "mesh", None)
+        reservoir_blocks = mesh.n_res_blocks if mesh is not None else 0
+
+        reservoir_roles = [VariableRole.PRESSURE] + [VariableRole.COMPOSITION] * (
+            block_size - 1
+        )
+        well_roles = [VariableRole.WELL_PRESSURE] + [VariableRole.WELL_SECONDARY] * (
+            block_size - 1
+        )
+
+        default_linear_spec = MGRSolverSpec(
+            tolerance=1e-4,
+            max_iterations=50,
+            log_level=self.params.linear_print_level,
+            proprietary_linear_type=sim_params.cpu_gmres_cpr_amg,
+            kdim=150,
+            use_mgr=True,
+            use_flex_gmres=True,
+            use_physics_scaling=True,
+            composite_mode=CompositeMode.MGR_THEN_LOCAL,
+            local_solver=LocalPreconditioner.BLOCK_ILU0,
+            bilu0=BILU0Spec(
+                pivot_shift=1e-12,
+                fallback_strategy=LocalFallback.IDENTITY,
+                fallback_diagonal_tolerance=1e-4,
+                fallback_shifted_max=1e-4,
+                fallback_shifted_growth=100.0,
+            ),
+            local_correction=LocalCorrectionSpec(
+                alpha=1.0,
+                adaptive_fallback_threshold=-1.0,
+                adaptive_alpha=0.0,
+                adaptive_fallback_threshold_high=-1.0,
+                adaptive_alpha_high=0.0,
+                quality_enabled=False,
+                quality_min_alpha=0.0,
+            ),
+            pressure_amg=PressureAMGSpec(
+                coarsen_type=6,
+                interp_type=6,
+                relax_type=6,
+                agg_num_levels=1,
+                agg_interp_type=6,
+                agg_pmax_elmts=20,
+                relax_order=1,
+                strong_threshold=0.5,
+                trunc_factor=-1.0,
+                pmax_elmts=-1,
+                max_levels=0,
+                solve_max_iter=1,
+                solve_tolerance=0.0,
+            ),
+            bcsr_cpr=BCSRCPRSpec(
+                # True-IMPES pressure-equation reduction (== sim_params.mgrCprReductionTrueIMPES).
+                reduction_type=BCSRCPRReduction.TRUE_IMPES,
+                pressure_variable=0,
+                weight_max=1e6,
+                reuse_amg_hierarchy=True,
+                amg_rebuild_interval=0,
+                adaptive_amg_rebuild=True,
+                adaptive_li_threshold=15,
+                adaptive_li_growth_factor=1.5,
+                adaptive_min_reuse_setups=1,
+                adaptive_max_reuse_setups=2,
+                adaptive_pressure_overshoot_threshold=-1.0,
+                adaptive_final_proxy_threshold=-1.0,
+                adaptive_fallback_threshold=-1.0,
+                diagnostics=True,
+                diagnostic_apply_interval=100,
+                diagnostic_matrix_interval=0,
+                pressure_correction_alpha=1.0,
+                pressure_correction_guard_threshold=10.0,
+                pressure_correction_guard_min_alpha=0.05,
+            ),
+            reservoir_variable_roles=reservoir_roles,
+            well_variable_roles=well_roles,
+            pressure_level=MGRLevelSpec(
+                frelax_type=FRelaxation.NONE,
+                frelax_iters=0,
+                interp_type=Interpolation.INJECTION,
+                restrict_type=Restriction.BLOCK_COL_LUMPED,
+                coarse_method=CoarseGrid.GALERKIN,
+                smoother_type=GlobalSmoother.HYPRE_ILU,
+                smoother_iters=1,
+            ),
+            n_reservoir_blocks=int(reservoir_blocks),
+            enable_well_level=False,
+            enable_composition_level=False,
+        )
+        if self.linear_solver.spec is None:
+            self.linear_solver.spec = default_linear_spec
+            self.linear_solver.label = "mgr (bcsr-cpr)"
+
+        super().set_solver()  # platform default nonlinear solver
+        self.nonlinear_solver = NewtonSolver(
+            tolerance=1e-3,
+            max_iterations=20,
+            chop=ChopSpec(mode="local"),
+        )
         return
 
     def set_initial_conditions(self):

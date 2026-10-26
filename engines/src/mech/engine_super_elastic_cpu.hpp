@@ -16,8 +16,8 @@
 #include "../../discretizer/src/mech_discretizer.h"
 
 #ifdef OPENDARTS_LINEAR_SOLVERS
-#include "openDARTS/linear_solvers/csr_matrix.hpp"
-#include "openDARTS/linear_solvers/linsolv_iface.hpp"
+#include "csr_matrix.hpp"
+#include "linsolv_iface.hpp"
 #else
 #include "csr_matrix.h"
 #include "linsolv_iface.h"
@@ -158,6 +158,8 @@ public:
 
   value_t dev_u,		dev_p,		dev_e,		dev_z[NC], dev_g;
   value_t dev_u_prev,	dev_p_prev, dev_e_prev, dev_z_prev[NC], dev_g_prev, well_residual_prev_dt;
+  // well residual of the current timestep (engine-internal convergence tracking)
+  value_t well_residual_last_dt;
 
   int adjoint_gradient_assembly(value_t dt, std::vector<value_t>& X, csr_matrix_base* jacobian, std::vector<value_t>& RHS);
 
