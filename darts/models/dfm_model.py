@@ -35,13 +35,10 @@ class DFMWellModel(DartsModel):
 
     def __init__(self):
         """
-        Initialize the model and the timer of the DFM velocity evaluation.
+        Initialize the model and its DFM well collection.
         """
         super().__init__()
         self.wells = {}
-        self.timer.node["simulation"].node["dfm_well_velocity_calculation"] = (
-            timer_node()
-        )
 
     def init(self, discr_type: str = "tpfa", platform: str = "cpu", *args, **kwargs):
         """
@@ -57,6 +54,9 @@ class DFMWellModel(DartsModel):
                 f"DFM wells run only on the CPU platform, not on platform={platform!r}."
             )
         super().init(discr_type, platform, *args, **kwargs)
+        self.timer.node["simulation"].node["jacobian assembly"].node[
+            "eval_dfm_vels_and_ders"
+        ] = timer_node()
 
     def set_output(self, *args, **kwargs):
         """
@@ -110,20 +110,28 @@ class DFMWellModel(DartsModel):
         :param t: Simulation time at the start of the timestep [day]
         :param iter_counter: Newton iteration within the timestep, starting from 0
         """
-        self.timer.node["simulation"].node["dfm_well_velocity_calculation"].start()
-        for w in self.reservoir.wells:
-            if w.ms_type == ms_well.MS_Type.DFM:
-                start = w.well_head_idx * self.physics.n_vars
-                stop = (w.well_head_idx + w.num_segments) * self.physics.n_vars
+        assembly_timer = self.timer.node["simulation"].node["jacobian assembly"]
+        dfm_timer = assembly_timer.node["eval_dfm_vels_and_ders"]
+        assembly_timer.start()
+        dfm_timer.start()
+        try:
+            for w in self.reservoir.wells:
+                if w.ms_type == ms_well.MS_Type.DFM:
+                    start = w.well_head_idx * self.physics.n_vars
+                    stop = (w.well_head_idx + w.num_segments) * self.physics.n_vars
 
-                Xn_dfm_well = np.asarray(self.physics.engine.Xn)[start:stop]
-                X_dfm_well = np.asarray(self.physics.engine.X)[start:stop]
-                well_phase_v, well_phase_v_d = self.wells[
-                    w.name
-                ].eval_phase_vels_and_ders(Xn_dfm_well, X_dfm_well, dt, t, iter_counter)
-                w.phases_vels = value_vector(well_phase_v)
-                w.phases_vels_ders = value_vector(well_phase_v_d)
-        self.timer.node["simulation"].node["dfm_well_velocity_calculation"].stop()
+                    Xn_dfm_well = np.asarray(self.physics.engine.Xn)[start:stop]
+                    X_dfm_well = np.asarray(self.physics.engine.X)[start:stop]
+                    well_phase_v, well_phase_v_d = self.wells[
+                        w.name
+                    ].eval_phase_vels_and_ders(
+                        Xn_dfm_well, X_dfm_well, dt, t, iter_counter
+                    )
+                    w.phases_vels = value_vector(well_phase_v)
+                    w.phases_vels_ders = value_vector(well_phase_v_d)
+        finally:
+            dfm_timer.stop()
+            assembly_timer.stop()
 
     def accept_pipe_states(self):
         """
