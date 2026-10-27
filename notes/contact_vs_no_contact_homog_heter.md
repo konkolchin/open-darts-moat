@@ -109,3 +109,32 @@ The step-0 slip of the heter cases (15 % of the fault, mcc +13.8 bar) comes from
 | 15 / 10 | 0 | −3.6 bar |
 
 The Biot 0.9 heter cases (`_heter_1layer_biot09`, `_heter_biot09`, through `_biot09_props`) now use sand 15 GPa / shale 10 GPa; `heter` itself is unchanged. With it the fault is stable at step 0 in all sizes (mcc −3.6 bar in 1 layer, 5 layers and 3D) and slips under injection from 10 days (1 layer: 7 % at 10 days, 41 % at 150 days; 5 layers: 0.7 % and 3D: 0.2 % at 10 days). The heter rows of the tables above were computed with sand 20 GPa.
+
+## Pardiso for the contact runs
+
+`CONTACT_LINEAR=pardiso` (`set_solver_contact`) replaces SuperLU by the MKL Pardiso direct solve (`pypardiso`, installed in `thm_contact`). Runs with E sand 15 GPa (previous section), `CONTACT_EPS_T_SCALE=1e-4`, `CONTACT_DAMPING=1.0`.
+
+| Case | Solver | Status | Sim time | Peak RAM | Fault state at the end |
+|---|---|---|---|---|---|
+| 1 layer heter HM contact, 150 d | SuperLU | done | 25.0 s (NI 44) | n/m | max slip 0.50 m |
+| 1 layer heter HM contact, 150 d | Pardiso, 1 thread | done | 14.2 s (NI 47) | n/m | max slip 0.43 m |
+| 5 layers heter HM contact, 150 d | Pardiso, 1 thread | done | 133 s | 2.7 GB | max slip 0.084 m, 23 of 135 cells > 1 mm |
+| 3D heter HM contact, 150 d | Pardiso, 1 thread | done, 196 steps, 0 cuts | 5393 s | 6–18 GB | max slip 0.077 m, 19 of 540 cells > 1 mm |
+| 3D heter THM contact, 730 d | Pardiso, 1 thread | stalled: first solve > 10 min | n/a | 24.9 GB | n/a |
+| 3D homog THM contact, 730 d | Pardiso, 1 thread | stalled: first solve > 10 min | n/a | 24.6 GB | n/a |
+| 3D heter THM contact, 1 d | Pardiso, 8 MKL threads | done, 12 solves | 1250 s | 27.3 GB | no slip at 1 d |
+
+- The 3D HM contact case runs with Pardiso (SuperLU did not finish the first solve). Its slip follows the 5-layer case within 10 % (0.053 against 0.054 m at 50 days, 0.077 against 0.084 m at 150 days).
+- 3D THM (5 unknowns per cell) needs about 2 minutes per solve with 8 MKL threads and 25–27 GB at each factorization; 730 days (at least 146 steps with `dt_max` 5 days) would take about 5–6 hours per case. Not run.
+- SuperLU and Pardiso agree to about 1e-10 in slip at most report steps of the 1-layer HM case, but at some steps the two runs end in different stick/slip states (4–14 of 27 cells), and they end 15 % apart in the maximum slip. The SLIP count also jumps between report steps in both (13 → 7 → 13 → 3 with SuperLU). The contact answer is not unique at round-off level with the reversal guard: whether a cell is held stuck in a step depends on a sign test of its gap increment.
+
+## Heter thermal expansion contrast
+
+`heter_1layer_biot09_thexp_thm(_contact)`: thermal expansion sand 1e-5, shale 2e-5 1/K (E sand 15 GPa). 730 days:
+
+| Case | Step-0 mcc | End slip area / mcc max (no contact) | Max slip with contact |
+|---|---|---|---|
+| uniform 1e-5 | −3.7 bar | 25.9 % / 40.5 bar | 0.1614 m (12 cells > 1 mm) |
+| shale 2e-5 | −3.7 bar | 25.9 % / 40.3 bar | 0.1612 m (12 cells > 1 mm) |
+
+The contrast has no effect: the cooling stays in the sand (ΔT down to −32.7 K, 738 of 940 cells by more than 1 K), the shale changes by less than 2 K (overburden −1.9 K, underburden −0.9 K). For it to matter the shale has to cool (longer injection, or wells perforated near the sand-shale contact).
