@@ -10,9 +10,11 @@ class DFMWellModel(DartsModel):
 
     In a DFM well (``ms_well.MS_Type.DFM``), the phase velocities at the segment
     interfaces come from a drift-flux model that a :class:`~darts.pipes.pipe.Pipe`
-    object evaluates in Python, one pipe per DFM well. Before every assembly of the
-    linear system, the Newton solver calls :meth:`update_dfm_well_vels_and_ders`,
-    which passes these velocities and their derivatives to the engine. After every
+    object evaluates in Python, one pipe per DFM well. In every assembly of the linear
+    system, the Newton solver calls :meth:`assemble_dfm_linear_system`, which runs
+    :meth:`update_dfm_well_vels_and_ders` after the engine has evaluated the operators
+    of the current state, so these velocities and their derivatives reach the engine
+    before it assembles the Jacobian and residual. After every
     converged timestep, :meth:`after_converged_timestep` stores the state of each
     pipe, from which the next timestep starts. :meth:`DartsModel.init` raises
     ``TypeError`` for a model with DFM wells that does not derive from this class.
@@ -76,12 +78,34 @@ class DFMWellModel(DartsModel):
         self.accept_pipe_states()
         super().after_converged_timestep()
 
+    def assemble_dfm_linear_system(self, dt: float, t: float, iter_counter: int):
+        """
+        Assemble the linear system of one Newton iteration with the DFM well velocities
+        of the current state.
+
+        The engine first updates the injector wellheads and evaluates the operators at
+        the current state; :meth:`update_dfm_well_vels_and_ders` then passes the
+        velocities and their derivatives, which use these operators, before the engine
+        assembles.
+
+        :param dt: Timestep size [day]
+        :param t: Simulation time at the start of the timestep [day]
+        :param iter_counter: Newton iteration within the timestep, starting from 0
+        """
+        engine = self.physics.engine
+        # A failed interpolation leaves the previous linear system, as assemble_linear_system does
+        if engine.prepare_assembly(dt) < 0:
+            return
+        self.update_dfm_well_vels_and_ders(dt, t, iter_counter)
+        engine.finish_assembly(dt)
+
     def update_dfm_well_vels_and_ders(self, dt: float, t: float, iter_counter: int):
         """
         Evaluate the phase velocities and their derivatives in every DFM well and pass
         them to the engine.
 
-        The Newton solver calls this method before each assembly of the linear system.
+        :meth:`assemble_dfm_linear_system` calls this method in each assembly, after the
+        engine has evaluated the operators of the current state.
 
         :param dt: Timestep size [day]
         :param t: Simulation time at the start of the timestep [day]

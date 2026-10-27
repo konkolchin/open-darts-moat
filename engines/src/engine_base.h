@@ -2,7 +2,6 @@
 #define ENGINE_BASE_HPP
 
 #include <vector>
-#include <functional>
 #include <stdexcept>
 #include <unordered_map>
 #include <cmath>
@@ -342,10 +341,14 @@ public:
 	// correct because history values are not Newton unknowns.
 	void project_xop_ders();
 
-	/// @brief report for one newton iteration
+	/// @brief Assemble the Jacobian and residual of one Newton iteration: prepare_assembly, then finish_assembly.
+	/// @return the negative status of prepare_assembly, otherwise the status of finish_assembly
 	virtual int assemble_linear_system(value_t deltat);
-	/// @brief evaluate operators, call before_assembly, then assemble using those operators
-	int assemble_linear_system_with_callback(value_t deltat, const std::function<void()>& before_assembly);
+	/// @brief Check well constraints, update injector wellhead states in X and Xn, and evaluate all operators at X.
+	/// @return 0, or -1 if an operator interpolation failed
+	virtual int prepare_assembly(value_t deltat);
+	/// @brief Assemble the Jacobian and residual from the operators of the last prepare_assembly call.
+	virtual int finish_assembly(value_t deltat);
 	/// @brief Check every well's constraints and update injector wellhead states in X and Xn.
 	/// State updates are triggered by changes in prescribed injection composition.
 	/// Copy changed boundary states to the device through the backend hook.
