@@ -3,9 +3,13 @@
 #include <cstring>
 #include <cmath>
 #include <algorithm>
+#include <stdexcept>
 
 int well_control_iface::set_bhp_control(bool is_inj, value_t target_, std::vector<value_t>& inj_comp_, value_t inj_temp_)
 {
+	if (is_inj && inj_comp_.size() < n_comps - 1)
+		throw std::invalid_argument("Injection composition must supply n_comps - 1 mole fractions.");
+
 	this->well_state_offset = (is_inj) ? 0 : 1; // if injection well, evaluates operators with state of well head; for production, it uses well body
 	this->control_type = well_control_iface::WellControlType::BHP;
 	this->phase_idx = std::nullopt;  // phase_idx is not used for BHP control
@@ -19,6 +23,9 @@ int well_control_iface::set_bhp_control(bool is_inj, value_t target_, std::vecto
 
 int well_control_iface::set_rate_control(bool is_inj, well_control_iface::WellControlType control_type_, std::optional<index_t> phase_idx_, value_t target_, std::vector<value_t>& inj_comp_, value_t inj_temp_)
 {
+	if (is_inj && inj_comp_.size() < n_comps - 1)
+		throw std::invalid_argument("Injection composition must supply n_comps - 1 mole fractions.");
+
 	this->well_state_offset = (is_inj) ? 0 : 1;  // if injection well, evaluates operators with state of well head; for production, it uses well body
 	this->control_type = control_type_;
 	this->phase_idx = phase_idx_;  // if phase_idx is nullopt, total rate is controlled

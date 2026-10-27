@@ -1,5 +1,12 @@
 # #.#.# [Future]
-- Timestep histories now contain only accepted steps, including successful solver fallbacks.
+- Timestep histories now contain only accepted steps, including successful solver fallbacks ([!350](https://gitlab.com/open-darts/open-darts/-/merge_requests/350)).
+- When the injection composition of a rate-controlled injector changes during a run (e.g. CO2/water switches in WAG), its complete wellhead state is reinitialized (pressure, composition and, in thermal models, temperature or enthalpy), preventing failures caused by a stale injector wellhead state during control switches ([!378](https://gitlab.com/open-darts/open-darts/-/merge_requests/378)). Changing only the injection temperature updates the temperature target enforced during Newton iterations, but does not automatically reinitialize the wellhead temperature or enthalpy in `X` and `Xn`. Single-component injectors also skip this automatic reinitialization.
+- Solvers:
+  - DFM wells: the phase-velocity derivatives use the operators of the current Newton iterate, evaluated after the injector wellhead update, so DFM models need fewer Newton iterations ([!380](https://gitlab.com/open-darts/open-darts/-/merge_requests/380)).
+- Breaking changes:
+  - Results of models with DFM wells change slightly; re-baseline their reference data ([!380](https://gitlab.com/open-darts/open-darts/-/merge_requests/380)).
+
+# 2.1.0 [26-10-2026]
 - **PT evaluation for saturation initialization is now inferred automatically.** `PropertyContainer.compute_saturation(state_pt=None, evaluate_PT_from_PHflash=False)` is now `compute_saturation(state_pt=None)`. When `state_pt` is supplied, PH/PS flash objects automatically use their direct PT evaluation path. **Migration:** `compute_saturation(state, evaluate_PT_from_PHflash=True)` → `compute_saturation(state)`.
 - Add OLGA-style linear IPR support for controlling injectivity/productivity of DFM wells ([!305](https://gitlab.com/open-darts/open-darts/-/merge_requests/305))
 - Add `AirViscositySutherland` to `darts/physics/properties/viscosity.py` ([!305](https://gitlab.com/open-darts/open-darts/-/merge_requests/305))
@@ -25,7 +32,11 @@
 - **A failed AMGX setup now fails the linear-solver setup** instead of being ignored: the return code of `AMGX_solver_setup` was discarded, so a failure surfaced only as GMRES reaching its iteration cap. The next setup rebuilds the AMG hierarchy.
 - **`gmres_restart`** (`sim_params` / `GPUSolverSpec`): the restart length of the GPU GMRES was hard-wired to 50 and unreachable from Python.
 - **`block_row_perm`** (`sim_params` / `GPUSolverSpec`): block-local equation reordering for the GPU chain (`linsolv_block_row_perm`). DARTS places local equation 0 on the pressure diagonal; when that equation is a non-flowing mineral balance its `d/dp` vanishes as the mineral is exhausted and the unpivoted cuSPARSE block-ILU(0) divides by it -- GMRES then reported 1e-5 while the TRUE residual was O(1)..1e5. The permutation `[n_vars-1, 0, .., n_vars-2]` re-pairs every balance with the unknown it controls (combines with `schur_elim_count`: the pairs stay in the original numbering). Applied to every block row except the well heads.
+- OBL and operators:
+  - A run that reuses an OBL point cache reads each cache file that fits in a quarter of the RAM once, sequentially, before mapping it, instead of paging it in one page per lookup: runs whose cache is on a rotational disk or a network file system and not in the page cache are no longer I/O-bound. Results are unchanged.
 - Solvers:
+  - When the injection composition of a rate-controlled injector changes during a run (e.g. CO2/water switches in WAG), its complete wellhead state is reinitialized (pressure, composition and, in thermal models, temperature or enthalpy), preventing failures caused by a stale injector wellhead state during control switches. ([!378](https://gitlab.com/open-darts/open-darts/-/merge_requests/378))
+    Changing only the injection temperature updates the temperature target enforced during Newton iterations, but does not automatically reinitialize the wellhead temperature or enthalpy in `X` and `Xn`. Single-component injectors also skip this automatic reinitialization.
   - CPU FGMRES reports a solve whose residual is already below machine precision (a vanishing right-hand side, or a tolerance below round-off) as converged, so it no longer cuts the timestep under the new default `on_linear_nonconvergence='cut'`. ([!373](https://gitlab.com/open-darts/open-darts/-/merge_requests/373))
   - EPM well BHP constraints keep the configured injection maximum or production minimum during zero or reversed flow, preventing spurious control switches at startup and schedule changes. This allows us to activates BHP constraints from initialization for the fracture-network example.
   - CPU CPR (block ILU(0) stage): diagonal blocks are inverted after row equilibration and a singular block falls back to a scaled identity instead of the identity, so the strongly row-scaled well-segment blocks of thermal compositional models (e.g. a shut-in multi-segment producer) no longer make GMRES fail with rc -4. Results of CPU CPR runs change at round-off level. ([!357](https://gitlab.com/open-darts/open-darts/-/merge_requests/357))
@@ -81,6 +92,7 @@
   - Models with DFM wells derive from the new `darts.models.dfm_model.DFMWellModel` instead of `DartsModel`, which now raises `TypeError` for them; `wells`, `update_dfm_well_vels_and_ders()` and `accept_pipe_states()` moved to the new class. ([!305](https://gitlab.com/open-darts/open-darts/-/merge_requests/305))
   - `get_performance_data()` (`darts.tools.cicd_tools` and `ThmcModel`) no longer returns `simulation time`, `linearization time`, `linear solver time` and `interpolation incl. generation time`; read them from `m.timer`, e.g. `m.timer.node['simulation'].get_timer()`. ([!369](https://gitlab.com/open-darts/open-darts/-/merge_requests/369))
   - Open-source CPU reference files are renamed from `*_odls.pkl` to the unsuffixed names; tooling that looks for `*_odls.pkl` has to switch. ([!369](https://gitlab.com/open-darts/open-darts/-/merge_requests/369))
+  - Models that change the injection composition of an injector during a run take a different Newton path at each switch, so their results can change slightly; `set_bhp_control()`/`set_rate_control()` of an injector raise `ValueError` for a composition with fewer than `nc - 1` fractions. ([!378](https://gitlab.com/open-darts/open-darts/-/merge_requests/378))
 
 # 2.0.0 [10-09-2026]
 - Solvers ([!280](https://gitlab.com/open-darts/open-darts/-/merge_requests/280)):

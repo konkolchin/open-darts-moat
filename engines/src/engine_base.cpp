@@ -3104,12 +3104,10 @@ int engine_base::test_assembly(int n_times, int kernel_number, int dump_jacobian
 	timer->node["jacobian assembly"].node["kernel"].timer = 0;
 	timer->node["jacobian assembly"].node["interpolation"].timer = 0;
 
-	// switch constraints if needed
+	// Check well constraints.
+	// Update injector wellhead states when the prescribed injection compositions change.
+	check_constraints_and_update_wellhead_states(deltat);
 
-	for (ms_well *w : wells)
-	{
-		w->check_constraints(deltat, X);
-	}
 	timer->node["jacobian assembly"].start();
 	// evaluate all operators and their derivatives
 	timer->node["jacobian assembly"].node["interpolation"].start();
@@ -3170,49 +3168,54 @@ int engine_base::test_spmv(int n_times, int kernel_number, int dump_result)
 	return 0;
 }
 
-int engine_base::assemble_linear_system(value_t deltat)
+void engine_base::check_constraints_and_update_wellhead_states(value_t deltat)
 {
-	return assemble_linear_system_with_callback(deltat, {});
-}
-
-int engine_base::assemble_linear_system_with_callback(value_t deltat, const std::function<void()>& before_assembly)
-{
-	// switch constraints if needed
-	timer->node["jacobian assembly"].start();
 	for (ms_well *w : wells)
 	{
-		w->check_constraints(deltat, X);
+		if (w->check_constraints_and_update_wellhead_state(deltat, X, Xn))
+			copy_wellhead_state_to_device(*w);
 	}
+}
+
+int engine_base::assemble_linear_system(value_t deltat)
+{
+	int rc = prepare_assembly(deltat);
+	return rc < 0 ? rc : finish_assembly(deltat);
+}
+
+int engine_base::prepare_assembly(value_t deltat)
+{
+	// Check well constraints.
+	// Update injector wellhead states only when the prescribed injection compositions change.
+	timer_node &assembly_timer = timer->node["jacobian assembly"];
+	timer_node &interpolation_timer = assembly_timer.node["interpolation"];
+	assembly_timer.start();
+	check_constraints_and_update_wellhead_states(deltat);
 
 	// evaluate all operators and their derivatives
-	timer->node["jacobian assembly"].node["interpolation"].start();
-
+	interpolation_timer.start();
+	int result = 0;
 	if (get_n_history() > 0)
 	{
 		build_Xop();
-		for (int r = 0; r < (int)acc_flux_op_set_list.size(); r++)
-		{
-			int result = acc_flux_op_set_list[r]->evaluate_with_derivatives(Xop, block_idxs[r], op_vals_arr, op_ders_arr_ext);
-			if (result < 0)
-				return 0;
-		}
-		project_xop_ders();
+		for (int r = 0; r < (int)acc_flux_op_set_list.size() && result >= 0; r++)
+			result = acc_flux_op_set_list[r]->evaluate_with_derivatives(Xop, block_idxs[r], op_vals_arr, op_ders_arr_ext);
+		if (result >= 0)
+			project_xop_ders();
 	}
 	else
 	{
-		for (int r = 0; r < (int)acc_flux_op_set_list.size(); r++)
-		{
-			int result = acc_flux_op_set_list[r]->evaluate_with_derivatives(X, block_idxs[r], op_vals_arr, op_ders_arr);
-			if (result < 0)
-				return 0;
-		}
+		for (int r = 0; r < (int)acc_flux_op_set_list.size() && result >= 0; r++)
+			result = acc_flux_op_set_list[r]->evaluate_with_derivatives(X, block_idxs[r], op_vals_arr, op_ders_arr);
 	}
+	interpolation_timer.stop();
+	assembly_timer.stop();
+	return result < 0 ? -1 : 0;
+}
 
-	timer->node["jacobian assembly"].node["interpolation"].stop();
-
-	// assemble jacobian
-	if (before_assembly)
-		before_assembly();
+int engine_base::finish_assembly(value_t deltat)
+{
+	timer->node["jacobian assembly"].start();
 	assemble_jacobian_array(deltat, X, Jacobian, RHS);
 
 	//Jacobian->write_matrix_to_file("jac_tpfa.txt");

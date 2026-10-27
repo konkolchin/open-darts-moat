@@ -7,7 +7,6 @@ per-iteration kernels (assembly, linear solve, dX corrections, residual norms).
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from functools import partial
 
 import numpy as np
 
@@ -294,9 +293,7 @@ class NewtonSolver(NonlinearSolver):
             try:
                 # Assemble Jacobian and residual of reservoir and well blocks
                 if model.has_dfm_well:
-                    engine.assemble_linear_system_with_callback(
-                        dt, partial(model.update_dfm_well_vels_and_ders, dt, t, i)
-                    )
+                    model.assemble_dfm_linear_system(dt, t, i)
                 else:
                     engine.assemble_linear_system(dt)
 
