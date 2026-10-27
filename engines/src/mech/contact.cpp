@@ -770,9 +770,27 @@ int contact::add_to_jacobian_return_mapping(value_t dt, csr_matrix_base* jacobia
 			Fn_pres.values = Fpres(0, { (uint8_t)Fpres.N }, { 1 });
 			Fn_ther.values = Fther(0, { (uint8_t)Fther.N }, { 1 });
 
+			// An isolated slipping cell whose trial shear is small has the slip direction set by its own
+			// gap increment (F_trial ~ eps_t * dg), so the direction follows the previous iterate and
+			// the Newton iteration alternates between two opposite slips. Once the tangential increment
+			// reverses between two iterations of a timestep, the cell is held stuck until the timestep
+			// is over.
+			if (dgt_prev.size() != 2 * cell_ids.size() || dir_reversed.size() != cell_ids.size())
+				reset_direction_memory();
+			{
+				const value_t prev_norm = sqrt(dgt_prev[2 * i] * dgt_prev[2 * i] + dgt_prev[2 * i + 1] * dgt_prev[2 * i + 1]);
+				const value_t dot = dg(1, 0) * dgt_prev[2 * i] + dg(2, 0) * dgt_prev[2 * i + 1];
+				if (prev_norm > 0.0 && dgt_norm > 0.0 && dot < 0.0)
+					dir_reversed[i] = 1;
+				dgt_prev[2 * i] = dg(1, 0);
+				dgt_prev[2 * i + 1] = dg(2, 0);
+			}
+
 			// update state
 			if (flux(0, 0) < -100 * EQUALITY_TOLERANCE && false)
 				state = FREE;
+			else if (dir_reversed[i])
+				state = PEN_STUCK;
 			else if (phi[i] >= 0.0 || (state == SLIP && dgt_iter_norm > 100 * EQUALITY_TOLERANCE))
 				state = SLIP;
 			else

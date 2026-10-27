@@ -1676,6 +1676,9 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::post_newtonloop(value_t deltat, v
 	fill(dev_z, dev_z + NC_, std::numeric_limits<value_t>::infinity());
 	well_residual_last_dt = std::numeric_limits<value_t>::infinity();
 
+	for (auto &contact : contacts)
+	  contact.reset_direction_memory();
+
 	if (!converged)
 	{
 		X = Xn;

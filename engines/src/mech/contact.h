@@ -145,6 +145,12 @@ namespace pm
 		bool zero_strike_gap = false;
 		std::vector<index_t> cell_ids;
 		std::vector<ContactState> states, states_n;
+		// tangential gap increment of the previous Newton iteration of the timestep (local frame,
+		// two components per cell) and the cells whose increment reversed within the timestep
+		// (see add_to_jacobian_return_mapping); both are cleared by reset_direction_memory()
+		std::vector<value_t> dgt_prev;
+		std::vector<char> dir_reversed;
+		void reset_direction_memory() { dgt_prev.assign(2 * cell_ids.size(), 0.0); dir_reversed.assign(cell_ids.size(), 0); }
 		std::vector<Matrix> S, Sinv, S_fault;
 
 		//// friction properties
