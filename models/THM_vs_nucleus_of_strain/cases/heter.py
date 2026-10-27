@@ -118,3 +118,18 @@ def heter_5layer_biot09_thm():
 
 def heter_5layer_biot09_thm_contact():
     return _set_contact(heter_5layer_biot09_thm())
+
+
+def _set_thexp_contrast(idata):
+    # thermal expansion of the shale twice that of the sand
+    idata.rock.th_expn_orig = np.array([1e-5, 2e-5, 2e-5])  # [1/K]
+    recompute_rock_derived(idata)
+    return idata
+
+
+def heter_1layer_biot09_thexp_thm():
+    return _set_thexp_contrast(heter_1layer_biot09_thm())
+
+
+def heter_1layer_biot09_thexp_thm_contact():
+    return _set_contact(heter_1layer_biot09_thexp_thm())
