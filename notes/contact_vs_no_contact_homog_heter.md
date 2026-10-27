@@ -92,7 +92,20 @@ Same cases and limits as above, with the engine change from `contact_direction_r
 
 - The three 5-layer contact runs now finish. Against the no-contact times (212 s, 227 s, 100 s) contact costs 10× (homog THM), 8.4× (heter THM) and 12× (heter HM).
 - 5-layer homog contact has no slip, as the no-contact run (mcc −13 bar at the end). The 1-layer homog THM contact run slips little (0.066 m).
-- 1-layer homog THM contact is 2.1× slower than before the fix, for a reason not yet found.
-- 3D contact still stalls in the first Newton iteration (about 13–15 GB at the stop, no output for 10 minutes), so the stall is not the reversal cycle.
+- 1-layer homog THM contact took 2.1× longer than before the fix, but at the same iteration count (601 → 622 NI) and with assembly and solve both 2× slower per iteration. A rerun of the same binary took 96 s of solve and 7.2 s of assembly (55 s and 2.45 s in the chain): the run time varies by this much with the load of the machine (other runs on it), so the difference is not the fix, which adds a dot product per contact cell per assembly.
+- 3D contact still stalls in the first Newton iteration (about 13–15 GB at the stop, no output for 10 minutes), so the stall is not the reversal cycle. It is the direct linear solve: contact runs use SuperLU (`set_solver_contact`, the FS-CPR has no stage for the gap unknowns). At 5 layers the linear solve is 99.7 % of the simulation time (1167 of 1170 s, 300 solves, 3.9 s each; assembly 3.3 s), and the 3D model has 4× the unknowns (88 686 cells × 4 variables), so the first factorization alone does not finish in 10 minutes. The 5-layer contact slowdown (8–12×) has the same cause. A preconditioned iterative solve with a gap stage is needed for 3D.
 - In the earlier version of `contact_direction_reversal_fix.md` the 1-layer HM states were counted with the wrong code: state 1 is PEN_STUCK, not SLIP. The table above and the note are corrected.
 - The 1-layer THM numbers of the first table (slip area from `fault.py`) are not comparable with the SLIP counts here.
+
+## Heter E contrast for a stable start
+
+The step-0 slip of the heter cases (15 % of the fault, mcc +13.8 bar) comes from the E contrast: where the fault puts sand against shale, the initial equilibrium is past the Mohr-Coulomb limit. Step 0 of `heter_1layer_biot09_hm` without contact (Biot 0.9, ν 0.25):
+
+| E sand / shale, GPa | Slip area at step 0 | mcc max at step 0 |
+|---|---|---|
+| 20 / 10 (heter) | 14.8 % | +13.8 bar |
+| 10 / 20 | 25.9 % | +38.7 bar |
+| 10 / 15 | 18.5 % | +12.0 bar |
+| 15 / 10 | 0 | −3.6 bar |
+
+The Biot 0.9 heter cases (`_heter_1layer_biot09`, `_heter_biot09`, through `_biot09_props`) now use sand 15 GPa / shale 10 GPa; `heter` itself is unchanged. With it the fault is stable at step 0 in all sizes (mcc −3.6 bar in 1 layer, 5 layers and 3D) and slips under injection from 10 days (1 layer: 7 % at 10 days, 41 % at 150 days; 5 layers: 0.7 % and 3D: 0.2 % at 10 days). The heter rows of the tables above were computed with sand 20 GPa.

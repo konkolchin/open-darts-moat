@@ -71,5 +71,13 @@ The homog result changes by 12% in the maximum slip, so the guard is not neutral
 ## Limits and open points
 
 1. The rule is crude. A reversal during the first iterations of a step, while Newton is still far from the solution, is treated like a reversal at convergence. A better rule would fix the direction from the driving traction (the total traction computed from the bulk with the current gap) and not from `flux_n + eps_t * dg`, or would apply the guard only after a few iterations.
-2. The effect on the answer is shown only for the two HM cases above. The THM contact cases and the lab mech-contact cases (`protocol_contact.md`) were not rerun with this change when it was written; the runs of the other contact cases are in `contact_vs_no_contact_homog_heter.md` (section "After the direction-reversal fix").
+2. The runs of the other field-scale contact cases are in `contact_vs_no_contact_homog_heter.md` (section "After the direction-reversal fix"). The lab mech-contact cases (`models-for-induced-seismicity/lab_scale/lab_experiment_models`, box, `sawcut_resol_11`, contact, env `thm_contact`) against the last runs before the change (`use_thm_contact_env.md` of the lab repo):
+
+   | Case | Before | After |
+   |---|---|---|
+   | lab_uniform | 20/20, 0 cuts, NI 345 | 20/20, 0 cuts, NI 341 |
+   | lab_uniform_thermal, cooling 40 K | 20/20, 0 cuts, NI 320 | 20/20, 0 cuts, NI 320 |
+   | lab_2rocks | steps 1–15, step 16 failed (12 cuts, ru oscillating) | 20/20, 0 cuts, NI 345 |
+
+   The run times (243–257 s, 99 % linear solve) are not comparable with the earlier ones: they vary with the load of the machine.
 3. `fault.py` reports the stress of the fault-adjacent cells, which is unreliable in contact runs. The numbers here come from `contact_state` and `slip_gap` of `fault*.vtu`.
