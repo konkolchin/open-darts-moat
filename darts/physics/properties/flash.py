@@ -33,6 +33,21 @@ class SinglePhase(Flash):
         return 0
 
 
+class ImmisciblePurePhases(Flash):
+    """
+    Assign each component to its own pure phase without phase equilibrium.
+    """
+
+    def __init__(self, nc: int):
+        super().__init__(nph=nc, nc=nc)
+
+    def evaluate(self, pressure: float, temperature: float, zc: np.ndarray) -> int:
+        self.nu = np.array(zc, copy=True)
+        self.X = np.eye(self.nc)
+        self.temperature = temperature
+        return 0
+
+
 class ConstantK(Flash):
     def __init__(self, nc, ki, eps=1e-11, use_dartsflash: bool = False):
         """
