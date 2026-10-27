@@ -49,10 +49,17 @@ def heter_offset0():
 def _heter_1layer_biot09(thermal):
     # heter on a single y layer with Biot 0.9 and nu 0.25 in every tag (K0 = 1/3, as in
     # homog_1layer_biot09_nu025): the sand nu of heter (0.2) would put the fault in slip
-    # from the start. The per-tag E contrast of heter is kept.
-    idata = set_single_y_layer(heter(thermal=thermal))
+    # from the start.
+    return _biot09_props(set_single_y_layer(heter(thermal=thermal)))
+
+
+def _biot09_props(idata):
+    # Biot 0.9, nu 0.25 in every tag, and an E contrast of 1.5 (sand 15 GPa, shale 10 GPa):
+    # with the contrast of heter (sand 20 GPa) the fault, where it puts sand against shale,
+    # is past the Mohr-Coulomb limit in the initial equilibrium
     idata.rock.biot = 0.9
     idata.rock.nu = np.array([0.25, 0.25, 0.25])
+    idata.rock.E = np.array([15.0, 10.0, 10.0]) * 1e4  # [bars]
     recompute_rock_derived(idata)
     return idata
 
@@ -78,10 +85,7 @@ def _heter_biot09(thermal, n_layers=None):
     idata = heter(thermal=thermal)
     if n_layers:
         set_single_y_layer(idata, n_layers)
-    idata.rock.biot = 0.9
-    idata.rock.nu = np.array([0.25, 0.25, 0.25])
-    recompute_rock_derived(idata)
-    return idata
+    return _biot09_props(idata)
 
 
 def heter_biot09_hm():
