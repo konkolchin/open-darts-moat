@@ -189,7 +189,12 @@ class Model(THMCModel):
 
     def set_solver_contact(self):
         # direct solve (THMCModel default for mech_discretizer, cpu_superlu): the FS-CPR has no
-        # stage for the gap unknowns
+        # stage for the gap unknowns. CONTACT_LINEAR=pardiso takes the MKL Pardiso direct solve
+        # instead (optional pypardiso dependency); SuperLU is too slow to factorize the 3D
+        # meshes of this model.
+        if os.environ.get('CONTACT_LINEAR', 'superlu') == 'pardiso':
+            from darts.linear_solvers.specs import PardisoSolverSpec
+            self.linear_solver.spec = PardisoSolverSpec()
         super().set_solver()
         self.ts_control.dt_first = 0.01
         self.ts_control.dt_mult = 8
