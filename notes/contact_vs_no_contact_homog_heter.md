@@ -73,3 +73,26 @@ Sim time is the "Total elapsed" of the simulation loop. RAM is the peak working 
 2. Change the heter properties so that the fault starts stable (other E contrast or Biot).
 3. Find why contact stalls in 3D and slows down at 5 layers (assembly or linear solve).
 4. Remove the period-2 cycles that collapse the timestep in heter HM contact.
+
+## After the direction-reversal fix
+
+Same cases and limits as above, with the engine change from `contact_direction_reversal_fix.md` (a cell whose tangential gap increment reverses between Newton iterations is taken as `PEN_STUCK` for the rest of the timestep). Contact states and slip come from the last `fault*.vtu` (`contact_state`: 1 = PEN_STUCK, 2 = SLIP; `slip_gap` is the largest gap magnitude).
+
+| Size | Model | Status | Sim time (before → after) | Peak RAM | Fault cells in SLIP / PEN_STUCK | Max slip |
+|---|---|---|---|---|---|---|
+| 1 layer | homog THM contact | done | 34.0 s → 72.1 s | 0.7 GB | 13 / 14 | 0.066 m |
+| 1 layer | heter THM contact | done | 79.0 s → 78.6 s | 0.7 GB | 6 / 21 | 0.191 m |
+| 1 layer | heter HM contact | done | failed → 34.7 s | n/m | 6 / 21 | 0.40 m |
+| 5 layers | homog THM contact | done | stopped at 60 min (690 of 730 d) → 2138 s | 5.2 GB | 0 / 135 | 0 m |
+| 5 layers | heter THM contact | done | stopped at 60 min (570 of 730 d) → 1908 s | 5.1 GB | 5 / 130 | 0.050 m |
+| 5 layers | heter HM contact | done | stopped at 60 min (0.73 of 150 d) → 1194 s | 3.7 GB | 30 / 105 | 0.121 m |
+| 3D | homog THM contact | stalled (10 min without output) | n/a | 14.8 GB | n/a | n/a |
+| 3D | heter THM contact | stalled (10 min without output) | n/a | 14.9 GB | n/a | n/a |
+| 3D | heter HM contact | stalled (10 min without output) | n/a | 13.0 GB | n/a | n/a |
+
+- The three 5-layer contact runs now finish. Against the no-contact times (212 s, 227 s, 100 s) contact costs 10× (homog THM), 8.4× (heter THM) and 12× (heter HM).
+- 5-layer homog contact has no slip, as the no-contact run (mcc −13 bar at the end). The 1-layer homog THM contact run slips little (0.066 m).
+- 1-layer homog THM contact is 2.1× slower than before the fix, for a reason not yet found.
+- 3D contact still stalls in the first Newton iteration (about 13–15 GB at the stop, no output for 10 minutes), so the stall is not the reversal cycle.
+- In the earlier version of `contact_direction_reversal_fix.md` the 1-layer HM states were counted with the wrong code: state 1 is PEN_STUCK, not SLIP. The table above and the note are corrected.
+- The 1-layer THM numbers of the first table (slip area from `fault.py`) are not comparable with the SLIP counts here.
