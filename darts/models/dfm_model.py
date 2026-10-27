@@ -80,13 +80,12 @@ class DFMWellModel(DartsModel):
 
     def assemble_dfm_linear_system(self, dt: float, t: float, iter_counter: int):
         """
-        Assemble the linear system of one Newton iteration with the DFM well velocities
-        of the current state.
+        Assemble the linear system of one Newton iteration with DFM wells.
 
-        The engine first updates the injector wellheads and evaluates the operators at
-        the current state; :meth:`update_dfm_well_vels_and_ders` then passes the
-        velocities and their derivatives, which use these operators, before the engine
-        assembles.
+        prepare_assembly checks well constraints, updates wellhead states if needed,
+        and evaluates the operators at the current state and their derivatives;
+        :meth:`update_dfm_well_vels_and_ders` then updates DFM velocities and their
+        derivatives; finally, residuals and Jacobian will be assembled in finish_assembly.
 
         :param dt: Timestep size [day]
         :param t: Simulation time at the start of the timestep [day]
