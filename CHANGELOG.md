@@ -22,6 +22,7 @@
   - `mech_discretizer`: fixed boundary faces on non-orthogonal meshes (loaded no-flow faces were off by up to 30% on hex), the gravity term of the interface pressure, and two crashes/memory corruptions with `neumann_boundaries_grad_reconstruction = False` and `gradients_extended_stencil = True`. `SPE10_mech` thermal runs change by less than 0.1%.
   - `UnstructReservoirMech.init_gravity()` without `gravity_coeff` now uses g instead of Newton's gravitational constant; an unknown direction raises `ValueError`.
   - `pm_discretizer` VTK output now writes E and nu per region.
+- `darts.physics.geomechanics.nucleus_of_strain`: the nucleus-of-strain solution takes evaluation points as rows X, Y, Z and prisms as (x1, x2, y1, y2, z2, z1), on CPU and GPU, instead of the Y, X order; results are unchanged for callers that pass the new order. ([`d31c4590e`](https://gitlab.com/open-darts/open-darts/-/commit/d31c4590e))
 - Geomechanical models ([!323](https://gitlab.com/open-darts/open-darts/-/merge_requests/323)):
   - DARTS:
     - `mech_discretizer`: boundary rows of the displacement-gradient least squares are equilibrated (no more indefinite diagonal blocks and FS-CPR divergence);
@@ -45,6 +46,9 @@
     - `main_proxy.py` renamed to `main_nucleus_of_strain.py`, hexahedral meshes only;
     - added README.md.
 - Breaking changes:
+  - Nucleus of strain: coordinate order of `_proxygeomech.compute_geomech` and the `geomech` methods (`calc_displacements_cpp`, `calc_strain_stress_cpp`, ...) ([`d31c4590e`](https://gitlab.com/open-darts/open-darts/-/commit/d31c4590e)):\
+  {- Before: points (y, x, z), prisms (y1, y2, x1, x2, z2, z1), geomech.centroids columns (y, x, z) -}\
+  {+ Now:    points (x, y, z), prisms (x1, x2, y1, y2, z2, z1), geomech.centroids columns (x, y, z) +}
   - Results of `mech_discretizer` models change in boundary cells. Mechanics engines no longer expose `N_VARS`; use `engine.get_n_vars()`. Results of models with multi-segment wells in `mech_discretizer` change. `UnstructReservoirMech.add_well(name, depth)` is now `add_well(well_name)`, and `add_perforation(well, res_cell_idx, well_index)` is now `add_perforation(well_name, res_cell_idx, ..., well_index=...)` (the well name instead of the `ms_well` object; `well_index` is required). [!323](https://gitlab.com/open-darts/open-darts/-/merge_requests/323)
   - Results of `mech_discretizer` models with Biot or thermal-expansion contrasts, and of models using the default `init_gravity()`, change. Layered models that start from non-zero pressure or temperature should be initialized with `set_equilibrium`. ([!355](https://gitlab.com/open-darts/open-darts/-/merge_requests/355))
 
