@@ -101,7 +101,7 @@ compute_point(std::array<double, 3>& coordinates, std::vector<double>& prisms, s
     std::vector<double>& temperature, double poisson);
 
 std::array<double, 9>
-kernel_displs(double y, double x, double z, double zc, double yp, double xp, double zp);
+kernel_displs(double x, double y, double z, double zc, double xp, double yp, double zp);
 
 std::map<std::string, std::vector<double>>
 compute_geomech(

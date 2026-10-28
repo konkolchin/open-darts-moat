@@ -83,7 +83,7 @@ def geomech_init_geometry(mesh_data):
     rectangular cells of the structured meshes. Other volume cells (wedge, tetra, pyramid)
     raise ValueError: a bounding box misrepresents their volume and shape.
 
-    :return: prisms, centroids (Y, X, Z), quadrature prisms (always None: only the
+    :return: prisms (x1, x2, y1, y2, z2, z1), centroids (X, Y, Z), quadrature prisms (always None: only the
              tetrahedral meshes had them), cell sizes
     """
     prism_blocks = []
@@ -94,8 +94,8 @@ def geomech_init_geometry(mesh_data):
         lower = centres - 0.5 * extents
         upper = centres + 0.5 * extents
         return np.column_stack([
-            lower[:, 1], upper[:, 1],
             lower[:, 0], upper[:, 0],
+            lower[:, 1], upper[:, 1],
             upper[:, 2], lower[:, 2],
         ])
 
@@ -110,7 +110,7 @@ def geomech_init_geometry(mesh_data):
             raise ValueError('Degenerate hexahedron cell encountered while initializing nucleus-of-strain geometry')
 
         prism_blocks.append(make_prisms(centroids, extents))
-        centroid_blocks.append(centroids[:, [1, 0, 2]])
+        centroid_blocks.append(centroids)
         cell_size_blocks.append(extents.max(axis=1))
 
     if not prism_blocks:
@@ -211,8 +211,7 @@ def read_thm_solution_from_vtk(m, folder : str, timestep: int, flow_folder=None)
     print('\tprisms all', prisms.shape[0])
 
     if flow_folder is not None:
-        # geomech_init_geometry returns the centres as Y, X, Z
-        dp, dt = read_flow_changes(flow_folder, timestep, centroids[:, [1, 0, 2]],
+        dp, dt = read_flow_changes(flow_folder, timestep, centroids,
                                    time_days=vtk_step_time_days(folder, timestep))
         print('\tp, T changes from the TH run %s: max |dp(TH) - dp(THM)| = %.3g MPa, max |dT(TH) - dT(THM)| = %.3g K'
               % (flow_folder, np.abs(dp - thm_sol.delta_pressure).max(), np.abs(dt - thm_sol.delta_temperature).max()))
@@ -238,12 +237,11 @@ def read_thm_solution_from_vtk(m, folder : str, timestep: int, flow_folder=None)
 
     # centroids are only used for THM data plotting, they are not used in the nucleus-of-strain solution
     thm_sol.centroids = centroids
-    # Keep the physical mesh bounds as Y, X, Z, matching the coordinate order of the nucleus-of-strain solution
-    # convention.  Cell-centre bounds omit half a boundary cell and should not
+    # Physical mesh bounds along X, Y, Z.  Cell-centre bounds omit half a boundary cell and should not
     # be used as the plotting domain for meshes such as case_5 that start at 0.
     thm_sol.mesh_bounds = [
         (msh_initial.points[:, axis].min(), msh_initial.points[:, axis].max())
-        for axis in (1, 0, 2)
+        for axis in (0, 1, 2)
     ]
 
     n_dim = 3  # X,Y,Z
@@ -257,11 +255,11 @@ def read_thm_solution_from_vtk(m, folder : str, timestep: int, flow_folder=None)
 
 def interp_cell_values(centroids, values, x, y, z, method='linear'):
     """
-    Interpolate cell values from the cell centres (rows Y, X, Z) to points x, y, z, over the axes
+    Interpolate cell values from the cell centres (columns X, Y, Z) to points x, y, z, over the axes
     the centres span only: on a single cell layer (e.g. one y layer) all centres share that
     coordinate, a 3D triangulation of them is flat, and the field does not vary along it.
     """
-    coords, points = (centroids[:, 1], centroids[:, 0], centroids[:, 2]), (x, y, z)
+    coords, points = (centroids[:, 0], centroids[:, 1], centroids[:, 2]), (x, y, z)
     axes = [k for k in range(3) if np.ptp(coords[k]) > 0.]
     return gd(tuple(coords[k] for k in axes), values, tuple(np.asarray(points[k]) for k in axes), method=method)
 
@@ -312,7 +310,7 @@ def plot_delta_along_x(case, timesteps, field='pressure',
         thm_sol = read_thm_solution_from_vtk(m, folder=folder, timestep=ts)
         # sample points along X at fixed Y, Z
         if x_range is None:
-            x_min, x_max = thm_sol.centroids[:, 1].min(), thm_sol.centroids[:, 1].max()
+            x_min, x_max = thm_sol.centroids[:, 0].min(), thm_sol.centroids[:, 0].max()
         else:
             x_min, x_max = x_range
         points_x = np.linspace(x_min, x_max, n_points)
@@ -343,7 +341,7 @@ def plot_plan_view(thm_sol, idata, wells_type, thermal, output_folder):
     cz = thm_sol.centroids[:, 2]
     z_layer = cz[np.argmin(np.abs(cz - z_mid))]
     layer = np.isclose(cz, z_layer, atol=1.0)
-    x, y = thm_sol.centroids[layer, 1], thm_sol.centroids[layer, 0]
+    x, y = thm_sol.centroids[layer, 0], thm_sol.centroids[layer, 1]
     if np.ptp(x) == 0. or np.ptp(y) == 0.:  # a single cell layer along x or y has no XY map
         print('XY maps skipped: the mesh has a single cell layer along x or y')
         return
@@ -382,7 +380,7 @@ def plot_plan_view(thm_sol, idata, wells_type, thermal, output_folder):
 
 def nucleus_total_stress(g, thm_sol, points, use_adaptive):
     """
-    Total stress change [MPa] of the nucleus-of-strain solution at `points` (rows Y, X, Z), as a
+    Total stress change [MPa] of the nucleus-of-strain solution at `points` (rows X, Y, Z), as a
     (n, 3, 3) tensor in the X, Y, Z frame, compression positive, pore pressure and temperature together.
     The solution returns Voigt rows xx, yy, zz, yz, xz, xy. Its total stress takes the pore pressure at
     a point from the nearest source cell, which with only the cells whose p or T changed as sources
@@ -396,7 +394,7 @@ def nucleus_total_stress(g, thm_sol, points, use_adaptive):
     else:
         res = g.calc_strain_stress_cpp(points, thm_sol.prisms_rsv, thm_sol.delta_pressure_rsv,
                                        thm_sol.delta_temperature_rsv)
-    dp = interp_cell_values(thm_sol.centroids, thm_sol.delta_pressure, points[1], points[0], points[2],
+    dp = interp_cell_values(thm_sol.centroids, thm_sol.delta_pressure, points[0], points[1], points[2],
                             method='nearest')
     xx, yy, zz, yz, xz, xy = res[6]  # effective stress, pore pressure + temperature
     xx, yy, zz = xx + g.biot * dp, yy + g.biot * dp, zz + g.biot * dp
@@ -432,11 +430,11 @@ def compare_fault_stability(g, thm_sol, folder, timestep, output_folder, use_ada
     min_edge = np.array([np.linalg.norm(mt.points[f] - mt.points[np.roll(f, 1)], axis=1).min() for f in faces])
     normal = dt['normal']
 
-    # traction change on both sides, averaged; the solution takes points as rows Y, X, Z
+    # traction change on both sides, averaged; the solution takes points as rows X, Y, Z
     dtraction = np.zeros_like(normal)
     for side in (-1., 1.):
         p = centers + side * 0.25 * min_edge[:, None] * normal
-        stress = nucleus_total_stress(g, thm_sol, np.array([p[:, 1], p[:, 0], p[:, 2]]), use_adaptive)
+        stress = nucleus_total_stress(g, thm_sol, p.T, use_adaptive)
         dtraction += 0.5 * np.einsum('nij,nj->ni', stress, normal) * 10.  # MPa -> bar
     pressure = dt['pressure']  # the same fault pore pressure as THM
     thm = fault_pp.fault_stability(dt['traction'], normal, pressure, friction=friction, cohesion=cohesion)
@@ -695,10 +693,8 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
         cell = find_cell_by_point(point)
         return thm_sol.delta_total_Sxx_last[cell],  thm_sol.delta_total_Syy_last[cell],  thm_sol.delta_total_Szz_last[cell]
 
-    def get_proxy_displs(eval_points):  # Y,X,Z
-        # nucleus-of-strain displacements [m] at eval_points (rows Y, X, Z), poroelastic + thermoelastic.
-        # Only the inputs are in Y, X, Z order: the solution returns ux, uy, uz along the model X, Y, Z axes
-        # (its x kernel is built from point row 1 and the prism x columns), so they need no swap back
+    def get_proxy_displs(eval_points):
+        # nucleus-of-strain displacements [m] at eval_points (rows X, Y, Z), poroelastic + thermoelastic
         eps = 0  # [m], to avoid r=0 for the 1/r integral of the nucleus-of-strain solution
         eval_points_eps = eval_points + eps
         #eval_points_eps = eval_points_eps.transpose()
@@ -717,29 +713,22 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
         return ux, uy, uz # thermoporoelastic displacements [m]
 
     def get_eval_points(mode, shift_x=0, shift_y=0):
-        # evaluation points (rows Y, X, Z): the cell centers, or a vertical line through the domain center
+        # evaluation points (rows X, Y, Z): the cell centers, or a vertical line through the domain center
         if mode == 'centers':
-            # X<->Y
-            eval_points = np.zeros_like(thm_sol.centroids)
-            eval_points[:, 1] = thm_sol.centroids[:, 0] # X
-            eval_points[:, 0] = thm_sol.centroids[:, 1]
-            eval_points[:, 2] = thm_sol.centroids[:, 2]
+            eval_points = thm_sol.centroids.copy()
         elif mode == 'vertical':
             # test with a vertical line
             z = np.unique(thm_sol.centroids[:, 2])
             eval_points = np.zeros((z.size, 3))
-            eval_points[:, 1] = thm_sol.centroids[:, 0].mean() + shift_x
-            eval_points[:, 0] = thm_sol.centroids[:, 1].mean() + shift_y
+            eval_points[:, 0] = thm_sol.centroids[:, 0].mean() + shift_x
+            eval_points[:, 1] = thm_sol.centroids[:, 1].mean() + shift_y
             eval_points[:, 2] = z
         return eval_points.transpose()
 
     def get_proxy_strain_stress(eval_points_):
-        # nucleus-of-strain strain and stress [MPa] at the points, one point (1D array) or several (rows Y, X, Z)
+        # nucleus-of-strain strain and stress [MPa] at the points, one point (1D array) or several (rows X, Y, Z)
         if len(eval_points_.shape) == 1:  # just one point (1d array)
-            eval_points = np.zeros((3, 1))
-            eval_points[0, :] = eval_points_[0]  # X<->Y
-            eval_points[1, :] = eval_points_[1]
-            eval_points[2, :] = eval_points_[2]
+            eval_points = np.asarray(eval_points_, dtype=float).reshape(3, 1)
         else: # multiple points, 2d array
             eval_points = eval_points_
         # returns thermoporoelastic strain and  stress in MPa, (6, n_points), 6 - Voight notation
@@ -768,7 +757,7 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
         z_range = points[2,:]
 
         array_dict = {'dp': thm_sol.delta_pressure, 'dt': thm_sol.delta_temperature}
-        array_dict_interp = get_thm_by_interp(array_dict, points[1,:], points[0,:], points[2,:], method='linear') # obtain thm solutiona at points using interpolation
+        array_dict_interp = get_thm_by_interp(array_dict, points[0,:], points[1,:], points[2,:], method='linear') # obtain thm solutiona at points using interpolation
         dp = array_dict_interp['dp']
         dt = array_dict_interp['dt']
 
@@ -791,7 +780,7 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
         sx_total_thm = np.zeros(n_points); sy_total_thm = np.zeros(n_points); sz_total_thm = np.zeros(n_points);
 
         for i in range(n_points):  # use XY from point and different Z
-            point = np.array([points[0, i], points[1, i], points[2, i]])  # YXZ - > XYZ
+            point = points[:, i]
             ux_thm[i], uy_thm[i], uz_thm[i] = get_thm_displs(point)
             if 'strain' in array_names:
                 qx_thm[i], qy_thm[i], qz_thm[i] = get_thm_strain(point)
@@ -1185,14 +1174,14 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
     # reference points for the 1D vertical profiles; taken from idata.other.points_xy
     # (set in cases/base.py) as a list of [x, y, label]
     points_xy = dict()
-    for x_pt, y_pt, label in m.idata.other.points_xy:  # the order is actually Y,X
-        points_xy[label] = [y_pt, x_pt]
+    for x_pt, y_pt, label in m.idata.other.points_xy:
+        points_xy[label] = [x_pt, y_pt]
 
-    if True: # evaluate along the wells; the well coords are [X, Y, Z1, Z2], points_xy holds [Y, X]
+    if True: # evaluate along the wells; the well coords are [X, Y, Z1, Z2]
         if wells_type in ['prod', 'doublet']:
-            points_xy['prod_well'] = m.idata.other.prod_well_coords[1::-1]
+            points_xy['prod_well'] = m.idata.other.prod_well_coords[0:2]
         if wells_type in ['inj', 'doublet']:
-            points_xy['inj_well'] = m.idata.other.inj_well_coords[1::-1]
+            points_xy['inj_well'] = m.idata.other.inj_well_coords[0:2]
 
     base_names = [] # for html/pdf reports
 
@@ -1205,18 +1194,18 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
                 m.idata.other, 'proxy_plot_use_mesh_bounds', False
             )
             if use_mesh_plot_bounds:
-                x_min, x_max = thm_sol.mesh_bounds[1]
-                y_min, y_max = thm_sol.mesh_bounds[0]
+                x_min, x_max = thm_sol.mesh_bounds[0]
+                y_min, y_max = thm_sol.mesh_bounds[1]
                 z_min, z_max = thm_sol.mesh_bounds[2]
             else:
                 # Historical plotting domain for existing nucleus-of-strain cases.
                 x_min, x_max = (
-                    thm_sol.centroids[:, 1].min(),
-                    thm_sol.centroids[:, 1].max(),
-                )
-                y_min, y_max = (
                     thm_sol.centroids[:, 0].min(),
                     thm_sol.centroids[:, 0].max(),
+                )
+                y_min, y_max = (
+                    thm_sol.centroids[:, 1].min(),
+                    thm_sol.centroids[:, 1].max(),
                 )
                 z_min = max(
                     thm_sol.centroids[:, 2].min(),
@@ -1230,7 +1219,7 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
             points_y = np.array([0.5 * (y_min + y_max)])
             points_z = np.linspace(z_min, z_max, plot_nz)
         else:
-            points_x = np.unique(g.centroids[:, 1])
+            points_x = np.unique(g.centroids[:, 0])
             points_y = np.array([0.])
             points_z = np.unique(g.centroids[:, 2])
 
@@ -1259,18 +1248,14 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
 
         print('plotting 2D slices, n_eval_points =', points_x.size * points_y.size * points_z.size, 'n_src_points = ', g.centroids[:, 0].size)
         p_nx, p_ny, p_nz = points_x.size, points_y.size, points_z.size
-        points = np.zeros((3, points_x_3d.size))
-        # Nucleus of strain coordinates use Y, X, Z ordering.
-        points[0, :] = points_y_3d.flatten()
-        points[1, :] = points_x_3d.flatten()
-        points[2, :] = points_z_3d.flatten()
+        points = np.vstack([points_x_3d.ravel(), points_y_3d.ravel(), points_z_3d.ravel()])
 
         # THM values from all cells: g.centroids are the source cells only
-        dp = interp_cell_values(thm_sol.centroids, thm_sol.delta_pressure, points[1, :], points[0, :], points[2, :],
+        dp = interp_cell_values(thm_sol.centroids, thm_sol.delta_pressure, points[0, :], points[1, :], points[2, :],
                                 method='nearest').reshape((p_nx, p_ny, p_nz))
         array_dict = {'Pressure change, MPa':dp[:,0,:].transpose()}
         if thermal:
-            dt = interp_cell_values(thm_sol.centroids, thm_sol.delta_temperature, points[1, :], points[0, :],
+            dt = interp_cell_values(thm_sol.centroids, thm_sol.delta_temperature, points[0, :], points[1, :],
                                     points[2, :], method='nearest').reshape((p_nx, p_ny, p_nz))
             array_dict.update({'Temperature change, K':dt[:,0,:].transpose()})
         plot_contour(array_dict, points_x, points_z, output_folder=output_folder, slice='XZ', idata=m.idata)
@@ -1368,7 +1353,7 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
                    'Vertical total stress change, MPa - THM': thm_sol.delta_total_Szz_last}
         thm_interp_method = 'nearest' # nearest is better here as eval points are centroids
         #thm_interp_method = 'linear' #
-        thm_interp = get_thm_by_interp(thm_raw, points[1, :], points[0, :], points[2, :], method=thm_interp_method)
+        thm_interp = get_thm_by_interp(thm_raw, points[0, :], points[1, :], points[2, :], method=thm_interp_method)
         array_dict_thm = {k: v.reshape((p_nx, p_ny, p_nz))[:, 0, :].transpose()
                           for k, v in thm_interp.items()}
 
@@ -1437,7 +1422,7 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
         thm_sol_71 = read_thm_solution_from_vtk(m, folder=folder_71, timestep=timestep)
 
         # eval grid from 71 centroids (finer), same x/z filter as plot_2d_slices
-        pts_x = np.unique(thm_sol_71.centroids[:, 0])  # follows existing naming convention
+        pts_x = np.unique(thm_sol_71.centroids[:, 0])
         pts_y = np.array([0.])
         pts_z = np.unique(thm_sol_71.centroids[:, 2])
         pts_x = pts_x[reduce(np.logical_and, [pts_x > -5000., pts_x < 5000.])]
@@ -1450,9 +1435,9 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
 
         def interp_thm_dp(thm_s):
             return gd(
-                (thm_s.centroids[:, 1], thm_s.centroids[:, 0], thm_s.centroids[:, 2]),
+                (thm_s.centroids[:, 0], thm_s.centroids[:, 1], thm_s.centroids[:, 2]),
                 thm_s.delta_pressure,
-                (pts[1, :], pts[0, :], pts[2, :]),
+                (pts[0, :], pts[1, :], pts[2, :]),
                 method='linear', fill_value=0.
             ).reshape((p_nx, p_ny, p_nz))
 
@@ -1474,7 +1459,7 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
     if 'plot_vertic_line' in modes: # 1D plots (along vertical lines at points_xy)
         for k in points_xy.keys():
             point_xy = points_xy[k]
-            print('1D plots for point', k, 'YX=', point_xy)
+            print('1D plots for point', k, 'XY=', point_xy)
             array_names += ['delta_pressure']
             array_names += ['delta_temperature']
             array_names += ['displ_z', 'displ_y', 'displ_x']
@@ -1497,7 +1482,7 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
             z_range_all = z_range_all[z_range_all_filter]
             n_points = z_range_all.size
             points_all = np.zeros((3, n_points))
-            points_all[0, :] = point_xy[0]  # X<->Y
+            points_all[0, :] = point_xy[0]
             points_all[1, :] = point_xy[1]
             points_all[2, :] = z_range_all
 
@@ -1510,8 +1495,8 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
                 z_range_rsv = z_range_rsv[z_range_rsv_filter]
                 n_points = z_range_rsv.size
                 points_rsv = np.zeros((3, n_points))
-                points_rsv[0, :] = point_xy[1] # X<->Y
-                points_rsv[1, :] = point_xy[0]
+                points_rsv[0, :] = point_xy[0]
+                points_rsv[1, :] = point_xy[1]
                 points_rsv[2, :] = z_range_rsv
                 compare_vert_line(points_rsv, suffix='rsv', loc=k, output_folder=output_folder, array_names=array_names)
 
@@ -1525,7 +1510,7 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
         point = np.array([0., 0., 0.5*(m.idata.other.rsv_bottom + m.idata.other.rsv_top)]) # middle rsv depth
 
         ux_thm, uy_thm, uz_thm = get_thm_displs(point)
-        ux_prx, uy_prx, uz_prx = get_proxy_displs(point)  # point is at x = y = 0, so its Y, X order does not matter
+        ux_prx, uy_prx, uz_prx = get_proxy_displs(point.reshape(3, 1))
         print('Compare at the point=', point)
         print('\tTHM   ', 'ux=', fmt(ux_thm*m2mm), 'uy=', fmt(uy_thm*m2mm), 'uz=', fmt(uz_thm*m2mm), 'mm.')
         print('\tNucleus of strain ', 'ux=', fmt(ux_prx[0]*m2mm), 'uy=', fmt(uy_prx[0]*m2mm), 'uz=', fmt(uz_prx[0]*m2mm), 'mm.')

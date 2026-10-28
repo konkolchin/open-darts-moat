@@ -186,6 +186,8 @@ class geomech:
         )
         return ux, uy, uz
 
+    # points: (3, n) array, rows X, Y, Z; prisms: (n_prisms, 6), columns x1, x2, y1, y2, z2, z1;
+    # the same order in every method of this class, and in self.centroids (columns X, Y, Z)
     def calc_displacements_cpp(
         self, points, prisms, delta_pressure, delta_temperature, verbose=False
     ):
@@ -238,14 +240,14 @@ class geomech:
         # compute displacement derivatives
         step_x = step_y = step_z = self.deriv_step  # step for derivatives, m.
 
-        fault_surface_y_plus = fault_surface.copy()
-        fault_surface_y_plus[0, :] += step_y
-        fault_surface_y_minus = fault_surface.copy()
-        fault_surface_y_minus[0, :] -= step_y
         fault_surface_x_plus = fault_surface.copy()
-        fault_surface_x_plus[1, :] += step_x
+        fault_surface_x_plus[0, :] += step_x
         fault_surface_x_minus = fault_surface.copy()
-        fault_surface_x_minus[1, :] -= step_x
+        fault_surface_x_minus[0, :] -= step_x
+        fault_surface_y_plus = fault_surface.copy()
+        fault_surface_y_plus[1, :] += step_y
+        fault_surface_y_minus = fault_surface.copy()
+        fault_surface_y_minus[1, :] -= step_y
         fault_surface_z_plus = fault_surface.copy()
         fault_surface_z_plus[2, :] += step_z
         fault_surface_z_minus = fault_surface.copy()
@@ -323,9 +325,9 @@ class geomech:
 
         if delta_temperature is not None and len(delta_temperature) > 0:
             delta_temperature_points = gd(
-                (self.centroids[:, 1], self.centroids[:, 0], self.centroids[:, 2]),
+                (self.centroids[:, 0], self.centroids[:, 1], self.centroids[:, 2]),
                 delta_temperature,
-                (fault_surface[1, :], fault_surface[0, :], fault_surface[2, :]),
+                (fault_surface[0, :], fault_surface[1, :], fault_surface[2, :]),
                 method='nearest',
                 fill_value=0.0,
             )
@@ -345,14 +347,14 @@ class geomech:
         # compute displacement derivatives
         step_x = step_y = step_z = 1  # step for derivatives, m.
 
-        fault_surface_y_plus = fault_surface.copy()
-        fault_surface_y_plus[0, :] += step_y
-        fault_surface_y_minus = fault_surface.copy()
-        fault_surface_y_minus[0, :] -= step_y
         fault_surface_x_plus = fault_surface.copy()
-        fault_surface_x_plus[1, :] += step_x
+        fault_surface_x_plus[0, :] += step_x
         fault_surface_x_minus = fault_surface.copy()
-        fault_surface_x_minus[1, :] -= step_x
+        fault_surface_x_minus[0, :] -= step_x
+        fault_surface_y_plus = fault_surface.copy()
+        fault_surface_y_plus[1, :] += step_y
+        fault_surface_y_minus = fault_surface.copy()
+        fault_surface_y_minus[1, :] -= step_y
         fault_surface_z_plus = fault_surface.copy()
         fault_surface_z_plus[2, :] += step_z
         fault_surface_z_minus = fault_surface.copy()
@@ -546,9 +548,9 @@ class geomech:
 
             # for thermoelasticity:
             delta_temperature_points = gd(
-                (self.centroids[:, 1], self.centroids[:, 0], self.centroids[:, 2]),
+                (self.centroids[:, 0], self.centroids[:, 1], self.centroids[:, 2]),
                 delta_temperature,
-                (fault_surface[1, :], fault_surface[0, :], fault_surface[2, :]),
+                (fault_surface[0, :], fault_surface[1, :], fault_surface[2, :]),
                 method='nearest',
                 fill_value=0.0,
             )
@@ -562,9 +564,9 @@ class geomech:
 
             # compute total stress from effective; the pore pressure acts on the normal components only
             delta_pressure_points = gd(
-                (self.centroids[:, 1], self.centroids[:, 0], self.centroids[:, 2]),
+                (self.centroids[:, 0], self.centroids[:, 1], self.centroids[:, 2]),
                 delta_pressure,
-                (fault_surface[1, :], fault_surface[0, :], fault_surface[2, :]),
+                (fault_surface[0, :], fault_surface[1, :], fault_surface[2, :]),
                 method='nearest',
                 fill_value=0.0,
             )
@@ -652,16 +654,16 @@ class geomech:
             np.array(n_points * [1, 1, 1, 0, 0, 0]).reshape(n_points, 6).transpose()
         )
         delta_temperature_points = gd(
-            (self.centroids[:, 1], self.centroids[:, 0], self.centroids[:, 2]),
+            (self.centroids[:, 0], self.centroids[:, 1], self.centroids[:, 2]),
             delta_temperature,
-            (fault_surface[1, :], fault_surface[0, :], fault_surface[2, :]),
+            (fault_surface[0, :], fault_surface[1, :], fault_surface[2, :]),
             method='nearest',
             fill_value=0.0,
         )
         delta_pressure_points = gd(
-            (self.centroids[:, 1], self.centroids[:, 0], self.centroids[:, 2]),
+            (self.centroids[:, 0], self.centroids[:, 1], self.centroids[:, 2]),
             delta_pressure,
-            (fault_surface[1, :], fault_surface[0, :], fault_surface[2, :]),
+            (fault_surface[0, :], fault_surface[1, :], fault_surface[2, :]),
             method='nearest',
             fill_value=0.0,
         )
@@ -764,10 +766,10 @@ class fault:
         self.surface = surface.copy()
         self.n_points = self.surface.shape[1]
 
-        # use first 2 points and 1 last of 'surface' points to calc normal vector
-        y0, y1, y2 = list(surface[:3, 0])
-        x0, x1, x2 = list(surface[:3, 1])
-        z0, z1, z2 = list(surface[:3, -1])
+        # use first 2 points and 1 last of 'surface' points (columns, rows X, Y, Z) to calc normal vector
+        x0, y0, z0 = list(surface[:3, 0])
+        x1, y1, z1 = list(surface[:3, 1])
+        x2, y2, z2 = list(surface[:3, -1])
         # normal vector to vertical fault
         ux, uy, uz = [x1 - x0, y1 - y0, z1 - z0]  # first vector
         vx, vy, vz = [x2 - x0, y2 - y0, z2 - z0]  # sec vector
@@ -801,10 +803,10 @@ class fault:
         self.dims = (nz, ny)  # noqa: F821 - nz, ny are not defined: this method has no caller
         self.fault_axis_labels = ['Y', 'Z']
 
-        y_min = centers[0, :].min()
-        y_max = centers[0, :].max()
-        x_min = centers[1, :].min()
-        x_max = centers[1, :].max()
+        x_min = centers[0, :].min()
+        x_max = centers[0, :].max()
+        y_min = centers[1, :].min()
+        y_max = centers[1, :].max()
         z_min = centers[2, :].min()
         z_max = centers[2, :].max()
 
@@ -819,7 +821,7 @@ class fault:
         fault_z1 = fault_z2.ravel()
         fault_y1 = fault_y2.ravel()
         fault_x1 = np.zeros(fault_y1.shape) + fault_x
-        self.surface = np.vstack([fault_y1, fault_x1, fault_z1])
+        self.surface = np.vstack([fault_x1, fault_y1, fault_z1])
 
 
 def calc_geomech(
@@ -1059,7 +1061,7 @@ def calc_geomech(
             arrays.update(arrays_fault_t)
             arrays.update(arrays_fault_total)
 
-            F_y = m.reservoir.centers_3d[0, fault.cell_correspondence[:]]
+            F_y = m.reservoir.centers_3d[1, fault.cell_correspondence[:]]
             F_z = m.reservoir.centers_3d[2, fault.cell_correspondence[:]]
 
             arrays_fault = {
