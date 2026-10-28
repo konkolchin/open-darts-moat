@@ -405,6 +405,7 @@ namespace dis
 	bool NEUMANN_BOUNDARIES_GRAD_RECONSTRUCTION; ///< Flag for using Neumann boundaries in gradient reconstruction
 	bool GRADIENTS_EXTENDED_STENCIL; ///< Flag for using extended stencil in gradient reconstruction
 	bool FRACTURE_GAP_GRADIENTS; ///< Reconstruct in-fault gap gradients so the fault traction carries a gap-gradient term (spatially-varying slip). Off = phase-1 piecewise-constant gap.
+	bool FAULT_FACES_GRAD_RECONSTRUCTION; ///< Use the fault faces in the displacement gradient reconstruction (continuity to the opposite matrix cell up to the gap). Off = fault faces skipped, which leaves the fault-normal gradient undetermined in tetrahedra whose other neighbours all lie along the fault.
 
 	THMBoundaryCondition bc_thm; ///< THM boundary condition
 

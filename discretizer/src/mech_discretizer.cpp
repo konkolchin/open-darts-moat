@@ -55,6 +55,7 @@ MechDiscretizer<MODE>::MechDiscretizer() : W(9, 6)
   NEUMANN_BOUNDARIES_GRAD_RECONSTRUCTION = true;
   GRADIENTS_EXTENDED_STENCIL = false;
   FRACTURE_GAP_GRADIENTS = false;
+  FAULT_FACES_GRAD_RECONSTRUCTION = true;
 }
 
 template <MechDiscretizerMode MODE>
@@ -247,7 +248,7 @@ void MechDiscretizer<MODE>::reconstruct_displacement_gradients_per_cell(const TH
 
 		if (NEUMANN_BOUNDARIES_GRAD_RECONSTRUCTION || an != 0.0 || at != 0.0)	n_cur_faces++;
 	  }
-	  else if (conn.type != mesh::MAT_FRAC) n_cur_faces++;
+	  else if (conn.type != mesh::MAT_FRAC || FAULT_FACES_GRAD_RECONSTRUCTION) n_cur_faces++;
 	}
 
 	auto& A = pre_grad_A_u[n_cur_faces];
@@ -449,6 +450,69 @@ void MechDiscretizer<MODE>::reconstruct_displacement_gradients_per_cell(const TH
 				rhs_mult(ND * face_id * rhs_mult.N + n_unknowns * id2 + ND + 1, { ND, 1 }, { (size_t)rhs_mult.N, 1 }) -= r2 * A2n.values;
 			}
 		}
+
+		face_id++;
+	  }
+	  else if (conn.type == mesh::MAT_FRAC && FAULT_FACES_GRAD_RECONSTRUCTION)
+	  {
+		// Fault face: the same continuity row as a matrix-matrix face, written to the opposite matrix
+		// cell m2 with its displacement shifted by the gap (u2 -> u2 - sign * g_f, the jump convention
+		// of calc_contact_traction_mech). Without this row a tetrahedron next to the fault keeps only
+		// three faces, and if their neighbours also lie along the fault all centroid offsets are
+		// in-plane, so the fault-normal gradient is undetermined and the U-U block turns indefinite.
+		const auto& info = fault_info[i].at(conn_id);
+		const index_t f = info.frac_id;
+		const index_t& cell_id1 = i;
+		const index_t m2 = info.m2;
+		const auto& c1 = mesh->centroids[cell_id1];
+		const auto& c2 = mesh->centroids[m2];
+
+		// normal oriented from cell_id1 towards the fault (and m2)
+		n_vec = conn.n;
+		if (dot(conn.c - c1, n_vec) < 0.0) n_vec = -n_vec;
+		n.values = get_valarray_from_array(n_vec.values);
+		P = I3 - linalg::outer_product(n, n.transpose());
+
+		C1 = W * stfs[cell_id1] * W.transpose();
+		C2 = W * stfs[m2] * W.transpose();
+		nblock = make_block_diagonal(n, ND);
+		nblock_t = make_block_diagonal(n.transpose(), ND);
+		tblock = make_block_diagonal(P, ND);
+		Matrix T1f(ND, ND), T2f(ND, ND), G1f(ND, ND * ND), G2f(ND, ND * ND), y1f(ND, 1), y2f(ND, 1);
+		T1f.values = (nblock_t * C1 * nblock).values;
+		T2f.values = (nblock_t * C2 * nblock).values;
+		G1f.values = (nblock_t * C1 * tblock).values;
+		G2f.values = (nblock_t * C2 * tblock).values;
+
+		const value_t r1f = dot(n_vec, conn.c - c1);
+		const value_t r2f = dot(n_vec, c2 - conn.c);
+		assert(r1f > 0.0 && r2f > 0.0);
+		y1f.values = std::valarray<value_t>((c1 + r1f * n_vec).values.data(), ND);
+		y2f.values = std::valarray<value_t>((c2 - r2f * n_vec).values.data(), ND);
+
+		A(ND * face_id * A.N, { ND, (uint8_t)A.N }, { (uint8_t)A.N, 1 }) = (T2f * make_block_diagonal((y2f - y1f).transpose(), ND) + r2f * (G1f - G2f) +
+					(r2f * T1f + r1f * T2f) * make_block_diagonal(n.transpose(), ND)).values;
+
+		res1 = findInVector(st, cell_id1);
+		if (res1.first) { id1 = res1.second; }
+		else { id1 = st.size(); st.push_back(cell_id1); }
+		rhs_mult(ND * face_id * rhs_mult.N + n_unknowns * id1, { ND, ND }, { (size_t)rhs_mult.N, 1 }) -= T2f.values;
+
+		res2 = findInVector(st, m2);
+		if (res2.first) { id2 = res2.second; }
+		else { id2 = st.size(); st.push_back(m2); }
+		rhs_mult(ND * face_id * rhs_mult.N + n_unknowns * id2, { ND, ND }, { (size_t)rhs_mult.N, 1 }) += T2f.values;
+
+		// gap and fault pressure (both sides of the fault see the fracture cell pressure)
+		const value_t sign = get_fault_sign(n, ref_contact_ids[f - mesh->region_ranges.at(mesh::FRACTURE).first]);
+		const auto resf = findInVector(st, f);
+		index_t idf;
+		if (resf.first) { idf = resf.second; }
+		else { idf = st.size(); st.push_back(f); }
+		rhs_mult(ND * face_id * rhs_mult.N + n_unknowns * idf, { ND, ND }, { (size_t)rhs_mult.N, 1 }) -= (sign * T2f).values;
+		B1n = biots[cell_id1] * n;
+		B2n = biots[m2] * n;
+		rhs_mult(ND * face_id * rhs_mult.N + n_unknowns * idf + ND, { ND, 1 }, { (size_t)rhs_mult.N, 1 }) += (r2f * (B1n - B2n)).values;
 
 		face_id++;
 	  }
