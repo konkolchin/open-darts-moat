@@ -519,8 +519,10 @@ def compare_fault_stability(g, thm_sol, folder, timestep, output_folder, use_ada
                 ax.plot(nos[f][column] * scale, z, '--', lw=1.5, color='red', label='proxy')
             ax.set_xlabel(label)
             ax.grid(True, alpha=0.3)
-            if f in ('tau_dip', 'mcc', 'mcc_signed', 'mcc_signed_up'):
+            if f == 'tau_dip':
                 ax.axvline(0., color='k', lw=1, ls=':')
+            if f in ('mcc', 'mcc_signed', 'mcc_signed_up'):  # the slip limit, drawn as the friction line of FSP
+                ax.axvline(0., color='k', lw=1, ls='--', label='slip threshold')
             if f == 'FSP':
                 ax.axvline(friction, color='k', lw=1, ls='--', label=f'friction {friction:g}')
         if 'reservoir_sides' not in dt:
