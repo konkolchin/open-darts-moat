@@ -33,7 +33,7 @@ if(NOT ENABLE_BOS_SOLVERS)
   target_compile_definitions(darts_interpolation PUBLIC OPENDARTS_LINEAR_SOLVERS)
 endif()
 
-if (CUDA)
+if (OPENDARTS_CUDA)
   set(CUDA_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/evaluator_iface.cpp
   )

@@ -35,7 +35,7 @@ message(STATUS "    Fetching bos_solvers ${OPENDARTS_CONFIG}")
 # Adds bos_solvers -------------------------------------------------------------
 add_library(linear_solvers STATIC IMPORTED GLOBAL)
 
-if (CUDA)
+if (OPENDARTS_CUDA)
   add_library(amgx SHARED IMPORTED GLOBAL)
   set_target_properties(amgx
     PROPERTIES

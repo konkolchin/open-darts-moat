@@ -154,7 +154,7 @@ set(OD_LINEAR_SOLVERS_PUBLIC_HEADER_FILES
 # cuSPARSE / cuBLAS / cuSOLVER calls and are therefore compiled by nvcc too.
 set(OD_GPU_SOLVERS_SRC_FILES "")
 set(OD_GPU_SOLVERS_HEADER_FILES "")
-if(CUDA)
+if(OPENDARTS_CUDA)
   set(OD_GPU_SOLVERS_SRC_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/gpu_tools.cu
     ${CMAKE_CURRENT_SOURCE_DIR}/linsolv_bicgstab.cpp
@@ -313,7 +313,7 @@ target_link_libraries(linear_solvers
 )
 
 # Link the CUDA libraries used by the GPU solver wrappers.
-if(CUDA)
+if(OPENDARTS_CUDA)
   target_link_libraries(linear_solvers
     PUBLIC
       CUDA::cudart

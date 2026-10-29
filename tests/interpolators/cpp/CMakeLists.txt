@@ -30,7 +30,7 @@ foreach(CPPFILE ${CPPFILES})
   # and still fails to link without this). Other consumers of the header --
   # darts_interpolation, engines, linear_solvers -- already link CUDA::cudart;
   # these test targets were the only ones that did not.
-  if (CUDA)
+  if (OPENDARTS_CUDA)
     target_link_libraries(${TARGETNAME}
       CUDA::cudart
     )

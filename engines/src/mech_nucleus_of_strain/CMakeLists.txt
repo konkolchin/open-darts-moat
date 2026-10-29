@@ -32,7 +32,7 @@ target_link_libraries(_proxygeomech
     OpenMP::OpenMP_CXX
 )
 
-if(CUDA)
+if(OPENDARTS_CUDA)
   target_sources(_proxygeomech PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/nucleus_of_strain_cuda.cu)
   target_compile_definitions(_proxygeomech PRIVATE USE_CUDA)
   target_link_libraries(_proxygeomech PRIVATE CUDA::cudart)

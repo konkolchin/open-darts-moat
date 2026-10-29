@@ -38,7 +38,7 @@ pybind11_add_module(interpolators
   ${INTERPOLATION_PYBIND11_PUBLIC_HEADER_FILES}
 )
 
-if (CUDA)
+if (OPENDARTS_CUDA)
   set_source_files_properties(
     ${CMAKE_CURRENT_SOURCE_DIR}/py_operator_set_interpolator_all.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/py_operator_set_interpolator_all_part1.cpp
