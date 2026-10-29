@@ -479,8 +479,8 @@ def compare_fault_stability(g, thm_sol, folder, timestep, output_folder, use_ada
     # FSP maps, the same color range for both
     finite = np.concatenate([thm['FSP'][np.isfinite(thm['FSP'])], nos['FSP'][np.isfinite(nos['FSP'])]])
     for f, cmap, lims, title in [('FSP_thm', 'viridis', (finite.min(), finite.max()), 'FSP, THM'),
-                                 ('FSP_nos', 'viridis', (finite.min(), finite.max()), 'FSP, nucleus of strain'),
-                                 ('FSP_diff', 'coolwarm', None, 'FSP, THM - nucleus of strain')]:
+                                 ('FSP_nos', 'viridis', (finite.min(), finite.max()), 'FSP, proxy'),
+                                 ('FSP_diff', 'coolwarm', None, 'FSP, THM - proxy')]:
         vmin, vmax = lims if lims else (-np.nanmax(np.abs(cell_data[f])), np.nanmax(np.abs(cell_data[f])))
         fault_pp.plot_fault_field(vtu, f, os.path.join(output_folder, f'fault_{f}.png'), vmin=vmin, vmax=vmax,
                                   cmap=cmap, title=f'{title}, step {timestep}')
@@ -500,7 +500,7 @@ def compare_fault_stability(g, thm_sol, folder, timestep, output_folder, use_ada
     column = column[np.argsort(centers[column, 2])]
     z = centers[column, 2]
     panels = [('pressure', 'pore pressure [MPa]'), ('sigma_n', 'total normal stress $\\sigma_n$ [MPa]'),
-              ('sigma_n_eff', "effective normal stress $\\sigma'_n$ [MPa]"),
+              ('sigma_n_eff', 'effective normal stress σ′$_n$ [MPa]'),  # a mathtext prime needs the STIX fonts
               ('tau_dip', 'shear stress down dip [MPa]'), ('mcc', 'Coulomb stress [MPa]'),
               ('mcc_signed', 'Coulomb stress with the signed\ndown-dip shear [MPa]'),
               ('mcc_signed_up', 'Coulomb stress with the signed\nup-dip shear [MPa]'), ('FSP', 'FSP [-]')]
@@ -513,10 +513,10 @@ def compare_fault_stability(g, thm_sol, folder, timestep, output_folder, use_ada
         for ax, (f, label) in zip(axes, fields):
             scale = fault_pp.plot_scale(f)  # bar -> MPa for the stresses and the pressure
             if f in thm0:  # the initial state (step 0) is the same for both: the nucleus of strain starts from it
-                ax.plot(thm0[f][column] * scale, z, '--', lw=1.5, color='black', label='initial (step 0)')
+                ax.plot(thm0[f][column] * scale, z, '--', lw=1.5, color='black', label='initial')
             ax.plot(thm[f][column] * scale, z, '-', lw=2.5, color='blue', label='THM')
             if f != 'pressure':  # the nucleus of strain takes the THM fault pressure
-                ax.plot(nos[f][column] * scale, z, '--', lw=1.5, color='red', label='nucleus of strain')
+                ax.plot(nos[f][column] * scale, z, '--', lw=1.5, color='red', label='proxy')
             ax.set_xlabel(label)
             ax.grid(True, alpha=0.3)
             if f in ('tau_dip', 'mcc', 'mcc_signed', 'mcc_signed_up'):
@@ -535,15 +535,16 @@ def compare_fault_stability(g, thm_sol, folder, timestep, output_folder, use_ada
         os.makedirs(single_dir, exist_ok=True)
         for f, label in panels:
             with plt.rc_context({'font.size': fs + 4}):  # axis labels and numbers; no caption
-                fig, ax = plt.subplots(figsize=(7.5, 8.0))
+                fig, ax = plt.subplots(figsize=(7.5, 9.6))
                 bands = draw([ax], [(f, label)])
                 ax.invert_yaxis()
                 ax.set_ylabel('depth [m]')
                 handles, labels = ax.get_legend_handles_labels()
-                ax.legend(handles + bands, labels + [h.get_label() for h in bands], fontsize=fs - 3,
-                          loc='upper left' if f == 'FSP' else 'best')
-                fig.tight_layout()
-                fig.savefig(os.path.join(single_dir, f'{f}.png'), dpi=150)
+                # below the axes: at this size inside it would cover the profiles
+                ax.legend(handles + bands, labels + [h.get_label() for h in bands], fontsize=fs + 5,
+                          loc='upper center', bbox_to_anchor=(0.5, -0.13), ncol=2, frameon=False,
+                          columnspacing=1.0, handlelength=1.6)
+                fig.savefig(os.path.join(single_dir, f'{f}.png'), dpi=150, bbox_inches='tight')
                 plt.close(fig)
 
         fig, axes = plt.subplots(1, len(panels), sharey=True, figsize=(4.6 * len(panels), 8.0))
@@ -556,7 +557,7 @@ def compare_fault_stability(g, thm_sol, folder, timestep, output_folder, use_ada
         handles, labels = axes[[p[0] for p in panels].index('FSP')].get_legend_handles_labels()
         fig.legend(handles + bands, labels + [h.get_label() for h in bands], fontsize=fs - 2, loc='lower center',
                    ncol=len(handles + bands))
-        fig.suptitle(f'fault dip profile at along strike {strike:.0f} m, step {timestep}: THM vs nucleus of strain')
+        fig.suptitle(f'fault dip profile at along strike {strike:.0f} m, step {timestep}: THM vs proxy')
         fig.tight_layout(rect=(0, 0.08, 1, 1))
         png = os.path.join(output_folder, f'fault_dip_profile_strike{strike:.0f}m.png')
         fig.savefig(png, dpi=150)
