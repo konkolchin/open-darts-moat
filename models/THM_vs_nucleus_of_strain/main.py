@@ -914,6 +914,8 @@ if __name__ == '__main__':
     #cases += ['homog_vertical_hex_check_analytical_limited_2D']
     # its 3D counterpart: 10 x 10 km domain, permeable only in the block 4000 < x, y < 6000 m, seal around it
     #cases += ['homog_vertical_hex_check_analytical_limited']
+    # the same with nu = 0.25 instead of 0.15
+    #cases += ['homog_vertical_hex_check_analytical_limited_nu025']
     # the same on the homog mesh: tetrahedral section, dipping fault
     #cases += ['homog_check_analytical_limited']
     # the same with injectors instead of producers (BHP 150 bar above the initial pressure)

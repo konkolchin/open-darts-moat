@@ -284,6 +284,13 @@ def homog_vertical_hex_check_analytical_limited():
     idata.other.rsv_y1, idata.other.rsv_y2 = idata.other.rsv_y_range
     return idata
 
+def homog_vertical_hex_check_analytical_limited_nu025():
+    # homog_vertical_hex_check_analytical_limited with nu = 0.25 (the base.py value) instead of 0.15
+    idata = homog_vertical_hex_check_analytical_limited()
+    idata.rock.nu = 0.25
+    recompute_rock_derived(idata)
+    return idata
+
 def homog_check_analytical_limited():
     # homog_vertical_hex_check_analytical_limited on the homog mesh (gen_fault_msh_no_damage_zone): the
     # fault dips (fault_dip of base.py) instead of being vertical. Isothermal, two producers mirrored across
