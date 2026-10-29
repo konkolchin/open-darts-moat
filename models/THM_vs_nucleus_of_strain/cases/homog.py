@@ -274,6 +274,8 @@ def homog_vertical_hex_check_analytical_limited():
     idata.other.mesh_x_fault_cells = (2, 5.0)  # two 5 m columns on each side of the fault, the fault traction from them
     idata.other.mesh_x_rsv_cells = (2, 5.0)  # and on each side of the reservoir x boundaries (rsv_x_range)
     idata.other.plot_wells = False  # no well lines in the 2D slices
+    # the THM slices zoomed around the reservoir block and the fault
+    idata.other.plot_x_range, idata.other.plot_z_range = (3000., 7000.), (1500., 3500.)
     # the nucleus-of-strain slices cover the whole mesh as the THM ones, on a grid fine enough for the 300 m reservoir
     idata.other.proxy_plot_use_mesh_bounds = True
     idata.other.proxy_plot_nx, idata.other.proxy_plot_nz = 201, 101

@@ -497,10 +497,13 @@ def plot_vtk_pyvista(output_dir, idata, contour=False, tstep_to_plot=-1, use_mes
         x_plot_min, x_plot_max = block.bounds[0] - x_margin, block.bounds[1] + x_margin
     else:
         x_plot_min, x_plot_max = -rsv_xy_plot_bnd, rsv_xy_plot_bnd
+    if getattr(idata.other, 'plot_x_range', None) is not None:
+        x_plot_min, x_plot_max = idata.other.plot_x_range
+    z_plot_min, z_plot_max = getattr(idata.other, 'plot_z_range', None) or block.bounds[4:6]
 
     print('mesh bounds:', [round(b, 1) for b in block.bounds])  # [xmin,xmax,ymin,ymax,zmin,zmax]
     print('plot bounds: X', round(x_plot_min, 1), round(x_plot_max, 1),
-          'Z', round(block.bounds[4], 1), round(block.bounds[5], 1))
+          'Z', round(z_plot_min, 1), round(z_plot_max, 1))
     origin = list(block.center) if slice_origin is None else [float(v) for v in slice_origin]
     print('slice origin:', [round(v, 1) for v in origin])
 
@@ -530,12 +533,12 @@ def plot_vtk_pyvista(output_dir, idata, contour=False, tstep_to_plot=-1, use_mes
             y_bnd = max(abs(block.bounds[2]), abs(block.bounds[3]))
             slice_plane = slice_plane.clip_box(
                 bounds=[x_plot_min, x_plot_max, -y_bnd, y_bnd,
-                        block.bounds[4], block.bounds[5]], invert=False)
+                        z_plot_min, z_plot_max], invert=False)
 
             xmin_blk = x_plot_min
             xmax_blk = x_plot_max
-            zmin_blk = block.bounds[4]
-            zmax_blk = block.bounds[5]
+            zmin_blk = z_plot_min
+            zmax_blk = z_plot_max
             y_slice = origin[1]
             out_png = os.path.join(output_dir_plots, arr_name_plot + "_slice_xz.png")
 
@@ -673,6 +676,10 @@ def plot_vtk_pyvista(output_dir, idata, contour=False, tstep_to_plot=-1, use_mes
             if plane_name not in slices:
                 continue
             other_slice = block.slice(normal=normal, origin=origin)
+            if depth_axis:  # the depth window of the XZ slice
+                b = block.bounds
+                other_slice = other_slice.clip_box(bounds=[b[0], b[1], b[2], b[3], z_plot_min, z_plot_max],
+                                                   invert=False)
             if tensor:
                 other_slice[arr_name_plot] = other_slice[arr_name][:, component_index] * scale
             else:

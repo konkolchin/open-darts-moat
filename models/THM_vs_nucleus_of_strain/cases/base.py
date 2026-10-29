@@ -145,6 +145,10 @@ def input_data_base(thermal=True):
     idata.other.points_xy = [[250., 250., '(250,250)']]
     idata.other.use_mesh_bounds_in_plot = False  # True: plot axes span the mesh; False: manual window around the reservoir
     idata.other.plot_slice_origin = None  # [x, y, z] the 2D slice plots pass through; None: the mesh center
+    # (min, max) windows of the THM slice plots that override the ones above: X of the XZ slice,
+    # depth of the XZ and YZ slices; None: as set by use_mesh_bounds_in_plot / the whole mesh depth
+    idata.other.plot_x_range = None
+    idata.other.plot_z_range = None
     # if False, plot_vtk skips the rsv_top/rsv_bottom reference lines: they assume a flat
     # reservoir, which is wrong to draw where a fault offsets it (see homog)
     idata.other.plot_rsv_lines = True
