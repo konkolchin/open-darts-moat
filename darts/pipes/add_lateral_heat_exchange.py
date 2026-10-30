@@ -381,8 +381,8 @@ def add_numerical_well_lateral_heat_transfer(
     well_wall_cells_idx: np.ndarray,
     well_wall_thickness: float,
     geometry_approximation: str = "linear",
-    verbose: bool = False,
     well_segments_idx: np.ndarray | None = None,
+    verbose: bool = False,
 ):
     """
     This function adds lateral heat transfer between the wellbore the geometry of which is entered as the second
@@ -403,8 +403,6 @@ def add_numerical_well_lateral_heat_transfer(
                                    "radial" uses the cylindrical logarithmic shape factor
                                    2*pi*segment_length / ln((r_w + wall_thickness / 2) / r_w).
     :type geometry_approximation: str
-    :param verbose: Whether to display extra info about the function
-    :type verbose: boolean
     :param well_segments_idx: Optional zero-based well-segment indices to connect.
                              By default, all segments are connected; the engine does not
                              automatically exclude any listed segment. Select a subset to exclude
@@ -414,6 +412,8 @@ def add_numerical_well_lateral_heat_transfer(
                              For open-hole wells, exclude open-hole segments if heat
                              exchange is already accounted for elsewhere or is intentionally
                              neglected in favor of heat carried by fluid flow.
+    :param verbose: Whether to display extra info about the function
+    :type verbose: boolean
     """
     assert well_geometry.pipe_name == well_name, (
         "The names of the wells in PipeGeometry and add_numerical_lateral_heat_transfer are not identical!"
