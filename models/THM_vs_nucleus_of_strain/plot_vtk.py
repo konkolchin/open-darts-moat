@@ -849,6 +849,10 @@ def plot_vtk_pyvista(output_dir, idata, contour=False, tstep_to_plot=-1, use_mes
                     reader.set_active_time_value(reader.time_values[t_idx])
                     mesh_t = reader.read()
                     block_t = mesh_t[0] if isinstance(mesh_t, pv.MultiBlock) else mesh_t
+                    # the arrays are cell data: probing them directly returns the value of whichever cell the
+                    # locator finds, which flips between the two neighbours when the line runs along a cell face;
+                    # point data interpolates between them instead
+                    block_t = block_t.cell_data_to_point_data()
                     sampled = block_t.sample_over_line(pointa=p0, pointb=p1, resolution=sample_resolution)
                     z = sampled.points[:, 2]
                     values = sampled.point_data[arr_name] * scale
