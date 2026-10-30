@@ -408,7 +408,15 @@ def add_numerical_well_lateral_heat_transfer(
     :type geometry_approximation: str
     :param verbose: Whether to display extra info about the function
     :type verbose: boolean
-    :param well_segments_idx: Optional well-segment indices to connect. By default, all segments are connected.
+    :param well_segments_idx: Optional zero-based well-segment indices to connect.
+                             By default, all segments are connected; the engine does not
+                             automatically exclude any listed segment. Select a subset to exclude
+                             lateral conductive heat exchange where needed.
+                             Exclude segment 0 when a C++ wellhead control replaces its energy
+                             conservation equation with a control equation.
+                             For open-hole wells, exclude open-hole segments if heat
+                             exchange is already accounted for elsewhere or is intentionally
+                             neglected in favor of heat carried by fluid flow.
     """
     assert well_geometry.pipe_name == well_name, (
         "The names of the wells in PipeGeometry and add_numerical_lateral_heat_transfer are not identical!"
