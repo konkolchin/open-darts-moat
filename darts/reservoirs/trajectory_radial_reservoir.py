@@ -15,6 +15,10 @@ class TrajectoryRadialReservoir(StructRadialReservoir):
     transport. Circumferential variations, including gravity segregation around
     inclined or horizontal segments, are not resolved.
 
+    Exported cell centers lie on the trajectory axis: all complete annuli at
+    one segment share its center. The discretizer retains radial/axial
+    computational coordinates for connection geometry.
+
     :param timer: Model timer.
     :param xyz_nodes: Trajectory face coordinates with shape ``(nz + 1, 3)`` [m].
     :param dr: Radial cell widths [m].
@@ -63,6 +67,9 @@ class TrajectoryRadialReservoir(StructRadialReservoir):
 
         self.xyz_nodes = np.array(xyz_nodes, copy=True)
         self.segment_centers = 0.5 * (xyz_nodes[:-1] + xyz_nodes[1:])
+        self.output_cell_centers = np.repeat(
+            self.segment_centers, radial_cell_sizes.size, axis=0
+        )
         self.segment_lengths = segment_lengths
         self.radial_cell_sizes = np.array(radial_cell_sizes, copy=True)
         self.vtk_n_sides = vtk_n_sides

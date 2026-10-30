@@ -793,10 +793,12 @@ class Output:
         -----
         This method supports multiple reservoir/discretizer variants with different
         centroid storage fields and returns all available centroids as-is.
+        Reservoir ``output_cell_centers`` take precedence over computational
+        discretizer coordinates when the two use different representations.
         """
         # Resolve the centroids array from known reservoir/discretizer fields.
-        centroids = None
-        if hasattr(self.reservoir, "discretizer"):
+        centroids = getattr(self.reservoir, "output_cell_centers", None)
+        if centroids is None and hasattr(self.reservoir, "discretizer"):
             if hasattr(self.reservoir.discretizer, "centroids_all_cells"):
                 centroids = self.reservoir.discretizer.centroids_all_cells
 
