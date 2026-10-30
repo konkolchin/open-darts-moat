@@ -146,6 +146,12 @@ class PETREL_PipeGeometry(PipeGeometry):
     """
     This class is used to get the geometry of the well from a PETREL well trajectory file. The number of segments
     of the well is specified by the user and the lengths of all the segments are considered equal.
+
+    The whitespace-separated input contains ``MD``, ``X``, ``Y`` and ``Z`` in
+    meters. ``Z`` is true vertical depth, positive downward. Convert Petrel
+    elevation coordinates to positive-downward depth before supplying the file.
+    Stored ``xyz_nodes`` and TVD values are relative to the first survey point;
+    well VTP output preserves this translated trajectory and reverses the Z sign.
     """
 
     def __init__(
@@ -207,35 +213,17 @@ class PETREL_PipeGeometry(PipeGeometry):
             dtype=float,
         )
 
-        # Initialize list for inclination angles
-        inclination_angles_deg = []
-
-        # Loop through segments
-        for i in range(num_segments):
-            start_MD = min_MD + i * segments_length
-            end_MD = start_MD + segments_length
-
-            # Get the start and end point
-            start_point = self._interpolate_point(df, start_MD)
-            end_point = self._interpolate_point(df, end_MD)
-
-            if start_point is None or end_point is None:
-                raise Exception("start_point or end_point is None!")
-
-            # Calculate displacement vector components
-            dx = end_point["X"] - start_point["X"]
-            dy = end_point["Y"] - start_point["Y"]
-            dz = end_point["Z"] - start_point["Z"]
-
-            # Inclination angle calculation
-            vector_magnitude = np.sqrt(dx**2 + dy**2 + dz**2)
-            cos_theta = dz / vector_magnitude if vector_magnitude != 0 else np.nan
-            theta_rad = np.arccos(np.clip(cos_theta, -1.0, 1.0))  # avoid domain errors
-            theta_deg = np.degrees(theta_rad)
-
-            inclination_angles_deg.append(theta_deg)
-
-        inclination_angles_deg = np.array(inclination_angles_deg)
+        segment_vectors = np.diff(face_points, axis=0)
+        chord_lengths = np.linalg.norm(segment_vectors, axis=1)
+        segment_cosines = np.divide(
+            segment_vectors[:, 2],
+            chord_lengths,
+            out=np.full(num_segments, np.nan),
+            where=chord_lengths > 0,
+        )
+        inclination_angles_deg = np.degrees(
+            np.arccos(np.clip(segment_cosines, -1.0, 1.0))
+        )
 
         # Use the sampled survey depths so TVD and XYZ remain consistent even
         # when a segment spans a bend and its chord is shorter than its MD length.
@@ -261,10 +249,8 @@ class PETREL_PipeGeometry(PipeGeometry):
         self.segments_info = pd.DataFrame(
             {
                 "Segment": range(1, num_segments + 1),
-                "Start_MD": [min_MD + i * segments_length for i in range(num_segments)],
-                "End_MD": [
-                    min_MD + (i + 1) * segments_length for i in range(num_segments)
-                ],
+                "Start_MD": face_MDs[:-1],
+                "End_MD": face_MDs[1:],
                 "Inclination_Degrees": inclination_angles_deg,
             }
         )

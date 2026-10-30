@@ -264,6 +264,19 @@ class SemiAnalyticalWellLateralHeatTransfer:
         )  # Multiplying the heat rate by 24 * 60 * 60 / 1000 converts the unit from Joule/second to kJ/day
 
 
+def _validate_well_segments_idx(well_segments_idx, num_segments: int) -> np.ndarray:
+    if well_segments_idx is None:
+        return np.arange(num_segments)
+    indices = np.asarray(well_segments_idx)
+    if indices.ndim != 1 or not np.issubdtype(indices.dtype, np.integer):
+        raise ValueError("well_segments_idx must be a one-dimensional integer array")
+    if len(np.unique(indices)) != len(indices):
+        raise ValueError("well_segments_idx must not contain duplicate indices")
+    if np.any((indices < 0) | (indices >= num_segments)):
+        raise ValueError("well_segments_idx contains an invalid well-segment index")
+    return indices
+
+
 class SemiAnalyticalWellLateralHeatTransferAssembler:
     """
     Assemble a SemiAnalyticalWellLateralHeatTransfer contribution to the RHS and Jacobian.
@@ -302,25 +315,9 @@ class SemiAnalyticalWellLateralHeatTransferAssembler:
         self.well = well
         self.lateral_heat_ev = lateral_heat_ev
 
-        if well_segments_idx is None:
-            well_segments_idx = np.arange(well.num_segments)
-        else:
-            well_segments_idx = np.asarray(well_segments_idx)
-            if well_segments_idx.ndim != 1 or not np.issubdtype(
-                well_segments_idx.dtype, np.integer
-            ):
-                raise ValueError(
-                    "well_segments_idx must be a one-dimensional integer array"
-                )
-            if len(np.unique(well_segments_idx)) != len(well_segments_idx):
-                raise ValueError("well_segments_idx must not contain duplicate indices")
-            if np.any(
-                (well_segments_idx < 0) | (well_segments_idx >= well.num_segments)
-            ):
-                raise ValueError(
-                    "well_segments_idx contains an invalid well-segment index"
-                )
-        self.well_segments_idx = well_segments_idx
+        self.well_segments_idx = _validate_well_segments_idx(
+            well_segments_idx, well.num_segments
+        )
 
     def apply(self, dt: float, t: float):
         physics = self.model.physics
@@ -441,22 +438,9 @@ def add_numerical_well_lateral_heat_transfer(
         "geometry_approximation must be either 'linear' or 'radial'!"
     )
 
-    if well_segments_idx is None:
-        well_segments_idx = np.arange(well_geometry.num_segments)
-    else:
-        well_segments_idx = np.asarray(well_segments_idx)
-        if well_segments_idx.ndim != 1 or not np.issubdtype(
-            well_segments_idx.dtype, np.integer
-        ):
-            raise ValueError(
-                "well_segments_idx must be a one-dimensional integer array"
-            )
-        if len(np.unique(well_segments_idx)) != len(well_segments_idx):
-            raise ValueError("well_segments_idx must not contain duplicate indices")
-        if np.any(
-            (well_segments_idx < 0) | (well_segments_idx >= well_geometry.num_segments)
-        ):
-            raise ValueError("well_segments_idx contains an invalid well-segment index")
+    well_segments_idx = _validate_well_segments_idx(
+        well_segments_idx, well_geometry.num_segments
+    )
 
     if geometry_approximation == "linear":
         # Thermal transmissibility simply equals geom_coef = A / L
