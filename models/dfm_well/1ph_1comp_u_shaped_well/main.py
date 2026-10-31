@@ -1,4 +1,5 @@
 from model import Model
+from plot_results import plot_results
 
 from darts.engines import redirect_darts_output
 
@@ -59,3 +60,5 @@ for report_index, report_step in enumerate(report_steps, start=1):
     elapsed_time += report_step
     model.output.well_output_to_vtp(ith_step=report_index, output_properties=output_properties)
     model.output.output_to_vtk(ith_step=report_index, output_properties=output_properties, engine=True)
+
+plot_results(model)

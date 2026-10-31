@@ -90,3 +90,60 @@ centers, consistently with hydrostatic initialization. The pipe model uses a
 one-dimensional momentum balance and has no separate bend-loss correlation.
 The surrounding grid retains its local axisymmetric approximation, with one
 complete annulus per radial layer and pipe segment.
+
+## Analysis
+
+Running `main.py` automatically writes PNG figures to
+`output/analysis/`:
+
+- `wellhead_time_series`: production and injection temperatures, wellhead pressures, and
+  circulation pressure difference over the simulated years.
+- `wellhead_time_series_startup`: the same quantities during the first 24 hours,
+  using a logarithmic time axis to resolve the injection ramp and early thermal
+  response.
+- `well_profiles`: temperature, pressure, and temperature change along measured
+  depth at selected report times.
+- `final_well_temp_profile`: the final water temperature along the well path.
+- `radial_temp_profiles`: radial completion/formation temperature profiles on
+  the descending leg, at maximum depth, and on the ascending leg.
+- `formation_cooling`: cooling relative to the initial state versus radius
+  and measured depth at approximately years 1, 5, and 20.
+
+Production temperature is sampled in the last physical flowing segment,
+immediately upstream of the artificial receiving cell. The receiving cell's
+nearly fixed temperature is not used as the production temperature. Inlet
+pressure is sampled in the controlled wellhead segment, and the circulation
+pressure difference is relative to the receiving cell's pressure.
+
+The plotting script reads accepted-step well pressures and temperatures from
+`well_data.h5`, and report-time formation temperatures from
+`reservoir_solution.h5`. Output times and reservoir cell-center depths also
+come from HDF5. At the end of a simulation, `plot_results(model)` takes the
+geometry and initial well state directly from the model object.
+Temperature changes and circulation pressure differences are calculated while
+plotting rather than recorded during simulation.
+
+The PNG figures are generated automatically at the end of the run. To recreate them
+without rerunning the simulation, use:
+
+```bash
+python plot_results.py
+```
+
+Standalone replotting reads `u_shaped_trajectory.txt` for measured depth, using
+the same equal measured-depth segmentation as the model. It reads the initial
+well VTP for trajectory and initial state, and the initial reservoir VTU for
+radial boundaries. The trajectory survey must match the saved simulation; this
+is checked against the VTP coordinates.
+
+The default output directory is resolved relative to `plot_results.py`, so the
+command works from other working directories too. A different simulation output
+directory, or its analysis directory, can be supplied as a positional
+argument.
+
+The outer radial boundary is fixed near its initial temperature at a radius
+of 50 m. Once cooling reaches this boundary, heat supply from the imposed
+far-field state can influence the predicted long-term output. The radial
+temperature and cooling plots expose this influence. A field-scale 20-year
+forecast requires checking sensitivity to the radial domain size and its
+boundary condition; extending the runtime alone does not establish it.
