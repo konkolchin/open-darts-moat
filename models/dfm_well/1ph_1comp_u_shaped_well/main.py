@@ -6,7 +6,7 @@ from darts.engines import redirect_darts_output
 redirect_darts_output("run.log")
 
 model = Model()
-model.ts_control.runtime = 2 * 365
+model.ts_control.runtime = 20 * 365
 model.init()
 model.set_output()
 
