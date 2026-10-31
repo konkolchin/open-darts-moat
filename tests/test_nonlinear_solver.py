@@ -353,7 +353,7 @@ def test_pre_update_post_ordering(make_newton):
 
 
 def test_dfm_velocities_are_evaluated_between_prepare_and_finish(make_newton):
-    from darts.models.dfm_model import DFMWellModel
+    from darts.models.dfm_pipe_model import DFMPipeModel
 
     solver, model, engine, elog = make_newton(res_seq=[1.0, 1e-12])
     engine.prepare_assembly = lambda dt: elog.append("prepare") or 0
@@ -361,7 +361,7 @@ def test_dfm_velocities_are_evaluated_between_prepare_and_finish(make_newton):
     model.has_dfm_well = True
     model.update_dfm_well_vels_and_ders = lambda dt, t, i: elog.append(f"dfm:{i}")
     model.apply_rhs_flux = lambda dt, t: elog.append("rhs_flux")
-    assemble = DFMWellModel.assemble_dfm_linear_system
+    assemble = DFMPipeModel.assemble_dfm_linear_system
     model.assemble_dfm_linear_system = lambda dt, t, i: assemble(model, dt, t, i)
     solver.run_timestep(1.0, 0.0)
     order = [e for e in elog if e in ("prepare", "finish", "rhs_flux") or "dfm" in e]

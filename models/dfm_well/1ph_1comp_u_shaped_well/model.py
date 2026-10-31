@@ -4,7 +4,7 @@ import numpy as np
 from darts.engines import ms_well, value_vector, well_control_iface
 
 from darts.linear_solvers import SuperLUSolverSpec
-from darts.models.dfm_model import DFMWellModel
+from darts.models.dfm_pipe_model import DFMPipeModel
 from darts.nonlinear_solvers import ChopSpec, NewtonSolver
 from darts.physics.base.physics import PhysicsBase
 from darts.physics.base.property_container import PropertyContainer
@@ -22,7 +22,7 @@ from darts.reservoirs.trajectory_radial_reservoir import TrajectoryRadialReservo
 from completion import build_completion_grid
 
 
-class Model(DFMWellModel):
+class Model(DFMPipeModel):
     """
     Non-isothermal water flow through a standalone U-shaped DFM well.
 

@@ -61,7 +61,7 @@ See [Reservoir](../technical_reference/reservoir.md) for details.
 
 * Wells with BHP and molar, mass, volumetric or advective-heat rate controls and
   constraints, which may change in time.
-* **Drift-flux wellbore model** (`DFMWellModel`, `darts.pipes`) for multiphase flow in the
+* **Drift-flux pipe model** (`DFMPipeModel`, `darts.pipes`) for multiphase flow in the
   wellbore coupled to the reservoir (`dfm_well`).
 
 See [Wells](../technical_reference/wells.md) for details.

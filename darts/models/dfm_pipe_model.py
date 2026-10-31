@@ -4,9 +4,9 @@ from darts.engines import ms_well, timer_node, value_vector
 from darts.models.darts_model import DartsModel
 
 
-class DFMWellModel(DartsModel):
+class DFMPipeModel(DartsModel):
     """
-    Base class for models with drift-flux model (DFM) wells.
+    Base class for models with drift-flux model (DFM) pipes.
 
     In a DFM well (``ms_well.MS_Type.DFM``), the phase velocities at the segment
     interfaces come from a drift-flux model that a :class:`~darts.pipes.pipe.Pipe`
@@ -28,7 +28,7 @@ class DFMWellModel(DartsModel):
 
     DFM wells run only on the CPU platform. To combine DFM wells with live plots, list
     :class:`~darts.pipes.viz.plot_live.DartsModelWithLivePlots` first among the base
-    classes: ``class Model(DartsModelWithLivePlots, DFMWellModel)``.
+    classes: ``class Model(DartsModelWithLivePlots, DFMPipeModel)``.
 
     :ivar wells: Pipe of each DFM well, keyed by well name
     """
