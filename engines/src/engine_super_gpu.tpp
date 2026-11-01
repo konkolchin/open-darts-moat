@@ -928,6 +928,11 @@ int engine_super_gpu<NC, NP, THERMAL>::init(conn_mesh *mesh_, std::vector<ms_wel
   // must exist before init_base runs init_adjoint_base under opt_history_matching)
   if (opt_history_matching)
   {
+    // the adjoint assembly has no DFM well terms
+    for (const ms_well *w : well_list_)
+      if (w->ms_type == ms_well::MS_Type::DFM)
+        throw std::runtime_error("DFM well " + w->name + " does not support the adjoint method (opt_history_matching)");
+
     if (!dg_dx_n_temp)
     {
       dg_dx_n_temp = new csr_matrix<N_VARS>;
@@ -936,6 +941,9 @@ int engine_super_gpu<NC, NP, THERMAL>::init(conn_mesh *mesh_, std::vector<ms_wel
 
     (static_cast<csr_matrix<N_VARS> *>(dg_dx_n_temp))->init(mesh_->n_blocks, mesh_->n_blocks, N_VARS, mesh_->n_conns + mesh_->n_blocks);
   }
+  for (const ms_well *w : well_list_)
+    if (w->ms_type == ms_well::MS_Type::DFM && w->dfm.dense)
+      throw std::runtime_error("DFM well " + w->name + " has a dense well block, which GPU engines do not assemble");
 
   engine_base_gpu::init_base<N_VARS>(mesh_, well_list_, acc_flux_op_set_list_, thermal_var_etor_, params_, timer_);
 

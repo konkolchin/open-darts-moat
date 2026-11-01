@@ -256,9 +256,12 @@ int well_control_iface::check_constraint_violation(value_t dt, index_t well_head
 
 int well_control_iface::add_to_jacobian(value_t dt, index_t well_head_idx, value_t well_transmissibility,
 	uint8_t n_block_size, uint8_t P_VAR, std::vector<value_t>& X, value_t* jacobian_row, std::vector<value_t>& RHS,
-	std::vector<value_t>& phases_vels, std::vector<value_t>& phases_vels_ders, bool is_dfm_well)
+	std::vector<value_t>& phases_vels, std::vector<value_t>& phases_vels_ders, bool is_dfm_well, value_t* dfm_u)
 {
 	(void)dt;
+	// only a rate control depends on the velocities; it sets its entries of dfm_u below
+	if (dfm_u)
+		std::fill_n(dfm_u, n_phases * n_vars, 0.0);
 	// n_vars is number of variables in the well state
 	// n_block_size is size of block which includes flow and mechanics variables
 	value_t* X_well_head = &X[n_block_size * well_head_idx + P_VAR];
@@ -385,6 +388,8 @@ int well_control_iface::add_to_jacobian(value_t dt, index_t well_head_idx, value
 
 			// RHS
 			RHS_well_head[0] = well_ctrl_ops[rate_ctrl_op_idx] * phase_vel * well_transmissibility - this->target;
+			if (dfm_u)
+				dfm_u[phase_idx.value() * n_vars + P_VAR] = well_ctrl_ops[rate_ctrl_op_idx] * well_transmissibility;
 
 			// Rate operator derivatives belong to the block whose state was used for well_ctrl_ops.
 			for (int jj = 0; jj < n_vars; jj++)
@@ -410,6 +415,8 @@ int well_control_iface::add_to_jacobian(value_t dt, index_t well_head_idx, value
 				value_t phase_vel = phases_vels[n_conns * p + well_head_conn_idx_local];
 
 				total_rate += well_ctrl_ops[rate_ctrl_op_idx] * phase_vel * well_transmissibility;
+				if (dfm_u)
+					dfm_u[p * n_vars + P_VAR] = well_ctrl_ops[rate_ctrl_op_idx] * well_transmissibility;
 
 				// Rate operator derivatives belong to the block whose state was used for well_ctrl_ops.
 				for (int jj = 0; jj < n_vars; jj++)

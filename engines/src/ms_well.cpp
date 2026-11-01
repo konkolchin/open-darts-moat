@@ -198,7 +198,7 @@ int ms_well::add_to_jacobian(double dt, std::vector<value_t>& X, value_t* jac_we
 {
     const bool is_dfm_well = ms_type == ms_well::MS_Type::DFM;
     control.add_to_jacobian(dt, well_head_idx, well_transmissibility, n_block_size, P_VAR, X, jac_well_head, RHS,
-        phases_vels, phases_vels_ders, is_dfm_well);
+        phases_vels, phases_vels_ders, is_dfm_well, dfm.fi_u(0, 0));
 
     return 0;
 }
@@ -277,92 +277,6 @@ int ms_well::calc_rates(std::vector<value_t>& X, std::vector<value_t>& op_vals_a
 
     // BHP and temperature
     time_data[name + " : BHP (bar)"].push_back(X[well_head_idx * n_block_size + P_VAR]);
-    time_data[name + " : temperature (K)"].push_back(well_ctrl_ops[control.get_temp_ctrl_op_idx()]);
-
-    return 0;
-}
-
-int ms_well::calc_rates_velocity(std::vector<value_t>& X, std::vector<value_t>& op_vals_arr, std::unordered_map<std::string, std::vector<value_t>>& time_data, index_t n_blocks)
-{
-    // calculate rate based on velocity unknown; use for decouple velocity engine.
-    const bool is_dfm_well = ms_type == ms_well::MS_Type::DFM;
-
-    index_t upstream_idx;
-
-    // find the wellhead connection
-    value_t velocity = X[n_block_size * n_blocks + well_head_conn_idx];
-
-
-    // find upstream state
-    value_t p_diff = X[well_head_idx * n_block_size + P_VAR] - X[well_body_idx * n_block_size + P_VAR];
-    if (velocity > 0)
-        upstream_idx = well_head_idx; // injector
-    else
-        upstream_idx = well_body_idx; // producer
-
-    state.assign(X.begin() + upstream_idx * n_block_size + P_VAR, X.begin() + upstream_idx * n_block_size + P_VAR + n_vars);
-    state.insert(state.end(), Xhistory_well_default.begin(), Xhistory_well_default.end());
-
-    well_ctrl_etor->evaluate(state, well_ctrl_ops);
-
-    // Energy and volumetric rates
-    value_t total_energy = 0.;
-    for (int i = 0; i < n_phases; i++)
-    {
-        time_data[name + " : " + phase_names[i] + " rate (m3/day)"].push_back(well_ctrl_ops[control.get_rate_ctrl_op_idx(well_control_iface::VOLUMETRIC_RATE, i, is_dfm_well)] * velocity);
-        total_energy += well_ctrl_ops[control.get_rate_ctrl_op_idx(well_control_iface::ADVECTIVE_HEAT_RATE, i, is_dfm_well)] * p_diff * well_transmissibility;
-    }
-    time_data[name + " : energy (kJ/day)"].push_back(total_energy);
-
-    // Component molar rates
-    index_t nc = n_vars - thermal;
-    for (index_t c = 0; c < nc; c++)
-    {
-        double c_rate_op = 0;
-
-        for (int j = 0; j < n_phases; j++)
-        {
-            index_t shift = n_block_size + n_block_size * j;
-            c_rate_op += op_vals_arr[upstream_idx * n_ops + shift + c];
-        }
-
-        time_data[name + " : c " + std::to_string(c) + " rate (Kmol/day)"].push_back(c_rate_op * p_diff * well_transmissibility);
-    }
-
-    index_t i_p = 0;
-
-    for (auto& p : perforations)
-    {
-        index_t i_w, i_r;
-        value_t wi, wid;
-        std::tie(i_w, i_r, wi, wid) = p;
-        i_w += well_body_idx;
-
-        // find upstream for the perforation
-        value_t p_diff = X[i_w * n_vars] - X[i_r * n_vars];
-        if (p_diff > 0)
-            upstream_idx = i_w; // injection perforation
-        else
-            upstream_idx = i_r; // production perforation
-
-        for (index_t c = 0; c < nc; c++)
-        {
-            double c_rate_op = 0;
-
-            for (int j = 0; j < n_phases; j++)
-            {
-                index_t shift = nc + nc * j;
-                c_rate_op += op_vals_arr[upstream_idx * n_ops + shift + c];
-            }
-            time_data[name + " : p " + std::to_string(i_p) + " c " + std::to_string(c) + " rate (Kmol/day)"].push_back(c_rate_op * p_diff * wi);
-        }
-        time_data[name + " : p " + std::to_string(i_p) + " reservoir P (bar)"].push_back(X[i_r * n_vars]);
-
-        i_p++;
-    }
-
-    // BHP and temperature
-    time_data[name + " : BHP (bar)"].push_back(X[well_head_idx * n_vars + P_VAR]);
     time_data[name + " : temperature (K)"].push_back(well_ctrl_ops[control.get_temp_ctrl_op_idx()]);
 
     return 0;

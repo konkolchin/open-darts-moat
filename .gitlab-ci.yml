@@ -63,6 +63,9 @@ variables:
   # "1": a VTK snapshot of every DartsModel.run() call and an animation (video) per variant, kept as testbench
   # artefacts. The runs get slower, but not the open-DARTS simulation timer, so their performance is still tested
   TESTBENCH_VTK: "1"
+  # DFM parity job (.cicd/jobs/dfm-parity.yml): "1" fails on any raw-bit difference of the DFM traces from the merge
+  # base, "report" only reports the differences, "0" (default) skips the job.
+  DFM_PARITY: "0"
 
 stages:
     - pre_commit
@@ -101,6 +104,9 @@ include:
     rules:
       - if: $MCP_TRIGGER_TAHITI_GPU != "1"
   - local: '.cicd/jobs/test-linux-gpu.yml'
+    rules:
+      - if: $MCP_TRIGGER_TAHITI_GPU != "1"
+  - local: '.cicd/jobs/dfm-parity.yml'
     rules:
       - if: $MCP_TRIGGER_TAHITI_GPU != "1"
   - local: '.cicd/jobs/testbench.yml'

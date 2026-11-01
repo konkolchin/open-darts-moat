@@ -53,6 +53,9 @@ inline value_t safe_denominator_gpu(value_t denom)
   return abs_denom > value_t(0) ? abs_denom : std::numeric_limits<value_t>::min();
 }
 
+// mirrors nan_max in engine_base.cpp
+inline value_t nan_max_gpu(value_t m, value_t r) { return (std::isnan(r) || r > m) ? r : m; }
+
 constexpr int NORM_MAX_VARS = 16;
 constexpr int NORM_BLOCK = 256;
 
@@ -286,7 +289,7 @@ double engine_base_gpu::calc_newton_residual_L2()
 
 	double residual = 0;
 	for (int c = 0; c < n_vars; c++)
-		residual = std::max(residual, sqrt(acc[c] / safe_denominator_gpu(acc[n_vars + c])));
+		residual = nan_max_gpu(residual, sqrt(acc[c] / safe_denominator_gpu(acc[n_vars + c])));
 	return residual;
 }
 

@@ -198,8 +198,10 @@ def save_dfm_well_props(
                               variables and PropertyContainer.output_props are saved.
     :param include_overall_composition: If True, save the full overall composition
                                         vector in column "z".
-    :param include_phase_velocities: If True, evaluate and save vG and vL
-                                     [m/day].
+    :param include_phase_velocities: If True, save vG and vL [m/day]: those the
+                                     simulation used (``coupled_model.dfm_history``),
+                                     or, if they are not recorded for every saved
+                                     time, those of a replay of the saved timesteps.
     :param include_phase_rates: If True, evaluate and save phase molar rates
                                 [kmol/day], phase mass rates [kg/day], and phase
                                 volumetric rates [m3/day].
@@ -285,9 +287,11 @@ def save_dfm_well_props(
 
     if include_phase_velocities or include_phase_rates:
         pipe = coupled_model.wells[well_name]
-        pipe.reset_pipe_state()
-        iter_counter = 0
-        flag = 1
+        history = coupled_model.dfm_history.get(well_name, ())
+        record = {t: (vels, level) for t, vels, level in history}
+        replay = not all(t in record for t in time)
+        if replay:
+            pipe.reset()
         time_from_zero = np.insert(time, 0, 0.0)
         time_step_sizes = np.diff(time_from_zero)
         if include_phase_velocities:
@@ -300,25 +304,22 @@ def save_dfm_well_props(
             }
 
         for i, dt in enumerate(time_step_sizes):
-            if i == 0:
-                Xn_ms_well = coupled_model.wells[
-                    well_name
-                ].initial_conditions.initial_conditions_vector
+            if replay:
+                if i == 0:
+                    Xn_ms_well = pipe.initial_conditions.initial_conditions_vector
+                else:
+                    Xn_ms_well = X_well_segments[i - 1, :, :].flatten()
+                X_ms_well = X_well_segments[i, :, :].flatten()
+                level = record.get(time[i], (None, None))[1]
+                vG, vL = pipe.replay_step(
+                    Xn_ms_well, X_ms_well, dt, time_from_zero[i], level
+                )
             else:
-                Xn_ms_well = X_well_segments[i - 1, :, :].flatten()
-            X_ms_well = X_well_segments[i, :, :].flatten()
-
-            phase_velocities = pipe.eval_phase_vels(
-                Xn_ms_well, X_ms_well, dt, time_from_zero[i], iter_counter, flag
-            )
-            num_interfaces = pipe.geometry.num_interfaces
+                vG, vL = pipe.interface_vels(record[time[i]][0])
+            phase_velocities = np.concatenate((vG, vL))
             if include_phase_velocities:
-                vG_data[i, :] = _pad_interface_values(
-                    phase_velocities[:num_interfaces], num_segments
-                )
-                vL_data[i, :] = _pad_interface_values(
-                    phase_velocities[num_interfaces:], num_segments
-                )
+                vG_data[i, :] = _pad_interface_values(vG, num_segments)
+                vL_data[i, :] = _pad_interface_values(vL, num_segments)
             if include_phase_rates:
                 phase_rates = _get_phase_rates(
                     pipe, X_well_segments[i, :, :], phase_velocities, pc
@@ -329,7 +330,6 @@ def save_dfm_well_props(
                         phase_rate_data[prop_name][i, :] = _pad_interface_values(
                             rates[:, phase_idx], num_segments
                         )
-            pipe.accept_pipe_state()
 
         if include_phase_velocities:
             data["vG"] = vG_data.reshape(-1)

@@ -249,7 +249,7 @@ class Model(DFMWellModel):
         inj_rates = component_rate
 
         rhs_flux = np.zeros(self.reservoir.mesh.n_blocks * self.physics.n_vars)
-        well_head_start_idx = (self.reservoir.mesh.n_res_blocks + inj_segment_idx) * self.physics.n_vars
+        well_head_start_idx = (self.reservoir.get_well("I1").well_head_idx + inj_segment_idx) * self.physics.n_vars
         rhs_flux[well_head_start_idx:well_head_start_idx + self.physics.n_vars:] = - inj_rates
 
         return rhs_flux

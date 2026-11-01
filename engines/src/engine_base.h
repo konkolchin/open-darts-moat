@@ -475,6 +475,9 @@ public:
 	/// @brief current timestep
 	value_t t;
 
+	/// @brief number of timesteps this engine has accepted; post_newtonloop increments it when it commits X
+	index_t n_accepted_steps = 0;
+
 	/// @brief pointer to mesh
 	conn_mesh *mesh;
 
@@ -483,6 +486,49 @@ public:
 
 	/// @brief vector of wells
 	std::vector<ms_well *> wells;
+
+	/// @brief interface m of DFM well w, between its segments m and m + 1, whose blocks are a and b
+	struct dfm_interface { ms_well* w; index_t m, a, b; };
+	/// @brief [K] interfaces of all DFM wells, K = sum of num_segments - 1, in the order of wells
+	std::vector<dfm_interface> dfm_if;
+	/// @brief [n_dfm_wells + 1] start of each DFM well in dfm_if
+	std::vector<index_t> dfm_well_if_start;
+	/// @brief [n_conns - dfm_slot_base] interface in dfm_if of each connection of a well row, -2 for a connection without
+	/// transmissibility between two non-adjacent segments of a dense DFM well, or -1
+	std::vector<index_t> dfm_slot;
+	/// @brief connection index of the first well row, rows[n_res_blocks] - n_res_blocks
+	index_t dfm_slot_base = 0;
+	/// @brief [K] dfm_status bits of the last evaluation of each DFM interface
+	std::vector<uint8_t> dfm_if_status;
+	/// @brief Size the velocity arrays and the dfm_well data of every DFM well, keeping their buffers when the sizes are
+	/// unchanged, and map each DFM connection to its interface; throws unless every DFM connection joins two adjacent
+	/// segments of one DFM well and every interface has two connections, and unless each row of a dense DFM well holds
+	/// each of its segments once, in order, joined to the non-adjacent ones without transmissibility
+	/// @param nph number of phases
+	/// @param L operator layout of the engine
+	void init_dfm_wells(index_t nph, const dfm_layout& L);
+	/// @brief Evaluate the native DFM wells into their phases_vels(_ders); dt [day] is converted to seconds as
+	/// ((dt*24)*60)*60, a fully implicit well as a whole with the factors of add_dfm_nonlocal. A native well whose
+	/// evaluation at an implicit level fails drops one level at a time to the closed form, for the rest of the
+	/// attempt (dfm_well::level, n_fallback), unless its dfm_well::fallback is false.
+	/// @return 0, or -2 if a native well's static data were never committed or its lag was not committed in this
+	/// attempt (that well is evaluated with NaN lag), or if the evaluation of a DFM well failed: a velocity or
+	/// derivative is not finite, or an implicit level failed without fallback
+	int evaluate_dfm_wells(value_t dt);
+	/// @brief Commit the flow signs of the last evaluation of every native DFM well (flow_sign = flow_sign_cur), the
+	/// reference of the outer-iteration safeguard of the implicit levels; after main Newton iterations only
+	void commit_dfm_iterate();
+	/// @brief Add the non-local Jacobian blocks of the dense DFM wells whose level has POL_ACCEL, from the factors in
+	/// their dfm_well::fi; after the control rows
+	void add_dfm_nonlocal();
+	/// @brief Phase velocities [nph] and their derivatives [nph][upper segment | lower segment][var] at DFM interface k
+	/// in the row of its upper segment (forward, -v) or of its lower segment (+v). Defined out of line: inlined, the
+	/// signs would let the compiler contract the flux terms of the row loop into FMAs with a different rounding.
+	void dfm_row_velocities(index_t k, bool forward, index_t nph, value_t* vel, value_t* dvel) const;
+protected:
+	/// @brief timer of evaluate_dfm_wells, a child of "jacobian assembly"; set by init_dfm_wells for models with DFM wells
+	timer_node* dfm_timer = nullptr;
+public:
 
 	/// @brief unsorted map containing well information (BHP, rates)
 	std::unordered_map<std::string, std::vector<value_t>> time_data;
@@ -1117,7 +1163,7 @@ int engine_base::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_list_,
 	nc = get_n_comps();
 	z_var_idx = get_z_var_idx();
 
-	// Sync mesh n_vars with engine n_vars (needed for reverse_and_sort_one_way with IS_DERS=true)
+	// Sync mesh n_vars with engine n_vars
 	mesh->n_vars = n_vars;
 
 	// Composition is clipped to the physical simplex [0, 1] ± sim_eps. The adaptive

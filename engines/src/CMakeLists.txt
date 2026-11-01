@@ -251,12 +251,23 @@ install(TARGETS engines_conn_mesh
 set(OD_ENGINES_WELLS_SRC_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/ms_well.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/well_controls.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/dfm_well.cpp
 )
+
+# The DFM kernel reproduces the Python drift-flux arithmetic bit for bit, so it is compiled without contraction into FMA
+set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/dfm_well.cpp PROPERTIES COMPILE_OPTIONS
+  "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ffp-contract=off>;$<$<CXX_COMPILER_ID:MSVC>:/fp:precise>")
 
 # Then the public headers
 set(OD_ENGINES_WELLS_PUBLIC_HEADER_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/ms_well.h
   ${CMAKE_CURRENT_SOURCE_DIR}/well_controls.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/dfm_well.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/dfm_kernel.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/dfm_friction.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/dfm_face_newton.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/dfm_closures.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/dfm_fi.h
 )
 
 # Define the engines_wells library

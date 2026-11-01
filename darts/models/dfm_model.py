@@ -1,6 +1,9 @@
+import copy
+import warnings
+
 import numpy as np
 
-from darts.engines import ms_well, timer_node, value_vector
+from darts.engines import ms_well, timer_node
 from darts.models.darts_model import DartsModel
 
 
@@ -9,15 +12,18 @@ class DFMWellModel(DartsModel):
     Base class for models with drift-flux model (DFM) wells.
 
     In a DFM well (``ms_well.MS_Type.DFM``), the phase velocities at the segment
-    interfaces come from a drift-flux model that a :class:`~darts.pipes.pipe.Pipe`
-    object evaluates in Python, one pipe per DFM well. In every assembly of the linear
-    system, the Newton solver calls :meth:`assemble_dfm_linear_system`, which runs
-    :meth:`update_dfm_well_vels_and_ders` after the engine has evaluated the operators
-    of the current state, so these velocities and their derivatives reach the engine
-    before it assembles the Jacobian and residual. After every
-    converged timestep, :meth:`after_converged_timestep` stores the state of each
-    pipe, from which the next timestep starts. :meth:`DartsModel.init` raises
-    ``TypeError`` for a model with DFM wells that does not derive from this class.
+    interfaces come from a drift-flux model, one :class:`~darts.pipes.pipe.Pipe` per DFM
+    well. The Newton solver assembles the linear system through
+    :meth:`assemble_dfm_linear_system`: the engine evaluates a native pipe in C++ inside
+    its assembly, and a pipe evaluated in Python passes its velocities and their
+    derivatives after the engine has evaluated the operators of the current state, before
+    it assembles the Jacobian and residual. When a timestep converges, the Newton solver
+    evaluates the accepted segment properties of each pipe
+    (:meth:`stage_dfm_accept`) before the engine commits the timestep, so that a
+    failure there fails it, and then stores the state of each pipe
+    (:meth:`accept_pipe_states`), from which the next timestep starts.
+    :meth:`DartsModel.init` raises ``TypeError`` for a model with DFM wells that does
+    not derive from this class.
 
     A derived model adds its DFM wells in :meth:`set_wells` and stores the pipe of each
     of them in :attr:`wells` under the well name::
@@ -26,11 +32,16 @@ class DFMWellModel(DartsModel):
             self.wells = {"I1": Pipe("I1", geometry, self.physics, self.reservoir, ic)}
             self.reservoir.add_well("I1", ms_well.MS_Type.DFM, well_geometry=geometry)
 
-    DFM wells run only on the CPU platform. To combine DFM wells with live plots, list
+    DFM wells run only on the CPU platform, with the TPFA discretization and without
+    the adjoint method. To combine DFM wells with live plots, list
     :class:`~darts.pipes.viz.plot_live.DartsModelWithLivePlots` first among the base
     classes: ``class Model(DartsModelWithLivePlots, DFMWellModel)``.
 
     :ivar wells: Pipe of each DFM well, keyed by well name
+    :ivar dfm_history: Run record of each DFM well, keyed by well name: the time [day], the
+        ``ms_well.phases_vels`` [m/day] and the ``ms_well.dfm.level`` of every timestep
+        accepted since the last :meth:`reset`, which
+        :func:`~darts.pipes.save_results.save_dfm_well_props` writes
     """
 
     def __init__(self):
@@ -48,15 +59,69 @@ class DFMWellModel(DartsModel):
         Initialize the model as :meth:`DartsModel.init` does, which takes the same
         arguments.
 
-        :param discr_type: Discretization type, passed to :meth:`DartsModel.init`
+        :param discr_type: Discretization type; must be ``'tpfa'``, the only one with
+            DFM wells
         :param platform: Platform; must be ``'cpu'``, the only one with DFM wells
-        :raises ValueError: If ``platform`` is not ``'cpu'``
+        :raises ValueError: If ``platform`` is not ``'cpu'`` or ``discr_type`` is not
+            ``'tpfa'``
         """
         if platform != "cpu":
             raise ValueError(
                 f"DFM wells run only on the CPU platform, not on platform={platform!r}."
             )
+        if discr_type != "tpfa":
+            raise ValueError(
+                f"DFM wells need the TPFA discretization, not discr_type={discr_type!r}."
+            )
         super().init(discr_type, platform, *args, **kwargs)
+
+    def _set_dense_dfm_wells(self):
+        """
+        Flag a DFM well dense (``w.dfm.dense``) if its pipe evaluates the momentum flux
+        at the current state (POL_ACCEL), before :meth:`DartsModel.init` builds the
+        mesh: its Jacobian block then couples every pair of its segments. A well flagged
+        dense before stays dense.
+
+        :raises ValueError: If a dense DFM well has more than 100 segments
+        """
+        from darts.pipes.pipe import POL_ACCEL
+
+        for w in self._dfm_wells():
+            policy = self.wells[w.name].momentum_policy
+            w.dfm.dense = w.dfm.dense or bool(policy & POL_ACCEL)
+            if w.dfm.dense and w.num_segments > 100:
+                raise ValueError(
+                    f"DFM well {w.name} has {w.num_segments} segments; a dense DFM "
+                    "well (fully implicit momentum) has at most 100."
+                )
+
+    def reset(self):
+        """
+        Initialize the engine as :meth:`DartsModel.reset` does, clear the state of every
+        DFM pipe and the run record, and bind every pipe to its well
+        (:meth:`~darts.pipes.pipe.Pipe.bind_engine`): after :meth:`load_restart_data`,
+        the pipes start from rest unless :meth:`set_dfm_state` restores them.
+
+        :raises TypeError: If the model has a DFM well and its engine is not a TPFA super
+            engine (``engine_super_cpu*`` or ``engine_super_gpu*``): other engines, such
+            as the MPFA and mechanics engines, would run the well without its drift-flux
+            velocities
+        """
+        engine = type(self.physics.engine).__name__
+        if not engine.startswith(("engine_super_cpu", "engine_super_gpu")) and any(
+            w.ms_type == ms_well.MS_Type.DFM for w in self.reservoir.wells
+        ):
+            raise TypeError(f"DFM wells need a TPFA super engine, not {engine}.")
+        super().reset()
+        self._dfm_accept_epoch = self.physics.engine.n_accepted_steps
+        self._dfm_staged = None
+        self.dfm_history = {}
+        pipes = [(w, self.wells[w.name]) for w in self._dfm_wells()]
+        for w, pipe in pipes:
+            pipe.reset()
+            pipe.bind_engine(w)
+        self._dfm_native_pipes = [(w, p) for w, p in pipes if p.backend == "native"]
+        self._dfm_python_pipes = [(w, p) for w, p in pipes if p.backend != "native"]
 
     def set_output(self, *args, **kwargs):
         """
@@ -69,8 +134,8 @@ class DFMWellModel(DartsModel):
 
     def after_converged_timestep(self):
         """
-        Store the pipe states of the converged timestep, then run
-        :meth:`DartsModel.after_converged_timestep`.
+        Store the pipe states of the converged timestep unless the Newton solver did,
+        then run :meth:`DartsModel.after_converged_timestep`.
 
         A derived model that overrides this method must call
         ``super().after_converged_timestep()``.
@@ -81,62 +146,216 @@ class DFMWellModel(DartsModel):
     def assemble_dfm_linear_system(self, dt: float, t: float, iter_counter: int):
         """
         Assemble the linear system of one Newton iteration with the DFM well velocities
-        of the current state.
+        of the current state. No DFM Python runs inside a GIL-released engine call.
 
         The engine first updates the injector wellheads and evaluates the operators at
-        the current state; :meth:`update_dfm_well_vels_and_ders` then passes the
-        velocities and their derivatives, which use these operators, before the engine
-        assembles.
+        the current state. At iteration 0 the native pipes then evaluate the lagged terms
+        of the attempt (:meth:`begin_dfm_attempt`), and the pipes evaluated in Python
+        pass their velocities and derivatives, which use these operators, at every
+        iteration (:meth:`_fill_python_pipes`), before the engine evaluates the native
+        pipes and assembles. Without pipes evaluated in Python, iterations from 1 on are
+        one ``engine.assemble_linear_system`` call. At iteration 0, a converged timestep
+        that no Newton solver accepted is accepted first.
 
         :param dt: Timestep size [day]
         :param t: Simulation time at the start of the timestep [day]
         :param iter_counter: Newton iteration within the timestep, starting from 0
+        :return: 0, or the negative status of the engine call that failed: -1 for a
+            failed interpolation, which leaves the previous linear system, -2 for a DFM
+            well that was not begun in this attempt, whose velocities are not finite or
+            whose implicit momentum evaluation failed without ``momentum_fallback``
         """
         engine = self.physics.engine
-        # A failed interpolation leaves the previous linear system, as assemble_linear_system does
-        if engine.prepare_assembly(dt) < 0:
+        if iter_counter > 0 and not self._dfm_python_pipes:
+            return engine.assemble_linear_system(dt)
+        if iter_counter == 0:
+            self.accept_pipe_states()
+        rc = engine.prepare_assembly(dt)
+        if rc == 0:
+            if iter_counter == 0:
+                self.begin_dfm_attempt(dt, t)
+            self._fill_python_pipes(dt, t, iter_counter)
+            rc = engine.finish_assembly(dt)
+        return rc
+
+    def commit_dfm_iterate(self):
+        """
+        Commit the flow direction at every interface of the native DFM wells after an
+        assembly of the Newton loop. Under the implicit momentum presets, an interface whose
+        flow reverses against the committed direction takes the secant friction slope in
+        its derivatives, which keeps the Newton iterates from overshooting through zero
+        flow; the Newton solver commits after every main iteration, never after a
+        line-search trial or a finite-difference evaluation.
+        """
+        self.physics.engine.commit_dfm_iterate()
+
+    def begin_dfm_attempt(self, dt: float, t: float):
+        """
+        Evaluate the lagged terms of the timestep attempt of every native pipe into the
+        ``dfm.lag`` rows of its well (:meth:`~darts.pipes.pipe.Pipe.begin_attempt`); the
+        pipes evaluated in Python begin inside their evaluation.
+
+        :param dt: Timestep size [day]
+        :param t: Simulation time at the start of the timestep [day]
+        """
+        if not self._dfm_native_pipes:
             return
-        self.update_dfm_well_vels_and_ders(dt, t, iter_counter)
-        engine.finish_assembly(dt)
+        timer = self.timer.node["simulation"].node["dfm_well_velocity_calculation"]
+        timer.start()
+        for w, pipe in self._dfm_native_pipes:
+            pipe.begin_attempt(self._well_states(w)[0], dt, t)
+        timer.stop()
+
+    def _fill_python_pipes(
+        self, dt: float, t: float, iter_counter: int, in_assembly: bool = True
+    ):
+        """Evaluate the velocities and derivatives of the pipes evaluated in Python, with
+        the operators of the assembly or, unless in_assembly, the well operators at
+        ``engine.X``, and copy them into their wells."""
+        if not self._dfm_python_pipes:
+            return
+        timer = self.timer.node["simulation"].node["dfm_well_velocity_calculation"]
+        timer.start()
+        for w, pipe in self._dfm_python_pipes:
+            pipe._in_assembly = in_assembly
+            try:
+                vels, ders = pipe.eval_phase_vels_and_ders(
+                    *self._well_states(w), dt, t, iter_counter
+                )
+            finally:
+                pipe._in_assembly = False
+            w.phases_vels = vels
+            w.phases_vels_ders = ders
+        timer.stop()
 
     def update_dfm_well_vels_and_ders(self, dt: float, t: float, iter_counter: int):
         """
-        Evaluate the phase velocities and their derivatives in every DFM well and pass
-        them to the engine.
-
-        :meth:`assemble_dfm_linear_system` calls this method in each assembly, after the
-        engine has evaluated the operators of the current state.
+        Deprecated: a Newton loop calls :meth:`assemble_dfm_linear_system`. Begin the
+        attempt of the native pipes at iteration 0 and evaluate the pipes evaluated in
+        Python at ``engine.X``, the 'python' backend with the well operators at that
+        state; a 'legacy' pipe takes the operator derivatives of the last assembly.
 
         :param dt: Timestep size [day]
         :param t: Simulation time at the start of the timestep [day]
         :param iter_counter: Newton iteration within the timestep, starting from 0
         """
-        self.timer.node["simulation"].node["dfm_well_velocity_calculation"].start()
-        for w in self.reservoir.wells:
-            if w.ms_type == ms_well.MS_Type.DFM:
-                start = w.well_head_idx * self.physics.n_vars
-                stop = (w.well_head_idx + w.num_segments) * self.physics.n_vars
+        warnings.warn(
+            "update_dfm_well_vels_and_ders is deprecated; assemble with "
+            "DFMWellModel.assemble_dfm_linear_system",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        if iter_counter == 0:
+            self.begin_dfm_attempt(dt, t)
+        self._fill_python_pipes(dt, t, iter_counter, in_assembly=False)
 
-                Xn_dfm_well = np.asarray(self.physics.engine.Xn)[start:stop]
-                X_dfm_well = np.asarray(self.physics.engine.X)[start:stop]
-                well_phase_v, well_phase_v_d = self.wells[
-                    w.name
-                ].eval_phase_vels_and_ders(Xn_dfm_well, X_dfm_well, dt, t, iter_counter)
-                w.phases_vels = value_vector(well_phase_v)
-                w.phases_vels_ders = value_vector(well_phase_v_d)
-        self.timer.node["simulation"].node["dfm_well_velocity_calculation"].stop()
+    def stage_dfm_accept(self):
+        """
+        Evaluate the accepted segment properties of every DFM pipe at the converged
+        state, before the engine commits it with ``post_newtonloop``; the Newton solver
+        calls it, and a ``RecoverableEvaluationError`` fails the timestep.
+        """
+        timer = self.timer.node["simulation"].node["dfm_well_velocity_calculation"]
+        timer.start()
+        staged = self._stage_pipe_states()
+        timer.stop()
+        self._dfm_staged = (self.physics.engine.n_accepted_steps + 1, staged)
 
     def accept_pipe_states(self):
         """
-        Store the current state of every DFM pipe as its accepted state.
+        Store the accepted state of every DFM pipe once per timestep the engine accepts,
+        from which the next timestep starts, and record its velocities in
+        :attr:`dfm_history`; a no-op until the engine accepts another one, so it never
+        stores a failed attempt.
 
-        The velocity evaluation of the next timestep starts from the accepted state, so
-        this method must run after a timestep converges and never after a failed
-        attempt; :meth:`after_converged_timestep` calls it.
+        The Newton solver calls it after ``post_newtonloop`` with the properties of
+        :meth:`stage_dfm_accept`. :meth:`after_converged_timestep` and iteration 0 of
+        :meth:`assemble_dfm_linear_system` call it for timesteps that converged in
+        another Newton loop, while ``engine.X`` still holds their state.
         """
-        if not self.has_dfm_well:
+        epoch = self.physics.engine.n_accepted_steps
+        if epoch == self._dfm_accept_epoch:
             return
+        timer = self.timer.node["simulation"].node["dfm_well_velocity_calculation"]
+        timer.start()
+        tag, staged = self._dfm_staged or (None, None)
+        if tag != epoch:
+            staged = self._stage_pipe_states()
+        t = self.physics.engine.t
+        for w in self._dfm_wells():
+            self.wells[w.name].accept(staged[w.name])
+            record = (t, np.array(w.phases_vels), w.dfm.level)
+            self.dfm_history.setdefault(w.name, []).append(record)
+        timer.stop()
+        self._dfm_accept_epoch, self._dfm_staged = epoch, None
 
-        for w in self.reservoir.wells:
-            if w.ms_type == ms_well.MS_Type.DFM:
-                self.wells[w.name].accept_pipe_state()
+    def get_dfm_state(self):
+        """
+        Return the accepted state of every DFM pipe, the blocks of its well and the
+        simulation time, for :meth:`set_dfm_state`; without the run record, so the
+        output of a restarted run evaluates the velocities of the steps before the
+        restart again.
+
+        :return: Picklable dict
+        """
+        pipes, blocks = {}, {}
+        for w in self._dfm_wells():
+            pipe = self.wells[w.name]
+            pipes[w.name] = (pipe._accepted_pipe_state, pipe.is_first_first_iter)
+            blocks[w.name] = self._x_view(w).ravel()
+        return copy.deepcopy(dict(t=self.physics.engine.t, pipes=pipes, blocks=blocks))
+
+    def set_dfm_state(self, state):
+        """
+        Restore the DFM pipe states of :meth:`get_dfm_state`, typically after
+        :meth:`load_restart_data` restarted the model at the time of the state, so that
+        the next timestep starts from them as in a continuous run. The DFM well blocks
+        must restart from the state too, which load_restart_data does not restore: set
+        ``w.init_state = value_vector(state["blocks"][w.name])`` for every DFM well
+        ``w`` before calling it.
+
+        :param state: Dict returned by :meth:`get_dfm_state`
+        :raises ValueError: If the state belongs to another time than ``engine.t``, or
+            the blocks of a DFM well differ from those of the state
+        """
+        t = self.physics.engine.t
+        if state["t"] != t:
+            raise ValueError(
+                f"The DFM state of t = {state['t']} does not match engine.t = {t}."
+            )
+        for w in self._dfm_wells():
+            saved = state["blocks"][w.name].view(np.uint64)
+            if not np.array_equal(self._x_view(w).ravel().view(np.uint64), saved):
+                raise ValueError(
+                    f"The blocks of DFM well {w.name} differ from the state: "
+                    "load_restart_data restores only the reservoir blocks, so set the "
+                    "init_state of the DFM wells to state['blocks'] before calling it."
+                )
+        for name, (accepted, first) in copy.deepcopy(state["pipes"]).items():
+            pipe = self.wells[name]
+            pipe._accepted_pipe_state, pipe.is_first_first_iter = accepted, first
+        self._dfm_accept_epoch = self.physics.engine.n_accepted_steps
+        self._dfm_staged = None
+
+    def _stage_pipe_states(self):
+        """Segment properties of every DFM pipe at the current state, keyed by well name."""
+        return {
+            w.name: self.wells[w.name].stage_accept(self._x_view(w))
+            for w in self._dfm_wells()
+        }
+
+    def _dfm_wells(self):
+        """The DFM wells, in the order of ``reservoir.wells``."""
+        return [w for w in self.reservoir.wells if w.ms_type == ms_well.MS_Type.DFM]
+
+    def _well_states(self, w):
+        """Flat views of ``engine.Xn`` and ``engine.X`` over the blocks of well w."""
+        n_vars, e, a = self.physics.n_vars, self.physics.engine, w.well_head_idx
+        rows = slice(a * n_vars, (a + w.num_segments) * n_vars)
+        return np.asarray(e.Xn)[rows], np.asarray(e.X)[rows]
+
+    def _x_view(self, w):
+        """The (num_segments, n_vars) view of ``engine.X`` over the blocks of well w."""
+        n_vars, a = self.physics.n_vars, w.well_head_idx
+        X = np.asarray(self.physics.engine.X)
+        return X[a * n_vars : (a + w.num_segments) * n_vars].reshape(-1, n_vars)

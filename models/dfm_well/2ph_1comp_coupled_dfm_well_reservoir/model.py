@@ -261,7 +261,7 @@ class Model(DFMWellModel):
         inj_fluid_molar_enthalpy = self.wells["I1"].source_sinks["RampUpRate1"].inj_fluid_props["molar_enthalpy"]
         # Get inj_fluid_molar_potential_energy
         inj_segment_idx = self.wells["I1"].source_sinks["RampUpRate1"].segment_idx
-        inj_fluid_specific_potential_energy = self.reservoir.mesh.cell_spe[self.reservoir.mesh.n_res_blocks + inj_segment_idx]
+        inj_fluid_specific_potential_energy = self.reservoir.mesh.cell_spe[self.reservoir.get_well("I1").well_head_idx + inj_segment_idx]
         Mw_avg = np.sum(self.physics.property_containers[0].Mw * inj_comp)
         inj_fluid_molar_potential_energy = inj_fluid_specific_potential_energy * Mw_avg
         inj_fluid_energy = inj_fluid_molar_enthalpy + inj_fluid_molar_potential_energy
@@ -271,7 +271,7 @@ class Model(DFMWellModel):
         inj_rates = np.append(component_rate, inj_energy_rate)
 
         rhs_flux = np.zeros(self.reservoir.mesh.n_blocks * self.physics.n_vars)
-        well_head_start_idx = (self.reservoir.mesh.n_res_blocks + inj_segment_idx) * self.physics.n_vars
+        well_head_start_idx = (self.reservoir.get_well("I1").well_head_idx + inj_segment_idx) * self.physics.n_vars
         rhs_flux[well_head_start_idx:well_head_start_idx+self.physics.n_vars:] = - inj_rates
 
         return rhs_flux

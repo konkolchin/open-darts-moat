@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <numeric>
 #include <stdexcept>
-#include <type_traits>
 #include <stdexcept>
 #include <stdlib.h>
 #include <assert.h>
@@ -840,50 +839,16 @@ conn_mesh::reverse_and_sort()
   return 0;
 }
 
-template <typename T, bool IS_DERS>
 void
-conn_mesh::reverse_and_sort_one_way(const std::vector<T>& one_way_values, std::vector<T>& two_way_values)
+conn_mesh::reverse_and_sort_one_way(const std::vector<bool>& one_way_values, std::vector<bool>& two_way_values)
 {
-  if constexpr (IS_DERS) // if used to reverse and sort derivatives of phase velocities
+  two_way_values.resize(n_conns);
+  for (index_t j = 0; j < n_conns / 2; ++j)
   {
-    const uint8_t vel_der_size = static_cast<uint8_t>(2 * n_vars);
-    const size_t expected_size = static_cast<size_t>(n_conns) * vel_der_size;
-    if (two_way_values.size() != expected_size)
-      two_way_values.resize(expected_size);
-
-    for (index_t j = 0; j < n_conns / 2; ++j)
-    {
-      const size_t src = static_cast<size_t>(j) * vel_der_size;
-      const size_t fwd = static_cast<size_t>(one_way_to_conn_index_forward[j]) * vel_der_size;
-      const size_t rev = static_cast<size_t>(one_way_to_conn_index_reverse[j]) * vel_der_size;
-
-      for (uint8_t v = 0; v < vel_der_size; ++v)
-      {
-        two_way_values[fwd + v] = -one_way_values[src + v]; // m->p
-        two_way_values[rev + v] = one_way_values[src + v];  // p->m
-      }
-    }
-  }
-  else // scalar/vector values
-  {
-    if (two_way_values.size() != static_cast<size_t>(n_conns))
-      two_way_values.resize(n_conns);
-
-    for (index_t j = 0; j < n_conns / 2; ++j)
-    {
-      if constexpr (std::is_same_v<T, bool>)
-        two_way_values[one_way_to_conn_index_forward[j]] = one_way_values[j]; // m->p: bool flags are direction-independent
-      else
-        two_way_values[one_way_to_conn_index_forward[j]] = -one_way_values[j]; // m->p
-      two_way_values[one_way_to_conn_index_reverse[j]] = one_way_values[j];  // p->m
-    }
+    two_way_values[one_way_to_conn_index_forward[j]] = one_way_values[j]; // m->p
+    two_way_values[one_way_to_conn_index_reverse[j]] = one_way_values[j]; // p->m
   }
 }
-
-// Explicit template instantiations to avoid code bloat in headers
-template void conn_mesh::reverse_and_sort_one_way<bool, false>(const std::vector<bool>&, std::vector<bool>&);
-template void conn_mesh::reverse_and_sort_one_way<value_t, false>(const std::vector<value_t>&, std::vector<value_t>&);
-template void conn_mesh::reverse_and_sort_one_way<value_t, true>(const std::vector<value_t>&, std::vector<value_t>&);
 
 int
 conn_mesh::reverse_and_sort_dvel()
@@ -1945,6 +1910,14 @@ int conn_mesh::add_wells(std::vector<ms_well *> &wells)
 	  {
 		  add_conn(well_head_idx + seg, well_head_idx + seg + 1, wells[iw]->well_transmissibility, 0, is_dfm_well);
 	  }
+	  // a dense DFM well couples every pair of its segments in the Jacobian: the non-adjacent pairs get connections
+	  // without transmissibility, whose blocks only engine_base::add_dfm_nonlocal fills
+	  if (is_dfm_well && wells[iw]->dfm.dense)
+	  {
+		  for (index_t a = 0; a + 2 < wells[iw]->num_segments; a++)
+			  for (index_t b = a + 2; b < wells[iw]->num_segments; b++)
+				  add_conn(well_head_idx + a, well_head_idx + b, 0, 0, false);
+	  }
 
 	  // Add connection between DFM well segments and reservoir cells for lateral heat transfer (for heat conduction only)
 	  if (wells[iw]->ms_type == ms_well::MS_Type::DFM && wells[iw]->with_lateral_heat_transfer)
@@ -1955,20 +1928,6 @@ int conn_mesh::add_wells(std::vector<ms_well *> &wells)
 	  well_head_idx += n_segments + 1;
 	  wells[iw]->n_segments = n_segments;
 	  wells[iw]->well_bottom_idx = wells[iw]->well_head_idx + wells[iw]->n_segments;
-  }
-
-  // Store index of connection between wellhead and the lower segment (i.e., wellhead connection)
-  store_wellhead_conn_idx(n_res_conns, wells);
-
-  // If the model has at least a DFM well, set has_dfm_well to true.
-  has_dfm_well = false;
-  for (ms_well* w : wells)
-  {
-	  if (w->ms_type == ms_well::MS_Type::DFM)
-	  {
-		  has_dfm_well = true;
-		  break;
-	  }
   }
 
   // connect_segments(wells[0], wells[1], wells[0]->n_segments, wells[1]->n_segments);
@@ -2082,41 +2041,6 @@ void conn_mesh::add_connection_for_lateral_heat_exchange_for_dfm(ms_well* &well)
 		{
 			value_t wi = 0.0;
 			add_conn(i_w + well->well_head_idx, i_r, wi, wid, false);
-		}
-	}
-}
-
-/**
-* Store wellhead connection index of wells
-*/
-void conn_mesh::store_wellhead_conn_idx(index_t n_res_conns, std::vector<ms_well*> &wells)
-{
-	index_t num_conns;
-	// Reservoir connections
-	num_conns = n_res_conns;
-	for (ms_well* w : wells)
-	{
-		// Perforations of each well
-		num_conns += w->perforations.size();
-
-		// Store starting connection index (wellhead connection) of the well
-		w->well_head_conn_idx = num_conns;
-
-		if (w->ms_type == ms_well::MS_Type::EPM)
-		{
-			// Connections between EPM segments
-			num_conns += w->n_segments;
-		}
-		else if (w->ms_type == ms_well::MS_Type::DFM)
-		{
-			// Connections between DFM segments
-			num_conns += w->num_segments - 1;
-
-			if (w->with_lateral_heat_transfer)
-			{
-				// Connections of lateral heat transfer
-				num_conns += w->num_segments - w->perforations.size();
-			}
 		}
 	}
 }

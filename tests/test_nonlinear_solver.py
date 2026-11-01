@@ -352,22 +352,73 @@ def test_pre_update_post_ordering(make_newton):
     assert "correct_obl_axes" not in elog
 
 
-def test_dfm_velocities_are_evaluated_between_prepare_and_finish(make_newton):
+def dfm_spy(make_newton, python_pipes, finish_rcs=None):
+    """A Newton solver over a fake DFM model whose assembly steps log their calls."""
     from darts.models.dfm_model import DFMWellModel
 
     solver, model, engine, elog = make_newton(res_seq=[1.0, 1e-12])
+    rcs = list(finish_rcs or [])
     engine.prepare_assembly = lambda dt: elog.append("prepare") or 0
-    engine.finish_assembly = lambda dt: elog.append("finish") or 0
-    model.has_dfm_well = True
-    model.update_dfm_well_vels_and_ders = lambda dt, t, i: elog.append(f"dfm:{i}")
+    engine.finish_assembly = lambda dt: elog.append("finish") or (
+        rcs.pop(0) if rcs else 0
+    )
+    model.has_dfm_well, model._dfm_python_pipes = True, python_pipes
+    model.begin_dfm_attempt = lambda dt, t: elog.append("begin")
+    model._fill_python_pipes = lambda dt, t, i: elog.append(f"dfm:{i}")
     model.apply_rhs_flux = lambda dt, t: elog.append("rhs_flux")
+    model.commit_dfm_iterate = lambda: elog.append("commit")
+    model.stage_dfm_accept = lambda: elog.append("stage")
+    model.accept_pipe_states = lambda: elog.append("accept")
     assemble = DFMWellModel.assemble_dfm_linear_system
     model.assemble_dfm_linear_system = lambda dt, t, i: assemble(model, dt, t, i)
+    keep = ("prepare", "finish", "rhs_flux", "commit", "stage", "accept")
+    keep += ("post_newtonloop:1",)
+    keep += ("begin", "assemble")
+    return solver, lambda: [e for e in elog if e in keep or "dfm" in e]
+
+
+def test_dfm_velocities_are_evaluated_between_prepare_and_finish(make_newton):
+    solver, order = dfm_spy(make_newton, python_pipes=["pipe"])
     solver.run_timestep(1.0, 0.0)
-    order = [e for e in elog if e in ("prepare", "finish", "rhs_flux") or "dfm" in e]
-    cycle = lambda i: ["prepare", f"dfm:{i}", "finish", "rhs_flux"]
-    assert order == cycle(0) + cycle(1)
-    assert "assemble" not in elog
+    cycle = lambda i: ["prepare", f"dfm:{i}", "finish", "rhs_flux", "commit"]
+    # iteration 0 first accepts a step converged outside this solver (a no-op here) and
+    # begins the attempt of the native pipes; each assembly commits the flow signs; the
+    # converged step is staged before post_newtonloop commits it, accepted after
+    tail = ["stage", "post_newtonloop:1", "accept"]
+    first = ["accept", "prepare", "begin", "dfm:0", "finish", "rhs_flux", "commit"]
+    assert order() == first + cycle(1) + tail
+
+
+def test_native_dfm_iterations_assemble_in_one_engine_call(make_newton):
+    solver, order = dfm_spy(make_newton, python_pipes=[])
+    solver.run_timestep(1.0, 0.0)
+    first = ["accept", "prepare", "begin", "dfm:0", "finish", "rhs_flux", "commit"]
+    tail = ["assemble", "rhs_flux", "commit", "stage", "post_newtonloop:1", "accept"]
+    assert order() == first + tail
+
+
+def test_dfm_status_minus_2_fails_the_step(make_newton):
+    solver, order = dfm_spy(make_newton, python_pipes=["pipe"], finish_rcs=[0, -2])
+    assert solver.run_timestep(1.0, 0.0) is False
+    assert "DFM well evaluation failed (status -2)" in solver.status.divergence_reason
+    assert order()[-2:] == ["dfm:1", "finish"]  # no residual, flux or convergence test
+
+
+def test_failing_dfm_accept_evaluation_fails_the_step(make_newton):
+    solver, model, engine, elog = make_newton(res_seq=[1.0, 1e-12])
+    model.has_dfm_well = True
+    assemble = engine.assemble_linear_system
+    model.assemble_dfm_linear_system = lambda dt, t, i: assemble(dt)
+
+    def stage_dfm_accept():
+        raise RecoverableEvaluationError("flash failed at the converged state")
+
+    model.stage_dfm_accept = stage_dfm_accept
+    model.accept_pipe_states = lambda: elog.append("accept")
+    assert solver.run_timestep(1.0, 0.0) is False
+    assert "flash failed at the converged state" in solver.status.divergence_reason
+    assert elog[-1] == "post_newtonloop:0" and "accept" not in elog
+    assert solver.stats.n_timesteps_wasted == 1
 
 
 # ---------------------------------------------------- F5 linear-solve results

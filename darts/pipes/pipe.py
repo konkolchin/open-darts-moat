@@ -24,6 +24,7 @@ Notes:
 """
 
 import math
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -33,7 +34,7 @@ from darts.engines import index_vector, value_vector
 from darts.pipes._velocity import (
     _average_phase_properties,
     _colebrook_fanning,
-    _phase_velocity_kernel,
+    _dfm_iteration,
 )
 from darts.pipes.define_pipe_geometry import PipeGeometry
 from darts.pipes.ramp_up_rate import RampUpRate
@@ -70,6 +71,20 @@ class TangUnifiedDFParams:
     m3: float
 
 
+# rows of ms_well.dfm.geom, lag and out, and the bits of its momentum lag policy (engines/src/dfm_well.h)
+GEO_DZ, GEO_GCOS, GEO_INCL = range(3)
+LAG_C00, LAG_VD0, LAG_W0, LAG_SM, LAG_GN, LAG_MUM0, LAG_MUL0, LAG_SIG0 = range(8)
+OUT_VG, OUT_VL, OUT_VM, OUT_G, OUT_RHOM, OUT_SG, OUT_SL, OUT_RHOG, OUT_RHOL = range(9)
+POL_FRICTION, POL_CLOSURES, POL_ACCEL, POL_UPWIND = 1, 2, 4, 8
+# the policy of each momentum preset: the terms of the face momentum residual it takes at the current Newton iterate
+MOMENTUM_PRESETS = dict(
+    semi_explicit=0,
+    implicit_friction=POL_FRICTION,
+    implicit_local=POL_FRICTION | POL_CLOSURES,
+    fully_implicit=POL_FRICTION | POL_CLOSURES | POL_ACCEL,
+)
+
+
 def _linear_interp_extrap(x, x0, x1, y0, y1):
     return y0 + (y1 - y0) / (x1 - x0) * (x - x0)
 
@@ -85,6 +100,27 @@ class Pipe:
         "bravo_2027",
         *bhagwat_ghajar_drift_flux_models,
     )
+    # per-iteration methods that the operator backends bypass ('native' all of them,
+    # 'python' _segment_props and _get_local_op_derivatives): a subclass that
+    # overrides one needs backend='legacy'
+    per_iteration_methods = (
+        "eval_phase_vels",
+        "eval_phase_vels_and_ders",
+        "evaluate",
+        "_segment_props",
+        "_get_local_op_derivatives",
+        "_interface_derivative_blocks",
+        "calc_mixture_densities",
+    )
+    # the lagged friction of begin_attempt; a subclass that overrides one lags the friction in every preset
+    friction_methods = (
+        "calc_Fanning_friction_factor",
+        "calc_Reynolds_number",
+        "wang_darcy_friction_factor",
+        "colebrook",
+    )
+    # the lagged drift-flux closures of begin_attempt; a subclass that overrides one lags the closures in every preset
+    closure_methods = ("update_profile_parameter", "update_drift_velocity")
 
     def __init__(
         self,
@@ -100,7 +136,7 @@ class Pipe:
         friction_model: str | None = None,
         Cmax: float = 1.2,
         Fv: float = 1.0,
-        prop_eval_method: str = "direct",
+        prop_eval_method: str | None = None,
         diff_method: str = "OBL",
         eps_p: float = 1e-4,
         eps_temp: float = 0.1,
@@ -109,6 +145,14 @@ class Pipe:
         enable_drift_velocity: bool = True,
         exclude_top_control_block_from_velocity: bool = False,
         verbose: bool = False,
+        backend: str | None = None,
+        momentum: str = "semi_explicit",
+        momentum_flux: str | None = None,
+        momentum_properties: str = "lagged",
+        drift_saturation: str = "face",
+        momentum_fallback: bool = True,
+        sigma_default: float | None = None,
+        mu_liquid_default: float | None = None,
     ):
         """
         :param pipe_name: Name of the pipe
@@ -154,7 +198,10 @@ class Pipe:
                    to fit the observations.
         :type Fv: float
         :param prop_eval_method: Method for evaluation of wellbore phase properties to calculate phase velocities
-                                 "OBL" for OBL approach and "direct" for direct usage of property evaluators (default)
+                                 "OBL" for OBL approach and "direct" for direct usage of property evaluators.
+                                 None (default) selects "OBL" for a pipe with diff_method "OBL" that overrides no
+                                 per-iteration method and whose property_itor reproduces the engine's well operators
+                                 (checked by bind_engine), and "direct" with a warning for any other pipe.
                                  Note that using the OBL approach may lead to non-zero phase saturation where saturation
                                  is expected to be zero or non-one phase saturation where saturation is expected to be 1.
                                  This leads to instability of evaluation of wellbore phase velocities. To avoid this
@@ -163,7 +210,7 @@ class Pipe:
                                  the model:
                                  - In output_props of the property container, specify phase saturation, density,
                                    viscosity, and mass composition of each phase with appropriate names as keys.
-        :type prop_eval_method: str
+        :type prop_eval_method: str or None
         :param diff_method: Method for differentiation of wellbore phase velocities with respect to the primary
                             variables. "OBL" for OBL diff (default) and "numerical" for numerical diff
         :type diff_method: str
@@ -201,6 +248,55 @@ class Pipe:
                                                         not be used in the DFM velocity closure.
         :type exclude_top_control_block_from_velocity: bool
         :type verbose: boolean
+        :param backend: Evaluation of the phase velocities in a Newton iteration:
+                        - "legacy": the segment properties of prop_eval_method
+                        - "python": 'operators' properties, the phase saturations and densities of the engine's well
+                          operators with the arithmetic in Python; needs prop_eval_method="OBL", diff_method="OBL",
+                          no override of a per-iteration method and the well operators as the property source
+                        - "native": 'operators' properties with the arithmetic in C++, inside the engine's assembly;
+                          needs what "python" needs
+                        - None (default): "native" for a pipe that meets these needs, otherwise "legacy" with a
+                          warning
+        :type backend: str or None
+        :param momentum: Momentum preset of the face mass flux G, which the engine eliminates at every assembly:
+                         - "semi_explicit": the scheme of DARTS-well (Moslehi et al., CMAME 2026), with the wall
+                           friction, the drift-flux closures and the momentum flux lagged, so that G has a closed form
+                         - "implicit_friction": the wall friction at the current Newton iterate, solved per interface,
+                           so the flow approaches a steady state monotonically also at timesteps far above the friction
+                           time, where the lagged friction oscillates from step to step. Needs the native backend
+                         - "implicit_local": also the drift-flux profile parameter and drift velocity of shi_t2well or
+                           tang_2019 at the current Newton iterate, on the saturations of the mobile phases normalised
+                           to sum to 1, with a smooth weight of thin liquid films; slip then follows the current state.
+                           Needs the native backend
+                         - "fully_implicit": also the momentum flux at the current Newton iterate, with G solved for
+                           the whole well at once and a Jacobian block that couples all segments of the well; for
+                           wells of up to 100 segments. Needs the native backend
+                         Viscosities, interfacial tension, kinetic energy and boundary momentum stay lagged in every
+                         preset. A subclass that overrides calc_Fanning_friction_factor or a method it calls through
+                         self (Pipe.friction_methods) runs "semi_explicit", with a warning; one that overrides a
+                         closure (Pipe.closure_methods), another drift-flux model, or enable_profile_parameter or
+                         enable_drift_velocity False, lags the closures ("implicit_friction", or "fully_implicit"
+                         with lagged closures, which needs a pipe without immobile phases), with a warning.
+        :type momentum: str
+        :param momentum_flux: Stencil of the momentum flux. The current momentum flux of "fully_implicit" takes
+                              "upwind" (None), each phase differenced in its flow direction, or "centred", the
+                              stencil of the lagged momentum flux of the other presets, which takes None or "centred".
+                              "upwind" can cycle where a feed joins or splits the flow
+        :param momentum_properties: Time level of the viscosities and interfacial tension: "lagged"
+        :param drift_saturation: Saturation of the drift-flux closures: "face"
+        :param momentum_fallback: Whether a well whose evaluation at an implicit preset fails in an assembly (a face
+                                  or well solve that fails, or a velocity that is not finite) drops one preset at a
+                                  time for the rest of the timestep attempt, "fully_implicit" to "implicit_local"
+                                  ("implicit_friction" with lagged closures), then to the "semi_explicit" closed
+                                  form; if False, the attempt fails
+        :type momentum_fallback: bool
+        :param sigma_default: "implicit_local": interfacial tension [N/m] of the closures at a face without liquid in
+                              a well that held no liquid at the previous timestep, which the face uses if it gains
+                              liquid in the timestep. None: the well then runs "semi_explicit" for the attempt
+        :type sigma_default: float or None
+        :param mu_liquid_default: "implicit_local": liquid viscosity [Pa s] of tang_2019 at such a face, as
+                                  sigma_default
+        :type mu_liquid_default: float or None
         """
         assert pipe_name == pipe_geometry.pipe_name, (
             "Pipe names in pipe_name and pipe_geometry are not identical!"
@@ -411,15 +507,17 @@ class Pipe:
         if isinstance(self.g_cos_theta, float):
             self.g_cos_theta = self.g_cos_theta * np.ones(pipe_geometry.num_interfaces)
 
-        assert isinstance(prop_eval_method, str), (
-            "prop_eval_method for pipe velocity calculation must be a string!"
-        )
-        if prop_eval_method in ("direct", "OBL"):
-            self.prop_eval_method = prop_eval_method
-        else:
+        if prop_eval_method not in (None, "direct", "OBL"):
             raise ValueError(
-                "prop_eval_method for pipe velocity differentiation must be either 'OBL' or 'direct'!"
+                "prop_eval_method for pipe velocity calculation must be None, 'OBL' or 'direct'!"
             )
+        # what the 'OBL' default and the operator backends need besides the property source checks of bind_engine
+        needs = []
+        if diff_method == "numerical":
+            needs.append("diff_method='OBL', not 'numerical'")
+        if overrides := self._overrides(self.per_iteration_methods):
+            needs.append(f"the Pipe methods instead of the overrides {overrides}")
+        self.prop_eval_method = prop_eval_method or ("direct" if needs else "OBL")
         # The following vars are used for the property interpolator used if prop_eval_method is OBL
         if self.prop_eval_method == "OBL":
             n_output_props = len(pc.output_props)
@@ -456,11 +554,106 @@ class Pipe:
                 "diff_method for pipe velocity differentiation must be either 'OBL' or 'numerical'!"
             )
 
+        if momentum not in MOMENTUM_PRESETS:
+            raise ValueError(
+                f"momentum must be one of {list(MOMENTUM_PRESETS)}, not {momentum!r}"
+            )
+        if momentum_flux not in (None, "centred", "upwind") or (
+            momentum_flux == "upwind" and not MOMENTUM_PRESETS[momentum] & POL_ACCEL
+        ):
+            raise ValueError(
+                "momentum_flux takes None or 'centred', and 'upwind' with momentum='fully_implicit': the other "
+                "presets lag the momentum flux"
+            )
+        implemented = dict(
+            momentum=(momentum, tuple(MOMENTUM_PRESETS)),
+            momentum_properties=(momentum_properties, ("lagged",)),
+            drift_saturation=(drift_saturation, ("face",)),
+        )
+        if missing := [
+            f"{k}={v!r}" for k, (v, ok) in implemented.items() if v not in ok
+        ]:
+            raise NotImplementedError(f"{', '.join(missing)} is not implemented")
+        self.momentum = momentum
+        self.momentum_fallback = momentum_fallback
+        self.sigma_default, self.mu_liquid_default = sigma_default, mu_liquid_default
+        # the momentum lag policy of the well (ms_well.dfm.policy)
+        self.momentum_policy = MOMENTUM_PRESETS[momentum]
+        if self.momentum_policy and (
+            overrides := self._overrides(self.friction_methods)
+        ):
+            warnings.warn(
+                f"Pipe {pipe_name} runs momentum='semi_explicit': the current friction of "
+                f"momentum={momentum!r} needs the Pipe methods instead of the overrides {overrides}",
+                stacklevel=2,
+            )
+            self.momentum_policy = 0
+        lagged = []
+        if drift_flux_model not in ("shi_t2well", "tang_2019"):
+            lagged.append(f"shi_t2well or tang_2019, not {drift_flux_model!r}")
+        if not (enable_profile_parameter and enable_drift_velocity):
+            lagged.append("enable_profile_parameter and enable_drift_velocity True")
+        if overrides := self._overrides(self.closure_methods):
+            lagged.append(f"the Pipe methods instead of the overrides {overrides}")
+        if self.momentum_policy & POL_CLOSURES and lagged:
+            warnings.warn(
+                f"Pipe {pipe_name} lags the drift-flux closures of momentum={momentum!r}: "
+                f"the current closures need {'; '.join(lagged)}",
+                stacklevel=2,
+            )
+            self.momentum_policy &= ~POL_CLOSURES
+        if (
+            self.momentum_policy == POL_FRICTION | POL_ACCEL
+            and self.n_mobile_phases < len(phase_names)
+        ):
+            raise ValueError(
+                f"Pipe {pipe_name}: momentum={momentum!r} with lagged closures needs a pipe without immobile "
+                "phases, since the lagged closures take the saturations of all phases"
+            )
+        # the effective stencil: the current momentum flux defaults to 'upwind', a lagged one is 'centred'
+        upwind = self.momentum_policy & POL_ACCEL and momentum_flux != "centred"
+        self.momentum_flux = "upwind" if upwind else "centred"
+        self.momentum_policy |= POL_UPWIND if upwind else 0
+
+        if backend not in (None, "legacy", "python", "native"):
+            raise ValueError(
+                f"backend must be None, 'legacy', 'python' or 'native', not {backend!r}"
+            )
+        if prop_eval_method == "direct":
+            needs.append("prop_eval_method='OBL', not 'direct'")
+        if backend in ("python", "native") and needs:
+            raise ValueError(f"backend={backend!r} needs {'; '.join(needs)}")
+        if self.momentum_policy and backend in ("legacy", "python"):
+            raise ValueError(
+                f"momentum={momentum!r} needs backend None or 'native', not {backend!r}"
+            )
+        if self.momentum_policy and needs:
+            raise ValueError(
+                f"momentum={momentum!r} needs the native backend, which needs {'; '.join(needs)}"
+            )
+        self.backend = backend or ("legacy" if needs else "native")
+        # the defaults that a failed property source check of bind_engine replaces, with their replacements; an
+        # implicit preset has none, since only the native backend evaluates it
+        defaulted = {}
+        if prop_eval_method is None:
+            defaulted["prop_eval_method"] = "direct"
+        if backend is None:
+            defaulted["backend"] = "legacy"
+        self._fallback = {} if needs or self.momentum_policy else defaulted
+        if needs and defaulted:
+            self._warn_fallback(
+                {name: getattr(self, name) for name in defaulted}, needs
+            )
+        # set by DFMWellModel around the evaluation in an assembly, where the engine holds the well operators
+        self._in_assembly = False
+
         self._build_phase_vel_dense_der_indexers()
 
         # is_first_first_iter is true only for the first iteration of the first time step.
         self.is_first_first_iter = True
         self._accepted_pipe_state = None
+        # Raw bytes of the well state that the current iter_phases_props belong to, or None if unknown
+        self._props_state = None
 
         self.lateral_heat_rate_eval = None
 
@@ -523,6 +716,10 @@ class Pipe:
         self._accepted_pipe_state = None
         self.is_first_first_iter = True
 
+    def reset(self):
+        """Clear accepted pipe state, as :meth:`reset_pipe_state` does."""
+        self.reset_pipe_state()
+
     def accept_pipe_state(self):
         """Store the current pipe state as the last converged (accepted) pipe state."""
         accepted_state = self._current_pipe_state()
@@ -539,13 +736,272 @@ class Pipe:
 
         for attr, value in self._accepted_pipe_state.items():
             setattr(self, attr, self._copy_pipe_state_value(value))
+        self._props_state = None
         return True
+
+    @classmethod
+    def _overrides(cls, names):
+        """The methods of names that cls overrides."""
+        return [
+            name
+            for name in names
+            if getattr(cls, name, None) is not getattr(Pipe, name, None)
+        ]
+
+    def bind_engine(self, w):
+        """
+        Bind the pipe to its well after every ``engine.init``. For 'operators' properties and the 'OBL' default,
+        check that the properties of prop_eval_method come from the engine's well operators: the well operators are
+        WellOperators of the pipe's property container, and property_itor[0] gives the saturations and densities of
+        their SAT and GRAV operators bit for bit at the state of the well blocks. If a check fails, the defaults fall
+        back with a warning, the backend to 'legacy' and the 'OBL' properties to 'direct'. A native pipe then writes its
+        static data into ``w.dfm`` (geometry, mobile phases, exclude_top, policy, fallback and the friction and closure
+        constants of ``w.dfm.params``) and keeps views of its lag and out rows.
+
+        :param w: ms_well of the pipe
+        :raises ValueError: If a check of an explicit 'python' or 'native' backend fails, if output_props lack a key
+            that an explicit prop_eval_method='OBL' needs, or if commit_static rejects the constants of an implicit
+            preset, e.g. shi_t2well with Cmax >= 4/3 under implicit_local
+        """
+        w.dfm.native = self.backend == "native"
+        if self.backend == "legacy" and not self._fallback:
+            return
+        need = self._property_source_need(w)
+        if need and self.backend != "legacy" and "backend" not in self._fallback:
+            raise ValueError(
+                f"backend={self.backend!r} of pipe {self.name} needs {need}"
+            )
+        if need:
+            self._warn_fallback(self._fallback, [need])
+            vars(self).update(self._fallback)
+            self._fallback, w.dfm.native = {}, False
+        elif w.dfm.native:
+            self._bind_native(w.dfm)
+
+    def _property_source_need(self, w):
+        """What the 'OBL' properties of the pipe need to equal the engine's well operators of well w, or None."""
+        from darts.physics.base.operator_evaluator import WellOperators
+
+        physics, n = self.physics, self.geometry.num_segments
+        well_ops = physics.well_operators
+        if type(well_ops) is not WellOperators:
+            return f"WellOperators as well operators, not {type(well_ops).__name__}"
+        if well_ops.property is not physics.property_containers[0]:
+            return "well operators of physics.property_containers[0]"
+        x = np.asarray(physics.engine.X).reshape(-1, physics.n_vars)
+        vals = np.asarray(physics.engine.op_vals_arr).reshape(-1, physics.n_ops)
+        a = w.well_head_idx
+        try:
+            props, liquids = self._segment_props(x[a : a + n].ravel())
+        except KeyError as key:
+            need = f"the key {key} in the output_props of the property container"
+            if "prop_eval_method" not in self._fallback:  # explicit 'OBL'
+                raise ValueError(f"Pipe {self.name}: 'OBL' needs {need}") from None
+            return need
+        ops, op_liquids = self._operator_props(vals[a : a + n])
+        pairs = zip(
+            props[2:6] + list(liquids or ()), ops + (op_liquids or ()), strict=True
+        )
+        if not all(p.tobytes() == o.tobytes() for p, o in pairs):
+            return "property_itor[0] values equal to the SAT and GRAV operators"
+        return None
+
+    def _warn_fallback(self, settings, needs):
+        """Warn that the pipe runs settings instead of its defaults, which need what needs lists."""
+        chosen = ", ".join(f"{k}={v!r}" for k, v in settings.items())
+        warnings.warn(
+            f"Pipe {self.name} runs {chosen}: the default needs {'; '.join(needs)}",
+            stacklevel=3,
+        )
+
+    def _bind_native(self, dfm):
+        """Write the static data of a native pipe into its ms_well.dfm and keep views of its lag and out rows."""
+        if self.n_mobile_phases == 2:
+            dfm.set_mobile_phases(self.g_idx, self.l_idx)
+        else:
+            dfm.set_mobile_phases(self.g_idx, self.la_idx, self.lb_idx)
+        pg, geom = self.geometry, dfm.geom
+        geom[GEO_DZ] = pg.z_p - pg.z_m
+        geom[GEO_GCOS] = self.g_cos_theta
+        # the static inclination factor of the closures: Shi's m(theta) or Tang's theta - pi/2
+        incl = {"shi_t2well": "m", "tang_2019": "tang_theta"}.get(self.drift_flux_model)
+        geom[GEO_INCL] = getattr(self, incl) if incl else np.nan
+        # the cross-section A of the momentum flux and the friction of begin_attempt's w0: kappa = perimeter/(2 A),
+        # Fanning factors laminar below Re 2400 and turbulent from 4000, joined smoothly; the closures' clips, |v_M|
+        # and liquid weight are smoothed over 1e-4
+        dfm.set_params(
+            area=pg.pipe_internal_A,
+            kappa=pg.perimeter / (2 * pg.pipe_internal_A),
+            diam=pg.pipe_ID,
+            rough_rel=pg.wall_roughness / pg.pipe_ID,
+            re_lo=2400.0,
+            re_hi=4000.0,
+            v_eps=1e-4,
+            clip_eps=1e-4,
+            s_eps=1e-4,
+            friction_model=("colebrook_white", "wang_2014").index(self.friction_model),
+            **self._closure_params(),
+        )
+        dfm.exclude_top = self.exclude_top_control_block_from_velocity
+        dfm.policy, dfm.fallback = self.momentum_policy, self.momentum_fallback
+        dfm.commit_static()
+        self._dfm, self._lag, self._out = dfm, dfm.lag, dfm.out
+
+    def _closure_params(self):
+        """drift_model and the constants c of the C++ drift-flux closure of the pipe, as ms_well.dfm.set_params takes
+        them, or {} for a closure without one."""
+        if self.drift_flux_model == "shi_t2well":
+            a = self.adjustment_func_params
+            c = [self.profile_A, self.B, self.a1, self.a2, self.Fv, self.Cku, self.Cw]
+            return dict(
+                drift_model=0, c=c + [a.Xm1, a.Xm2, a.Gm1, a.Gm2, a.alpha, a.lambdaa]
+            )
+        if self.drift_flux_model == "tang_2019":
+            t = self.tang_df_params
+            c = [t.A, t.B, t.a1, t.a2, t.N1, t.N2, t.N3, t.N4, t.m1, t.m2, t.m3]
+            return dict(drift_model=1, c=c)
+        return {}
+
+    def evaluate_well_operators(self, X_dfm_well):
+        """
+        Evaluate the engine's well operators at a well state with physics.acc_flux_w_itor.
+
+        :param X_dfm_well: State of the pipe segments (ordered block by block)
+        :return: Tuple (values, derivatives) of shapes (num_segments, n_ops) and
+            (num_segments, n_ops, n_vars)
+        """
+        physics, n = self.physics, self.geometry.num_segments
+        vals = value_vector(np.zeros(n * physics.n_ops))
+        ders = value_vector(np.zeros(n * physics.n_ops * physics.n_vars))
+        physics.acc_flux_w_itor.evaluate_with_derivatives(
+            value_vector(np.ravel(X_dfm_well)),
+            index_vector(np.arange(n, dtype=np.int32)),
+            vals,
+            ders,
+        )
+        return (
+            np.asarray(vals).reshape(n, physics.n_ops),
+            np.asarray(ders).reshape(n, physics.n_ops, physics.n_vars),
+        )
+
+    def _well_ops(self, X_dfm_well, well_ops):
+        """well_ops if given, the engine's well operators of the pipe inside an assembly, else those of
+        :meth:`evaluate_well_operators`."""
+        if well_ops is not None:
+            return well_ops
+        if not self._in_assembly:
+            return self.evaluate_well_operators(X_dfm_well)
+        physics, n = self.physics, self.geometry.num_segments
+        a = self.reservoir.get_well(self.name).well_head_idx
+        vals = np.asarray(physics.engine.op_vals_arr).reshape(-1, physics.n_ops)
+        ders = np.asarray(physics.engine.op_ders_arr)
+        ders = ders.reshape(-1, physics.n_ops, physics.n_vars)
+        return vals[a : a + n], ders[a : a + n]
+
+    def _operator_props(self, vals):
+        """
+        Saturations and mass densities of the mobile phases in the segments from well operator values, with the
+        liquids combined as in :meth:`_segment_props`.
+
+        :param vals: Well operator values, shape (num_segments, n_ops)
+        :return: Tuple ((sG, sL, rhoG, rhoL), liquids), liquids as in :meth:`_segment_props`
+        """
+        ops = self.physics.reservoir_operators[0]
+        sat, rho = vals[:, ops.SAT_OP :], vals[:, ops.GRAV_OP :]
+        g = self.g_idx
+        if self.n_mobile_phases == 2:
+            l_idx = self.l_idx
+            return (sat[:, g], sat[:, l_idx], rho[:, g], rho[:, l_idx]), None
+        la, lb = self.la_idx, self.lb_idx
+        liquids = (sat[:, la], sat[:, lb], rho[:, la], rho[:, lb])
+        sL_a, sL_b, rhoL_a, rhoL_b = liquids
+        sL = sL_a + sL_b
+        mask = sL > 0
+        rhoL = np.zeros(len(sL))
+        rhoL[mask] = (rhoL_a[mask] * sL_a[mask] + rhoL_b[mask] * sL_b[mask]) / sL[mask]
+        return (sat[:, g], sL, rho[:, g], rhoL), liquids
+
+    def stage_accept(self, X_dfm_well):
+        """
+        Return the segment properties of a converged well state for :meth:`accept`, leaving the accepted and lagged
+        state unchanged: those of the last evaluation if it was at this state, otherwise those of :meth:`_segment_props`.
+
+        :param X_dfm_well: Converged state of the pipe segments (ordered block by block)
+        :raises RecoverableEvaluationError: If a property evaluator cannot evaluate the state
+        """
+        if np.ravel(X_dfm_well).tobytes() == self._props_state:
+            return self.iter_phases_props
+        return self._segment_props(X_dfm_well)[0]
+
+    def accept(self, staged):
+        """
+        Store the converged state of a timestep, from which :meth:`begin_attempt` starts the next attempt: the
+        segment properties staged by :meth:`stage_accept` and the velocities of the last evaluation, which a native
+        pipe takes from the out rows of its ``ms_well.dfm``.
+
+        :param staged: Segment properties returned by :meth:`stage_accept`
+        """
+        if self.backend == "native":
+            rows = map(np.array, self._out[: OUT_RHOL + 1])
+            self.vG, self.vL, self.vM, self.rhoM_vM, self.rhoM_face, *face = rows
+            self.iter_phases_props_face = face
+        self.iter_phases_props = staged
+        self.accept_pipe_state()
+        self._props_state = None
+
+    def replay_step(self, Xn_dfm_well, X_dfm_well, dt, simulation_time, level=None):
+        """
+        Evaluate the velocities of a converged timestep again and accept it. Replaying the timesteps of a run in
+        order from a reset pipe reproduces its velocities to round-off when they depend only on the arguments; code
+        that reads the engine arrays sees their values at the end of the run.
+
+        :param Xn_dfm_well: State of the pipe segments at the start of the timestep (ordered block by block)
+        :param X_dfm_well: Converged state of the pipe segments (ordered block by block)
+        :param dt: Time step size [day]
+        :param simulation_time: Simulation time at the start of the time step [day]
+        :param level: Native pipe: the ``ms_well.dfm.level`` the run used in this timestep; None for its policy
+        :return: Tuple (vG, vL) of the gas and liquid velocities at the interfaces [m/day]
+        """
+        args = (Xn_dfm_well, X_dfm_well, dt, simulation_time, 0)
+        if self.backend == "native":
+            self.begin_attempt(Xn_dfm_well, dt, simulation_time)
+            if level is None and self._dfm.policy:
+                warnings.warn(
+                    f"Pipe {self.name} replays a timestep without a recorded level at its policy "
+                    f"{self._dfm.policy}, which a fallback of the run may have replaced",
+                    stacklevel=2,
+                )
+            level = self._dfm.policy if level is None else level
+            ops = self.evaluate_well_operators(X_dfm_well)
+            vels = self._dfm.evaluate(X_dfm_well, *ops, dt, level)[0]
+        # the replay needs no derivatives, but a subclass may rescale the velocities in eval_phase_vels_and_ders
+        elif type(self).eval_phase_vels_and_ders is Pipe.eval_phase_vels_and_ders:
+            self.eval_phase_vels(*args, flag=1)
+            vels = self._engine_layout(self.vG, self.vL)[0]
+        else:
+            vels = self.eval_phase_vels_and_ders(*args)[0]
+        self.accept(self.stage_accept(X_dfm_well))
+        return self.interface_vels(vels)
+
+    def interface_vels(self, phases_vels):
+        """
+        Return the gas and liquid velocities at the interfaces [m/day] of a velocity array in the layout of
+        ``ms_well.phases_vels``; with three mobile phases, those of L_a.
+        """
+        vels = np.reshape(phases_vels, (self.physics.nph, -1))
+        l_idx = self.l_idx if self.n_mobile_phases == 2 else self.la_idx
+        return vels[self.g_idx], vels[l_idx]
 
     def eval_phase_vels(
         self, Xn_dfm_well, X_dfm_well, dt, simulation_time, iter_counter, flag
     ):
         """
         Evaluate pipe phase velocities using the drift-flux model (DFM)
+
+        At iter_counter 0 with flag 1, :meth:`begin_attempt` first evaluates the lagged terms of the timestep
+        attempt; :meth:`evaluate` then evaluates the velocities at X_dfm_well. A subclass that overrides this method
+        sets vG, vL and, with diff_method 'OBL', vG_der and vL_der before it returns, since
+        :meth:`eval_phase_vels_and_ders` builds its output from them.
 
         :param Xn_dfm_well: Vector containing the state of pipe segments (ordered block by block) of the previous time step
         :type Xn_dfm_well: np.ndarray
@@ -561,6 +1017,30 @@ class Pipe:
             If 0  -> Used when we don't want to update the solution of the previous time step, e.g., during numerical differentiation
             If 1  -> Used when we want to update the solution of the previous time step
         :type flag: int
+        :return: Gas, then liquid velocities at the interfaces [m/day]
+        :rtype: np.ndarray
+        """
+        if iter_counter == 0 and flag == 1:
+            self.begin_attempt(Xn_dfm_well, dt, simulation_time)
+        self.evaluate(X_dfm_well)
+        return np.concatenate((self.vG * 24 * 60 * 60, self.vL * 24 * 60 * 60))
+
+    def begin_attempt(self, Xn_dfm_well, dt, simulation_time):
+        """
+        Evaluate the lagged terms of a timestep attempt: C00, vD0, w0 and S_m and the properties and velocities of
+        the previous time step they come from, which are the accepted state or, before the first accepted timestep,
+        the state Xn_dfm_well at rest. The source rates are updated to simulation_time. Calling it again with the same
+        arguments gives the same terms. A native pipe writes C00, vD0, w0, S_m, the mass flux G^n and the mixture
+        viscosity muM0 of the faces into the lag rows of its ``ms_well.dfm`` and the momentum fluxes of the sources
+        per phase into its bmom, with the current closures also the liquid viscosity and interfacial tension of
+        :meth:`_closure_lags`, and commits them for the engine's evaluations in this attempt.
+
+        :param Xn_dfm_well: Vector containing the state of pipe segments (ordered block by block) of the previous time step
+        :type Xn_dfm_well: np.ndarray
+        :param dt: Time step size [day]
+        :type dt: float
+        :param simulation_time: Simulation time at the start of the time step [day]
+        :type simulation_time: float
         """
         dt = dt * 24 * 60 * 60  # convert day to second
 
@@ -568,191 +1048,360 @@ class Pipe:
         num_segments = geom.num_segments
         num_interfaces = geom.num_interfaces
         pc = self.physics.property_containers[0]
-        n_vars = self.physics.n_vars
 
-        Xn_dfm_well_2d = Xn_dfm_well.reshape(num_segments, n_vars)
-        X_dfm_well_2d = X_dfm_well.reshape(num_segments, n_vars)
+        """ Calculate phase props of previous time step at centroids """
+        if self.is_first_first_iter:
+            self.iter_phases_props0 = self._segment_props(Xn_dfm_well)[0]
+        else:
+            self._load_accepted_pipe_state()
+            self.iter_phases_props0 = self.iter_phases_props
+        xG_mass0, xL_mass0, sG0, sL0, rhoG0, rhoL0, muG0, muL0 = self.iter_phases_props0
 
+        """ Calculate phase props of previous time step at interfaces """
+        sG0_face = (sG0[:-1] + sG0[1:]) / 2
+        sL0_face = (sL0[:-1] + sL0[1:]) / 2
+
+        rhoG0_face, muG0_face, xG_mass0_face = _average_phase_properties(
+            sG0, rhoG0, muG0, xG_mass0, False
+        )
+        rhoL0_face, muL0_face, xL_mass0_face = _average_phase_properties(
+            sL0, rhoL0, muL0, xL_mass0, True
+        )
+
+        if self.exclude_top_control_block_from_velocity:
+            sG0_face[0] = sG0[1]
+            sL0_face[0] = sL0[1]
+            rhoG0_face[0] = rhoG0[1]
+            rhoL0_face[0] = rhoL0[1]
+            muG0_face[0] = muG0[1]
+            muL0_face[0] = muL0[1]
+            xG_mass0_face[0] = xG_mass0[1]
+            xL_mass0_face[0] = xL_mass0[1]
+
+        self.iter_phases_props0_face = [
+            xG_mass0_face,
+            xL_mass0_face,
+            sG0_face,
+            sL0_face,
+            rhoG0_face,
+            rhoL0_face,
+            muG0_face,
+            muL0_face,
+        ]
+
+        if self.is_first_first_iter:
+            # Initial velocities in the wellbore are zero
+            self.velocities0 = np.zeros((4, 1), dtype=int)
+        else:
+            self.velocities0 = np.array([self.rhoM_vM, self.vM, self.vG, self.vL])
+        [_, vM0, vG0, vL0] = self.velocities0
+
+        # Mixture density of the previous time step and profile parameter
+        if self.is_first_first_iter:
+            self.rhoM0_face = (sG0_face * rhoG0_face + sL0_face * rhoL0_face) / (
+                sG0_face + sL0_face
+            )
+            # At the beginning, there is no flow, so C00 is considered 1 everywhere.
+            self.C00 = np.ones(num_interfaces)
+        else:
+            self.rhoM0_face = self.rhoM_face
+            if self.enable_profile_parameter:
+                self.update_profile_parameter()
+            else:
+                self.C00 = np.ones(num_interfaces)
+
+        # To increase the numerical stability, you may need to use an upwind scheme for the momentum flux like
+        # in the paper "A transient geothermal wellbore simulator (2023)"
+        delta_interface0 = geom.pipe_internal_A * (
+            rhoG0_face * sG0_face * vG0**2 + rhoL0_face * sL0_face * vL0**2
+        )
+
+        """ Add momentum boundary conditions """
+        momentum_at_first_last_exterfaces = [0, 0]
+        # the same per mobile phase G, L (L_a), L_b, for the current momentum flux of each phase
+        boundary_momentum = np.zeros((2, 3))
+        bmom_phases = ("G", "L" if self.n_mobile_phases == 2 else "L_a", "L_b")
+        for sink_source in self.source_sinks.values():
+            segment_idx_source = sink_source.segment_idx
+            # Update current rate
+            sink_source.update_current_molar_rate(simulation_time)
+            rate_source = sink_source.current_rate  # Output rate is in kmol/day
+
+            if sink_source.inflow_or_outflow == "inflow":
+                # comp_source in kmol/kmol
+                comp_source = sink_source.inj_fluid_props["composition"]
+                Mw = pc.Mw
+                # mass_rate in kg/s
+                mass_rate = sum(rate_source * np.array(comp_source) * np.array(Mw)) / (
+                    24 * 60 * 60
+                )
+            elif sink_source.inflow_or_outflow == "outflow":
+                # TODO: For outflow, we have rate_source, which is in kmol/day, but we don't have comp_source, which
+                # is in kmol/kmol, from the user. Instead, we have xG_mass0 and xL_mass0, which are mass fractions.
+                # Need to see how we can get the overall composition of the source block in kmol/kmol.
+                mass_rate = 0
+
+            pipe_internal_A = geom.pipe_internal_A
+
+            # If UpstreamRampUpRate is used, which calculates boundary momentum using the properties of the boundary itself:
+            if hasattr(sink_source, "get_boundary_momentum_flux"):
+                delta_at_bc_interface0 = sink_source.get_boundary_momentum_flux(
+                    pc, pipe_internal_A, rate_source
+                )
+                fluxes = getattr(sink_source, "phase_momentum_fluxes", {})
+                phase_flux = [fluxes.get(name, 0.0) for name in bmom_phases]
+                # 'upwind' takes the flux of each phase from the split, 'centred' only their sum: the flux of a
+                # source without a split that adds up to it counts as gas
+                if not math.isclose(
+                    sum(phase_flux), delta_at_bc_interface0, rel_tol=1e-12
+                ):
+                    if self.momentum_flux == "upwind":
+                        raise ValueError(
+                            f"Pipe {self.name}: momentum_flux='upwind' needs sources whose phase_momentum_fluxes "
+                            "add up to their get_boundary_momentum_flux"
+                        )
+                    phase_flux = [delta_at_bc_interface0, 0.0, 0.0]
+            # If RampUpRate is used:
+            else:
+                # The props of the fluid of the segment on which the constant mass rate source is defined are used.
+                sG0_source = sG0[segment_idx_source]
+                sL0_source = sL0[segment_idx_source]
+                rhoG0_source = rhoG0[segment_idx_source]
+                rhoL0_source = rhoL0[segment_idx_source]
+
+                has_mobile_liquid0 = rhoL0_source > 0 and sL0_source > 1e-12
+
+                # This section is written under the assumption that there is no solid phase in the source.
+                if sG0_source == 0 and has_mobile_liquid0:
+                    vG0_source = 0
+                    liquid_mass_fraction0 = 1
+                    liquid_mass_rate0 = mass_rate * liquid_mass_fraction0
+                    vL0_source = (
+                        liquid_mass_rate0 / rhoL0_source / (pipe_internal_A * 1)
+                    )
+                elif sG0_source == 1 or not has_mobile_liquid0:
+                    vL0_source = 0
+                    gas_mass_fraction0 = 1
+                    gas_mass_rate0 = mass_rate * gas_mass_fraction0
+                    vG0_source = gas_mass_rate0 / rhoG0_source / (pipe_internal_A * 1)
+                elif sG0_source > 0 and has_mobile_liquid0:
+                    gas_mass_fraction0 = (
+                        sG0_source
+                        * rhoG0_source
+                        / (sG0_source * rhoG0_source + sL0_source * rhoL0_source)
+                    )
+                    gas_mass_rate0 = mass_rate * gas_mass_fraction0
+                    vG0_source = (
+                        gas_mass_rate0 / rhoG0_source / (pipe_internal_A * sG0_source)
+                    )
+
+                    liquid_mass_fraction0 = 1 - gas_mass_fraction0
+                    liquid_mass_rate0 = mass_rate * liquid_mass_fraction0
+                    vL0_source = (
+                        liquid_mass_rate0
+                        / rhoL0_source
+                        / (pipe_internal_A * sL0_source)
+                    )
+                else:
+                    raise Exception("sG0_source is out of correct range (from 0 to 1)!")
+
+                delta_at_bc_interface0 = pipe_internal_A * (
+                    rhoG0_source * sG0_source * vG0_source**2
+                    + rhoL0_source * sL0_source * vL0_source**2
+                )
+                phase_flux = [
+                    pipe_internal_A * (rhoG0_source * sG0_source * vG0_source**2),
+                    pipe_internal_A * (rhoL0_source * sL0_source * vL0_source**2),
+                    0.0,
+                ]
+
+            if segment_idx_source == 0:
+                momentum_at_first_last_exterfaces[0] = delta_at_bc_interface0
+                boundary_momentum[0] = phase_flux
+            elif segment_idx_source == num_segments - 1:
+                momentum_at_first_last_exterfaces[1] = delta_at_bc_interface0
+                boundary_momentum[1] = phase_flux
+            else:
+                raise Exception(
+                    f"segment_idx_source must be either 0 or {num_segments - 1}! Got {segment_idx_source}!"
+                )
+
+        delta_interface0 = np.insert(
+            delta_interface0, 0, momentum_at_first_last_exterfaces[0]
+        )
+        delta_interface0 = np.insert(
+            delta_interface0, num_segments, momentum_at_first_last_exterfaces[1]
+        )
+
+        delta_segment0 = (
+            geom.pipe_internal_A * delta_interface0[0:-1] / geom.D[0:-1]
+            + geom.pipe_internal_A * delta_interface0[1:] / geom.D[1:]
+        ) / (geom.pipe_internal_A / geom.D[0:-1] + geom.pipe_internal_A / geom.D[1:])
+        self.delta_m0 = delta_segment0[0:-1]
+        self.delta_p0 = delta_segment0[1:]
+
+        ff0 = self.calc_Fanning_friction_factor()
+        self.w0 = 1 / (
+            1 / dt + geom.perimeter * ff0 * abs(vM0) / (2 * geom.pipe_internal_A)
+        )
+
+        if self.is_first_first_iter:
+            self.vD0 = np.zeros(num_interfaces)
+        elif self.enable_drift_velocity:
+            self.update_drift_velocity()
+        else:
+            self.vD0 = np.zeros(num_interfaces)
+
+        # Lagged momentum term: boundary and kinetic momentum fluxes and the accumulation of the previous time step
+        self.S_m = (self.delta_p0 - self.delta_m0) / (
+            geom.pipe_internal_A * (geom.z_p - geom.z_m)
+        ) - self.rhoM0_face * vM0 / dt
+        if self.backend == "native":
+            self._lag[LAG_C00 : LAG_SM + 1] = self.C00, self.vD0, self.w0, self.S_m
+            self._lag[LAG_GN] = self.rhoM0_face * vM0
+            self._dfm.bmom[:] = boundary_momentum
+            # muM0 of calc_Fanning_friction_factor, which an override of it need not set
+            _, _, sG, sL, _, _, muG, muL = self.iter_phases_props0_face
+            self._lag[LAG_MUM0] = (sG * muG + sL * muL) / (sG + sL)
+            if self.momentum_policy & POL_CLOSURES:
+                self._lag[LAG_MUL0], self._lag[LAG_SIG0] = self._closure_lags()
+            self._dfm.commit_lag()
+
+    def _closure_lags(self):
+        """
+        The lagged liquid viscosity and interfacial tension of every face for the current closures, from the faces of
+        the previous timestep, as two arrays (muL, sigma). A face of the lagged closures (:meth:`_closure_faces`) takes
+        its own. Another face with liquid, without gas or with rhoL <= rhoG, takes its own viscosity and the mean sigma
+        of the faces of the closures, else the liquid-vapour limit IFT_ev(0, rhoL, xL, xL). A face without liquid takes
+        the means of the faces with liquid, else sigma_default and mu_liquid_default, else NaN, which only a face that
+        gains liquid within the timestep reads, whose well then runs the closed form.
+        """
+        xG, xL, sG, sL, rG, rL, _, muL = self.iter_phases_props0_face
+
+        def ift(*args):  # looked up at a call: a well without liquid needs no IFT_ev
+            return self.physics.property_containers[0].IFT_ev.evaluate(*args)
+
+        two, liquid = self._closure_faces(), sL > 0
+        sigma = np.full(len(sG), np.nan)
+        sigma[two] = [ift(rG[i], rL[i], xG[i], xL[i]) for i in np.flatnonzero(two)]
+        gas_free = np.flatnonzero(liquid & ~two)
+        if two.any():
+            sigma[gas_free] = sigma[two].mean()
+        else:
+            sigma[gas_free] = [ift(0.0, rL[i], xL[i], xL[i]) for i in gas_free]
+        mu = np.where(liquid, muL, np.nan)
+        dry = ~liquid
+        if liquid.any():
+            mu[dry], sigma[dry] = mu[liquid].mean(), sigma[liquid].mean()
+        else:
+            defaults = (self.mu_liquid_default, self.sigma_default)
+            mu[dry], sigma[dry] = (np.nan if v is None else v for v in defaults)
+        return mu, sigma
+
+    def evaluate(self, X_dfm_well, well_ops=None):
+        """
+        Evaluate the phase velocities at a well state with the lagged terms of the current attempt from
+        :meth:`begin_attempt`, and their derivatives if diff_method is 'OBL'. The 'legacy' backend reads the segment
+        properties through :meth:`_segment_props` and the operator derivatives through
+        :meth:`_get_local_op_derivatives`; the 'python' backend reads the saturations, densities and derivatives
+        from the well operators. Their interface blocks come from :meth:`_interface_derivative_blocks`, so a
+        subclass can change them there; the arithmetic is :func:`~darts.pipes._velocity._dfm_iteration`.
+
+        :param X_dfm_well: Vector containing the state of pipe segments (ordered block by block)
+        :type X_dfm_well: np.ndarray
+        :param well_ops: 'python' backend: tuple (values, derivatives) of the well operators at X_dfm_well, shapes
+            (num_segments, n_ops) and (num_segments, n_ops, n_vars); None for the engine's inside an assembly and
+            those of :meth:`evaluate_well_operators` outside one
+        :return: Tuple (phases_vels, phases_vels_ders) in the layout of ``ms_well.phases_vels`` and
+            ``ms_well.phases_vels_ders`` [m/day]; phases_vels_ders is None unless diff_method is 'OBL'
+        """
+        if self.backend == "legacy":
+            props, liquids = self._segment_props(X_dfm_well)
+            self.iter_phases_props = props
+            self._props_state = np.ravel(X_dfm_well).tobytes()
+            _, _, sG, sL, rhoG, rhoL, _, _ = props
+            op_der = self._get_local_op_derivatives
+        else:
+            vals, ders = self._well_ops(X_dfm_well, well_ops)
+            (sG, sL, rhoG, rhoL), liquids = self._operator_props(vals)
+
+            def op_der(op_idx):
+                return ders[:, op_idx]
+
+        blocks = None
         if self.diff_method == "OBL":
-            # Get operator indices
-            GRAV_OP = self.physics.reservoir_operators[0].GRAV_OP
-            SAT_OP = self.physics.reservoir_operators[0].SAT_OP
-            PRES_OP = self.physics.reservoir_operators[0].PRES_OP
+            ops = self.physics.reservoir_operators[0]
+            SAT_OP, GRAV_OP = ops.SAT_OP, ops.GRAV_OP
+            sG_der = op_der(op_idx=SAT_OP + self.g_idx)
+            rhoG_der = op_der(op_idx=GRAV_OP + self.g_idx)
+            if self.n_mobile_phases == 2:
+                sL_der = op_der(op_idx=SAT_OP + self.l_idx)
+                rhoL_der = op_der(op_idx=GRAV_OP + self.l_idx)
+            elif self.n_mobile_phases == 3:
+                sL_a, sL_b, rhoL_a, rhoL_b = liquids
+                rhoL_a_der = op_der(op_idx=GRAV_OP + self.la_idx)
+                rhoL_b_der = op_der(op_idx=GRAV_OP + self.lb_idx)
+                sL_a_der = op_der(op_idx=SAT_OP + self.la_idx)
+                sL_b_der = op_der(op_idx=SAT_OP + self.lb_idx)
+                sL_der = sL_a_der + sL_b_der
 
-        # Get phase indices
+                mask = sL > 0
+                rhoL_der = np.zeros_like(rhoL_a_der)
+                num = (sL_a[:, None] + sL_b[:, None]) * (
+                    sL_a[:, None] * rhoL_a_der
+                    + rhoL_a[:, None] * sL_a_der
+                    + sL_b[:, None] * rhoL_b_der
+                    + rhoL_b[:, None] * sL_b_der
+                ) - (
+                    rhoL_a[:, None] * sL_a[:, None] + rhoL_b[:, None] * sL_b[:, None]
+                ) * (sL_a_der + sL_b_der)
+                rhoL_der[mask, :] = num[mask, :] / (sL[mask, None] ** 2)
+            p_der = op_der(op_idx=ops.PRES_OP) * 1e5
+            blocks = [
+                self._interface_derivative_blocks(der)
+                for der in (sG_der, sL_der, rhoG_der, rhoL_der, p_der)
+            ]
+
+        geom = self.geometry
+        n_vars = self.physics.n_vars
+        p = np.reshape(X_dfm_well, (-1, n_vars))[:, self.p_idx] * 1e5  # bar to Pa
+        attrs = _dfm_iteration(
+            (sG, sL, rhoG, rhoL),
+            p,
+            blocks,
+            (self.C00, self.vD0, self.w0, self.S_m),
+            geom.z_p - geom.z_m,
+            self.g_cos_theta,
+            self.exclude_top_control_block_from_velocity,
+        )
+        vars(self).update(attrs)
+        if blocks is None:
+            return self._engine_layout(self.vG, self.vL)
+        return self._engine_layout(self.vG, self.vL, self.vG_der, self.vL_der)
+
+    def _segment_props(self, X_dfm_well):
+        """
+        Evaluate the phase properties of the pipe segments at a well state with prop_eval_method; 'OBL' also writes
+        their derivatives into self.dvalues.
+
+        :param X_dfm_well: Vector containing the state of pipe segments (ordered block by block)
+        :type X_dfm_well: np.ndarray
+        :return: Tuple (props, liquids): props is the list [xG_mass, xL_mass, sG, sL, rhoG, rhoL, muG, muL] of segment
+            arrays, viscosities in Pa.s and the mobile liquid phases combined into L; liquids is the tuple
+            (sL_a, sL_b, rhoL_a, rhoL_b) with three mobile phases, otherwise None
+        """
+        num_segments = self.geometry.num_segments
+        pc = self.physics.property_containers[0]
         g_idx = self.g_idx
         if self.n_mobile_phases == 2:
             l_idx = self.l_idx
         elif self.n_mobile_phases == 3:
             la_idx = self.la_idx
             lb_idx = self.lb_idx
+        liquids = None
 
-        if iter_counter == 0 and not self.is_first_first_iter and flag == 1:
-            self._load_accepted_pipe_state()
-
-        """ Calculate phase props of previous time step at centroids """
-        if iter_counter == 0 and self.is_first_first_iter and flag == 1:
-            if self.prop_eval_method == "OBL":
-                state0 = value_vector(Xn_dfm_well)
-                values0 = value_vector(np.zeros(num_segments * self.n_prop_ops))
-                prop_itor = self.physics.property_itor[0]
-                prop_itor.evaluate_with_derivatives(
-                    state0, self.block_idx, values0, self.dvalues
-                )
-
-                # Define a property array dictionary
-                prop_arr0 = {prop: np.zeros(num_segments) for prop in pc.output_props}
-
-                # Fill the prop dict
-                values0_reshaped = np.asarray(values0).reshape(-1, self.n_prop_ops)
-                for prop_idx, prop_name in enumerate(pc.output_props):
-                    prop_arr0[prop_name] = values0_reshaped[:, prop_idx]
-
-                sG0 = prop_arr0['sG']
-                rhoG0 = prop_arr0['rhoG']
-                muG0 = prop_arr0['muG'] * 1e-3  # convert cP to Pa.s
-                xG_mass0 = np.zeros((num_segments, pc.nc_fl))
-                for c_idx, c_name in enumerate(pc.components_name[: pc.nc_fl]):
-                    xG_mass0[:, c_idx] = prop_arr0[f'x{c_name}_in_G_mass']
-
-                if self.n_mobile_phases == 2:
-                    sL0 = prop_arr0['sL']
-                    rhoL0 = prop_arr0['rhoL']
-                    muL0 = prop_arr0['muL'] * 1e-3  # convert cP to Pa.s
-                    xL_mass0 = np.zeros((num_segments, pc.nc_fl))
-                    for c_idx, c_name in enumerate(pc.components_name[: pc.nc_fl]):
-                        xL_mass0[:, c_idx] = prop_arr0[f'x{c_name}_in_L_mass']
-
-                if self.n_mobile_phases == 3:
-                    sL_a_0 = prop_arr0['sL_a']
-                    sL_b_0 = prop_arr0['sL_b']
-                    sL0 = sL_a_0 + sL_b_0
-                    rhoL_a_0 = prop_arr0['rhoL_a']
-                    rhoL_b_0 = prop_arr0['rhoL_b']
-                    muL_a_0 = prop_arr0['muL_a'] * 1e-3  # convert cP to Pa.s
-                    muL_b_0 = prop_arr0['muL_b'] * 1e-3  # convert cP to Pa.s
-                    xL_a_mass_0 = np.zeros((num_segments, pc.nc_fl))
-                    for c_idx, c_name in enumerate(pc.components_name[: pc.nc_fl]):
-                        xL_a_mass_0[:, c_idx] = prop_arr0[f'x{c_name}_in_L_a_mass']
-                    xL_b_mass_0 = np.zeros((num_segments, pc.nc_fl))
-                    for c_idx, c_name in enumerate(pc.components_name[: pc.nc_fl]):
-                        xL_b_mass_0[:, c_idx] = prop_arr0[f'x{c_name}_in_L_b_mass']
-
-                    # Calculate averaged liquid props
-                    mask = sL0 > 0
-                    rhoL0 = np.zeros(num_segments)
-                    muL0 = np.zeros(num_segments)
-                    xL_mass0 = np.zeros((num_segments, pc.nc_fl))
-                    rhoL0[mask] = (
-                        rhoL_a_0[mask] * sL_a_0[mask] + rhoL_b_0[mask] * sL_b_0[mask]
-                    ) / sL0[mask]
-                    muL0[mask] = (
-                        muL_a_0[mask] * sL_a_0[mask] + muL_b_0[mask] * sL_b_0[mask]
-                    ) / sL0[mask]
-                    xL_mass0[mask, :] = (
-                        xL_a_mass_0[mask, :] * rhoL_a_0[mask, None] * sL_a_0[mask, None]
-                        + xL_b_mass_0[mask, :]
-                        * rhoL_b_0[mask, None]
-                        * sL_b_0[mask, None]
-                    ) / (
-                        rhoL_a_0[mask, None] * sL_a_0[mask, None]
-                        + rhoL_b_0[mask, None] * sL_b_0[mask, None]
-                    )
-
-            elif self.prop_eval_method == "direct":
-                sG0 = np.zeros(num_segments)
-                sL0 = np.zeros(num_segments)
-                rhoG0 = np.zeros(num_segments)
-                rhoL0 = np.zeros(num_segments)
-                muG0 = np.zeros(num_segments)
-                muL0 = np.zeros(num_segments)
-                xG_mass0 = np.zeros((num_segments, pc.nc_fl))
-                xL_mass0 = np.zeros((num_segments, pc.nc_fl))
-
-                if self.n_mobile_phases == 3:
-                    sL_a_0 = np.zeros(num_segments)
-                    sL_b_0 = np.zeros(num_segments)
-                    rhoL_a_0 = np.zeros(num_segments)
-                    rhoL_b_0 = np.zeros(num_segments)
-                    muL_a_0 = np.zeros(num_segments)
-                    muL_b_0 = np.zeros(num_segments)
-                    xL_a_mass_0 = np.zeros((num_segments, pc.nc_fl))
-                    xL_b_mass_0 = np.zeros((num_segments, pc.nc_fl))
-
-                for i in range(num_segments):
-                    state0 = Xn_dfm_well_2d[i, :]
-                    pc.evaluate(state0)
-
-                    sG0[i] = pc.sat[g_idx]
-                    rhoG0[i] = pc.dens[g_idx]
-                    muG0[i] = pc.mu[g_idx] * 1e-3  # convert cP to Pa.s
-                    if self.n_mobile_phases == 2:
-                        sL0[i] = pc.sat[l_idx]
-                        rhoL0[i] = pc.dens[l_idx]
-                        muL0[i] = pc.mu[l_idx] * 1e-3  # convert cP to Pa.s
-                        x_mass0 = pc.x_mass
-                        xG_mass0[i, :], xL_mass0[i, :] = (
-                            x_mass0[g_idx, :],
-                            x_mass0[l_idx, :],
-                        )
-
-                    if self.n_mobile_phases == 3:
-                        sL_a_0[i], sL_b_0[i] = pc.sat[la_idx], pc.sat[lb_idx]
-                        sL0[i] = sL_a_0[i] + sL_b_0[i]
-                        rhoL_a_0[i], rhoL_b_0[i] = pc.dens[la_idx], pc.dens[lb_idx]
-                        muL_a_0[i], muL_b_0[i] = (
-                            pc.mu[la_idx] * 1e-3,
-                            pc.mu[lb_idx] * 1e-3,
-                        )
-                        x_mass0 = pc.x_mass
-                        xG_mass0[i, :], xL_a_mass_0[i, :], xL_b_mass_0[i, :] = (
-                            x_mass0[g_idx, :],
-                            x_mass0[la_idx, :],
-                            x_mass0[lb_idx, :],
-                        )
-
-                        # Calculate averaged liquid props
-                        rhoL0[i] = (
-                            (rhoL_a_0[i] * sL_a_0[i] + rhoL_b_0[i] * sL_b_0[i])
-                            / (sL_a_0[i] + sL_b_0[i])
-                            if (sL_a_0[i] + sL_b_0[i]) > 0
-                            else 0
-                        )
-                        muL0[i] = (
-                            (muL_a_0[i] * sL_a_0[i] + muL_b_0[i] * sL_b_0[i])
-                            / (sL_a_0[i] + sL_b_0[i])
-                            if (sL_a_0[i] + sL_b_0[i]) > 0
-                            else 0
-                        )
-                        xL_mass0[i, :] = (
-                            (
-                                xL_a_mass_0[i, :] * rhoL_a_0[i] * sL_a_0[i]
-                                + xL_b_mass_0[i, :] * rhoL_b_0[i] * sL_b_0[i]
-                            )
-                            / (rhoL_a_0[i] * sL_a_0[i] + rhoL_b_0[i] * sL_b_0[i])
-                            if (sL_a_0[i] + sL_b_0[i]) > 0
-                            else 0
-                        )
-
-            self.iter_phases_props0 = [
-                xG_mass0,
-                xL_mass0,
-                sG0,
-                sL0,
-                rhoG0,
-                rhoL0,
-                muG0,
-                muL0,
-            ]
-
-        elif iter_counter == 0 and not self.is_first_first_iter and flag == 1:
-            self.iter_phases_props0 = self.iter_phases_props
-
-        xG_mass0, xL_mass0, sG0, sL0, rhoG0, rhoL0, muG0, muL0 = self.iter_phases_props0
-
-        """ Calculate phase props of current time step at centroids """
         if self.prop_eval_method == "OBL":
-            state = value_vector(X_dfm_well)
+            state = value_vector(np.ravel(X_dfm_well))
             values = value_vector(np.zeros(num_segments * self.n_prop_ops))
             prop_itor = self.physics.property_itor[0]
             prop_itor.evaluate_with_derivatives(
@@ -815,8 +1464,10 @@ class Pipe:
                     rhoL_a[mask, None] * sL_a[mask, None]
                     + rhoL_b[mask, None] * sL_b[mask, None]
                 )
+                liquids = (sL_a, sL_b, rhoL_a, rhoL_b)
 
         elif self.prop_eval_method == "direct":
+            X_dfm_well_2d = np.reshape(X_dfm_well, (num_segments, self.physics.n_vars))
             sG = np.zeros(num_segments)
             sL = np.zeros(num_segments)
             rhoG = np.zeros(num_segments)
@@ -835,6 +1486,7 @@ class Pipe:
                 muL_b = np.zeros(num_segments)
                 xL_a_mass = np.zeros((num_segments, pc.nc_fl))
                 xL_b_mass = np.zeros((num_segments, pc.nc_fl))
+                liquids = (sL_a, sL_b, rhoL_a, rhoL_b)
 
             for i in range(num_segments):
                 state = X_dfm_well_2d[i, :]
@@ -884,380 +1536,7 @@ class Pipe:
                         else 0
                     )
 
-        self.iter_phases_props = [xG_mass, xL_mass, sG, sL, rhoG, rhoL, muG, muL]
-
-        # If the differentiation method is OBL, calculate phase property derivatives
-        if self.diff_method == "OBL":
-            sG_der = self._get_local_op_derivatives(op_idx=SAT_OP + g_idx)
-            rhoG_der = self._get_local_op_derivatives(op_idx=GRAV_OP + g_idx)
-            if self.n_mobile_phases == 2:
-                sL_der = self._get_local_op_derivatives(op_idx=SAT_OP + l_idx)
-                rhoL_der = self._get_local_op_derivatives(op_idx=GRAV_OP + l_idx)
-            elif self.n_mobile_phases == 3:
-                rhoL_a_der = self._get_local_op_derivatives(op_idx=GRAV_OP + la_idx)
-                rhoL_b_der = self._get_local_op_derivatives(op_idx=GRAV_OP + lb_idx)
-                sL_a_der = self._get_local_op_derivatives(op_idx=SAT_OP + la_idx)
-                sL_b_der = self._get_local_op_derivatives(op_idx=SAT_OP + lb_idx)
-                sL_der = sL_a_der + sL_b_der
-
-                sL = sL_a + sL_b
-                mask = sL > 0
-                rhoL_der = np.zeros_like(rhoL_a_der)
-                num = (sL_a[:, None] + sL_b[:, None]) * (
-                    sL_a[:, None] * rhoL_a_der
-                    + rhoL_a[:, None] * sL_a_der
-                    + sL_b[:, None] * rhoL_b_der
-                    + rhoL_b[:, None] * sL_b_der
-                ) - (
-                    rhoL_a[:, None] * sL_a[:, None] + rhoL_b[:, None] * sL_b[:, None]
-                ) * (sL_a_der + sL_b_der)
-                rhoL_der[mask, :] = num[mask, :] / (sL[mask, None] ** 2)
-
-        """ Calculate phase props of previous time step at interfaces """
-        if iter_counter == 0 and flag == 1:
-            sG0_face = (sG0[:-1] + sG0[1:]) / 2
-            sL0_face = (sL0[:-1] + sL0[1:]) / 2
-
-            rhoG0_face, muG0_face, xG_mass0_face = _average_phase_properties(
-                sG0, rhoG0, muG0, xG_mass0, False
-            )
-            rhoL0_face, muL0_face, xL_mass0_face = _average_phase_properties(
-                sL0, rhoL0, muL0, xL_mass0, True
-            )
-
-            if self.exclude_top_control_block_from_velocity:
-                sG0_face[0] = sG0[1]
-                sL0_face[0] = sL0[1]
-                rhoG0_face[0] = rhoG0[1]
-                rhoL0_face[0] = rhoL0[1]
-                muG0_face[0] = muG0[1]
-                muL0_face[0] = muL0[1]
-                xG_mass0_face[0] = xG_mass0[1]
-                xL_mass0_face[0] = xL_mass0[1]
-
-            self.iter_phases_props0_face = [
-                xG_mass0_face,
-                xL_mass0_face,
-                sG0_face,
-                sL0_face,
-                rhoG0_face,
-                rhoL0_face,
-                muG0_face,
-                muL0_face,
-            ]
-
-        """ Calculate phase props of current time step at interfaces """
-        sG_face = (sG[:-1] + sG[1:]) / 2
-        sL_face = (sL[:-1] + sL[1:]) / 2
-        if self.diff_method == "OBL":
-            sG_left_der, sG_right_der = self._interface_derivative_blocks(sG_der)
-            sL_left_der, sL_right_der = self._interface_derivative_blocks(sL_der)
-            rhoG_left_der, rhoG_right_der = self._interface_derivative_blocks(rhoG_der)
-            rhoL_left_der, rhoL_right_der = self._interface_derivative_blocks(rhoL_der)
-            sG_face_der = (sG_left_der + sG_right_der) / 2
-            sL_face_der = (sL_left_der + sL_right_der) / 2
-
-        gas_from_right = sG[:-1] == 0
-        gas_from_left = ~gas_from_right & (sG[1:] == 0)
-        liquid_from_right = sL[:-1] == 0
-        liquid_from_left = ~liquid_from_right & (sL[1:] == 0)
-        rhoG_face = (rhoG[:-1] + rhoG[1:]) / 2
-        rhoL_face = (rhoL[:-1] + rhoL[1:]) / 2
-        rhoG_face[gas_from_right] = rhoG[1:][gas_from_right]
-        rhoG_face[gas_from_left] = rhoG[:-1][gas_from_left]
-        rhoL_face[liquid_from_right] = rhoL[1:][liquid_from_right]
-        rhoL_face[liquid_from_left] = rhoL[:-1][liquid_from_left]
-
-        if self.diff_method == "OBL":
-            rhoG_face_der = (rhoG_left_der + rhoG_right_der) / 2
-            rhoL_face_der = (rhoL_left_der + rhoL_right_der) / 2
-            rhoG_face_der[gas_from_right] = rhoG_right_der[gas_from_right]
-            rhoG_face_der[gas_from_left] = rhoG_left_der[gas_from_left]
-            rhoL_face_der[liquid_from_right] = rhoL_right_der[liquid_from_right]
-            rhoL_face_der[liquid_from_left] = rhoL_left_der[liquid_from_left]
-
-        if self.exclude_top_control_block_from_velocity:
-            sG_face[0] = sG[1]
-            sL_face[0] = sL[1]
-            rhoG_face[0] = rhoG[1]
-            rhoL_face[0] = rhoL[1]
-            if self.diff_method == "OBL":
-                sG_face_der[0, :] = sG_right_der[0, :]
-                sL_face_der[0, :] = sL_right_der[0, :]
-                rhoG_face_der[0, :] = rhoG_right_der[0, :]
-                rhoL_face_der[0, :] = rhoL_right_der[0, :]
-
-        self.iter_phases_props_face = [sG_face, sL_face, rhoG_face, rhoL_face]
-        if self.diff_method == "OBL":
-            self.iter_phases_props_face_ders = [
-                sG_face_der,
-                sL_face_der,
-                rhoG_face_der,
-                rhoL_face_der,
-            ]
-
-        if iter_counter == 0 and self.is_first_first_iter and flag == 1:
-            # Initial velocities in the wellbore are zero
-            rhoM0_vM0, vM0, vG0, vL0 = (
-                np.array([0]),
-                np.array([0]),
-                np.array([0]),
-                np.array([0]),
-            )
-            self.velocities0 = np.array([rhoM0_vM0, vM0, vG0, vL0])
-        elif iter_counter == 0 and not self.is_first_first_iter and flag == 1:
-            rhoM0_vM0, vM0, vG0, vL0 = self.rhoM_vM, self.vM, self.vG, self.vL
-            self.velocities0 = np.array([rhoM0_vM0, vM0, vG0, vL0])
-
-        [_, vM0, vG0, vL0] = self.velocities0
-
-        p = X_dfm_well_2d[:, self.p_idx] * 1e5  # convert bar to Pa
-        p_m = p[:-1]
-        p_p = p[1:]
-        if self.diff_method == "OBL":
-            p_der = self._get_local_op_derivatives(op_idx=PRES_OP) * 1e5
-            p_m_der, p_p_der = self._interface_derivative_blocks(p_der)
-
-        self.calc_mixture_densities(iter_counter, flag)
-
-        if iter_counter == 0 and flag == 1:
-            # To increase the numerical stability, you may need to use an upwind scheme for the momentum flux like
-            # in the paper "A transient geothermal wellbore simulator (2023)"
-            delta_interface0 = geom.pipe_internal_A * (
-                rhoG0_face * sG0_face * vG0**2 + rhoL0_face * sL0_face * vL0**2
-            )
-
-            """ Add momentum boundary conditions """
-            momentum_at_first_last_exterfaces = [0, 0]
-            for sink_source in self.source_sinks.values():
-                segment_idx_source = sink_source.segment_idx
-                # Update current rate
-                sink_source.update_current_molar_rate(simulation_time)
-                rate_source = sink_source.current_rate  # Output rate is in kmol/day
-
-                if sink_source.inflow_or_outflow == "inflow":
-                    # comp_source in kmol/kmol
-                    comp_source = sink_source.inj_fluid_props["composition"]
-                    Mw = pc.Mw
-                    # mass_rate in kg/s
-                    mass_rate = sum(
-                        rate_source * np.array(comp_source) * np.array(Mw)
-                    ) / (24 * 60 * 60)
-                elif sink_source.inflow_or_outflow == "outflow":
-                    # TODO: For outflow, we have rate_source, which is in kmol/day, but we don't have comp_source, which
-                    # is in kmol/kmol, from the user. Instead, we have xG_mass0 and xL_mass0, which are mass fractions.
-                    # Need to see how we can get the overall composition of the source block in kmol/kmol.
-                    mass_rate = 0
-
-                pipe_internal_A = geom.pipe_internal_A
-
-                # If UpstreamRampUpRate is used, which calculates boundary momentum using the properties of the boundary itself:
-                if hasattr(sink_source, "get_boundary_momentum_flux"):
-                    delta_at_bc_interface0 = sink_source.get_boundary_momentum_flux(
-                        pc, pipe_internal_A, rate_source
-                    )
-                # If RampUpRate is used:
-                else:
-                    # The props of the fluid of the segment on which the constant mass rate source is defined are used.
-                    sG0_source = sG0[segment_idx_source]
-                    sL0_source = sL0[segment_idx_source]
-                    rhoG0_source = rhoG0[segment_idx_source]
-                    rhoL0_source = rhoL0[segment_idx_source]
-
-                    has_mobile_liquid0 = rhoL0_source > 0 and sL0_source > 1e-12
-
-                    # This section is written under the assumption that there is no solid phase in the source.
-                    if sG0_source == 0 and has_mobile_liquid0:
-                        vG0_source = 0
-                        liquid_mass_fraction0 = 1
-                        liquid_mass_rate0 = mass_rate * liquid_mass_fraction0
-                        vL0_source = (
-                            liquid_mass_rate0 / rhoL0_source / (pipe_internal_A * 1)
-                        )
-                    elif sG0_source == 1 or not has_mobile_liquid0:
-                        vL0_source = 0
-                        gas_mass_fraction0 = 1
-                        gas_mass_rate0 = mass_rate * gas_mass_fraction0
-                        vG0_source = (
-                            gas_mass_rate0 / rhoG0_source / (pipe_internal_A * 1)
-                        )
-                    elif sG0_source > 0 and has_mobile_liquid0:
-                        gas_mass_fraction0 = (
-                            sG0_source
-                            * rhoG0_source
-                            / (sG0_source * rhoG0_source + sL0_source * rhoL0_source)
-                        )
-                        gas_mass_rate0 = mass_rate * gas_mass_fraction0
-                        vG0_source = (
-                            gas_mass_rate0
-                            / rhoG0_source
-                            / (pipe_internal_A * sG0_source)
-                        )
-
-                        liquid_mass_fraction0 = 1 - gas_mass_fraction0
-                        liquid_mass_rate0 = mass_rate * liquid_mass_fraction0
-                        vL0_source = (
-                            liquid_mass_rate0
-                            / rhoL0_source
-                            / (pipe_internal_A * sL0_source)
-                        )
-                    else:
-                        raise Exception(
-                            "sG0_source is out of correct range (from 0 to 1)!"
-                        )
-
-                    delta_at_bc_interface0 = pipe_internal_A * (
-                        rhoG0_source * sG0_source * vG0_source**2
-                        + rhoL0_source * sL0_source * vL0_source**2
-                    )
-
-                if segment_idx_source == 0:
-                    momentum_at_first_last_exterfaces[0] = delta_at_bc_interface0
-                elif segment_idx_source == num_segments - 1:
-                    momentum_at_first_last_exterfaces[1] = delta_at_bc_interface0
-                else:
-                    raise Exception(
-                        f"segment_idx_source must be either 0 or {num_segments - 1}! Got {segment_idx_source}!"
-                    )
-
-            delta_interface0 = np.insert(
-                delta_interface0, 0, momentum_at_first_last_exterfaces[0]
-            )
-            delta_interface0 = np.insert(
-                delta_interface0, num_segments, momentum_at_first_last_exterfaces[1]
-            )
-
-            delta_segment0 = (
-                geom.pipe_internal_A * delta_interface0[0:-1] / geom.D[0:-1]
-                + geom.pipe_internal_A * delta_interface0[1:] / geom.D[1:]
-            ) / (
-                geom.pipe_internal_A / geom.D[0:-1] + geom.pipe_internal_A / geom.D[1:]
-            )
-            self.delta_m0 = delta_segment0[0:-1]
-            self.delta_p0 = delta_segment0[1:]
-
-            ff0 = self.calc_Fanning_friction_factor()
-            self.w0 = 1 / (
-                1 / dt + geom.perimeter * ff0 * abs(vM0) / (2 * geom.pipe_internal_A)
-            )
-
-        self.rhoM_vM = (
-            -self.w0 * (p_p - p_m) / (geom.z_p - geom.z_m)
-            + self.w0 * self.g_cos_theta * self.rhoM_face
-            - self.w0
-            * (
-                (self.delta_p0 - self.delta_m0)
-                / (geom.pipe_internal_A * (geom.z_p - geom.z_m))
-                - self.rhoM0_face * vM0 / dt
-            )
-        )
-
-        if self.diff_method == "OBL":
-            self.rhoM_vM_der = (
-                -self.w0[:, None]
-                * (p_p_der - p_m_der)
-                / (geom.z_p[:, None] - geom.z_m[:, None])
-                + self.w0[:, None] * self.g_cos_theta[:, None] * self.rhoM_face_der
-            )
-
-        self.vM = self.rhoM_vM / self.rhoM_face
-
-        if iter_counter == 0 and flag == 1 and self.is_first_first_iter:
-            self.vD0 = np.zeros(num_interfaces)
-        elif iter_counter == 0 and flag == 1 and not self.is_first_first_iter:
-            if self.enable_drift_velocity:
-                self.update_drift_velocity()
-            else:
-                self.vD0 = np.zeros(num_interfaces)
-
-        if self.diff_method == "OBL":
-            derivatives = (
-                sG_face_der,
-                sL_face_der,
-                rhoG_face_der,
-                rhoL_face_der,
-                self.rhoM_vM_der,
-                self.rhoM_adjusted_face_der,
-            )
-        else:
-            empty = np.empty((num_interfaces, 0))
-            derivatives = (empty,) * 6
-        self.vG, self.vL, vG_der, vL_der = _phase_velocity_kernel(
-            (sG, sL),
-            (sG_face, sL_face, rhoG_face, rhoL_face),
-            (self.C00, self.rhoM_vM, self.rhoM_adjusted_face, self.vD0),
-            derivatives,
-            self.diff_method == "OBL",
-        )
-        if self.diff_method == "OBL":
-            self.vG_der, self.vL_der = vG_der, vL_der
-
-        # Concatenate phase velocities and convert m/s to m/day
-        phase_vels = np.concatenate((self.vG * 24 * 60 * 60, self.vL * 24 * 60 * 60))
-
-        if self.diff_method == "OBL":
-            self.vG_der *= 24 * 60 * 60
-            self.vL_der *= 24 * 60 * 60
-
-        return phase_vels
-
-    def calc_mixture_densities(self, iter_counter, flag):
-        if iter_counter == 0 and self.is_first_first_iter and flag == 1:
-            _, _, sG0, sL0, rhoG0, rhoL0, _, _ = self.iter_phases_props0
-
-            _, _, sG0_face, sL0_face, rhoG0_face, rhoL0_face, _, _ = (
-                self.iter_phases_props0_face
-            )
-            self.rhoM0_face = (sG0_face * rhoG0_face + sL0_face * rhoL0_face) / (
-                sG0_face + sL0_face
-            )
-
-        elif iter_counter == 0 and not self.is_first_first_iter and flag == 1:
-            self.rhoM0_face = self.rhoM_face
-
-        # Calculate mixture density
-        _, _, sG, sL, rhoG, rhoL, _, _ = self.iter_phases_props
-
-        [sG_face, sL_face, rhoG_face, rhoL_face] = self.iter_phases_props_face
-
-        num = sG_face * rhoG_face + sL_face * rhoL_face
-        den = sG_face + sL_face
-        self.rhoM_face = num / den
-        if self.diff_method == "OBL":
-            sG_face_der, sL_face_der, rhoG_face_der, rhoL_face_der = (
-                self.iter_phases_props_face_ders
-            )
-            self.rhoM_face_der = (
-                (
-                    sG_face_der * rhoG_face[:, None]
-                    + sG_face[:, None] * rhoG_face_der
-                    + sL_face_der * rhoL_face[:, None]
-                    + sL_face[:, None] * rhoL_face_der
-                )
-                * den[:, None]
-                - (sG_face_der + sL_face_der) * num[:, None]
-            ) / den[:, None] ** 2
-
-        # Calculate adjusted-mixture density
-        if iter_counter == 0 and flag == 1 and self.is_first_first_iter:
-            # At the beginning, there is no flow, so C00 is considered 1 everywhere.
-            self.C00 = np.ones(self.geometry.num_interfaces)
-        elif iter_counter == 0 and flag == 1 and not self.is_first_first_iter:
-            if self.enable_profile_parameter:
-                self.update_profile_parameter()
-            else:
-                self.C00 = np.ones(self.geometry.num_interfaces)
-
-        self.rhoM_adjusted_face = (
-            self.C00 * sG_face * rhoG_face + (1 - self.C00 * sG_face) * rhoL_face
-        )
-        if self.diff_method == "OBL":
-            self.rhoM_adjusted_face_der = (
-                self.C00[:, None]
-                * (sG_face_der * rhoG_face[:, None] + sG_face[:, None] * rhoG_face_der)
-                - self.C00[:, None] * sG_face_der * rhoL_face[:, None]
-                + (1 - self.C00[:, None] * sG_face[:, None]) * rhoL_face_der
-            )
+        return [xG_mass, xL_mass, sG, sL, rhoG, rhoL, muG, muL], liquids
 
     def calc_Fanning_friction_factor(self):
         geom = self.geometry
@@ -1308,7 +1587,8 @@ class Pipe:
         initial_guess = 0.005
         relative_roughness = geom.wall_roughness / geom.pipe_ID
         # A positive inverse-square-root Colebrook solution requires roughness/D < 3.7065.
-        if 0 <= relative_roughness < 3.7065:
+        # The compiled solution is that of Pipe.colebrook, so an override takes the scalar loop.
+        if 0 <= relative_roughness < 3.7065 and self.colebrook is Pipe.colebrook:
             factors = _colebrook_fanning(Re0[turb_idx], relative_roughness)
             # This cutoff preserves fsolve's low-friction convergence behavior;
             # it is not a boundary between laminar and turbulent flow.
@@ -1694,6 +1974,16 @@ class Pipe:
                 sigma0,
             )
 
+    def _closure_faces(self):
+        """
+        Mask of the faces of the previous timestep where the lagged drift-flux closures are evaluated: both phases
+        present and rho_L > rho_G. The other faces take no slip, C00 = 1 and vD0 = 0. At rho_L <= rho_G, as for a trace
+        of liquid whose OBL density lies below the gas density, N_B <= 0 lies outside the closures; no slip is their
+        zero-buoyancy value and the limit of shi_t2well as rho_L - rho_G -> 0+. A NaN density keeps its face.
+        """
+        _, _, sG, sL, rhoG, rhoL, _, _ = self.iter_phases_props0_face
+        return (sG > 0) & (sL > 0) & ~(rhoL - rhoG <= 0)
+
     def update_profile_parameter(self):
         if self.drift_flux_model == "bravo_2027":
             [_, _, sG0_face, sL0_face, _, _, _, _] = self.iter_phases_props0_face
@@ -1719,7 +2009,7 @@ class Pipe:
         ] = self.iter_phases_props0_face
         self.IFT_face_filtered = np.array([])
 
-        mask = (sG0_face > 0) & (sL0_face > 0)
+        mask = self._closure_faces()
         at_least_one_true = any(mask)
         if at_least_one_true:
             indices = np.where(mask)[0]
@@ -1836,20 +2126,13 @@ class Pipe:
         # if np.all(self.C00 == 1):
         #     vD0 = np.zeros(num_interfaces)
         # else:
-        if any(
-            (sG > 0) and (sL > 0)
-            for sG, sL in zip(
-                self.iter_phases_props0_face[2],
-                self.iter_phases_props0_face[3],
-                strict=False,
-            )
-        ):
+        mask = self._closure_faces()
+        if mask.any():
             [_, _, sG0_face, sL0_face, rhoG0_face, rhoL0_face, _, muL0_face] = (
                 self.iter_phases_props0_face
             )
             [_, vM0, vG0, vL0] = self.velocities0
 
-            mask = (sG0_face > 0) & (sL0_face > 0)
             indices = np.where(mask)[0]
             sG0_face_filtered = sG0_face[indices]
             sL0_face_filtered = sL0_face[indices]
@@ -2054,63 +2337,62 @@ class Pipe:
         :type simulation_time: float
         :param iter_counter: Iteration counter of the current time step
         :type iter_counter: int
+        :return: Tuple (phases_vels, phases_vels_ders) in the layout of ``ms_well.phases_vels`` and
+            ``ms_well.phases_vels_ders`` [m/day], built from vG, vL and, with diff_method 'OBL', vG_der and vL_der
+        """
+        phase_vels = self.eval_phase_vels(
+            Xn_dfm_well, X_dfm_well, dt, simulation_time, iter_counter, flag=1
+        )
+        vG, vL = self.vG, self.vL
+        if self.diff_method == "OBL":
+            return self._engine_layout(vG, vL, self.vG_der, self.vL_der)
+
+        vel_der_matrix_G, vel_der_matrix_L = self.differentiate_phase_vels_with_perturb(
+            phase_vels, Xn_dfm_well, X_dfm_well, dt, simulation_time, iter_counter
+        )
+        # Extract the dense matrix of phase velocity derivatives
+        return self._engine_layout(
+            vG,
+            vL,
+            vel_der_matrix_G[self.conn_row_idx, self.conn_local_col_idx],
+            vel_der_matrix_L[self.conn_row_idx, self.conn_local_col_idx],
+        )
+
+    def _engine_layout(self, vG, vL, vG_der=None, vL_der=None):
+        """
+        Arrange interface velocities and their derivatives as the engine reads them.
+
+        :param vG: Gas velocities at the interfaces [m/s]
+        :param vL: Liquid velocities at the interfaces [m/s]; with three mobile phases, those of both liquids
+        :param vG_der: Derivatives of vG [m/day], shape (num_interfaces, 2 * n_vars), or None
+        :param vL_der: Derivatives of vL [m/day], shape (num_interfaces, 2 * n_vars), or None
+        :return: Tuple (phases_vels, phases_vels_ders) in the layout of ``ms_well.phases_vels`` and
+            ``ms_well.phases_vels_ders`` [m/day]; phases_vels_ders is None if vG_der is None
         """
         n_conns = self.geometry.num_interfaces
         n_vars = self.physics.n_vars
         nph = self.physics.nph
 
-        # Evaluate phase velocities
-        phase_vels = self.eval_phase_vels(
-            Xn_dfm_well, X_dfm_well, dt, simulation_time, iter_counter, flag=1
-        )
-
-        # Construct the matrix of derivatives of phase velocities
-        if self.diff_method == "numerical":
-            vel_der_matrix_G, vel_der_matrix_L = (
-                self.differentiate_phase_vels_with_perturb(
-                    phase_vels,
-                    Xn_dfm_well,
-                    X_dfm_well,
-                    dt,
-                    simulation_time,
-                    iter_counter,
-                )
-            )
-        elif self.diff_method == "OBL":
-            vel_der_matrix_G = self.vG_der
-            vel_der_matrix_L = self.vL_der
-
-        # Extract the dense matrix of phase velocity derivatives
-        if self.diff_method == "numerical":
-            vel_der_matrix_G = vel_der_matrix_G[
-                self.conn_row_idx, self.conn_local_col_idx
-            ]
-            vel_der_matrix_L = vel_der_matrix_L[
-                self.conn_row_idx, self.conn_local_col_idx
-            ]
-        vel_der_dense_G = vel_der_matrix_G.astype(np.float64, copy=False)
-        vel_der_dense_L = vel_der_matrix_L.astype(np.float64, copy=False)
-
-        # Process phase velocities for two- and three-phase flow
-        vG, vL = phase_vels[:n_conns], phase_vels[n_conns:]
+        # Process phase velocities for two- and three-phase flow, converting m/s to m/day
         phase_vels = np.zeros((n_conns, nph), dtype=np.float64)
-        phase_vels[:, self.g_idx] = vG
+        phase_vels[:, self.g_idx] = vG * 24 * 60 * 60
         if self.n_mobile_phases == 2:
-            phase_vels[:, self.l_idx] = vL
+            phase_vels[:, self.l_idx] = vL * 24 * 60 * 60
         elif self.n_mobile_phases == 3:
-            phase_vels[:, self.la_idx] = vL
-            phase_vels[:, self.lb_idx] = vL
+            phase_vels[:, self.la_idx] = vL * 24 * 60 * 60
+            phase_vels[:, self.lb_idx] = vL * 24 * 60 * 60
         phase_vels = phase_vels.ravel(order="F")
+        if vG_der is None:
+            return phase_vels, None
 
         # Process derivatives of phase velocities for two- and three-phase flow
-        vel_der_size_all = n_conns * 2 * n_vars
-        phase_vels_ders = np.zeros((vel_der_size_all, nph), dtype=np.float64)
-        phase_vels_ders[:, self.g_idx] = vel_der_dense_G.ravel()
+        phase_vels_ders = np.zeros((n_conns * 2 * n_vars, nph), dtype=np.float64)
+        phase_vels_ders[:, self.g_idx] = vG_der.ravel()
         if self.n_mobile_phases == 2:
-            phase_vels_ders[:, self.l_idx] = vel_der_dense_L.ravel()
+            phase_vels_ders[:, self.l_idx] = vL_der.ravel()
         elif self.n_mobile_phases == 3:
-            phase_vels_ders[:, self.la_idx] = vel_der_dense_L.ravel()
-            phase_vels_ders[:, self.lb_idx] = vel_der_dense_L.ravel()
+            phase_vels_ders[:, self.la_idx] = vL_der.ravel()
+            phase_vels_ders[:, self.lb_idx] = vL_der.ravel()
         phase_vels_ders = phase_vels_ders.ravel(order="F")
 
         return phase_vels, phase_vels_ders
@@ -2163,7 +2445,8 @@ class Pipe:
         self, phase_vels, Xn_dfm_well, X_dfm_well, dt, simulation_time, iter_counter
     ):
         """
-        Differentiate phase velocities using the perturbation-based numerical differentiation
+        Differentiate phase velocities using the perturbation-based numerical differentiation of a copy of
+        X_dfm_well, which stays unchanged
         """
         n_conns = self.geometry.num_interfaces
         n_vars = self.physics.n_vars
@@ -2173,49 +2456,40 @@ class Pipe:
 
         # Preallocate the matrix of derivatives of phase velocities
         vel_der_matrix = np.zeros((n_phase_vels, n_primary_vars))
+        X = np.array(X_dfm_well)
 
         for i in range(n_segments):
             # Derivatives of all the phase velocities with respect to the pressure of segment i
-            X_dfm_well[i * n_vars] += self.eps_p
+            X[i * n_vars] += self.eps_p
             vel_der_matrix[:, i * n_vars] = (
                 self.eval_phase_vels(
-                    Xn_dfm_well, X_dfm_well, dt, simulation_time, iter_counter, flag=0
+                    Xn_dfm_well, X, dt, simulation_time, iter_counter, flag=0
                 )
                 - phase_vels
             ) / self.eps_p
-            X_dfm_well[i * n_vars] -= self.eps_p
+            X[i * n_vars] = X_dfm_well[i * n_vars]
 
             for j in range(1, self.physics.nc):
                 # Derivatives of all the phase velocities with respect to the mole fraction of component j in segment i
-                X_dfm_well[i * n_vars + j] += self.eps_z
+                X[i * n_vars + j] += self.eps_z
                 vel_der_matrix[:, i * n_vars + j] = (
                     self.eval_phase_vels(
-                        Xn_dfm_well,
-                        X_dfm_well,
-                        dt,
-                        simulation_time,
-                        iter_counter,
-                        flag=0,
+                        Xn_dfm_well, X, dt, simulation_time, iter_counter, flag=0
                     )
                     - phase_vels
                 ) / self.eps_z
-                X_dfm_well[i * n_vars + j] -= self.eps_z
+                X[i * n_vars + j] = X_dfm_well[i * n_vars + j]
 
             if not self.isothermal:
                 # Derivatives of all the phase velocities with respect to the temperature of segment i
-                X_dfm_well[i * n_vars + n_vars - 1] += self.eps_temp
+                X[i * n_vars + n_vars - 1] += self.eps_temp
                 vel_der_matrix[:, i * n_vars + n_vars - 1] = (
                     self.eval_phase_vels(
-                        Xn_dfm_well,
-                        X_dfm_well,
-                        dt,
-                        simulation_time,
-                        iter_counter,
-                        flag=0,
+                        Xn_dfm_well, X, dt, simulation_time, iter_counter, flag=0
                     )
                     - phase_vels
                 ) / self.eps_temp
-                X_dfm_well[i * n_vars + n_vars - 1] -= self.eps_temp
+                X[i * n_vars + n_vars - 1] = X_dfm_well[i * n_vars + n_vars - 1]
 
         # Update properties at the current time step with the original primary variables (original X_dfm_well)
         # unaffected by eps_p, eps_temp, and eps_z

@@ -107,9 +107,12 @@ public:
     virtual int check_constraint_violation(value_t dt, index_t well_head_idx, value_t well_transmissibility,
         uint8_t n_block_size, uint8_t P_VAR, std::vector<value_t>& X);
 
+    /// dfm_u: a dense DFM well's u of interface 0 in the wellhead row, [n_phases][n_vars], which the control
+    /// equations replace (the rate per unit phase velocity), or nullptr
     virtual int add_to_jacobian(value_t dt, index_t well_head_idx, value_t well_transmissibility,
         uint8_t n_block_size, uint8_t P_VAR, std::vector<value_t>& X, value_t* jacobian_row, std::vector<value_t>& RHS,
-        std::vector<value_t>& phases_vels, std::vector<value_t>& phases_vels_ders, bool is_dfm_well);
+        std::vector<value_t>& phases_vels, std::vector<value_t>& phases_vels_ders, bool is_dfm_well,
+        value_t* dfm_u = nullptr);
 };
 
 #endif

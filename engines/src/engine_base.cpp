@@ -29,6 +29,9 @@ inline value_t safe_denominator(value_t denom)
     value_t abs_denom = std::fabs(denom);
     return abs_denom > value_t(0) ? abs_denom : std::numeric_limits<value_t>::min();
 }
+
+// std::max(m, r) that keeps a NaN residual: std::max(m, NaN) returns m
+inline value_t nan_max(value_t m, value_t r) { return (std::isnan(r) || r > m) ? r : m; }
 }
 
 #ifdef OPENDARTS_LINEAR_SOLVERS
@@ -154,6 +157,186 @@ int engine_base::init_jacobian_structure(csr_matrix_base *jacobian)
 
 	//cpr_prec.init (&Jacobian, 0, 0);
 	return 0;
+}
+
+void engine_base::init_dfm_wells(index_t nph, const dfm_layout& L)
+{
+	const index_t n_res = mesh->n_res_blocks, n_blocks = mesh->n_blocks;
+	const index_t* rows = Jacobian->get_rows_ptr();
+	const index_t* cols = Jacobian->get_cols_ind();
+	const index_t* diag = Jacobian->get_diag_ind();
+
+	// upper[i - n_res]: the interface whose upper segment is block i, or -1; dense[i - n_res]: the dense DFM well of
+	// block i, or nullptr
+	std::vector<index_t> upper(n_blocks - n_res, -1);
+	std::vector<const ms_well*> dense(n_blocks - n_res, nullptr);
+	dfm_if.clear();
+	dfm_well_if_start.assign(1, 0);
+	for (ms_well* w : wells)
+	{
+		if (w->ms_type != ms_well::MS_Type::DFM)
+			continue;
+		const index_t h = w->well_head_idx, n_seg = w->num_segments;
+		if (w->dfm.dense)
+		{
+			std::fill_n(dense.begin() + (h - n_res), n_seg, w);
+			// the row loop and add_dfm_nonlocal find the block of segment s in the row of segment r at diag - r + s
+			for (index_t r = 0; r < n_seg; r++)
+				for (index_t s = 0, c = diag[h + r] - r; s < n_seg; s++, c++)
+					if (c < rows[h + r] || c >= rows[h + r + 1] || cols[c] != h + s)
+						throw std::runtime_error("The Jacobian row of segment " + std::to_string(r) + " of dense DFM well " +
+							w->name + " does not hold each segment of the well once, in order: a dense well supports no "
+							"other connection between its segments (connect_segments)");
+		}
+		const index_t n_if = n_seg - 1;
+		w->phases_vels.resize(nph * n_if);
+		w->phases_vels_ders.resize(nph * n_if * 2 * n_vars);
+		std::fill(w->phases_vels.begin(), w->phases_vels.end(), 0.0);
+		std::fill(w->phases_vels_ders.begin(), w->phases_vels_ders.end(), 0.0);
+		w->dfm.allocate(w->num_segments, nph, L);
+		for (index_t m = 0; m < n_if; m++)
+		{
+			upper[w->well_head_idx + m - n_res] = (index_t)dfm_if.size();
+			dfm_if.push_back({ w, m, w->well_head_idx + m, w->well_head_idx + m + 1 });
+		}
+		dfm_well_if_start.push_back((index_t)dfm_if.size());
+	}
+
+	// walk the well rows as assemble_jacobian_array does: connections are numbered row by row, without the diagonal;
+	// the connections without transmissibility between non-adjacent segments of a dense well get -2
+	dfm_slot_base = rows[n_res] - n_res;
+	dfm_slot.assign(mesh->n_conns - dfm_slot_base, -1);
+	std::vector<index_t> n_if_conns(dfm_if.size(), 0);
+	for (index_t i = n_res; i < n_blocks; i++)
+	{
+		index_t conn_idx = rows[i] - i;
+		for (index_t csr_idx = rows[i]; csr_idx < rows[i + 1]; csr_idx++)
+		{
+			const index_t j = cols[csr_idx];
+			if (j == i)
+				continue;
+			if (mesh->is_dfm_conn[conn_idx])
+			{
+				const index_t k = std::min(i, j) >= n_res ? upper[std::min(i, j) - n_res] : -1;
+				if (k < 0 || dfm_if[k].b != std::max(i, j))
+					throw std::runtime_error("The DFM connection between blocks " + std::to_string(i) + " and " +
+						std::to_string(j) + " does not join two adjacent segments of a DFM well");
+				dfm_slot[conn_idx - dfm_slot_base] = k;
+				n_if_conns[k]++;
+			}
+			else if (dense[i - n_res] && j >= n_res && dense[j - n_res] == dense[i - n_res] && std::abs(i - j) >= 2)
+			{
+				if (mesh->tran[conn_idx] != 0 || (!mesh->tranD.empty() && mesh->tranD[conn_idx] != 0))
+					throw std::runtime_error("Blocks " + std::to_string(i) + " and " + std::to_string(j) + " of dense DFM "
+						"well " + dense[i - n_res]->name + " have a connection with transmissibility");
+				dfm_slot[conn_idx - dfm_slot_base] = -2;
+			}
+			conn_idx++;
+		}
+	}
+	for (index_t k = 0; k < (index_t)dfm_if.size(); k++)
+		if (n_if_conns[k] != 2)
+			throw std::runtime_error("Interface " + std::to_string(dfm_if[k].m) + " of DFM well " + dfm_if[k].w->name +
+				" has " + std::to_string(n_if_conns[k]) + " DFM connections instead of 2");
+	dfm_if_status.assign(dfm_if.size(), DFM_OK);
+	dfm_timer = dfm_if.empty() ? nullptr : &timer->node["jacobian assembly"].node["dfm wells"];
+}
+
+int engine_base::evaluate_dfm_wells(value_t dt)
+{
+	if (dfm_if.empty())
+		return 0;
+	dfm_timer->start();
+	int rc = 0;
+	for (ms_well* w : wells)
+		if (w->ms_type == ms_well::MS_Type::DFM && w->dfm.native && (!w->dfm.lag_valid || w->dfm.static_epoch == 0))
+		{
+			std::fill(w->dfm.lag.begin(), w->dfm.lag.end(), std::numeric_limits<value_t>::quiet_NaN());
+			rc = -2;
+		}
+
+	// pass 1: every interface at the level of its well; a fully implicit well is evaluated as a whole by the thread
+	// of its first interface, which holds its status; a well evaluated in Python is only checked
+	const value_t dt_s = ((dt * 24) * 60) * 60;
+	const index_t K = (index_t)dfm_if.size();
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if (K >= 256)
+#endif
+	for (index_t k = 0; k < K; k++)
+	{
+		const dfm_interface& face = dfm_if[k];
+		ms_well& w = *face.w;
+		const index_t h = w.well_head_idx;
+		const value_t *Xw = &X[h * n_vars], *vals = &op_vals_arr[h * n_ops], *ders = &op_ders_arr[h * n_ops * n_vars];
+		value_t *vel = w.phases_vels.data(), *der = w.phases_vels_ders.data();
+		if (!w.dfm.native)
+			dfm_if_status[k] = w.dfm.check_face(face.m, vel, der);
+		else if (!(w.dfm.level & POL_ACCEL))
+			dfm_if_status[k] = w.dfm.evaluate_face(face.m, Xw, vals, ders, dt_s, w.dfm.level, vel, der);
+		else if (face.m == 0)
+			dfm_if_status[k] = w.dfm.evaluate_fi(Xw, vals, ders, dt_s, w.dfm.level, vel, der);
+		else
+			dfm_if_status[k] = DFM_OK;
+	}
+
+	// pass 2, serial in the order of wells: a native well whose evaluation at an implicit level failed drops one level
+	// at a time for the rest of the attempt (F|C|A to F|C to 0, F|A to F to 0) and is evaluated again face by face,
+	// against the same flow_sign, until it succeeds or fails the closed form; any other failed well fails the assembly
+	for (size_t i = 0; i + 1 < dfm_well_if_start.size(); i++)
+	{
+		const index_t k0 = dfm_well_if_start[i], k1 = dfm_well_if_start[i + 1];
+		uint8_t status = DFM_OK;
+		for (index_t k = k0; k < k1; k++)
+			status |= dfm_if_status[k];
+		if (status == DFM_OK)
+			continue;
+		ms_well& w = *dfm_if[k0].w;
+		const index_t h = w.well_head_idx;
+		const value_t *Xw = &X[h * n_vars], *vals = &op_vals_arr[h * n_ops], *ders = &op_ders_arr[h * n_ops * n_vars];
+		while (status != DFM_OK && w.dfm.native && w.dfm.fallback && w.dfm.level != 0)
+		{
+			w.dfm.level = dfm_fallback_level(w.dfm.level), w.dfm.n_fallback++, status = DFM_OK;
+			for (index_t k = k0; k < k1; k++)
+				status |= dfm_if_status[k] = w.dfm.evaluate_face(dfm_if[k].m, Xw, vals, ders, dt_s, w.dfm.level,
+					w.phases_vels.data(), w.phases_vels_ders.data());
+		}
+		if (status != DFM_OK)
+			rc = -2;
+	}
+	dfm_timer->stop();
+	return rc;
+}
+
+void engine_base::commit_dfm_iterate()
+{
+	for (ms_well* w : wells)
+		if (w->ms_type == ms_well::MS_Type::DFM && w->dfm.native)
+			w->dfm.commit_iterate();
+}
+
+void engine_base::add_dfm_nonlocal()
+{
+	if (dfm_if.empty())
+		return;
+	dfm_timer->start();
+	for (ms_well* w : wells)
+		if (w->ms_type == ms_well::MS_Type::DFM && w->dfm.dense && (w->dfm.level & POL_ACCEL))
+			w->dfm.add_nonlocal(Jacobian->get_values(), Jacobian->get_diag_ind() + w->well_head_idx);
+	dfm_timer->stop();
+}
+
+void engine_base::dfm_row_velocities(index_t k, bool forward, index_t nph, value_t* vel, value_t* dvel) const
+{
+	const dfm_interface& face = dfm_if[k];
+	const index_t n_if = face.w->num_segments - 1, n_ders = 2 * n_vars;
+	for (index_t p = 0; p < nph; p++)
+	{
+		const value_t v = face.w->phases_vels[p * n_if + face.m];
+		const value_t* d = &face.w->phases_vels_ders[(p * n_if + face.m) * n_ders];
+		vel[p] = forward ? -v : v;
+		for (index_t c = 0; c < n_ders; c++)
+			dvel[p * n_ders + c] = forward ? -d[c] : d[c];
+	}
 }
 
 // Extracted from engine_base::init_base<N_VARS> (the block ran under
@@ -1708,7 +1891,7 @@ engine_base::calc_newton_residual_L1()
 	}
 	for (int c = 0; c < n_vars; c++)
 	{
-		residual = std::max(residual, fabs(res[c]) / safe_denominator(norm[c]));
+		residual = nan_max(residual, fabs(res[c]) / safe_denominator(norm[c]));
 	}
 
 	return residual;
@@ -1731,7 +1914,7 @@ engine_base::calc_newton_residual_L2()
 	}
 	for (int c = 0; c < n_vars; c++)
 	{
-		residual = std::max(residual, sqrt(res[c] / safe_denominator(norm[c])));
+		residual = nan_max(residual, sqrt(res[c] / safe_denominator(norm[c])));
 	}
 
 	return residual;
@@ -1748,7 +1931,7 @@ engine_base::calc_newton_residual_Linf()
 		for (int c = 0; c < n_vars; c++)
 		{
 			norm = PV[i] * op_vals_arr[i * n_ops + c];
-			residual = std::max(residual, fabs(RHS[i * n_vars + c]) / safe_denominator(norm));
+			residual = nan_max(residual, fabs(RHS[i * n_vars + c]) / safe_denominator(norm));
 		}
 	}
 
@@ -1791,7 +1974,7 @@ engine_base::calc_well_residual_L1()
 
 	for (int v = 0; v < n_vars; v++)
 	{
-		residual = std::max(residual, fabs(res[v]) / safe_denominator(norm[v]));
+		residual = nan_max(residual, fabs(res[v]) / safe_denominator(norm[v]));
 	}
 
 	return residual;
@@ -1836,7 +2019,7 @@ engine_base::calc_well_residual_L2()
 
 	for (int v = 0; v < n_vars; v++)
 	{
-		residual_epm_well = std::max(residual_epm_well, sqrt(res[v] / safe_denominator(norm[v])));
+		residual_epm_well = nan_max(residual_epm_well, sqrt(res[v] / safe_denominator(norm[v])));
 	}
 
 	return residual_epm_well;
@@ -1862,13 +2045,13 @@ engine_base::calc_well_residual_Linf()
 
 				value_t denom = PV[w->well_body_idx + i_w] * av_op[v];
 				res = fabs(RHS[(w->well_body_idx + i_w) * n_vars + v]) / safe_denominator(denom);
-				residual = std::max(residual, res);
+				residual = nan_max(residual, res);
 			}
 
 		for (int v = 0; v < n_vars; v++)
 		{
 			res = fabs(RHS[w->well_head_idx * n_vars + v]);
-			residual = std::max(residual, res);
+			residual = nan_max(residual, res);
 		}
 	}
 
@@ -1940,7 +2123,7 @@ engine_base::calc_coupled_well_reservoir_residual(int method)
 		}
 		for (int c = 0; c < n_vars; c++)
 		{
-			residual = std::max(residual, sqrt(res[c] / safe_denominator(norm[c])));
+			residual = nan_max(residual, sqrt(res[c] / safe_denominator(norm[c])));
 		}
 	}
 	else if (method == 2)   // Method 2 (Infinity norm)
@@ -1954,7 +2137,7 @@ engine_base::calc_coupled_well_reservoir_residual(int method)
 			{
 				for (int c = 0; c < n_vars; c++)
 				{
-					max_res = std::max(max_res, std::abs(RHS[i * n_vars + c]));
+					max_res = nan_max(max_res, std::abs(RHS[i * n_vars + c]));
 				}
 			}
 		}
@@ -1968,7 +2151,7 @@ engine_base::calc_coupled_well_reservoir_residual(int method)
 					{
 						for (int c = 0; c < n_vars; c++)
 						{
-							max_res = std::max(max_res, std::abs(RHS[i * n_vars + c]));
+							max_res = nan_max(max_res, std::abs(RHS[i * n_vars + c]));
 						}
 					}
 				}
@@ -3216,7 +3399,9 @@ int engine_base::prepare_assembly(value_t deltat)
 int engine_base::finish_assembly(value_t deltat)
 {
 	timer->node["jacobian assembly"].start();
+	const int rc = evaluate_dfm_wells(deltat);
 	assemble_jacobian_array(deltat, X, Jacobian, RHS);
+	add_dfm_nonlocal();
 
 	//Jacobian->write_matrix_to_file("jac_tpfa.txt");
 
@@ -3230,7 +3415,7 @@ int engine_base::finish_assembly(value_t deltat)
 #endif
 
 	timer->node["jacobian assembly"].stop();
-	return 0;
+	return rc;
 }
 
 int engine_base::solve_linear_equation()
@@ -3288,6 +3473,8 @@ int engine_base::solve_linear_equation()
 
 int engine_base::post_newtonloop(value_t deltat, value_t time, index_t converged)
 {
+	for (ms_well* w : wells)
+		w->dfm.lag_valid = false;
 	if (!converged)
 	{
 		X = Xn;
@@ -3328,6 +3515,7 @@ int engine_base::post_newtonloop(value_t deltat, value_t time, index_t converged
 		if (keep_host_op_vals_n_mirror)
 			op_vals_arr_n = op_vals_arr;
 		t = time + deltat;
+		n_accepted_steps++;
 
 		// adjoint method
 		if (opt_history_matching)

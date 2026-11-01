@@ -75,17 +75,8 @@ public:
   // Define extra class property stoichiometric coefficient of the reaction (now hard coded, but has to become input?, maybe required to be placed somewhere else?):
   std::vector<index_t> stoich_coef;
 
-  // Phase velocities at all connections including DFM wells
-  std::vector<value_t> one_way_phase_vels;
-  std::vector<value_t> phase_vels;
-  std::vector<value_t> phases_vels;
-
-  // Derivatives of phase velocities at all connections including DFM wells
-  const static uint8_t vel_der_size = N_VARS * 2;   // multiplied by 2 because velocity at connection is differentiated with respect to primary vars of two adjacent blocks
-  std::vector<value_t> one_way_phase_vels_ders;
-  std::vector<value_t> two_way_phase_vels_ders;
-  std::vector<value_t> phase_vels_ders;
-  std::vector<value_t> phases_vels_ders;
+  // derivatives of a DFM velocity per phase and interface: with respect to the primary vars of its two segments
+  const static uint8_t vel_der_size = N_VARS * 2;
 
   // number of variables per jacobian matrix block
   const static uint16_t N_VARS_SQ = N_VARS * N_VARS;
@@ -127,8 +118,6 @@ public:
   //double calc_newton_residual();
 
   int adjoint_gradient_assembly(value_t dt, std::vector<value_t>& X, csr_matrix_base* jacobian, std::vector<value_t>& RHS);
-
-  void update_two_way_phase_vels_and_ders();
 
   void apply_thermal_var_correction(std::vector<value_t>& X, std::vector<value_t>& dX) override;
 

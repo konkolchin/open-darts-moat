@@ -349,12 +349,14 @@ class UpstreamRampUpRate(RampUpRate):
 
         This is the inlet momentum term used by the DFM pipe momentum equation.
         It is evaluated from the properties of the upstream node, not
-        from the receiving pipe segment.
+        from the receiving pipe segment. Its terms by phase name are left in
+        ``phase_momentum_fluxes``.
         """
         rate = self.current_rate if molar_rate is None else molar_rate
         mw = np.asarray(property_container.Mw)
         mass_rate = float(np.sum(rate * self.composition * mw) / (24.0 * 60.0 * 60.0))
 
+        self.phase_momentum_fluxes = {}
         if mass_rate == 0.0:
             return 0.0
 
@@ -365,7 +367,10 @@ class UpstreamRampUpRate(RampUpRate):
                 self.temperature,
                 self.composition,
             )
-            return mass_rate**2 / (rho * pipe_internal_area)
+            flux = self.phase_momentum_fluxes[phase_name] = mass_rate**2 / (
+                rho * pipe_internal_area
+            )
+            return flux
 
         upstream_phase_props, _ = self._evaluate_upstream_phase_props(
             property_container,
@@ -398,8 +403,9 @@ class UpstreamRampUpRate(RampUpRate):
                 raise ValueError(
                     f"Upstream phase {phase_name} saturation must be positive."
                 )
-            momentum_flux += phase_mass_rate**2 / (
+            flux = self.phase_momentum_fluxes[phase_name] = phase_mass_rate**2 / (
                 density * saturation * pipe_internal_area
             )
+            momentum_flux += flux
 
         return momentum_flux

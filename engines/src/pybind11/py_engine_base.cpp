@@ -8,6 +8,23 @@ namespace py = pybind11;
 
 #include "conn_mesh.h"
 
+// Copy of an index array. The shape constructor takes the strides from sizeof(index_t); the count constructor takes
+// them from the dtype, whose itemsize this pybind11 reads as 0 under numpy 2.
+static py::array_t<index_t> index_copy(const std::vector<index_t>& v)
+{
+	return py::array_t<index_t>(std::vector<py::ssize_t>{ (py::ssize_t)v.size() }, v.data());
+}
+
+// [K, 3] interface m and the blocks of its segments m and m + 1 of every DFM interface
+static py::array_t<index_t> dfm_if_array(const engine_base& e)
+{
+	py::array_t<index_t> out({ (py::ssize_t)e.dfm_if.size(), (py::ssize_t)3 });
+	auto r = out.mutable_unchecked<2>();
+	for (py::ssize_t k = 0; k < r.shape(0); k++)
+		r(k, 0) = e.dfm_if[k].m, r(k, 1) = e.dfm_if[k].a, r(k, 2) = e.dfm_if[k].b;
+	return out;
+}
+
 void pybind_engine_base (py::module &m)
 {
 	auto cls = py::class_<engine_base>(m, "engine_base", "Base simulator engine class");
@@ -48,6 +65,16 @@ void pybind_engine_base (py::module &m)
 	   .def_readwrite("Xn", &engine_base::Xn) \
 	   .def_readwrite("RHS", &engine_base::RHS) \
 	   .def_readwrite("t", &engine_base::t) \
+	   .def_readonly("n_accepted_steps", &engine_base::n_accepted_steps, "Number of timesteps the engine has accepted (post_newtonloop)") \
+	   .def_property_readonly("dfm_if", &dfm_if_array, "Copy of the [K, 3] interface m, upper and lower block of the DFM interfaces, in the order of wells") \
+	   .def_property_readonly("dfm_well_if_start", [](const engine_base& e) { return index_copy(e.dfm_well_if_start); }, \
+			"Copy of the start of each DFM well in dfm_if") \
+	   .def_property_readonly("dfm_slot", [](const engine_base& e) { return index_copy(e.dfm_slot); }, \
+			"Copy of the interface in dfm_if of each connection from dfm_slot_base on, -2 for a coupling-only connection " \
+			"of a dense DFM well, or -1") \
+	   .def_readonly("dfm_slot_base", &engine_base::dfm_slot_base, "Connection index of the first well row") \
+	   .def("commit_dfm_iterate", &engine_base::commit_dfm_iterate, \
+			"Commit the flow signs of the last DFM evaluation, the reference of the implicit momentum presets' safeguard") \
 	   .def_readwrite("n_solid", &engine_base::n_solid) \
 	   .def_readwrite("state_spec", &engine_base::state_spec) \
 	   .def_readwrite("op_vals_arr", &engine_base::op_vals_arr) \

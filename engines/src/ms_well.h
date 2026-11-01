@@ -9,6 +9,7 @@
 #include "globals.h"
 #include "well_controls.h"
 #include "evaluator_iface.h"
+#include "dfm_well.h"
 
 // Does not seem to be needed
 // class csr_matrix_base;
@@ -98,8 +99,6 @@ public:
 
     int calc_rates(std::vector<value_t>& X, std::vector<value_t>& op_vals_arr, std::unordered_map<std::string, std::vector<value_t>>& time_data);
 
-    int calc_rates_velocity(std::vector<value_t>& X, std::vector<value_t>& op_vals_arr, std::unordered_map<std::string, std::vector<value_t>>& time_data, index_t n_blocks);
-
     void addSegment();
 
     bool isProducer() const { return (well_type == WellType::PRODUCER); }
@@ -129,7 +128,6 @@ public:
     index_t well_head_idx;        // index of the wellhead segment, where well controls apply
     index_t well_body_idx;        // index of the well segment right below the wellhead segment
     index_t well_bottom_idx;      // index of the well bottom segment
-    index_t well_head_conn_idx;   // index of the connection between the two well segments at the top of the well (for EPM wells, connection is between the ghost segment and the lower segment)
 
     std::vector<std::tuple<index_t, index_t, value_t, value_t>> perforations;
     bool with_lateral_heat_transfer = false;   // only used for a DFM well. If true, lateral heat transfer between the DFM well segments and reservoir blocks is considered.
@@ -140,8 +138,9 @@ public:
 
     std::vector<value_t> init_state;
 
-    std::vector<value_t> phases_vels;        // phases velocities used for a DFM well
-    std::vector<value_t> phases_vels_ders;   // phases velocities derivatives used for a DFM well
+    std::vector<value_t> phases_vels;        // [nph * n_if] phase velocities of a DFM well at its interfaces, phase-major [m/day]
+    std::vector<value_t> phases_vels_ders;   // [nph * n_if * 2 * n_vars] their derivatives, [phase][interface][upper | lower segment][var]
+    dfm_well dfm;                            // drift-flux-model data of a DFM well
 
     std::vector<value_t> well_ctrl_ops;
     operator_set_evaluator_iface* well_ctrl_etor;

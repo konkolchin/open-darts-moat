@@ -278,6 +278,7 @@ class DartsModel:
                     "A model with DFM wells must derive from "
                     "darts.models.dfm_model.DFMWellModel instead of DartsModel."
                 )
+            self._set_dense_dfm_wells()
 
         # Initialize physics and Engine object
         assert self.physics is not None, "Physics object has not been defined"

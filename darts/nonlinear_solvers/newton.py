@@ -293,12 +293,18 @@ class NewtonSolver(NonlinearSolver):
             try:
                 # Assemble Jacobian and residual of reservoir and well blocks
                 if model.has_dfm_well:
-                    model.assemble_dfm_linear_system(dt, t, i)
+                    rc = model.assemble_dfm_linear_system(dt, t, i)
                 else:
-                    engine.assemble_linear_system(dt)
+                    rc = engine.assemble_linear_system(dt)
+                if rc == -2:
+                    raise RecoverableEvaluationError(
+                        f"DFM well evaluation failed (status {rc})"
+                    )
 
                 # apply RHS flux
                 model.apply_rhs_flux(dt, t)
+                if model.has_dfm_well:
+                    model.commit_dfm_iterate()
             except RecoverableEvaluationError as err:
                 self._abort_recoverable(err)
                 break
@@ -387,9 +393,19 @@ class NewtonSolver(NonlinearSolver):
         # End of newton loop: the convergence decision is made here and the
         # engine only commits (converged) or rolls back (failed) its state.
         converged = self.converged()
+        if converged and model.has_dfm_well:
+            # the accepted DFM pipe states are evaluated before the engine commits
+            # the timestep, so that an evaluation failure there fails it
+            try:
+                model.stage_dfm_accept()
+            except RecoverableEvaluationError as err:
+                self._abort_recoverable(err)
+                converged = self.converged()
         if not converged:
             write_to_log(self._failure_message(dt))
         converged = engine.post_newtonloop(dt, t, converged)
+        if converged and model.has_dfm_well:
+            model.accept_pipe_states()
         self.stats.update(converged, status)
         if converged and not engine.opt_history_matching:
             engine.print_timestep(

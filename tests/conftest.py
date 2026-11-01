@@ -1,13 +1,17 @@
-"""Shared fixtures for the pure-Python nonlinear-solver unit tests.
+"""Shared fixtures for the unit tests.
 
 The nonlinear driver (``darts.nonlinear_solvers``) only lazily imports the
 compiled ``darts.engines`` (for the residual-norm/chop enum constants synced in
 ``sync_to_engine``), so the Newton loop can be exercised against a Python
 ``FakeEngine`` that records the driver's calls and returns scripted residuals /
 linear-solve return codes -- no compiled simulator needed for the control flow.
+``dfm_model`` builds a public DFM model with the compiled simulator.
 """
 
+import importlib.util
+import shutil
 from collections import defaultdict
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -191,6 +195,9 @@ class FakeModel:
     def apply_rhs_flux(self, dt, t):
         pass
 
+    def commit_dfm_iterate(self):
+        pass
+
 
 @pytest.fixture
 def make_newton():
@@ -237,5 +244,44 @@ def make_mechanics():
         solver = solver_cls(spec if spec is not None else NewtonSpec())
         solver.bind(model)
         return solver, model, engine, log
+
+    return _make
+
+
+@pytest.fixture
+def dfm_model(tmp_path, monkeypatch):
+    """Factory: the vertical model of ``models/dfm_well``, initialized on the CPU in a
+    new copy of its folder.
+
+    ``make(days=0, **pipe_kw)`` passes ``pipe_kw`` to every ``Pipe`` and runs the
+    model for ``days`` without output.
+    """
+    from darts.engines import redirect_darts_output
+    from darts.pipes.pipe import Pipe
+
+    source = Path(__file__).resolve().parents[1] / "models" / "dfm_well"
+    source = source / "2ph_2comp_isothermal_dfm_vertical_well_vs_olga"
+    init = Pipe.__init__
+    copies = []
+
+    def _make(days=0, **pipe_kw):
+        work = tmp_path / f"vertical_{len(copies)}"
+        copies.append(work)
+        shutil.copytree(source, work)
+        monkeypatch.chdir(work)
+        monkeypatch.setattr(
+            Pipe, "__init__", lambda self, *a, **kw: init(self, *a, **{**kw, **pipe_kw})
+        )
+        spec = importlib.util.spec_from_file_location("dfm_vertical", work / "model.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        redirect_darts_output("run.log")
+        m = module.Model()
+        m.init(platform="cpu")
+        m.set_output()
+        if days:
+            off = dict(save_well_data_after_run=False, save_reservoir_data=False)
+            m.run(days, save_well_data=False, verbose=0, **off)
+        return m
 
     return _make

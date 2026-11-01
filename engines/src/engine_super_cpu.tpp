@@ -36,6 +36,10 @@ int engine_super_cpu<NC, NP, THERMAL>::init(conn_mesh *mesh_, std::vector<ms_wel
   // prepare dg_dx_n_temp for adjoint method
   if (opt_history_matching)
   {
+    // the adjoint assembly has no DFM well terms
+    for (const ms_well *w : well_list_)
+      if (w->ms_type == ms_well::MS_Type::DFM)
+        throw std::runtime_error("DFM well " + w->name + " does not support the adjoint method (opt_history_matching)");
 
     if (!dg_dx_n_temp)
     {
@@ -49,17 +53,15 @@ int engine_super_cpu<NC, NP, THERMAL>::init(conn_mesh *mesh_, std::vector<ms_wel
 
   engine_base::init_base<N_VARS>(mesh_, well_list_, acc_flux_op_set_list_, thermal_var_etor_, params_, timer_);
   this->expose_jacobian();
+  init_dfm_wells(NP, dfm_layout{N_VARS, N_OPS, SAT_OP, GRAV_OP, PRES_OP, P_VAR, TEMP_OP, ENTH_OP, DENS_OP});
 
-  // Initialize phase velocities at all connections including DFM wells
-  one_way_phase_vels.resize(mesh_->n_conns / 2);
-  phase_vels.resize(mesh_->n_conns);
-  phases_vels.resize(mesh_->n_conns * NP);   // velocities are stored phase-wise
-
-  // Initialize derivatives of phase velocities at all connections including DFM wells
-  one_way_phase_vels_ders.resize(mesh_->n_conns / 2 * vel_der_size);
-  two_way_phase_vels_ders.resize(mesh_->n_conns * vel_der_size);
-  phase_vels_ders.resize(mesh_->n_conns * vel_der_size);
-  phases_vels_ders.resize(mesh_->n_conns * vel_der_size * NP);   // velocities derivatives are stored phase-wise
+  // the well control equations fill the diagonal block of the wellhead row and the body block that follows it
+  for (const ms_well* w : wells)
+  {
+      const index_t h = w->well_head_idx, d = Jacobian->get_diag_ind()[h];
+      if (d + 1 >= Jacobian->get_rows_ptr()[h + 1] || Jacobian->get_cols_ind()[d + 1] != h + 1)
+          throw std::runtime_error("The body block of well " + w->name + " does not follow its wellhead block in the Jacobian");
+  }
 
   if constexpr (THERMAL)
   {
@@ -140,11 +142,6 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
 
     // fill fourier_fluxes with zeros
     std::fill(fourier_fluxes.begin(), fourier_fluxes.end(), 0.0);
-
-    if (mesh->has_dfm_well)
-    {
-        update_two_way_phase_vels_and_ders();
-    }
 
     CFL_max = 0;
 
@@ -294,7 +291,22 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
             if (i == j)
                 continue;
 
-            bool DFM_conn = mesh->is_dfm_conn[conn_idx];
+            // DFM connections join two segments of one DFM well, so reservoir rows skip the lookup
+            const index_t dfm_k = i >= n_res_blocks ? dfm_slot[conn_idx - dfm_slot_base] : -1;
+            if (dfm_k == -2)   // a coupling-only connection of a dense DFM well: add_dfm_nonlocal fills its block
+            {
+                conn_idx++;
+                continue;
+            }
+            const bool DFM_conn = dfm_k >= 0;
+            value_t dfm_vel[NP], dfm_dvel[NP * vel_der_size];   // velocities of this row, [upper | lower] derivatives
+            // dense DFM well: d(residual of row i)/d(phase velocity of the interface) [p][equation] for add_dfm_nonlocal
+            value_t* dfm_u = nullptr;
+            if (DFM_conn)
+            {
+                dfm_row_velocities(dfm_k, i < j, NP, dfm_vel, dfm_dvel);
+                dfm_u = dfm_if[dfm_k].w->dfm.fi_u(dfm_if[dfm_k].m, i > j);
+            }
 
             // fluxes for current connection
             if (enabled_flux_output)
@@ -365,7 +377,7 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                 }
                 else if (DFM_conn)
                 {
-                    phase_p_diff = phases_vels[p * n_conns + conn_idx];   // value of phase_p_diff is not important, only its sign is used for DFM connections
+                    phase_p_diff = dfm_vel[p];   // value of phase_p_diff is not important, only its sign is used for DFM connections
                 }
 
                 phase_fluxes[p] = 0.0;
@@ -392,7 +404,7 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                     else if (DFM_conn)
                     {
                         // calculate phase volumetric rate at DFM well connection
-                        value_t phase_velocity = phases_vels[p * n_conns + conn_idx];
+                        value_t phase_velocity = dfm_vel[p];
 
                         phase_volumetric_rate = tran[conn_idx] * op_vals_arr[i * N_OPS + SAT_OP + p] * phase_velocity;
 
@@ -404,8 +416,8 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
 
                             index_t a = (i < j) ? 0 : N_VARS;
                             index_t b = (i < j) ? N_VARS : 0;
-                            phase_velocity_der_i = phases_vels_ders[p * n_conns * vel_der_size + conn_idx * vel_der_size + a + v];
-                            phase_velocity_der_j = phases_vels_ders[p * n_conns * vel_der_size + conn_idx * vel_der_size + b + v];
+                            phase_velocity_der_i = dfm_dvel[p * vel_der_size + a + v];
+                            phase_velocity_der_j = dfm_dvel[p * vel_der_size + b + v];
 
                             phase_vol_rate_der_i[v] = tran[conn_idx] * (op_ders_arr[(i * N_OPS + SAT_OP + p) * N_VARS + v] * phase_velocity + op_vals_arr[i * N_OPS + SAT_OP + p] * phase_velocity_der_i);
                             phase_vol_rate_der_j[v] = tran[conn_idx] * op_vals_arr[i * N_OPS + SAT_OP + p] * phase_velocity_der_j;
@@ -433,6 +445,10 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                         {
                             RHS[i * N_VARS + c] -= dt * phase_volumetric_rate * op_vals_arr[i * N_OPS + GRAV_OP + p] * cell_spe[i];
                         }
+                        // linear in the row velocity at this upwind choice; the row velocity is -v in the upper segment
+                        if (dfm_u)
+                            dfm_u[p * N_VARS + c] = (i < j ? 1.0 : -1.0) * (tran[conn_idx] * op_vals_arr[i * N_OPS + SAT_OP + p]) *
+                                (THERMAL && c == NE - 1 ? c_flux_coef + dt * op_vals_arr[i * N_OPS + GRAV_OP + p] * cell_spe[i] : c_flux_coef);
 
                         for (uint8_t v = 0; v < N_VARS; v++)
                         {
@@ -492,7 +508,7 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                     else if (DFM_conn)
                     {
                         // calculate phase volumetric rate at DFM well connection
-                        value_t phase_velocity = phases_vels[p * n_conns + conn_idx];
+                        value_t phase_velocity = dfm_vel[p];
 
                         phase_volumetric_rate = tran[conn_idx] * op_vals_arr[j * N_OPS + SAT_OP + p] * phase_velocity;
 
@@ -504,8 +520,8 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
 
                             index_t a = (i < j) ? 0 : N_VARS;
                             index_t b = (i < j) ? N_VARS : 0;
-                            phase_velocity_der_i = phases_vels_ders[p * n_conns * vel_der_size + conn_idx * vel_der_size + a + v];
-                            phase_velocity_der_j = phases_vels_ders[p * n_conns * vel_der_size + conn_idx * vel_der_size + b + v];
+                            phase_velocity_der_i = dfm_dvel[p * vel_der_size + a + v];
+                            phase_velocity_der_j = dfm_dvel[p * vel_der_size + b + v];
 
                             phase_vol_rate_der_i[v] = tran[conn_idx] * op_vals_arr[j * N_OPS + SAT_OP + p] * phase_velocity_der_i;
                             phase_vol_rate_der_j[v] = tran[conn_idx] * (op_ders_arr[(j * N_OPS + SAT_OP + p) * N_VARS + v] * phase_velocity + op_vals_arr[j * N_OPS + SAT_OP + p] * phase_velocity_der_j);
@@ -533,6 +549,9 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                         {
                             RHS[i * N_VARS + c] -= dt * phase_volumetric_rate * op_vals_arr[j * N_OPS + GRAV_OP + p] * cell_spe[j];
                         }
+                        if (dfm_u)
+                            dfm_u[p * N_VARS + c] = (i < j ? 1.0 : -1.0) * (tran[conn_idx] * op_vals_arr[j * N_OPS + SAT_OP + p]) *
+                                (THERMAL && c == NE - 1 ? c_flux_coef + dt * op_vals_arr[j * N_OPS + GRAV_OP + p] * cell_spe[j] : c_flux_coef);
 
                         for (uint8_t v = 0; v < N_VARS; v++)
                         {
@@ -887,8 +906,10 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
   {
       if (w->control.get_well_control_type() > well_control_iface::WellControlType::NONE)
       {
-          value_t* jac_well_head = &(jacobian->get_values()[jacobian->get_rows_ptr()[w->well_head_idx] * n_vars * n_vars]);
-          w->add_to_jacobian(dt, X, jac_well_head, RHS);
+          // the control equations replace the whole wellhead row; they fill its diagonal block and the body block after it
+          const index_t h = w->well_head_idx;
+          std::fill(Jac + rows[h] * N_VARS_SQ, Jac + rows[h + 1] * N_VARS_SQ, 0.0);
+          w->add_to_jacobian(dt, X, Jac + diag_ind[h] * N_VARS_SQ, RHS);
       }
   }
 
@@ -901,49 +922,6 @@ int engine_super_cpu<NC, NP, THERMAL>::adjoint_gradient_assembly(value_t dt, std
   // Body shared with engine_super_gpu -- see engine_super_adjoint.hpp.
   return super_engine_adjoint_assembly(*this, dt, X, jacobian, RHS);
 };
-
-/**
- * @brief Update two-way phase velocities and their corresponding derivatives based on the new phase velocities and derivatives for DFM wells.
- *
- * This function is only applicable when at least one DFM well exists.
- *
- * @return void.
- */
-template <uint8_t NC, uint8_t NP, bool THERMAL>
-void engine_super_cpu<NC, NP, THERMAL>::update_two_way_phase_vels_and_ders()
-{
-    for (uint8_t p = 0; p < NP; p++)
-    {
-        for (ms_well* w : wells)
-        {
-            if (w->ms_type == ms_well::MS_Type::DFM)
-            {
-                const size_t well_n_conns = w->num_segments - 1;
-
-                std::vector<value_t> well_phase_vels(well_n_conns);
-                std::vector<value_t> well_phase_vels_ders(well_n_conns * vel_der_size);
-
-                // Get the velocities of the phase in the DFM well (DFM phase velocities and derivatives are evaluated in Python)
-                std::copy_n(w->phases_vels.begin() + p * well_n_conns, well_n_conns, well_phase_vels.begin());
-                std::copy_n(w->phases_vels_ders.begin() + p * well_n_conns * vel_der_size, well_n_conns * vel_der_size, well_phase_vels_ders.begin());
-
-                // Update one-way phase velocities
-                std::copy(well_phase_vels.begin(), well_phase_vels.end(), one_way_phase_vels.begin() + w->well_head_conn_idx);
-
-                // Update one-way phase velocities derivatives
-                std::copy(well_phase_vels_ders.begin(), well_phase_vels_ders.end(), one_way_phase_vels_ders.begin() + w->well_head_conn_idx * vel_der_size);
-            }
-        }
-        // Reverse and sort one-way phase velocities
-        mesh->reverse_and_sort_one_way(one_way_phase_vels, phase_vels);
-        // Reverse and sort one-way phase velocities derivatives
-        mesh->reverse_and_sort_one_way<value_t, true>(one_way_phase_vels_ders, phase_vels_ders);
-
-        // Update the array containing velocities of all phases
-        std::copy(phase_vels.begin(), phase_vels.end(), phases_vels.begin() + p * mesh->n_conns);
-        std::copy(phase_vels_ders.begin(), phase_vels_ders.end(), phases_vels_ders.begin() + p * mesh->n_conns * vel_der_size);
-    }
-}
 
 template <uint8_t NC, uint8_t NP, bool THERMAL>
 void engine_super_cpu<NC, NP, THERMAL>::apply_thermal_var_correction(std::vector<value_t>& X, std::vector<value_t>& dX)

@@ -1,0 +1,45 @@
+# Opt-in DFM parity job (tests/dfm_trace.py). In one job it builds the wheel of the
+# merge base and the wheel of this pipeline, records the first 10 accepted steps of
+# every DFM scenario with each (the models of each tree, the harness of this one) and
+# compares the traces on raw bits; it depends on no artefact of another pipeline.
+#   DFM_PARITY "1"      -> fails on any raw-bit difference or failed recording
+#   DFM_PARITY "report" -> differences and failed recordings do not fail the job; the
+#                          comparator report is kept as an artefact
+dfm-parity:
+    stage: test
+    image: "${CI_REGISTRY_IMAGE}/linux-builder"
+    tags:
+        - linux
+    rules:
+        - if: $DFM_PARITY == "1" || $DFM_PARITY == "report"
+    needs: []
+    variables:
+        GIT_DEPTH: 0
+        OD_CMAKE_ARGS: "-D OPENDARTS_INTERPOLATOR_PROFILE=MINIMAL"
+    script:
+        - source /opt/conda/bin/activate
+        - TARGET="${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-development}"
+        - git fetch origin "$TARGET"
+        - rm -rf ../parity-base && git worktree prune
+        - git worktree add ../parity-base "$(git merge-base "origin/$TARGET" HEAD)"
+        - |
+          for side in base mr; do
+            tree=$([ "$side" = base ] && echo ../parity-base || echo "$CI_PROJECT_DIR")
+            conda create -n "parity-$side" python="$DEFAULT_PY_VER" --yes
+            conda activate "parity-$side"
+            (cd "$tree" && ./helper_scripts/build_darts_cmake.sh -c -w -m -j 8)
+            python tests/dfm_trace.py suite "parity/$side" --repeat 1 --max-steps 10 \
+                --timeout 900 --models-root "$tree/models/dfm_well" || [ "$DFM_PARITY" = report ]
+            conda deactivate
+          done
+        # the base env of the image has no numpy
+        - conda activate parity-mr
+        - python tests/dfm_trace.py compare parity/base parity/mr > parity_report.txt && rc=0 || rc=$?
+        - cat parity_report.txt
+        - if [ "$DFM_PARITY" = "1" ]; then exit "$rc"; fi
+    artifacts:
+        paths:
+            - parity_report.txt
+            - parity/*/*.log
+        when: always
+        expire_in: 1 week
