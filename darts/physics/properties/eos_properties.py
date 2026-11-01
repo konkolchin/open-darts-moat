@@ -77,7 +77,7 @@ class EoSDensity:
             )
             # In case of PX-flash, we need to evaluate PT-flash and properties for initialization
             if self.evaluate_PT_bool:
-                eos_results = self.flash_ev.f.get_pt_phase_properties(
+                eos_results = self.flash_ev.f.get_phase_properties(
                     flash_results=flash_results,
                     phase_idx=self.phase_idx,
                     calc_mass_density=True,
@@ -175,7 +175,7 @@ class EoSEnthalpy:
             )
             # In case of PX-flash, we need to evaluate PT-flash and properties for initialization
             if self.evaluate_PT_bool:
-                eos_results = self.flash_ev.f.get_pt_phase_properties(
+                eos_results = self.flash_ev.f.get_phase_properties(
                     flash_results=flash_results,
                     phase_idx=self.phase_idx,
                     calc_enthalpy=True,
@@ -273,7 +273,7 @@ class EoSFugacity:
             )
             # In case of PX-flash, we need to evaluate PT-flash and properties for initialization
             if self.evaluate_PT_bool:
-                eos_results = self.flash_ev.f.get_pt_phase_properties(
+                eos_results = self.flash_ev.f.get_phase_properties(
                     flash_results=flash_results,
                     phase_idx=self.phase_idx,
                     calc_fugacity=True,

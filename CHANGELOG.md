@@ -1,4 +1,6 @@
 # #.#.# [Future]
+- Physics:
+  - Restore PXFlash PT-initialization density, enthalpy and fugacity evaluation with the current darts-flash phase-property API. ([API migration](https://gitlab.com/open-darts/darts-flash/-/commit/9f0edb3fa3da54cf40aefdfe9a0769addd0e5851))
 - When the injection composition of a rate-controlled injector changes during a run (e.g. CO2/water switches in WAG), its complete wellhead state is reinitialized (pressure, composition and, in thermal models, temperature or enthalpy), preventing failures caused by a stale injector wellhead state during control switches ([!378](https://gitlab.com/open-darts/open-darts/-/merge_requests/378)). Changing only the injection temperature updates the temperature target enforced during Newton iterations, but does not automatically reinitialize the wellhead temperature or enthalpy in `X` and `Xn`. Single-component injectors also skip this automatic reinitialization.
 - Solvers:
   - DFM wells: the phase-velocity derivatives use the operators of the current Newton iterate, evaluated after the injector wellhead update, so DFM models need fewer Newton iterations ([!380](https://gitlab.com/open-darts/open-darts/-/merge_requests/380)).
