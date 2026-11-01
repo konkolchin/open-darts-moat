@@ -1,6 +1,4 @@
-import numpy as np
-
-from darts.engines import ms_well, timer_node, value_vector
+from darts.engines import ms_well, timer_node
 from darts.models.darts_model import DartsModel
 
 
@@ -10,7 +8,7 @@ class DFMPipeModel(DartsModel):
 
     In a DFM well (``ms_well.MS_Type.DFM``), the phase velocities at the segment
     interfaces come from a drift-flux model that a :class:`~darts.pipes.pipe.Pipe`
-    object evaluates in Python, one pipe per DFM well. In every assembly of the linear
+    object configures in Python and evaluates through its C++ runtime. In every assembly of the linear
     system, the Newton solver calls :meth:`assemble_dfm_linear_system`, which runs
     :meth:`update_dfm_well_vels_and_ders` after the engine has evaluated the operators
     of the current state, so these velocities and their derivatives reach the engine
@@ -39,6 +37,7 @@ class DFMPipeModel(DartsModel):
         """
         super().__init__()
         self.wells = {}
+        self.pipe_network = None
 
     def init(self, discr_type: str = "tpfa", platform: str = "cpu", *args, **kwargs):
         """
@@ -57,6 +56,16 @@ class DFMPipeModel(DartsModel):
         self.timer.node["simulation"].node["jacobian assembly"].node[
             "eval_dfm_vels_and_ders"
         ] = timer_node()
+
+    def reset(self):
+        """
+        Reset the engine and invalidate native pipe layouts and accepted history.
+        """
+        super().reset()
+        for pipe in self.wells.values():
+            pipe.invalidate_native()
+        if self.pipe_network is not None:
+            self.pipe_network.invalidate()
 
     def set_output(self, *args, **kwargs):
         """
@@ -84,8 +93,9 @@ class DFMPipeModel(DartsModel):
 
         prepare_assembly checks well constraints, updates wellhead states if needed,
         and evaluates the operators at the current state and their derivatives;
-        :meth:`update_dfm_well_vels_and_ders` then updates DFM velocities and their
-        derivatives; finally, residuals and Jacobian will be assembled in finish_assembly.
+        :meth:`update_dfm_well_vels_and_ders` then evaluates native DFM velocities and their
+        derivatives. ``finish_assembly`` assembles conservative transport, followed
+        by native equipment shaft-work residuals and endpoint derivatives.
 
         :param dt: Timestep size [day]
         :param t: Simulation time at the start of the timestep [day]
@@ -97,6 +107,11 @@ class DFMPipeModel(DartsModel):
             return
         self.update_dfm_well_vels_and_ders(dt, t, iter_counter)
         engine.finish_assembly(dt)
+        for well in self.reservoir.wells:
+            if well.ms_type == ms_well.MS_Type.DFM:
+                self.wells[well.name].apply_equipment_energy(engine, well, dt)
+        if self.pipe_network is not None:
+            self.pipe_network.apply_equipment_energy(dt)
 
     def update_dfm_well_vels_and_ders(self, dt: float, t: float, iter_counter: int):
         """
@@ -115,20 +130,15 @@ class DFMPipeModel(DartsModel):
         assembly_timer.start()
         dfm_timer.start()
         try:
+            if self.pipe_network is not None:
+                self.pipe_network.prepare(iter_counter)
             for w in self.reservoir.wells:
                 if w.ms_type == ms_well.MS_Type.DFM:
-                    start = w.well_head_idx * self.physics.n_vars
-                    stop = (w.well_head_idx + w.num_segments) * self.physics.n_vars
-
-                    Xn_dfm_well = np.asarray(self.physics.engine.Xn)[start:stop]
-                    X_dfm_well = np.asarray(self.physics.engine.X)[start:stop]
-                    well_phase_v, well_phase_v_d = self.wells[
-                        w.name
-                    ].eval_phase_vels_and_ders(
-                        Xn_dfm_well, X_dfm_well, dt, t, iter_counter
+                    self.wells[w.name].update_native(
+                        self.physics.engine, w, dt, t, iter_counter
                     )
-                    w.phases_vels = value_vector(well_phase_v)
-                    w.phases_vels_ders = value_vector(well_phase_v_d)
+            if self.pipe_network is not None:
+                self.pipe_network.evaluate(dt, t, iter_counter)
         finally:
             dfm_timer.stop()
             assembly_timer.stop()
@@ -147,3 +157,16 @@ class DFMPipeModel(DartsModel):
         for w in self.reservoir.wells:
             if w.ms_type == ms_well.MS_Type.DFM:
                 self.wells[w.name].accept_pipe_state()
+        if self.pipe_network is not None:
+            self.pipe_network.accept()
+
+    def apply_rhs_flux(self, dt: float, t: float):
+        """
+        Apply custom model sources and explicitly enabled native pipe injections.
+        """
+        super().apply_rhs_flux(dt, t)
+        for well in self.reservoir.wells:
+            if well.ms_type == ms_well.MS_Type.DFM:
+                self.wells[well.name].apply_prescribed_injections(
+                    self.physics.engine, dt, t
+                )

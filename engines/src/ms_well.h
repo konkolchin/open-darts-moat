@@ -140,6 +140,8 @@ public:
 
     std::vector<value_t> init_state;
 
+    std::vector<index_t> dfm_connection_indices; // explicit one-way mesh edge IDs in pipe order
+
     std::vector<value_t> phases_vels;        // phases velocities used for a DFM well
     std::vector<value_t> phases_vels_ders;   // phases velocities derivatives used for a DFM well
 

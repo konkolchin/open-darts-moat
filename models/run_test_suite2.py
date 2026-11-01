@@ -99,6 +99,8 @@ def run_testing(platform, overwrite, heavy_models, test_all_models):
             os.path.join('dfm_well', '2ph_2comp_isothermal_dfm_inclined_well_vs_olga'),
             # Closed-loop geothermal heat extraction through a U-shaped DFM well
             os.path.join('dfm_well', '1ph_1comp_u_shaped_well'),
+            # Single-phase thermal flow in an integrated surface-pipe, well, reservoir model with a pump
+            os.path.join('dfm_well', '1ph_1comp_coupled_surface_well_reservoir'),
         ]
 
     # Poromechanics. Every case runs the in-tree FS-CPR on the open-source

@@ -1,34 +1,29 @@
 import numpy as np
+from dartsflash.components import CompData
+from dartsflash.libflash import EoS, NegativeFlash
+from dartsflash.mixtures import DARTSFlash, Mixture
 
-from darts.models.dfm_pipe_model import DFMPipeModel
 from darts.engines import ms_well, value_vector
-from darts.nonlinear_solvers import NewtonSolver, ChopSpec
-
-from darts.reservoirs.struct_radial_reservoir import StructRadialReservoir
-
+from darts.models.dfm_pipe_model import DFMPipeModel
+from darts.nonlinear_solvers import ChopSpec, NewtonSolver
 from darts.physics.base.physics import PhysicsBase
-from darts.physics.eos_physics import EoSPhysics
 from darts.physics.base.property_container import PropertyContainer
-
-from darts.physics.properties.basic import PhaseRelPerm, ConstFunc
+from darts.physics.eos_physics import EoSPhysics
+from darts.physics.properties.basic import PhaseRelPerm
 from darts.physics.properties.density import Garcia2001
 from darts.physics.properties.eos_properties import EoSDensity
 from darts.physics.properties.viscosity import Fenghour1998, Islam2012
-
-from dartsflash.libflash import EoS, NegativeFlash
-from dartsflash.components import CompData
-from dartsflash.mixtures import DARTSFlash, Mixture
-
 from darts.pipes.define_pipe_geometry import PipeGeometry
+from darts.physics.properties.interfacial_tension import IFT_multicomponent_MCM
 from darts.pipes.linear_dfm_well_ipr import (
     LinearDFMWellIPR,
     LinearDFMWellIPRConnection,
     PI_Type,
 )
+from darts.pipes.pipe import Pipe
 from darts.pipes.set_initial_conditions import SingleAmbientTemperature
 from darts.pipes.upstream_ramp_up_rate import UpstreamRampUpRate
-from darts.pipes.pipe import Pipe
-from darts.pipes.interfacial_tension import IFT_multicomponent_MCM
+from darts.reservoirs.struct_radial_reservoir import StructRadialReservoir
 
 
 class Model(DFMPipeModel):
@@ -195,12 +190,12 @@ class Model(DFMPipeModel):
                                           composition=inj_phase_comp, pressure=pipe_head_pressure,
                                           temperature=ambient_temperature, phase_name=inj_phase_name, verbose=verbose,
                                           )
-        # The following dict will be used in set_rhs_flux and pipe velocity evaluation
+        # Prescribed injection drives native component residuals and pipe momentum
         source_sinks = {"RampUpRate1": ramp_up_rate}
 
         # %% Store well props
         self.wells = {'I1': Pipe('I1', well_1_geometry, self.physics, self.reservoir, well_1_initial_conditions,
-                                 source_sinks=source_sinks, verbose=verbose)}
+                                 source_sinks=source_sinks, native_source_residuals=True, verbose=verbose)}
 
         self.reservoir.add_well(well_1_name, well_1_ms_type, well_geometry=well_1_geometry)
 
@@ -232,21 +227,3 @@ class Model(DFMPipeModel):
     def apply_rhs_flux(self, dt: float, t: float):
         super().apply_rhs_flux(dt, t)
         self.linear_ipr.apply(dt=dt, t=t)
-
-    def set_rhs_flux(self, t: float = None) -> np.ndarray:
-        inj_comp = self.wells["I1"].source_sinks["RampUpRate1"].inj_fluid_props["composition"]
-
-        # Get updated ramp-up injection rate (rate is updated in pipe.py)
-        inj_rate = self.wells["I1"].source_sinks["RampUpRate1"].current_rate
-
-        component_rate = inj_rate * inj_comp
-
-        inj_segment_idx = self.wells["I1"].source_sinks["RampUpRate1"].segment_idx
-
-        inj_rates = component_rate
-
-        rhs_flux = np.zeros(self.reservoir.mesh.n_blocks * self.physics.n_vars)
-        well_head_start_idx = (self.reservoir.mesh.n_res_blocks + inj_segment_idx) * self.physics.n_vars
-        rhs_flux[well_head_start_idx:well_head_start_idx + self.physics.n_vars:] = - inj_rates
-
-        return rhs_flux

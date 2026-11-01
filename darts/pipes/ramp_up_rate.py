@@ -1,5 +1,6 @@
 import numpy as np
 
+from darts.engines import pipe_ramp_rate
 from darts.pipes.define_pipe_geometry import PipeGeometry
 
 
@@ -201,9 +202,6 @@ class RampUpRate:
         :param simulation_time: Simulation time [day]
         :type simulation_time: float
         """
-        if simulation_time < self.ramp_up_period:
-            self.current_rate = (
-                simulation_time / self.ramp_up_period
-            ) * self.target_rate
-        else:
-            self.current_rate = self.target_rate
+        self.current_rate = pipe_ramp_rate(
+            simulation_time, self.ramp_up_period, self.target_rate
+        )

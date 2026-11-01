@@ -17,7 +17,7 @@ from darts.physics.properties.eos_properties import EoSDensity
 from darts.pipes.define_pipe_geometry import PipeGeometry
 from darts.pipes.set_initial_conditions import LinearAmbientTemperature
 from darts.pipes.pipe import Pipe
-from darts.pipes.interfacial_tension import IFT_multicomponent_MCM
+from darts.physics.properties.interfacial_tension import IFT_multicomponent_MCM
 from darts.pipes.linear_dfm_well_ipr import (
     LinearDFMWellIPR,
     LinearDFMWellIPRConnection,

@@ -221,6 +221,8 @@ class ReservoirBase:
                     f"DFM well {w.name} must contain at least two segments"
                 )
         self.mesh.add_wells(ms_well_vector(self.wells))
+        if getattr(self, 'pipe_network', None) is not None:
+            self.pipe_network.install_mesh_connections()
 
         # connect perforations of wells (for example, for closed loop geothermal)
         # dictionary: key is a pair of 2 well names; value is a list of well perforation indices to connect

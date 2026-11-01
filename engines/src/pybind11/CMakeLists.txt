@@ -11,6 +11,10 @@ set(OD_ENGINES_PYBIND11_SRC_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/py_engine_super_mp_cpu.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/py_globals.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/py_ms_well.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/py_pipe_kernels.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/py_pipe_numerics.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/py_pipe_heat.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/py_pipe_runtime.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/py_well_controls.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/py_main.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/py_contact.cpp

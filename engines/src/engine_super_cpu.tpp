@@ -918,20 +918,25 @@ void engine_super_cpu<NC, NP, THERMAL>::update_two_way_phase_vels_and_ders()
         {
             if (w->ms_type == ms_well::MS_Type::DFM)
             {
-                const size_t well_n_conns = w->num_segments - 1;
+                const size_t well_n_conns = w->dfm_connection_indices.empty()
+                    ? size_t(w->num_segments - 1) : w->dfm_connection_indices.size();
 
-                std::vector<value_t> well_phase_vels(well_n_conns);
-                std::vector<value_t> well_phase_vels_ders(well_n_conns * vel_der_size);
-
-                // Get the velocities of the phase in the DFM well (DFM phase velocities and derivatives are evaluated in Python)
-                std::copy_n(w->phases_vels.begin() + p * well_n_conns, well_n_conns, well_phase_vels.begin());
-                std::copy_n(w->phases_vels_ders.begin() + p * well_n_conns * vel_der_size, well_n_conns * vel_der_size, well_phase_vels_ders.begin());
-
-                // Update one-way phase velocities
-                std::copy(well_phase_vels.begin(), well_phase_vels.end(), one_way_phase_vels.begin() + w->well_head_conn_idx);
-
-                // Update one-way phase velocities derivatives
-                std::copy(well_phase_vels_ders.begin(), well_phase_vels_ders.end(), one_way_phase_vels_ders.begin() + w->well_head_conn_idx * vel_der_size);
+                if (w->phases_vels.size() != NP * well_n_conns
+                    || w->phases_vels_ders.size() != NP * well_n_conns * vel_der_size
+                    || (!w->dfm_connection_indices.empty() && w->dfm_connection_indices.size() != well_n_conns))
+                    throw std::runtime_error("DFM pipe velocity layout does not match its connection count");
+                // Scatter native phase-major velocities and local endpoint derivatives
+                // to explicit one-way mesh connections, including network links.
+                for (size_t edge = 0; edge < well_n_conns; ++edge)
+                {
+                    const index_t index = w->dfm_connection_indices.empty()
+                        ? w->well_head_conn_idx + index_t(edge) : w->dfm_connection_indices[edge];
+                    if (index < 0 || size_t(index) >= one_way_phase_vels.size())
+                        throw std::runtime_error("DFM pipe connection index is outside the mesh");
+                    one_way_phase_vels[index] = w->phases_vels[p * well_n_conns + edge];
+                    std::copy_n(w->phases_vels_ders.begin() + (p * well_n_conns + edge) * vel_der_size,
+                        vel_der_size, one_way_phase_vels_ders.begin() + size_t(index) * vel_der_size);
+                }
             }
         }
         // Reverse and sort one-way phase velocities

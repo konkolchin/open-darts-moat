@@ -14,7 +14,7 @@ from darts.physics.properties.eos_properties import EoSDensity, EoSEnthalpy
 from darts.physics.properties.viscosity import MaoDuan2009
 from darts.pipes.add_lateral_heat_exchange import add_numerical_well_lateral_heat_transfer
 from darts.pipes.define_pipe_geometry import PETREL_PipeGeometry
-from darts.pipes.interfacial_tension import IFT_multicomponent_MCM
+from darts.physics.properties.interfacial_tension import IFT_multicomponent_MCM
 from darts.pipes.pipe import Pipe
 from darts.pipes.set_initial_conditions import LinearAmbientTemperature
 from darts.reservoirs.trajectory_radial_reservoir import TrajectoryRadialReservoir

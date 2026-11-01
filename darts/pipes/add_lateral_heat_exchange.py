@@ -1,6 +1,6 @@
 import numpy as np
 
-from darts.engines import well_control_iface
+from darts.engines import pipe_formation_heat, pipe_formation_time_model
 from darts.pipes.define_pipe_geometry import PipeGeometry
 
 
@@ -184,84 +184,54 @@ class SemiAnalyticalWellLateralHeatTransfer:
         self.segment_lengths = pipe_geometry.segment_lengths
 
         self.q_lateral_heat = []
+        self.configure_native_heat()
 
         if verbose:
             print(
                 f'** SemiAnalyticalWellLateralHeatTransfer for the well "{pipe_name}" is added!'
             )
 
-    def evaluate(self, T_segments, simulation_timer):
+    def configure_native_heat(self):
         """
-        :param T_segments: Fluid temperature inside the segment [Kelvin]
-        :param simulation_timer: Simulation timer [day]
-        :return Lateral heat rate [kJ/day]
+        Configure native heat transfer from the current geometry and formation data.
+
+        Call again after changing prescribed formation properties or overall U.
         """
-        simulation_timer = simulation_timer * 24 * 60 * 60
-        # Time function evaluation
-        if self.time_function_name == "Ramey":
-            # Ramey's long-time asymptotic expression is not suitable before about seven days.
-            f_t = -np.log(
-                (self.outermost_layer_OD / 2)
-                / (2 * np.sqrt(self.alpha * simulation_timer))
+        if self.Ui is None:
+            raise NotImplementedError(
+                "Specify overall Ui; a layer-based Willhite coefficient is not implemented."
             )
-            f_t -= 0.29
-        elif self.time_function_name == "Chiu&Thakur":
-            # Chiu and Thakur time function: Provides a reasonable approximation of transient wellbore-formation heat
-            # exchange while avoiding the early time discontinuity that results from using Ramey's time function.
-            f_t = 0.982 * np.log(
-                1
-                + 1.81
-                * np.sqrt(self.alpha * simulation_timer)
-                / (self.outermost_layer_OD / 2)
+        models = {
+            "Ramey": pipe_formation_time_model.RAMEY,
+            "Chiu&Thakur": pipe_formation_time_model.CHIU_THAKUR,
+            "Zhang": pipe_formation_time_model.ZHANG,
+        }
+        if self.time_function_name not in models:
+            raise ValueError(
+                f"Unknown formation time function {self.time_function_name!r}"
             )
-        elif self.time_function_name == "Zhang":
-            t_d = self.alpha * simulation_timer / (self.outermost_layer_OD / 2) ** 2
-            beta = np.empty_like(t_d)
-            early_time = t_d < 2.8
-            beta[early_time] = (
-                np.power(np.pi * t_d[early_time], -0.5)
-                + 0.5
-                - 0.25 * np.sqrt(t_d[early_time] / np.pi)
-                + 0.125 * t_d[early_time]
-            )
-            log_term = np.log(4 * t_d[~early_time]) - 2 * 0.57722
-            beta[~early_time] = 2 * (1 / log_term - 0.57722 / np.square(log_term))
-            f_t = 1 / beta
-        else:
-            raise TypeError(
-                "Unrecognized time function name " + self.time_function_name
-            )
+        self.alpha = self.K_earth / (self.rho_earth * self.c_earth)
+        self.native_heat = pipe_formation_heat(
+            (self.T_earth, self.K_earth, self.alpha, self.segment_lengths),
+            self.tubing_IR,
+            self.outermost_layer_OD / 2,
+            self.Ui,
+            models[self.time_function_name],
+            self.perforated_segments,
+        )
 
-        # Lateral heat rate evaluation
-        if self.Ui is not None:
-            # For constant overall heat transfer coefficient
-            self.q_lateral_heat = (
-                2
-                * np.pi
-                * self.K_earth
-                * self.segment_lengths
-                * (self.T_earth - T_segments)
-                / (f_t + self.K_earth / (self.tubing_IR * self.Ui))
-            )
-        elif self.well_layers_props is not None:
-            # Calculate the overall heat transfer coefficient using Willhite's formula
-            U_to = "Willhite's formula"
-            r_to = "tubing_outside_radius"
-            self.q_lateral_heat = (
-                2
-                * np.pi
-                * self.K_earth
-                * self.segment_lengths
-                * (self.T_earth - T_segments)
-                / (f_t + self.K_earth / (r_to * U_to))
-            )
+    def evaluate(self, T_segments: np.ndarray, simulation_timer: float) -> np.ndarray:
+        """
+        Evaluate lateral heat transfer in C++.
 
-        # Set the lateral heat rate of the perforated well segments to zero
-        self.q_lateral_heat[self.perforated_segments] = 0
-
-        return (
-            self.q_lateral_heat * 24 * 60 * 60 / 1000
-        )  # Multiplying the heat rate by 24 * 60 * 60 / 1000 converts the unit from Joule/second to kJ/day
+        :param T_segments: Segment fluid temperatures [K].
+        :param simulation_timer: Elapsed time [day].
+        :return: Heat rate into each fluid segment [kJ/day].
+        """
+        self.q_lateral_heat, daily_heat, _ = self.native_heat.evaluate(
+            T_segments, simulation_timer
+        )
+        return daily_heat
 
 
 def _validate_well_segments_idx(well_segments_idx, num_segments: int) -> np.ndarray:
@@ -282,7 +252,7 @@ class SemiAnalyticalWellLateralHeatTransferAssembler:
     Assemble a SemiAnalyticalWellLateralHeatTransfer contribution to the RHS and Jacobian.
 
     At each Newton iteration, it reads the current segment temperatures from the engine
-    state vector, evaluates the lateral heat rates, subtracts them from the energy
+    temperature operator, evaluates the lateral heat rates, subtracts them from the energy
     equation entries of the RHS vector, and adds their derivatives to the Jacobian.
 
     Create an instance in ``set_wells()``::
@@ -320,58 +290,29 @@ class SemiAnalyticalWellLateralHeatTransferAssembler:
         )
 
     def apply(self, dt: float, t: float):
+        """
+        Add heat residual and Jacobian entries using current engine operators.
+        """
         physics = self.model.physics
-        well = self.well
-        n_vars = physics.n_vars
-        X = np.asarray(physics.engine.X)
-        X_well = X[
-            well.well_head_idx * n_vars : (well.well_head_idx + well.num_segments)
-            * n_vars
-        ].reshape(well.num_segments, n_vars)
-
-        # If the well is controlled by a cpp well control function, the energy
-        # row of the wellhead segment is a control equation, so it should have no lateral heat.
-        first = int(well.control.get_well_control_type() != well_control_iface.NONE)
-        active_segments = self.well_segments_idx[self.well_segments_idx >= first]
-
-        # Excluded segments retain T_earth and therefore evaluate to zero lateral heat;
-        # selected segments are replaced below.
-        T_segments = np.asarray(self.lateral_heat_ev.T_earth, dtype=float).copy()
-        if physics.state_spec == physics.StateSpecification.PT:
-            T_segments[active_segments] = X_well[active_segments, -1]
-        elif physics.state_spec == physics.StateSpecification.PH:
-            for i in active_segments:
-                physics.property_containers[0].evaluate(X_well[i])
-                T_segments[i] = physics.property_containers[0].temperature
-        else:
+        if getattr(physics, "platform", "cpu") != "cpu":
             raise NotImplementedError(
-                f"SemiAnalyticalWellLateralHeatTransferAssembler does not support state_spec={physics.state_spec!r}."
+                "Native formation heat assembly currently requires CPU execution"
             )
-
-        # The heat rate is linear in T_earth - T, so its value at T = T_earth - 1 K is
-        # the conductance C [kJ/day/K].
-        conductance = self.lateral_heat_ev.evaluate(
-            self.lateral_heat_ev.T_earth - 1.0, t + dt
+        if physics.state_spec not in (
+            physics.StateSpecification.PT,
+            physics.StateSpecification.PH,
+        ):
+            raise NotImplementedError(
+                f"Formation heat assembly does not support state_spec={physics.state_spec!r}."
+            )
+        self.lateral_heat_ev.native_heat.apply(
+            physics.engine,
+            self.well,
+            self.well_segments_idx,
+            physics.well_operators.TEMP_OP,
+            dt,
+            t + dt,
         )
-        lateral_heat_rate = self.lateral_heat_ev.evaluate(T_segments, t + dt)
-        rhs = np.asarray(physics.engine.RHS)
-        rhs_well = rhs[
-            well.well_head_idx * n_vars : (well.well_head_idx + well.num_segments)
-            * n_vars
-        ].reshape(well.num_segments, n_vars)
-        rhs_well[active_segments, -1] -= lateral_heat_rate[active_segments] * dt
-
-        # d(-q dt)/dx = C dt dT/dx in the energy row, with dT/dx from the temperature
-        # operator assembled for the current state.
-        temp_op_ders = np.asarray(physics.engine.op_ders_arr).reshape(
-            -1, physics.n_ops, n_vars
-        )[:, physics.well_operators.TEMP_OP]
-        jac_vals = np.asarray(physics.engine.jac_vals)
-        jac_diags = np.asarray(physics.engine.jac_diags)
-        for i in active_segments:
-            block = well.well_head_idx + i
-            row = (jac_diags[block] * n_vars + n_vars - 1) * n_vars
-            jac_vals[row : row + n_vars] += conductance[i] * dt * temp_op_ders[block]
 
 
 def add_numerical_well_lateral_heat_transfer(

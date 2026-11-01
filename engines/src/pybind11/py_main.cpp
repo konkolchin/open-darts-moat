@@ -18,6 +18,10 @@ void pybind_engine_super_elastic_cpu(py::module &);
 void pybind_engine_super_gpu(py::module &);
 void pybind_well_controls(py::module &);
 void pybind_ms_well(py::module &);
+void pybind_pipe_kernels(py::module &);
+void pybind_pipe_numerics(py::module &);
+void pybind_pipe_heat(py::module &);
+void pybind_pipe_runtime(py::module &);
 class ms_well;
 class operator_set_gradient_evaluator_iface;
 
@@ -201,6 +205,10 @@ PYBIND11_MODULE(engines, m)
 
   pybind_well_controls(m);
   pybind_ms_well(m);
+  pybind_pipe_kernels(m);
+  pybind_pipe_numerics(m);
+  pybind_pipe_heat(m);
+  pybind_pipe_runtime(m);
 
 #ifdef WITH_GPU
   pybind_engine_super_gpu(m);

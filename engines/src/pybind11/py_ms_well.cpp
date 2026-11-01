@@ -60,6 +60,7 @@ void pybind_ms_well(py::module& m)
 
         .def_readwrite("init_state", &ms_well::init_state)
 
+        .def_readwrite("dfm_connection_indices", &ms_well::dfm_connection_indices)
         .def_readwrite("phases_vels", &ms_well::phases_vels)
         .def_readwrite("phases_vels_ders", &ms_well::phases_vels_ders)
 
