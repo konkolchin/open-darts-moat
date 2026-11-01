@@ -1151,12 +1151,12 @@ def calculate(
     """
     if time_data is None:  # if time data is not passed compute it
         time_data = self.store_well_time_data(
-            phase_molar_rates=True,
-            phase_mass_rates=True,
-            phase_volumetric_rates=True,
-            component_molar_rates=True,
-            component_mass_rates=True,
-            advective_heat_rates=False,
+            phase_molar_rate=True,
+            phase_mass_rate=True,
+            phase_volumetric_rate=True,
+            component_molar_rate=True,
+            component_mass_rate=True,
+            energy_rate=False,
             save_output_files=False,
         )
     result = _working_frame(time_data, inplace)

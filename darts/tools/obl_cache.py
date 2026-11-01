@@ -170,6 +170,25 @@ class OblCacheCodec:
                 return {}
         return {}
 
+    @staticmethod
+    def _prefetch(path: str) -> None:
+        # The arena is mapped MADV_RANDOM (one page per fault): a run that touches much of
+        # it pages it in at random, which on a rotational or network file system makes the
+        # run I/O-bound. A file that fits in a quarter of the RAM is therefore read once,
+        # sequentially, into the page cache (cheap when it is cached already); larger arenas
+        # stay demand-paged. posix_fadvise(WILLNEED) is no substitute: Linux reads ahead
+        # only one readahead window per call. Skipped where os.sysconf is unavailable.
+        try:
+            ram = os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES')
+            if os.path.getsize(path) > ram // 4:
+                return
+            buf = bytearray(1 << 24)
+            with open(path, 'rb', buffering=0) as fp:
+                while fp.readinto(buf):
+                    pass
+        except (AttributeError, OSError, ValueError):
+            pass
+
     def _atomic_pickle_dump(self, obj: Any, final_path: str) -> None:
         """
         Atomically write a pickle file via a temporary path followed by ``os.replace``.
@@ -476,6 +495,7 @@ class OblCacheCodec:
             same_abi = False
         try:
             if same_abi:
+                self._prefetch(path)
                 itor.mmap_arena(path, bo, ko, vo, C, count)
             else:
                 # Placement hash / ABI changed: the arena's slot layout is unusable, but
