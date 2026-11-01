@@ -53,7 +53,7 @@ class Model(DFMPipeModel):
         self.ts_control.dt_min = 1e-15
         self.ts_control.dt_mult = 2.0
         self.ts_control.dt_max = 2.0 / SECONDS_PER_DAY
-        self.ts_control.runtime = 1.0
+        self.ts_control.runtime = 120.0 / SECONDS_PER_DAY
 
     def _geometry(self, name, count, length, start, end):
         vector = np.asarray(end) - np.asarray(start)

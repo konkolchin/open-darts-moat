@@ -131,7 +131,7 @@ temperatures, phase saturations, production rate and pump operating points.
 Supply `--output` to choose another output location.
 
 The CPU test suite includes both `model.py` and `main.py`. Both use the default
-one-day duration configured in `model.py`. Model regression checks compare
+two-minute duration configured in `model.py`. Model regression checks compare
 reservoir and pipe states and solver iteration counts against the platform
 reference in `ref/`; the main-script check also compares well time series.
 
