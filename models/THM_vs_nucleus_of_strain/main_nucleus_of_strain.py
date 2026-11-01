@@ -226,6 +226,9 @@ def read_thm_solution_from_vtk(m, folder : str, timestep: int, flow_folder=None)
 
     thm_sol.delta_pressure_rsv = thm_sol.delta_pressure[rsv]
     thm_sol.delta_temperature_rsv = thm_sol.delta_temperature[rsv]
+    # the pressure change the sources carry, 0 in the cells left out of them: the pore-pressure term of the
+    # nucleus-of-strain total stress (nucleus_pore_pressure) must cover the same cells as its effective stress
+    thm_sol.delta_pressure_sources = np.where(rsv, thm_sol.delta_pressure, 0.)
     thm_sol.prisms_rsv = prisms[rsv, :]
     if quadrature_prisms is not None:
         thm_sol.quadrature_prisms_rsv = quadrature_prisms.reshape(-1, 4, 6)[rsv].reshape(-1, 6)
@@ -378,14 +381,25 @@ def plot_plan_view(thm_sol, idata, wells_type, thermal, output_folder):
         plt.close(fig)
         print(f'Saving {fname}, min={v.min():.4g}, max={v.max():.4g}')
 
+def nucleus_pore_pressure(thm_sol, points):
+    """
+    Pore-pressure change [MPa] at `points` (rows X, Y, Z) for the nucleus-of-strain total stress: that of the
+    THM cell at the point if the cell is a source, else 0. The effective stress of the solution holds the
+    local pressure term only inside the source cells, so a pressure taken from a cell left out of the sources
+    (below the thresholds of read_thm_solution_from_vtk) would add biot * dp with nothing to balance it, a
+    spike in the total stress at the reservoir top and bottom; and the library's own total stress, which takes
+    the nearest source cell, gives a point in unchanged rock the change of a depleted cell.
+    """
+    return interp_cell_values(thm_sol.centroids, thm_sol.delta_pressure_sources, points[0], points[1], points[2],
+                              method='nearest')
+
+
 def nucleus_total_stress(g, thm_sol, points, use_adaptive):
     """
     Total stress change [MPa] of the nucleus-of-strain solution at `points` (rows X, Y, Z), as a
     (n, 3, 3) tensor in the X, Y, Z frame, compression positive, pore pressure and temperature together.
-    The solution returns Voigt rows xx, yy, zz, yz, xz, xy. Its total stress takes the pore pressure at
-    a point from the nearest source cell, which with only the cells whose p or T changed as sources
-    (read_thm_solution_from_vtk) gives a point in unchanged rock the change of a depleted cell; so the
-    total stress is its effective stress plus biot * the THM pressure change of the cell at the point.
+    The solution returns Voigt rows xx, yy, zz, yz, xz, xy; the total stress is its effective stress plus
+    biot * nucleus_pore_pressure.
     """
     # native byte order: the C++ binding rejects the explicit little-endian floats meshio reads
     points = np.ascontiguousarray(points, dtype=np.dtype('=f8'))
@@ -394,8 +408,7 @@ def nucleus_total_stress(g, thm_sol, points, use_adaptive):
     else:
         res = g.calc_strain_stress_cpp(points, thm_sol.prisms_rsv, thm_sol.delta_pressure_rsv,
                                        thm_sol.delta_temperature_rsv)
-    dp = interp_cell_values(thm_sol.centroids, thm_sol.delta_pressure, points[0], points[1], points[2],
-                            method='nearest')
+    dp = nucleus_pore_pressure(thm_sol, points)
     xx, yy, zz, yz, xz, xy = res[6]  # effective stress, pore pressure + temperature
     xx, yy, zz = xx + g.biot * dp, yy + g.biot * dp, zz + g.biot * dp
     return np.stack([np.stack([xx, xy, xz], axis=-1),
@@ -516,7 +529,7 @@ def compare_fault_stability(g, thm_sol, folder, timestep, output_folder, use_ada
                 ax.plot(thm0[f][column] * scale, z, '--', lw=1.5, color='black', label='initial')
             ax.plot(thm[f][column] * scale, z, '-', lw=2.5, color='blue', label='THM')
             if f != 'pressure':  # the nucleus of strain takes the THM fault pressure
-                ax.plot(nos[f][column] * scale, z, '--', lw=1.5, color='red', label='proxy')
+                ax.plot(nos[f][column] * scale, z, '--', lw=1.5, color='red', label='nucleus of strain')
             ax.set_xlabel(label)
             ax.grid(True, alpha=0.3)
             if f == 'tau_dip':
@@ -747,7 +760,9 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
                 eval_points_eps, thm_sol.prisms_rsv,
                 thm_sol.delta_pressure_rsv, thm_sol.delta_temperature_rsv
             )
-        stress_p, strain_p, stress_total_p, stress_t, strain_t, stress_total_t, stress, strain, stress_total = res
+        stress_p, strain_p, stress_total_p, stress_t, strain_t, stress_total_t, stress, strain, _ = res
+        stress_total = stress.copy()
+        stress_total[:3] += g.biot * nucleus_pore_pressure(thm_sol, eval_points)  # normal components only
         # Voigt rows xx, yy, zz, yz, xz, xy in the model X, Y, Z frame, as for the displacements
         #[Sp_xx, Sp_yy, Sp_zz, Sp_yz, Sp_xz, Sp_xy] = stress_p
         #[St_xx, St_yy, St_zz, St_yz, St_xz, St_xy] = stress_t
@@ -765,16 +780,8 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
         dt = array_dict_interp['dt']
 
         ux_prx, uy_prx, uz_prx = get_proxy_displs(points)
+        # the total stress takes its pore-pressure term from the source cells (nucleus_pore_pressure), not from dp above
         qx_prx, qy_prx, qz_prx, sx_prx, sy_prx, sz_prx, sx_total_prx, sy_total_prx, sz_total_prx =  get_proxy_strain_stress(points)
-
-        # get total from effective stress
-        if False: # to avoid smoothing at the rsv boundaries
-            dp_z = np.zeros_like(z_range)
-            z_range_rsv = reduce(np.logical_and, [z_range > 2100, z_range < 2200])
-            dp_z[z_range_rsv] = dp.max() #m.idata.other.delta_p #MPa
-        sx_total_prx = sx_prx + g.biot * dp
-        sy_total_prx = sy_prx + g.biot * dp
-        sz_total_prx = sz_prx + g.biot * dp
 
         n_points = points.shape[1]
         ux_thm = np.zeros(n_points); uy_thm = np.zeros(n_points); uz_thm = np.zeros(n_points);
@@ -1470,23 +1477,18 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
             array_names += ['delta_total_stress_z', 'delta_total_stress_y', 'delta_total_stress_x']
             #array_names += ['strain_z', 'strain_y', 'strain_x']
             #array_names = ['strain_x']  # debug
-            #z_min = 0.
-            #z_max = thm_sol.centroids[:, 2].max() #+ 1000.
-            z_step = 5.  # m.
-            #z_range_all = np.arange(z_min, z_max+1., z_step)# more points
-            if hasattr(m.idata.other, 'Zc'):
-                z_range_all = m.idata.other.Zc
-            else:
-                z_min, z_max = thm_sol.bounds[2]
-                z_range_all = np.arange(z_min, z_max + 0.5 * z_step, z_step)
-
-            z_interp_eps = 5. # m # remove points close to rsv boundary, as they create descrepancies even with 'nearest' interpolation
-            z_range_all_filter = reduce(np.logical_and, [np.fabs(z_range_all - m.idata.other.rsv_top) > z_interp_eps, np.fabs(z_range_all - m.idata.other.rsv_bottom) > z_interp_eps])
-            z_range_all = z_range_all[z_range_all_filter]
+            # the line runs through the cell centres of the THM column nearest to point_xy. A point on a cell face
+            # would take the pressure of either side and the strain by central differences (1 m step) across
+            # the pressure jump there, a spike at the reservoir top and bottom; a centre is half a cell from the faces
+            d_xy = np.hypot(thm_sol.centroids[:, 0] - point_xy[0], thm_sol.centroids[:, 1] - point_xy[1])
+            column = thm_sol.centroids[d_xy < d_xy.min() + 0.1]
+            x_col, y_col = column[np.argmin(np.hypot(column[:, 0] - point_xy[0], column[:, 1] - point_xy[1])), :2]
+            column = column[np.hypot(column[:, 0] - x_col, column[:, 1] - y_col) < 0.1]  # one column if two tie
+            z_range_all = np.sort(column[:, 2])
             n_points = z_range_all.size
             points_all = np.zeros((3, n_points))
-            points_all[0, :] = point_xy[0]
-            points_all[1, :] = point_xy[1]
+            points_all[0, :] = x_col
+            points_all[1, :] = y_col
             points_all[2, :] = z_range_all
 
             compare_vert_line(points_all, suffix='all', loc=k, output_folder=output_folder, array_names=array_names)
@@ -1521,8 +1523,7 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
         dp = get_thm_dp_dt(point)[0]
         #dsxx_thm = get_thm_stress(point)[0]
         dsxx_total_thm = get_thm_total_stress(point)[0]
-        dsxx_total_prx = get_proxy_strain_stress(point)[3][0]
-        dsxx_total_prx += g.biot * dp # get total from effective stress
+        dsxx_total_prx = get_proxy_strain_stress(point)[6][0]
 
         print('Compare at the point=', point)
         print('\tTHM   ', 'delta_P=', fmt(dp), 'MPa')
