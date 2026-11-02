@@ -1,3 +1,5 @@
+import warnings
+
 import numpy as np
 
 from darts.engines import well_control_iface
@@ -263,35 +265,82 @@ class SemiAnalyticalWellLateralHeatTransfer:
             self.q_lateral_heat * 24 * 60 * 60 / 1000
         )  # Multiplying the heat rate by 24 * 60 * 60 / 1000 converts the unit from Joule/second to kJ/day
 
+    def conductance(self, simulation_timer):
+        """
+        The heat rate is linear in T_earth - T, so its value at T = T_earth - 1 K is the
+        conductance C.
+
+        :param simulation_timer: Simulation timer [day]
+        :return Conductance of each segment [kJ/day/K]
+        """
+        return self.evaluate(self.T_earth - 1.0, simulation_timer)
+
 
 class SemiAnalyticalWellLateralHeatTransferAssembler:
     """
     Assemble a SemiAnalyticalWellLateralHeatTransfer contribution to the RHS and Jacobian.
 
-    At each Newton iteration, it reads the current segment temperatures from the engine
-    state vector, evaluates the lateral heat rates, subtracts them from the energy
-    equation entries of the RHS vector, and adds their derivatives to the Jacobian.
+    Once per timestep attempt, the model writes the conductances C(t + dt) and the earth
+    temperatures into ``well.dfm.heat``. The engine then assembles the heat rate
+    q = C * (T_earth - T) at every Newton iteration, with T from the temperature
+    operator of each segment: it subtracts q * dt from the energy row, after the control
+    rows, and adds C * dt * dT/dx to the Jacobian. Perforated segments have C = 0. The head
+    block of a well with a control other than NONE receives no heat, since the control
+    equations replace its rows.
 
-    Create an instance in ``set_wells()``::
+    Create an instance in the model's ``set_wells``::
 
         lateral_heat_ev = SemiAnalyticalWellLateralHeatTransfer(...)
         self.lateral_heat = SemiAnalyticalWellLateralHeatTransferAssembler(
             self, self.reservoir.get_well(well_name), lateral_heat_ev
         )
 
-    Call it from the model's ``apply_rhs_flux`` override::
+    It adds itself to ``DFMWellModel.dfm_heat``, whose reset enables the heat of the well.
 
-        def apply_rhs_flux(self, dt: float, t: float):
-            super().apply_rhs_flux(dt, t)
-            self.lateral_heat.apply(dt=dt, t=t)
+    The Python evaluation stays as the reference of the tests: :meth:`apply_python` adds
+    the heat to the assembled system, with T from the state in PT and from a flash in PH,
+    for an instance that is not in ``dfm_heat``.
     """
 
     def __init__(self, model, well, lateral_heat_ev):
+        if not hasattr(model, "dfm_heat"):
+            raise TypeError(
+                "A model with SemiAnalyticalWellLateralHeatTransferAssembler must "
+                "derive from darts.models.dfm_model.DFMWellModel."
+            )
+        if any(other.well.name == well.name for other in model.dfm_heat):
+            raise ValueError(f"DFM well {well.name} already has lateral heat.")
+        if not model.physics.thermal:
+            raise NotImplementedError(
+                "Lateral heat needs an energy equation; an isothermal model has none."
+            )
         self.model = model
         self.well = well
         self.lateral_heat_ev = lateral_heat_ev
+        self._apply_warned = False
+        model.dfm_heat.append(self)
+
+    def write_attempt_inputs(self, dt: float, t: float):
+        """Write the conductances C(t + dt) and the earth temperatures into
+        ``well.dfm.heat``, once per timestep attempt."""
+        heat = self.well.dfm.heat
+        heat[0] = self.lateral_heat_ev.conductance(t + dt)
+        heat[1] = self.lateral_heat_ev.T_earth
 
     def apply(self, dt: float, t: float):
+        """Does nothing, with one warning: the engine assembles the heat, so a model drops
+        this call from its ``apply_rhs_flux``."""
+        if not self._apply_warned:
+            warnings.warn(
+                "SemiAnalyticalWellLateralHeatTransferAssembler.apply does nothing: the "
+                "engine assembles the lateral heat. Remove the call.",
+                stacklevel=2,
+            )
+        self._apply_warned = True
+
+    def apply_python(self, dt: float, t: float):
+        """Add the heat to the assembled residual and Jacobian in Python: the reference of
+        the tests, for an instance that is not in ``DFMWellModel.dfm_heat``."""
         physics = self.model.physics
         well = self.well
         n_vars = physics.n_vars
@@ -313,11 +362,7 @@ class SemiAnalyticalWellLateralHeatTransferAssembler:
                 f"SemiAnalyticalWellLateralHeatTransferAssembler does not support state_spec={physics.state_spec!r}."
             )
 
-        # The heat rate is linear in T_earth - T, so its value at T = T_earth - 1 K is
-        # the conductance C [kJ/day/K].
-        conductance = self.lateral_heat_ev.evaluate(
-            self.lateral_heat_ev.T_earth - 1.0, t + dt
-        )
+        conductance = self.lateral_heat_ev.conductance(t + dt)
         lateral_heat_rate = self.lateral_heat_ev.evaluate(T_segments, t + dt)
         rhs = np.asarray(physics.engine.RHS)
         rhs_well = rhs[

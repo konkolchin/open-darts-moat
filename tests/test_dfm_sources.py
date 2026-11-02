@@ -22,6 +22,11 @@ Per-attempt sources of DFM wells (``DFMWellModel.dfm_sources``) on the models of
   with the reference.
 - An IPR connection on the head block of a controlled well is skipped on both its blocks,
   and shares the one warning of the sources.
+- The native lateral heat, at every assembly of a PT run through a cut timestep and a NONE
+  -> rate -> NONE switch, against the Python assembler at the same state: the Jacobian and
+  the other rows on raw bits, the energy rows to the rounding of the temperature operator.
+  The energy rows of PH, PT and PS models against central differences of the residual. A
+  controlled head block takes no heat, without a warning.
 - From iteration 1 on, the 4 public models run no DFM Python.
 """
 
@@ -852,6 +857,368 @@ def test_engine_refuses_invalid_connections(tmp_path, monkeypatch):
         e.register_dfm_ipr(*blocks, 1.0, 0, 0.0, 0.0, weights)
         with pytest.raises(RuntimeError, match=message):
             DartsModel.reset(m)
+
+
+def heat_models(spec, work, patch, **kw):
+    """The two-phase models with the native lateral heat and with its assembler only
+    stored, at iteration 0 of an attempt, and their state."""
+    from darts.engines import redirect_darts_output
+
+    work.mkdir()
+    patch.chdir(work)
+    redirect_darts_output("run.log")
+    m, ref = (
+        make(two_phase_ipr.Model, spec, PI_Type.MASS, heat=heat, **kw)
+        for heat in (True, False)
+    )
+    x = np.array(m.physics.engine.X)
+    assemble_at(m, x, 0)
+    assemble_at(ref, x, 0)
+    return m, ref, x
+
+
+def well_blocks(m):
+    w = m.reservoir.wells[0]
+    return w.well_head_idx + np.arange(w.num_segments)
+
+
+def energy_rows(m):
+    """The energy rows of the segments of the well."""
+    return well_blocks(m) * m.physics.n_vars + m.physics.n_vars - 1
+
+
+def energy_jacobian_rows(m):
+    """The start of the energy row of the diagonal block of each segment in the Jacobian
+    values."""
+    nv = m.physics.n_vars
+    diag = np.asarray(m.physics.engine.jac_diags)[well_blocks(m)]
+    return (diag * nv + nv - 1) * nv
+
+
+@pytest.mark.parametrize(
+    "spec, kw",
+    [("PH", {}), ("PH", dict(z=0.005, thermal=-41250.0)), ("PT", {}), ("PS", {})],
+    ids=["PH", "PH_liquid", "PT", "PS"],
+)
+def test_heat_derivatives_against_finite_differences(spec, kw, tmp_path, monkeypatch):
+    """What the heat adds to the Jacobian against central differences of what it adds to
+    the residual: only the energy row of the diagonal block of each segment, except at the
+    perforated segment. The steps stay inside the OBL cell, where a central difference of
+    the interpolated temperature is exact: smaller ones drown in the rounding of energy
+    rows of order 1e10."""
+    m, ref, x = heat_models(spec, tmp_path / "work", monkeypatch, **kw)
+    nv, rows = m.physics.n_vars, energy_rows(m)
+    axes = np.asarray(m.physics.axes_step)
+    # a state of its own for each segment, at the same place in its OBL cell
+    x[well_blocks(m) * nv] += np.arange(rows.size) * axes[0]
+    x[rows] += np.arange(rows.size) * axes[-1]
+    (rhs, jac), (rhs0, jac0) = assemble_at(m, x), assemble_at(ref, x)
+    others = np.setdiff1d(np.arange(x.size), rows)
+    assert rhs[others].tobytes() == rhs0[others].tobytes()
+    added, starts = jac - jac0, energy_jacobian_rows(m)
+    analytic = np.array([added[k : k + nv] for k in starts])
+    assert np.count_nonzero(added) == np.count_nonzero(analytic)
+    perforated = m.segment - 1
+    assert rhs[rows[perforated]] == rhs0[rows[perforated]]
+    assert not analytic[perforated].any()
+    for s in np.delete(np.arange(rows.size), perforated):
+        assert rhs[rows[s]] != rhs0[rows[s]]
+        numeric = np.zeros(nv)
+        for v in range(nv):
+            i, h = well_blocks(m)[s] * nv + v, 0.04 * axes[v]
+            plus, minus = x.copy(), x.copy()
+            plus[i] += h
+            minus[i] -= h
+            high, low = (
+                (assemble_at(m, state)[0] - assemble_at(ref, state)[0])[rows[s]]
+                for state in (plus, minus)
+            )
+            numeric[v] = (high - low) / (2 * h)
+        assert np.abs(analytic[s] - numeric).max() < 2e-6 * np.abs(analytic[s]).max()
+        assert analytic[s][-1] != 0
+
+
+def compare_with_python_heat(m):
+    """At every assembly of m, the system with the engine's heat against the system at the
+    same state with the heat of apply_python, which the engine's assembly then restores.
+    Returns the record of the assemblies, and of those with a control."""
+    e, apply, stats = m.physics.engine, m.apply_rhs_flux, dict(n=0, controlled=0)
+    w, heat = m.reservoir.wells[0], m.lateral_heat.well.dfm.heat
+
+    def apply_rhs_flux(dt, t):
+        from darts.engines import well_control_iface as wci
+
+        apply(dt, t)
+        rhs, jac, C = np.array(e.RHS), np.array(e.jac_vals), heat[0].copy()
+        heat[0] = 0.0
+        assert e.finish_assembly(dt) == 0
+        m.lateral_heat.apply_python(dt, t)
+        py_rhs, py_jac = np.array(e.RHS), np.array(e.jac_vals)
+        heat[0] = C
+        assert e.finish_assembly(dt) == 0
+        assert np.array(e.RHS).tobytes() == rhs.tobytes()
+        assert np.array(e.jac_vals).tobytes() == jac.tobytes()
+        rows = energy_rows(m)
+        others = np.setdiff1d(np.arange(rhs.size), rows)
+        assert rhs[others].tobytes() == py_rhs[others].tobytes()
+        assert jac.tobytes() == py_jac.tobytes()
+        rate = np.abs(C * dt * (heat[1] - np.asarray(e.X)[rows]))
+        floor = 4 * np.finfo(float).eps * np.abs(rhs[rows])
+        assert (np.abs(rhs - py_rhs)[rows] <= 1e-13 * rate + floor).all()
+        stats["n"] += 1
+        stats["controlled"] += w.control.get_well_control_type() != wci.NONE
+
+    m.apply_rhs_flux = apply_rhs_flux
+    return stats
+
+
+def to_none_control(m):
+    from darts.engines import well_control_iface as wci
+
+    ph = m.physics
+    m.reservoir.wells[0].control = wci(
+        ph.n_vars, ph.n_ops, ph.thermal, ph.well_ctrl_itor, ph.thermal_var_itor
+    )
+
+
+@pytest.mark.parametrize(
+    "pipe",
+    [{}, dict(backend="python", **OBL), dict(momentum="fully_implicit")],
+    ids=["native", "python", "fully_implicit"],
+)
+def test_energy_rows_against_the_python_assembler_at_every_assembly(
+    pipe, tmp_path, monkeypatch
+):
+    """Through a cut timestep and a NONE -> rate -> NONE switch of a PT run."""
+    from darts.nonlinear_solvers import RecoverableEvaluationError
+    from darts.pipes.pipe import Pipe
+
+    init = Pipe.__init__
+    monkeypatch.setattr(Pipe, "__init__", lambda s, *a, **k: init(s, *a, **k, **pipe))
+    m, _, _ = heat_models("PT", tmp_path / "work", monkeypatch)
+    log, stats = tmp_path / "work", compare_with_python_heat(m)
+    calls = dict(n=0)
+
+    def forced_cut(solver, dt, t, iteration):
+        calls["n"] += 1
+        if calls["n"] == 4:
+            raise RecoverableEvaluationError("forced cut")
+
+    m.nonlinear_solver.spec.pre_routines.append(forced_cut)
+    m.ts_control.dt_first = m.ts_control.dt_max = 1e-5
+    assert m.run(5e-5, **OFF) == 0
+    assert m.nonlinear_solver.stats.n_timesteps_wasted == 1
+    none = stats["n"]
+    assert none > 0 and stats["controlled"] == 0
+    set_head_rate_control(m)
+    assert m.run(5e-5, **OFF) == 0
+    controlled = stats["controlled"]
+    assert controlled == stats["n"] - none > 0
+    to_none_control(m)
+    assert m.run(5e-5, **OFF) == 0
+    assert stats["n"] > none + controlled and stats["controlled"] == controlled
+    assert warnings_in_log(log) == 0
+
+
+def test_controlled_head_takes_no_heat(tmp_path, monkeypatch):
+    """From a NONE control through a rate control and back, at one state, without a
+    warning: the head block takes no heat under the control, the other segments do."""
+    m, ref, x = heat_models("PT", tmp_path / "work", monkeypatch)
+    nv, rows = m.physics.n_vars, energy_rows(m)
+    head, start = rows[0], energy_jacobian_rows(m)[0]
+
+    def systems():
+        for model in (m, ref):
+            assemble_at(model, x)
+        return assemble_at(m, x), assemble_at(ref, x)
+
+    def assert_head(takes_heat):
+        (rhs, jac), (rhs0, jac0) = systems()
+        assert (rhs[head] != rhs0[head]) == takes_heat
+        assert (jac[start : start + nv] != jac0[start : start + nv]).any() == takes_heat
+        assert rhs[rows[1]] != rhs0[rows[1]] and rhs[rows[3]] != rhs0[rows[3]]
+
+    assert_head(True)
+    for model in (m, ref):
+        set_head_rate_control(model)
+    assert_head(False)
+    for model in (m, ref):
+        to_none_control(model)
+    assert_head(True)
+    assert warnings_in_log(tmp_path / "work") == 0
+
+
+@pytest.mark.parametrize("spec, bound", [("PT", 1e-11), ("PH", 1e-3)])
+def test_run_with_the_native_heat_against_the_python_assembler(
+    spec, bound, tmp_path, monkeypatch
+):
+    """The same counts and, in PT, whose temperature operator is the state, the same state
+    to the tolerance of the Newton solver; in PH to the error of the OBL grid, whose
+    temperature replaces the flash of the reference."""
+    from darts.engines import redirect_darts_output
+
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    redirect_darts_output("run.log")
+
+    class Reference(two_phase_ipr.Model):
+        def apply_rhs_flux(self, dt, t):
+            super().apply_rhs_flux(dt, t)
+            self.lateral_heat.apply_python(dt, t)
+
+    finals, counts = [], []
+    for cls, heat in ((two_phase_ipr.Model, True), (Reference, False)):
+        m = make(cls, spec, PI_Type.MASS, heat=heat)
+        m.ts_control.dt_first = m.ts_control.dt_max = 1e-5
+        assert m.run(20 * 1e-5, **OFF) == 0
+        finals.append(np.array(m.physics.engine.X))
+        stats = m.nonlinear_solver.stats
+        counts.append((stats.n_timesteps_total, stats.n_newton_total))
+    assert counts[0] == counts[1]
+    scale = np.tile(np.abs(m.state), finals[0].size // m.state.size)
+    assert np.abs((finals[0] - finals[1]) / scale).max() < bound
+
+
+def test_heat_is_written_once_per_attempt(tmp_path, monkeypatch):
+    """The conductance of each attempt, through a cut, at the end of its timestep, and the
+    earth temperatures; the perforated segment has none."""
+    m, _, _ = heat_models("PT", tmp_path / "work", monkeypatch)
+    ev, times = m.lateral_heat.lateral_heat_ev, []
+    conductance = ev.conductance
+
+    def counted(simulation_timer):
+        times.append(simulation_timer)
+        return conductance(simulation_timer)
+
+    ev.conductance = counted
+    m.reset()
+    m.ts_control.dt_first = m.ts_control.dt_max = 1e-5
+    systems, _, attempts, _ = run_with_a_cut(m, steps=5, cut=4)
+    assert len(times) == attempts == 6
+    assert set(times) == {t + dt for dt, t, *_ in systems}
+    heat = m.lateral_heat.well.dfm.heat
+    assert heat[0].tobytes() == conductance(times[-1]).tobytes()
+    assert heat[1].tobytes() == ev.T_earth.tobytes()
+    assert heat[0][m.segment - 1] == 0 and np.delete(heat[0], m.segment - 1).all()
+
+
+def test_heat_acts_on_the_well_that_has_it(tmp_path, monkeypatch):
+    """Of two wells, native and evaluated in Python, only I2 exchanges heat: only its
+    energy rows and the energy rows of its diagonal blocks change."""
+    cls = two_wells(public_class(COUPLED, tmp_path / "work", monkeypatch))
+
+    class Heated(cls):
+        def set_wells(self):
+            super().set_wells()
+            geometry = self.wells["I2"].geometry
+            earth = dict(T=300.0 * np.ones(geometry.num_segments))
+            earth.update(c=1250.0, K=2.1, rho=2650.0)
+            evaluator = two_phase_ipr.SemiAnalyticalWellLateralHeatTransfer(
+                "I2", geometry, earth, outermost_layer_OD=0.12, Ui=50.0
+            )
+            assembler = two_phase_ipr.SemiAnalyticalWellLateralHeatTransferAssembler
+            self.lateral_heat = assembler(
+                self, self.reservoir.get_well("I2"), evaluator
+            )
+
+    m, ref = make(Heated), make(cls)
+    x = np.array(m.physics.engine.X)
+    (rhs, jac), (rhs0, jac0) = assemble_at(m, x, 0), assemble_at(ref, x, 0)
+    w, nv = m.reservoir.get_well("I2"), m.physics.n_vars
+    blocks = w.well_head_idx + np.arange(w.num_segments)
+    rows = blocks * nv + nv - 1
+    assert (rhs[rows] != rhs0[rows]).all()
+    others = np.setdiff1d(np.arange(x.size), rows)
+    assert rhs[others].tobytes() == rhs0[others].tobytes()
+    starts = (np.asarray(m.physics.engine.jac_diags)[blocks] * nv + nv - 1) * nv
+    changed = np.flatnonzero(jac != jac0)
+    assert changed.size and np.isin(changed, starts[:, None] + np.arange(nv)).all()
+
+
+def test_later_iterations_run_no_flash_for_the_heat(tmp_path, monkeypatch):
+    m, ref, x = heat_models("PH", tmp_path / "work", monkeypatch)
+
+    def flashes(model, action):
+        pc = model.physics.property_containers[0]
+        flash, evaluate = [], pc.flash_ev.evaluate
+        pc.flash_ev.evaluate = lambda *a, **k: flash.append(a) or evaluate(*a, **k)
+        action()
+        return len(flash)
+
+    assert flashes(m, lambda: assemble_at(m, x)) == 0
+    assert flashes(ref, lambda: ref.lateral_heat.apply_python(IPR_DT, 0.0)) == 5
+
+
+def test_heat_arrays_keep_their_buffer_across_reset(tmp_path, monkeypatch):
+    m, ref, x = heat_models("PT", tmp_path / "work", monkeypatch)
+    view, d = m.lateral_heat.well.dfm.heat, m.lateral_heat.well.dfm
+    rhs = assemble_at(m, x, 0)[0]
+    assert view.shape == (2, 5) and ref.lateral_heat.well.dfm.heat.shape == (0, 5)
+    assert m.dfm_heat == [m.lateral_heat] and not ref.dfm_heat
+    m.reset()
+    assert np.shares_memory(view, d.heat) and not view.any()
+    assert assemble_at(m, x, 0)[0].tobytes() == rhs.tobytes() and view.any()
+
+
+def test_heat_apply_does_nothing_and_warns_once(tmp_path, monkeypatch):
+    m, _, x = heat_models("PH", tmp_path / "work", monkeypatch)
+    e, (rhs, jac) = m.physics.engine, assemble_at(m, x)
+    with pytest.warns(UserWarning, match="does nothing") as record:
+        m.lateral_heat.apply(IPR_DT, 0.0)
+        m.lateral_heat.apply(dt=IPR_DT, t=0.0)
+    assert len(record) == 1
+    assert np.array(e.RHS).tobytes() == rhs.tobytes()
+    assert np.array(e.jac_vals).tobytes() == jac.tobytes()
+
+
+def test_a_model_that_keeps_set_rhs_flux_gets_the_heat(tmp_path, monkeypatch):
+    """Its sources stay in set_rhs_flux and its conductances are written."""
+
+    class Keeps(two_phase_ipr.Model):
+        def set_rhs_flux(self, t=None):
+            return np.zeros(self.reservoir.mesh.n_blocks * self.physics.n_vars)
+
+    from darts.engines import redirect_darts_output
+
+    monkeypatch.chdir(tmp_path)
+    redirect_darts_output("run.log")
+    m, native = (
+        make(Keeps, "PT", PI_Type.MASS, heat=True),
+        make(two_phase_ipr.Model, "PT", PI_Type.MASS, heat=True),
+    )
+    x = np.array(m.physics.engine.X)
+    assert assemble_at(m, x, 0)[0].tobytes() == assemble_at(native, x, 0)[0].tobytes()
+    assert m._dfm_src is None and m.lateral_heat.well.dfm.heat.any()
+
+
+def test_shim_writes_the_heat_of_a_copied_newton_loop(tmp_path, monkeypatch):
+    m, _, x = heat_models("PT", tmp_path / "work", monkeypatch)
+    heat, e = m.lateral_heat.well.dfm.heat, m.physics.engine
+    rhs = assemble_at(m, x, 0)[0]
+    heat[:] = 0.0
+    with pytest.warns(DeprecationWarning):
+        m.update_dfm_well_vels_and_ders(IPR_DT, 0.0, 0)
+    assert heat.any()
+    assert e.assemble_linear_system(IPR_DT) == 0
+    assert np.array(e.RHS).tobytes() == rhs.tobytes()
+
+
+def test_invalid_lateral_heat_raises(tmp_path, monkeypatch):
+    from darts.engines import dfm_well, redirect_darts_output
+
+    Assembler = two_phase_ipr.SemiAnalyticalWellLateralHeatTransferAssembler
+    with pytest.raises(TypeError, match="DFMWellModel"):
+        Assembler(object(), None, None)
+    with pytest.raises(ValueError, match="engine.init"):
+        dfm_well().enable_heat()
+    monkeypatch.chdir(tmp_path)
+    redirect_darts_output("run.log")
+    with pytest.raises(NotImplementedError, match="energy equation"):
+        make(two_phase_ipr.Model, "P", PI_Type.MASS, heat=True)
+    m = make(two_phase_ipr.Model, "PT", PI_Type.MASS, heat=True)
+    with pytest.raises(ValueError, match="already has lateral heat"):
+        Assembler(m, m.lateral_heat.well, m.lateral_heat.lateral_heat_ev)
 
 
 @pytest.mark.parametrize("name", MODELS)

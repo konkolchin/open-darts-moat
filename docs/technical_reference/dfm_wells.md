@@ -31,10 +31,11 @@ interface m joins segments m and m + 1, and a positive velocity points from m to
    segments.
 2. `DFMWellModel.reset`, called by `init`, registers the linear IPR connections of
    `dfm_iprs` with the engine and initializes it, which sizes the DFM arrays `w.dfm` of
-   every DFM well `w` and finds the Jacobian blocks of the connections. It then clears
-   the state of every pipe and the run record `dfm_history`, and binds every pipe to its
-   well with `Pipe.bind_engine`, which checks the source of the pipe's properties (see
-   the options) and writes the static data of a native pipe into `w.dfm`.
+   every DFM well `w` and finds the Jacobian blocks of the connections. It then enables
+   the lateral heat of the wells of `dfm_heat`, clears the state of every pipe and the run
+   record `dfm_history`, and binds every pipe to its well with `Pipe.bind_engine`, which
+   checks the source of the pipe's properties (see the options) and writes the static
+   data of a native pipe into `w.dfm`.
 
 ### Newton iterations
 
@@ -52,10 +53,10 @@ At iteration 0 of every timestep attempt:
 4. The pipes evaluated in Python begin their attempt and write their velocities and
    derivatives into `w.phases_vels` and `w.phases_vels_ders`.
 5. `_write_attempt_inputs` writes the source rates of the attempt, `dfm_sources(t)`, into
-   `engine.dfm_src`.
+   `engine.dfm_src`, and the heat conductances into `w.dfm.heat`.
 6. `engine.finish_assembly(dt)` evaluates the native pipes, assembles the Jacobian and
    the residual, adds `engine.dfm_src * dt` to the residual, and adds the linear IPR
-   connections to both.
+   connections and the lateral heat to both.
 
 Steps 2 and 6 release the GIL, and the pipes run between them. From iteration 1 on, an
 assembly with only native pipes is one `engine.assemble_linear_system(dt)` call, which
@@ -226,6 +227,15 @@ Newton iterate instead of the last accepted timestep:
   connection on the head block of a well with a control other than NONE is skipped on
   both its blocks, with the warning of the sources. `LinearDFMWellIPR.apply` does
   nothing, with one warning, so a model drops the call from its `apply_rhs_flux`.
+- A `SemiAnalyticalWellLateralHeatTransferAssembler` created in `set_wells` adds itself to
+  `dfm_heat`. Once per attempt, the model writes the conductance `C(t + dt)` of every
+  segment, zero at a perforated one, and the earth temperature `T_earth` into
+  `w.dfm.heat`. At every Newton iteration the engine subtracts `C * (T_earth - T) * dt`
+  from the energy row of the segment, with `T` from the temperature operator, and adds
+  `C * dt * dT/dx` to the Jacobian. The head block of a well with a control other than
+  NONE takes no heat, since the control equations replace its rows. A model that keeps
+  `set_rhs_flux` gets the heat too. The assembler's `apply` does nothing, with one
+  warning, so a model drops the call from its `apply_rhs_flux`.
 
 An override of a per-iteration method keeps the contract of the Python evaluation:
 

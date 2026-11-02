@@ -48,9 +48,17 @@ void dfm_well::allocate(index_t n_seg_, index_t nph_, const dfm_layout& L_)
     dfm_refill(flow_sign, K, 0);
     dfm_refill(flow_sign_cur, K, 0);
     dfm_refill(out, N_OUT * K, 0.0);
+    dfm_refill(heat, heat.size(), 0.0);
     dfm_refill(fi, n_fi, 0.0);
     dfm_refill(fi_dir, dense ? (nph + 1) * K : 0, 0);
     level = policy, n_fallback = 0, lag_valid = false;
+}
+
+void dfm_well::enable_heat()
+{
+    if (n_seg == 0)
+        throw std::invalid_argument("Lateral heat needs a DFM well that engine.init has allocated");
+    heat.resize(2 * n_seg);
 }
 
 void dfm_well::set_mobile_phases(index_t g, index_t l, index_t l2)
@@ -178,6 +186,22 @@ void dfm_well::add_nonlocal(value_t* jac, const index_t* diag)
     for (index_t r = 0; r < n_seg; r++)
         for (index_t s = 0; s < n_seg; s++)
             fi_nonlocal(W, r, s, jac + (diag[r] - r + s) * nv * nv);
+}
+
+void dfm_well::add_heat(index_t first, const value_t* vals, const value_t* ders, value_t dt, value_t* rhs, value_t* jac,
+                        const index_t* diag) const
+{
+    const index_t nv = L.n_vars, energy = nv - 1;
+    for (index_t s = first; s < n_seg; s++)
+    {
+        const size_t op = (size_t)s * L.n_ops + L.temp_op;
+        const value_t C = heat[s], rate = C * (heat[n_seg + s] - vals[op]);
+        const value_t* dT = ders + op * nv;
+        value_t* row = jac + ((size_t)diag[s] * nv + energy) * nv;
+        rhs[s * nv + energy] -= rate * dt;
+        for (index_t j = 0; j < nv; j++)
+            row[j] += C * dt * dT[j];
+    }
 }
 
 void dfm_add_source(value_t* rhs, const value_t* src, index_t n_vars, value_t dt)

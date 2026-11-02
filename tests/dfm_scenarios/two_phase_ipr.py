@@ -1,9 +1,10 @@
 """
-Two-phase scenario of the linear IPR of DFM wells: a well of 5 segments, one of which has
-an IPR connection with a pressure offset and an intercept to a radial reservoir at its
-depth, with CO2-H2O or CO2-C1-H2O in the state specification P, PT, PH or PS, uniform in
-the middle of an OBL cell of every axis: 100 bar, the composition z and the thermal
-variable, or 320 K in P.
+Two-phase scenario of the linear IPR and the lateral heat of DFM wells: a well of 5
+segments, one of which has an IPR connection with a pressure offset and an intercept to a
+radial reservoir at its depth, with CO2-H2O or CO2-C1-H2O in the state specification P,
+PT, PH or PS, uniform in the middle of an OBL cell of every axis: 100 bar, the composition
+z and the thermal variable, or 320 K in P. On request the well exchanges heat with an
+earth from 300 K at the wellhead to 350 K, except at its perforated segment.
 """
 
 import darts  # noqa: F401  (its libstdc++ must load before numpy's)
@@ -23,6 +24,10 @@ from darts.physics.properties.basic import ConstFunc, PhaseRelPerm
 from darts.physics.properties.density import Garcia2001
 from darts.physics.properties.eos_properties import EoSDensity, EoSEnthalpy
 from darts.physics.properties.viscosity import Fenghour1998, Islam2012
+from darts.pipes.add_lateral_heat_exchange import (
+    SemiAnalyticalWellLateralHeatTransfer,
+    SemiAnalyticalWellLateralHeatTransferAssembler,
+)
 from darts.pipes.define_pipe_geometry import PipeGeometry
 from darts.pipes.interfacial_tension import IFT_multicomponent_MCM
 from darts.pipes.linear_dfm_well_ipr import (
@@ -50,7 +55,9 @@ class Initial:
 
 
 class Model(DFMWellModel):
-    def __init__(self, spec, pi_type, native=True, segment=3, z=0.52, thermal=None):
+    def __init__(
+        self, spec, pi_type, native=True, segment=3, z=0.52, thermal=None, heat=None
+    ):
         """
         :param spec: State specification, 'P', 'PT', 'PH' or 'PS'
         :param pi_type: PI_Type of the connection
@@ -58,9 +65,12 @@ class Model(DFMWellModel):
         :param segment: Segment of the connection, from 1 at the wellhead
         :param z: Overall composition, of CO2-H2O, or of CO2-C1-H2O for two values
         :param thermal: Thermal variable, by default that of THERMAL
+        :param heat: Whether the engine assembles the lateral heat, which is only stored
+            if False; None for a well without it
         """
         super().__init__()
         self.pi_type, self.native, self.segment = pi_type, native, segment
+        self.heat = heat
         self.state = np.r_[100.0, z, THERMAL[spec] if thermal is None else thermal]
         grid = dict(nr=2, nz=1, dr=5, dz=50, R0=0.05, R1=10, logspace=True)
         rock = dict(
@@ -150,6 +160,20 @@ class Model(DFMWellModel):
         )
         if not self.native:
             self.dfm_iprs.clear()
+        if self.heat is not None:
+            evaluator = SemiAnalyticalWellLateralHeatTransfer(
+                "I1",
+                geometry,
+                dict(T=np.linspace(300.0, 350.0, 5), c=1250.0, K=2.1, rho=2650.0),
+                outermost_layer_OD=0.12,
+                Ui=50.0,
+                perforated_segments=[self.segment - 1],
+            )
+            self.lateral_heat = SemiAnalyticalWellLateralHeatTransferAssembler(
+                self, self.reservoir.get_well("I1"), evaluator
+            )
+            if not self.heat:
+                self.dfm_heat.clear()
 
     def set_initial_conditions(self):
         mesh = self.reservoir.mesh

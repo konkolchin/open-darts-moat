@@ -26,6 +26,7 @@
   {- Before: Pipe(..., prop_eval_method="direct", backend=None)  # backend "legacy" -}\
   {+ Now:    Pipe(..., prop_eval_method=None, backend=None)  # "OBL" and "native" +}
   - `LinearDFMWellIPR` is evaluated in C++ with analytic derivatives; re-baseline models that use it ([!MR](https://gitlab.com/open-darts/open-darts/-/merge_requests/MR)).
+  - Semi-analytical lateral heat of DFM wells is assembled in C++ from the temperature operator; results of PH models change; re-baseline ([!MR](https://gitlab.com/open-darts/open-darts/-/merge_requests/MR)).
 
 # 2.1.0 [26-10-2026]
 - **PT evaluation for saturation initialization is now inferred automatically.** `PropertyContainer.compute_saturation(state_pt=None, evaluate_PT_from_PHflash=False)` is now `compute_saturation(state_pt=None)`. When `state_pt` is supplied, PH/PS flash objects automatically use their direct PT evaluation path. **Migration:** `compute_saturation(state, evaluate_PT_from_PHflash=True)` → `compute_saturation(state)`.

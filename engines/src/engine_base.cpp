@@ -408,6 +408,18 @@ void engine_base::add_dfm_iprs(value_t dt)
 				RHS.data(), Jacobian->get_values());
 }
 
+void engine_base::add_dfm_heat(value_t dt)
+{
+	for (ms_well* w : wells)
+		if (!w->dfm.heat.empty())
+		{
+			const index_t h = w->well_head_idx;
+			const bool controlled = w->control.get_well_control_type() != well_control_iface::WellControlType::NONE;
+			w->dfm.add_heat(controlled ? 1 : 0, &op_vals_arr[h * n_ops], &op_ders_arr[h * n_ops * n_vars], dt,
+				&RHS[h * n_vars], Jacobian->get_values(), Jacobian->get_diag_ind() + h);
+		}
+}
+
 void engine_base::dfm_row_velocities(index_t k, bool forward, index_t nph, value_t* vel, value_t* dvel) const
 {
 	const dfm_interface& face = dfm_if[k];
@@ -3487,6 +3499,7 @@ int engine_base::finish_assembly(value_t deltat)
 	add_dfm_nonlocal();
 	add_dfm_sources(deltat);
 	add_dfm_iprs(deltat);
+	add_dfm_heat(deltat);
 
 	//Jacobian->write_matrix_to_file("jac_tpfa.txt");
 

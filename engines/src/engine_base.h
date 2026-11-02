@@ -545,6 +545,10 @@ public:
 	/// the control rows. A connection on the head block of a well whose control is not NONE is skipped on both of its
 	/// blocks, so that the reservoir does not exchange what the head block would not receive; the first skip warns
 	void add_dfm_iprs(value_t dt);
+	/// @brief Add the lateral heat of the DFM wells with dfm_well::heat to the energy rows and the Jacobian, after the
+	/// control rows. The head block of a well whose control is not NONE takes none, since the control equations replace
+	/// its rows
+	void add_dfm_heat(value_t dt);
 	/// @brief Phase velocities [nph] and their derivatives [nph][upper segment | lower segment][var] at DFM interface k
 	/// in the row of its upper segment (forward, -v) or of its lower segment (+v). Defined out of line: inlined, the
 	/// signs would let the compiler contract the flux terms of the row loop into FMAs with a different rounding.

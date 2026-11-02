@@ -146,6 +146,13 @@ static void pybind_dfm_well(py::module& m)
             "rho_G, rho_L [kg/m3] | C0, vD [m/s] | ...")
         .def_property_readonly("bmom", [](py::object self) { return view(self, self.cast<dfm_well&>().bmom, {2, 3}); },
             "(2, 3) view: per-phase momentum flux at the top and bottom exterfaces [kg m/s2]")
+        .def("enable_heat", &dfm_well::enable_heat, "Assemble lateral heat from heat, after engine.init")
+        .def_property_readonly("heat",
+            [](py::object self) {
+                dfm_well& d = self.cast<dfm_well&>();
+                return view(self, d.heat, { (py::ssize_t)(d.heat.empty() ? 0 : 2), (py::ssize_t)d.n_seg });
+            },
+            "(2, n_seg) view after enable_heat, else empty: conductance C(t + dt) [kJ/day/K] | T_earth [K]")
         .def_property_readonly("fi",
             [](py::object self) {
                 std::vector<value_t>& v = self.cast<dfm_well&>().fi;

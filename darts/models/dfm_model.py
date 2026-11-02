@@ -33,9 +33,11 @@ class DFMWellModel(DartsModel):
             self.reservoir.add_well("I1", ms_well.MS_Type.DFM, well_geometry=geometry)
 
     A source of mass and energy that holds for a timestep attempt is declared in
-    :meth:`dfm_sources`, and a linear IPR between a well segment and a reservoir cell by
+    :meth:`dfm_sources`, a linear IPR between a well segment and a reservoir cell by
     creating a :class:`~darts.pipes.linear_dfm_well_ipr.LinearDFMWellIPR` in
-    :meth:`set_wells`.
+    :meth:`set_wells`, and the semi-analytical lateral heat of a well by creating a
+    :class:`~darts.pipes.add_lateral_heat_exchange.SemiAnalyticalWellLateralHeatTransferAssembler`
+    there.
 
     DFM wells run only on the CPU platform, with the TPFA discretization and without
     the adjoint method. To combine DFM wells with live plots, list
@@ -44,6 +46,7 @@ class DFMWellModel(DartsModel):
 
     :ivar wells: Pipe of each DFM well, keyed by well name
     :ivar dfm_iprs: Linear IPRs whose connections each :meth:`reset` registers with the engine
+    :ivar dfm_heat: Lateral heat assemblers of the wells whose heat each :meth:`reset` enables
     :ivar dfm_history: Run record of each DFM well, keyed by well name: the time [day], the
         ``ms_well.phases_vels`` [m/day] and the ``ms_well.dfm.level`` of every timestep
         accepted since the last :meth:`reset`, which
@@ -57,6 +60,7 @@ class DFMWellModel(DartsModel):
         super().__init__()
         self.wells = {}
         self.dfm_iprs = []
+        self.dfm_heat = []
         nodes = self.timer.node["simulation"].node
         nodes["dfm_well_velocity_calculation"] = timer_node()
         # the map stores a copy of the assigned node, so the tree's node is looked up
@@ -106,10 +110,11 @@ class DFMWellModel(DartsModel):
     def reset(self):
         """
         Register the connections of :attr:`dfm_iprs` with the engine, initialize it as
-        :meth:`DartsModel.reset` does, clear the state of every DFM pipe and the run
-        record, and bind every pipe to its well
-        (:meth:`~darts.pipes.pipe.Pipe.bind_engine`): after :meth:`load_restart_data`,
-        the pipes start from rest unless :meth:`set_dfm_state` restores them.
+        :meth:`DartsModel.reset` does, enable the heat of the wells of :attr:`dfm_heat`,
+        clear the state of every DFM pipe and the run record, and bind every pipe to its
+        well (:meth:`~darts.pipes.pipe.Pipe.bind_engine`): after
+        :meth:`load_restart_data`, the pipes start from rest unless :meth:`set_dfm_state`
+        restores them.
 
         :raises TypeError: If the model has a DFM well and its engine is not a TPFA super
             engine (``engine_super_cpu*`` or ``engine_super_gpu*``): other engines, such
@@ -125,6 +130,8 @@ class DFMWellModel(DartsModel):
         for ipr in self.dfm_iprs:
             ipr.register()
         super().reset()
+        for heat in self.dfm_heat:
+            heat.well.dfm.enable_heat()
         # an inherited dfm_sources is what an overriding set_rhs_flux replaces
         if self._keeps_set_rhs_flux() and "dfm_sources" in vars(type(self)):
             warnings.warn(
@@ -192,11 +199,11 @@ class DFMWellModel(DartsModel):
         the current state. At iteration 0 the native pipes then evaluate the lagged terms
         of the attempt (:meth:`begin_dfm_attempt`), and the pipes evaluated in Python
         pass their velocities and derivatives, which use these operators, at every
-        iteration (:meth:`_fill_python_pipes`), and the sources of the attempt are written
-        (:meth:`_write_attempt_inputs`), before the engine evaluates the native pipes and
-        assembles. Without pipes evaluated in Python, iterations from 1 on are
-        one ``engine.assemble_linear_system`` call. At iteration 0, a converged timestep
-        that no Newton solver accepted is accepted first.
+        iteration (:meth:`_fill_python_pipes`), and the sources and heat conductances of
+        the attempt are written (:meth:`_write_attempt_inputs`), before the engine
+        evaluates the native pipes and assembles. Without pipes evaluated in Python,
+        iterations from 1 on are one ``engine.assemble_linear_system`` call. At iteration
+        0, a converged timestep that no Newton solver accepted is accepted first.
 
         :param dt: Timestep size [day]
         :param t: Simulation time at the start of the timestep [day]
@@ -275,11 +282,19 @@ class DFMWellModel(DartsModel):
         return type(self).set_rhs_flux is not DartsModel.set_rhs_flux
 
     def _write_attempt_inputs(self, dt: float, t: float):
-        """Write the rates of :meth:`dfm_sources` into ``engine.dfm_src``, after every pipe
-        has begun its attempt; the first call after a reset fixes the source blocks."""
-        if self._keeps_set_rhs_flux():
-            return
+        """Write the heat conductances of :attr:`dfm_heat` into their wells and, unless the
+        model keeps ``set_rhs_flux``, its sources into the engine, after every pipe has
+        begun its attempt."""
         self._dfm_timer.start()
+        for heat in self.dfm_heat:
+            heat.write_attempt_inputs(dt, t)
+        if not self._keeps_set_rhs_flux():
+            self._write_sources(t)
+        self._dfm_timer.stop()
+
+    def _write_sources(self, t: float):
+        """Write the rates of :meth:`dfm_sources` into ``engine.dfm_src``; the first call
+        after a reset fixes the source blocks."""
         sources = self.dfm_sources(t)
         blocks = [block for block, _ in sources]
         if self._dfm_src_blocks is None:
@@ -292,7 +307,6 @@ class DFMWellModel(DartsModel):
             )
         for k, (_, rates) in enumerate(sources):
             self._dfm_src[k] = rates
-        self._dfm_timer.stop()
 
     def update_dfm_well_vels_and_ders(self, dt: float, t: float, iter_counter: int):
         """
@@ -300,7 +314,7 @@ class DFMWellModel(DartsModel):
         attempt of the native pipes at iteration 0 and evaluate the pipes evaluated in
         Python at ``engine.X``, the 'python' backend with the well operators at that
         state; a 'legacy' pipe takes the operator derivatives of the last assembly. Then
-        write the sources of the attempt at iteration 0.
+        write the sources and heat conductances of the attempt at iteration 0.
 
         :param dt: Timestep size [day]
         :param t: Simulation time at the start of the timestep [day]

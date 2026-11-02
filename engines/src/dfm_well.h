@@ -87,11 +87,14 @@ struct dfm_well
     /// (N_OUT, n_if): vG, vL, vM [m/s] | G [kg/m2/s] | rho_M [kg/m3] | s_G, s_L | rho_G, rho_L [kg/m3] | C0, vD [m/s]
     /// used | |R|/(rho_M g) | face-solve iterations
     std::vector<value_t> out;
+    std::vector<value_t> heat; ///< (2, n_seg) after enable_heat(), else empty: C(t + dt) [kJ/day/K] | T_earth [K]
 
-    /// Size the arrays at the first call and refill their buffers at a later one: lag and geom NaN, bmom, out and both
-    /// sign rows 0, fi and fi_dir only for a dense well; level = policy, no fallbacks, lag_valid false. Throws for
+    /// Size the arrays at the first call and refill their buffers at a later one: lag and geom NaN, bmom, out, heat and
+    /// both sign rows 0, fi and fi_dir only for a dense well; level = policy, no fallbacks, lag_valid false. Throws for
     /// other sizes than the first call's, and for a layout the kernel would read outside the arrays of evaluate
     void allocate(index_t n_seg_, index_t nph_, const dfm_layout& L_);
+    /// Size heat at the first call, at zero conductances, and keep its buffer at a later one; throws before allocate
+    void enable_heat();
     /// Set the engine phases of G and L, or of G, L_a and L_b
     void set_mobile_phases(index_t g, index_t l, index_t l2 = -1);
     /// Declare lag (and bmom) this attempt's: lag_valid, lag_epoch + 1, level = policy, no fallbacks, both sign rows 0
@@ -129,6 +132,12 @@ struct dfm_well
     /// phases p of u (dv_{p,f}/dG_f)(dG_f/dX_s), from the factors in fi, to the Jacobian values jac (blocks of n_vars x
     /// n_vars, row-major), whose block (r, s) is at index diag[r] - r + s
     void add_nonlocal(value_t* jac, const index_t* diag);
+    /// Add the lateral heat of the segments from first on to their energy rows, the last of each block: -C (T_earth - T)
+    /// dt to the residual rhs of the well and C dt dT/dX to the diagonal blocks of the Jacobian values jac, with T the
+    /// temperature operator in vals and ders, the operators of the well's segments, and diag the Jacobian diagonal of
+    /// the well's blocks
+    void add_heat(index_t first, const value_t* vals, const value_t* ders, value_t dt, value_t* rhs, value_t* jac,
+                  const index_t* diag) const;
 };
 
 /// Add the source rates src [n_vars] of one block, times dt, to its residual rows rhs [n_vars]. Defined in dfm_well.cpp:
