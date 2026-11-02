@@ -370,12 +370,10 @@ int engine_nc_nl_cpu<NC>::init_jacobian_structure_mpfa(csr_matrix_base *jacobian
 template <uint8_t NC>
 int engine_nc_nl_cpu<NC>::assemble_linear_system(value_t deltat)
 {
-	// switch constraints if needed
+	// Check well constraints.
+	// Update injector wellhead states only when the prescribed injection compositions change.
 	timer->node["jacobian assembly"].start();
-	for (ms_well *w : wells)
-	{
-		w->check_constraints(deltat, X);
-	}
+	check_constraints_and_update_wellhead_states(deltat);
 
 	// evaluate all operators and their derivatives
 	timer->node["jacobian assembly"].node["interpolation"].start();

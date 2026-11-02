@@ -414,6 +414,8 @@ class NonlinearSolver:
                 f"Nonlinear fallback: retrying DT = {dt:g} with {type(solver.spec).__name__}\n"
             )
             converged = solver.run_timestep(dt, t, verbose)
+            if converged:
+                self.n_newton_iters.append(solver.status.n_newton)
             # expose the last attempt's status to the model/driver
             self.status = solver.status
         return converged
