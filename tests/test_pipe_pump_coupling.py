@@ -75,7 +75,10 @@ def test_affinity_scaled_curve_endpoint_does_not_extrapolate_from_roundoff() -> 
     )
     speed = 2501.0
     maximum = speed / 3000 * 0.04
-    assert machine.evaluate(maximum, 1000, speed).pressure_rise == 0
+    # Endpoint interpolation can leave roundoff after converting head to pressure.
+    assert machine.evaluate(maximum, 1000, speed).pressure_rise == pytest.approx(
+        0.0, abs=1e-9
+    )
     result = pipe_solve_pump_connection(machine, 0, 1000, 1000, 0.01, 0.1, speed)
     assert 0 < result.volume_rate < maximum
 
