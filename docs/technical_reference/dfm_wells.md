@@ -62,13 +62,12 @@ its own calls `assemble_dfm_linear_system` in place of `engine.assemble_linear_s
 its line-search trials pass `max(1, i)` and do not call `commit_dfm_iterate`.
 
 `assemble_dfm_linear_system` returns 0, or the negative status of the engine call that
-failed:
+failed, on which the Newton solver cuts the timestep:
 
 - −1: an operator interpolation failed, and the assembly was skipped (the current
   interpolators do not report this);
 - −2: a native well was not begun in this attempt, a velocity or derivative is not
-  finite, or an implicit momentum evaluation failed with `momentum_fallback=False`. The
-  Newton solver then cuts the timestep.
+  finite, or an implicit momentum evaluation failed with `momentum_fallback=False`.
 
 ### Accepted timesteps
 

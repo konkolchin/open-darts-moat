@@ -288,18 +288,18 @@ class NewtonSolver(NonlinearSolver):
 
         residual_history = self.status.residual_history
         for i in range(max_newt + 1):
-            # A RecoverableEvaluationError raised by a property/flash evaluator (OBL
-            # supporting-point generation) fails this attempt like the divergence guard.
+            # A negative assembly status, or a RecoverableEvaluationError raised by a
+            # property/flash evaluator (OBL supporting-point generation), fails this
+            # attempt like the divergence guard.
             try:
                 # Assemble Jacobian and residual of reservoir and well blocks
                 if model.has_dfm_well:
                     rc = model.assemble_dfm_linear_system(dt, t, i)
                 else:
                     rc = engine.assemble_linear_system(dt)
-                if rc == -2:
-                    raise RecoverableEvaluationError(
-                        f"DFM well evaluation failed (status {rc})"
-                    )
+                if rc < 0:
+                    what = "interpolation" if rc == -1 else "DFM well evaluation"
+                    raise RecoverableEvaluationError(f"{what} failed (status {rc})")
 
                 # apply RHS flux
                 model.apply_rhs_flux(dt, t)

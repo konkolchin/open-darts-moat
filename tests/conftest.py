@@ -94,6 +94,7 @@ class FakeEngine:
     # --- assembly / corrections / update (record order)
     def assemble_linear_system(self, dt):
         self.log.append("assemble")
+        return 0
 
     def correct_composition(self):
         self.log.append("correct_composition")

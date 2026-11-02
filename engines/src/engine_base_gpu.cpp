@@ -243,7 +243,11 @@ int engine_base_gpu::assemble_linear_system(value_t deltat)
 	timer->node["jacobian assembly"].node["interpolation"].start_gpu();
 
 	if (evaluate_operators_d() < 0)
-		return 0;
+	{
+		timer->node["jacobian assembly"].node["interpolation"].stop_gpu();
+		timer->node["jacobian assembly"].stop_gpu();
+		return -1;
+	}
 
 	timer->node["jacobian assembly"].node["interpolation"].stop_gpu();
 

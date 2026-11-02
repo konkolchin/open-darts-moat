@@ -161,10 +161,11 @@ class DFMWellModel(DartsModel):
         :param dt: Timestep size [day]
         :param t: Simulation time at the start of the timestep [day]
         :param iter_counter: Newton iteration within the timestep, starting from 0
-        :return: 0, or the negative status of the engine call that failed: -1 for a
-            failed interpolation, which leaves the previous linear system, -2 for a DFM
-            well that was not begun in this attempt, whose velocities are not finite or
-            whose implicit momentum evaluation failed without ``momentum_fallback``
+        :return: 0, or the negative status of the engine call that failed, on which the
+            Newton solver cuts the timestep: -1 for a failed interpolation, which skips
+            the assembly, -2 for a DFM well that was not begun in this attempt, whose
+            velocities are not finite or whose implicit momentum evaluation failed
+            without ``momentum_fallback``
         """
         engine = self.physics.engine
         if iter_counter > 0 and not self._dfm_python_pipes:

@@ -187,7 +187,8 @@ public:
      *  @{
      */
 
-  /// @brief report for one newton iteration
+  /// @brief Assemble the Jacobian and residual of one Newton iteration on the device.
+  /// @return 0, or -1 if an operator interpolation failed
   virtual int assemble_linear_system(value_t deltat) override;
   /// The split assembly serves DFM wells, which run only on the CPU.
   int prepare_assembly(value_t) override { throw std::runtime_error("prepare_assembly is not available on GPU engines"); }

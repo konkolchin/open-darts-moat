@@ -352,16 +352,19 @@ def test_pre_update_post_ordering(make_newton):
     assert "correct_obl_axes" not in elog
 
 
-def dfm_spy(make_newton, python_pipes, finish_rcs=None):
+def scripted(log, name, rcs=()):
+    """An engine call that logs ``name`` and returns the statuses ``rcs``, then 0."""
+    rcs = list(rcs)
+    return lambda dt: log.append(name) or (rcs.pop(0) if rcs else 0)
+
+
+def dfm_spy(make_newton, python_pipes, prepare_rcs=(), finish_rcs=()):
     """A Newton solver over a fake DFM model whose assembly steps log their calls."""
     from darts.models.dfm_model import DFMWellModel
 
     solver, model, engine, elog = make_newton(res_seq=[1.0, 1e-12])
-    rcs = list(finish_rcs or [])
-    engine.prepare_assembly = lambda dt: elog.append("prepare") or 0
-    engine.finish_assembly = lambda dt: elog.append("finish") or (
-        rcs.pop(0) if rcs else 0
-    )
+    engine.prepare_assembly = scripted(elog, "prepare", prepare_rcs)
+    engine.finish_assembly = scripted(elog, "finish", finish_rcs)
     model.has_dfm_well, model._dfm_python_pipes = True, python_pipes
     model.begin_dfm_attempt = lambda dt, t: elog.append("begin")
     model._fill_python_pipes = lambda dt, t, i: elog.append(f"dfm:{i}")
@@ -397,11 +400,29 @@ def test_native_dfm_iterations_assemble_in_one_engine_call(make_newton):
     assert order() == first + tail
 
 
-def test_dfm_status_minus_2_fails_the_step(make_newton):
-    solver, order = dfm_spy(make_newton, python_pipes=["pipe"], finish_rcs=[0, -2])
+ASSEMBLY_FAILURES = [(-1, "interpolation failed"), (-2, "DFM well evaluation failed")]
+
+
+@pytest.mark.parametrize("rc,reason", ASSEMBLY_FAILURES)
+def test_negative_assembly_status_fails_the_step(make_newton, rc, reason):
+    # the 2nd assembly fails: no residual, solve or update on the linear system of the 1st
+    solver, model, engine, log = make_newton(res_seq=[1.0, 1e-12])
+    engine.assemble_linear_system = scripted(log, "assemble", [0, rc])
     assert solver.run_timestep(1.0, 0.0) is False
-    assert "DFM well evaluation failed (status -2)" in solver.status.divergence_reason
-    assert order()[-2:] == ["dfm:1", "finish"]  # no residual, flux or convergence test
+    assert f"{reason} (status {rc})" in solver.status.divergence_reason
+    assert log[-2:] == ["assemble", "post_newtonloop:0"]
+    assert engine.n_apply_update == 1 and solver.stats.n_timesteps_wasted == 1
+
+
+@pytest.mark.parametrize("rc,reason", ASSEMBLY_FAILURES)
+def test_negative_dfm_assembly_status_fails_the_step(make_newton, rc, reason):
+    # -1 comes from prepare_assembly, which skips the pipes and finish_assembly
+    rcs = {"prepare_rcs" if rc == -1 else "finish_rcs": [0, rc]}
+    solver, order = dfm_spy(make_newton, python_pipes=["pipe"], **rcs)
+    assert solver.run_timestep(1.0, 0.0) is False
+    assert f"{reason} (status {rc})" in solver.status.divergence_reason
+    tail = ["commit", "prepare"] if rc == -1 else ["dfm:1", "finish"]
+    assert order()[-2:] == tail  # no residual, flux or convergence test
 
 
 def test_failing_dfm_accept_evaluation_fails_the_step(make_newton):
