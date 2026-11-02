@@ -302,6 +302,32 @@ def homog_vertical_hex_check_analytical_limited_nu025():
     recompute_rock_derived(idata)
     return idata
 
+def homog_vertical_hex_check_analytical_limited_offset0():
+    # homog_vertical_hex_check_analytical_limited without the fault offset: the reservoir faces reservoir
+    # along its whole thickness, no juxtaposition against the seal
+    idata = homog_vertical_hex_check_analytical_limited()
+    idata.other.fault_offset = 0.0
+    return idata
+
+def homog_vertical_hex_check_analytical_limited_offset0_6km():
+    # homog_vertical_hex_check_analytical_limited_offset0 with the reservoir block 6 x 6 km (2000 < x, y < 8000 m)
+    # instead of 2 x 2 km, 2 km from the roller sides
+    idata = homog_vertical_hex_check_analytical_limited_offset0()
+    idata.other.rsv_x_range = idata.other.rsv_y_range = (2000., 8000.)  # [m]
+    idata.other.rsv_x1, idata.other.rsv_x2 = idata.other.rsv_x_range
+    idata.other.rsv_y1, idata.other.rsv_y2 = idata.other.rsv_y_range
+    return idata
+
+def homog_vertical_hex_check_analytical_offset0_full():
+    # homog_vertical_hex_check_analytical_limited_offset0 with the reservoir over the whole 10 x 10 km domain: with the
+    # roller sides a laterally infinite layer, the setting of the uniaxial-strain formula
+    idata = homog_vertical_hex_check_analytical_limited_offset0()
+    idata.other.rsv_x_range = idata.other.rsv_y_range = None
+    w = idata.other.domain_w
+    idata.other.rsv_x1, idata.other.rsv_x2 = idata.other.rsv_y1, idata.other.rsv_y2 = -w, w  # as _set_reservoir_bounds
+    idata.other.mesh_x_rsv_cells = None
+    return idata
+
 def homog_check_analytical_limited():
     # homog_vertical_hex_check_analytical_limited on the homog mesh (gen_fault_msh_no_damage_zone): the
     # fault dips (fault_dip of base.py) instead of being vertical. Isothermal, two producers mirrored across
