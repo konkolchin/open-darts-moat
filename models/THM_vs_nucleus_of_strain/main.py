@@ -464,6 +464,51 @@ def state_dependent_viscosity(m, n_ops, visc_idx):
     return out
 
 
+def set_k0_initial_force(m, dt):
+    '''
+    idata.other.initial_stress = 'k0': start the mechanics from the prescribed geostatic stress
+    instead of switching gravity on. The engine has no initial-stress term, so it solves for the
+    change from that state: the mechanical body force is off (engine.gravity; the flow keeps its
+    gravity through discr.grav_vec), and the momentum residual at u = 0 with the initial p and T
+    (their Biot and thermal forces, and the boundary loads) is cancelled by a constant force in
+    reservoir.f. The prescribed stress balances these loads together with gravity, which is
+    assumed rather than checked: where it does not (the porosity contrast across the fault offset
+    in the depth-only Sv), the imbalance is dropped instead of deforming the model.
+    A K0 per lithology (idata.other.geostatic['k_tags']) is not in balance where the lithologies
+    face each other across the fault: its force (reservoir.k0_layer_force) is left in the residual,
+    so the equilibration step deforms the model to balance it, and the output adds that change to
+    the prescribed state (reservoir.set_k0_reference).
+    Call it after the equilibration terms are set (set_equilibrium) and before the equilibration
+    step, which then leaves u = 0 unless k_tags is set.
+    '''
+    e = m.physics.engine
+    e.gravity = [0., 0., 0.]
+    n_vars, u_var = e.get_n_vars(), e.U_VAR
+    n = m.reservoir.mesh.n_res_blocks
+    volume = np.array(m.reservoir.mesh.volume, copy=False)[:n]
+    rhs = np.array(e.RHS, copy=False)
+    f = m.reservoir.f.reshape(-1, n_vars)
+    f[:, u_var:u_var + 3] = 0.
+
+    def momentum_residual():
+        e.assemble_linear_system(dt)
+        return rhs[:n * n_vars].reshape(n, n_vars)[:, u_var:u_var + 3].copy()
+
+    r0 = momentum_residual()
+    # the engine adds V * f to the momentum residual of block i < n_res_blocks
+    f[:n, u_var:u_var + 3] = -r0 / volume[:, None]
+    r1 = momentum_residual()
+    print('[INFO] k0 initial stress: mechanics without gravity, momentum residual at u = 0 cancelled '
+          '(max |R| %.3g -> %.3g)' % (np.abs(r0).max(), np.abs(r1).max()))
+    if m.reservoir.geostatic_settings()['k_tags']:
+        layer_force = m.reservoir.k0_layer_force()
+        f[:len(layer_force), u_var:u_var + 3] += layer_force
+        r2 = momentum_residual()
+        print('[INFO] k0 initial stress: K per tag %s, out-of-balance force left to the equilibration step '
+              '(max |R| %.3g)' % (m.reservoir.geostatic_settings()['k_tags'], np.abs(r2).max()))
+    m.reservoir.set_k0_reference(e)
+
+
 def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=None, sim_time=None,
         plot_vtk_timesteps=[], clear_output_dir=False, solver_type='fs_cpr', save_well_time_data=True,
         cache_discretization=None):
@@ -583,6 +628,8 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     m.physics.engine.find_equilibrium = True
     dt_init = 1.e+8 # days
     m.ts_control.dt_first = dt_init
+    if m.reservoir.k0_mode():
+        set_k0_initial_force(m, dt_init)
     run_python(m, dt_init, init_step=True)
     m.reinit(zero_conduction=True)
     m.physics.engine.find_equilibrium = False
@@ -902,6 +949,8 @@ if __name__ == '__main__':
     #cases += ['heter_offset0']
     #cases += ['homog']
     #cases += ['heter']
+    # initial stress: equilibration under gravity vs the prescribed K0 state with the mechanics gravity off
+    #cases += ['heter_equilibrium', 'heter_k0', 'homog_k0']
     # same as homog but with the mechanics->flow coupling on
     #cases += ['homog_coupled']
     # vertical fault, hexahedral mesh (gen_fault_msh_vertical_hex)

@@ -547,7 +547,12 @@ class UnstructReservoirCustom(UnstructReservoirMech):
                     # which the linear elasticity makes independent of the initial state
                     if not hasattr(self, 'tot_stress_geo_initial'):
                         self.tot_stress_geo_initial = self.geostatic_stress(
-                            self.depths[cell_ids], self.pressure_initial)
+                            self.depths[cell_ids], self.pressure_initial, tags=self.tags[cell_ids])
+                        if hasattr(self, '_k0_stress_ref'):
+                            # what the equilibration step changed in the engine stress (set_k0_reference)
+                            for j in range(6):
+                                self.tot_stress_geo_initial[:, j] += (self.tot_stress_initial[j::6]
+                                                                      - self._k0_stress_ref[j::6])
                     if 'tot_stress_geo' not in cell_data: cell_data['tot_stress_geo'] = []
                     if 'eff_stress_geo' not in cell_data: cell_data['eff_stress_geo'] = []
                     cell_data['tot_stress_geo'].append(self.tot_stress_geo_initial + cell_data['delta_tot_stress'][-1])
@@ -630,18 +635,28 @@ class UnstructReservoirCustom(UnstructReservoirMech):
         return 0
 
     # ------------------------------------------------------------------
-    # Prescribed geostatic initial stress (idata.other.initial_stress = 'geostatic')
+    # Prescribed geostatic initial stress (idata.other.initial_stress = 'geostatic' or 'k0')
     # ------------------------------------------------------------------
-    def geostatic_mode(self):
+    def initial_stress_mode(self):
         mode = getattr(self.idata.other, 'initial_stress', 'equilibrium')
-        if mode not in ('equilibrium', 'geostatic'):
-            raise ValueError("idata.other.initial_stress must be 'equilibrium' or 'geostatic', got %r" % mode)
-        return mode == 'geostatic'
+        if mode not in ('equilibrium', 'geostatic', 'k0'):
+            raise ValueError("idata.other.initial_stress must be 'equilibrium', 'geostatic' or 'k0', got %r" % mode)
+        return mode
+
+    def geostatic_mode(self):
+        """True if the output starts from the prescribed geostatic stress ('geostatic' and 'k0')."""
+        return self.initial_stress_mode() in ('geostatic', 'k0')
+
+    def k0_mode(self):
+        """
+        True for 'k0': the mechanics runs without gravity and starts in equilibrium at u = 0
+        (main.set_k0_initial_force), so the engine stress is the change from the prescribed state.
+        """
+        return self.initial_stress_mode() == 'k0'
 
     def geostatic_parameters(self):
         """kx, ky, biot of the geostatic state; the None ones from the first matrix tag (cases/base.py)."""
-        geo = dict(kx=None, ky=None, biot=None)
-        geo.update(getattr(self.idata.other, 'geostatic', None) or {})
+        geo = self.geostatic_settings()
         nu = float(np.atleast_1d(self.idata.rock.nu)[0])
         k0 = nu / (1. - nu)
         kx = k0 if geo['kx'] is None else geo['kx']
@@ -678,11 +693,90 @@ class UnstructReservoirCustom(UnstructReservoirMech):
                   'x = %.0f, y = %.0f' % (kx, ky, biot, column_xy[0], column_xy[1]))
         return np.interp(z, *self._geostatic_sv_table)
 
-    def geostatic_stress(self, z, p):
-        """(n, 6) geostatic total stress [bar], compression positive, at depths z with pore pressure p."""
+    def geostatic_settings(self):
+        geo = dict(kx=None, ky=None, biot=None, k_tags=None)
+        geo.update(getattr(self.idata.other, 'geostatic', None) or {})
+        if geo['k_tags'] and not self.k0_mode():
+            raise ValueError("idata.other.geostatic['k_tags'] needs idata.other.initial_stress = 'k0'")
+        return geo
+
+    def geostatic_stress(self, z, p, tags=None):
+        """
+        (n, 6) geostatic total stress [bar], compression positive, at depths z with pore pressure p;
+        with the cell tags, the K of idata.other.geostatic['k_tags'] in the cells of the tags it lists.
+        """
         from check_equil import geostatic_stress
         kx, ky, biot = self.geostatic_parameters()
+        k_tags = self.geostatic_settings()['k_tags']
+        if tags is not None and k_tags:
+            tags = np.asarray(tags)
+            kx, ky = np.full(tags.shape, kx, dtype=float), np.full(tags.shape, ky, dtype=float)
+            for tag, k in k_tags.items():
+                kx[tags == tag] = ky[tags == tag] = k
         return geostatic_stress(self.geostatic_sv(z), p, kx=kx, ky=ky, biot=biot)
+
+    def k0_layer_force(self):
+        """
+        (n_matrix, 3) force per unit volume that the per-tag K0 state (idata.other.geostatic['k_tags'])
+        adds to the momentum residual on top of the one-K state, which is taken to be in balance.
+
+        A face takes the mean of the stress of its two cells, both at the face depth, and a
+        boundary face the stress of its cell, so the faces of a cell whose neighbours share its K
+        cancel and the force sits where tags with different K meet. The engine adds the stress
+        divergence as sum(sigma . n_out * area) with sigma compression positive (save_fault_traction),
+        so this is that sum for the extra stress, divided by the cell volume.
+        """
+        tags = self.tags[:self.n_matrix]
+        p0 = np.asarray(self.p_init, dtype=float)
+
+        def extra(z, p, t):
+            # the per-tag state minus the one-K state: sigma_xx and sigma_yy only
+            return self.geostatic_stress(z, p, tags=t)[:, :2] - self.geostatic_stress(z, p)[:, :2]
+
+        conns = [c for c in self.discr_mesh.conns if c.elem_id1 < self.n_matrix]
+        i = np.array([c.elem_id1 for c in conns], dtype=np.int64)
+        j = np.array([c.elem_id2 for c in conns], dtype=np.int64)
+        centre = np.array([c.c.values for c in conns])
+        normal = np.array([c.n.values for c in conns])
+        area = np.array([c.area for c in conns])
+        inner = j < self.n_matrix
+        j_side = np.where(inner, j, i)
+        # outward normal of cell i
+        c_i = np.array([self.discr_mesh.centroids[k].values for k in i])
+        n_out = normal * np.sign(np.einsum('ij,ij->i', centre - c_i, normal))[:, None]
+
+        z = centre[:, 2]
+        p = 0.5 * (p0[i] + p0[j_side])
+        s = 0.5 * (extra(z, p, tags[i]) + extra(z, p, tags[j_side]))
+        # the extra stress is diagonal: s . n = (s_xx n_x, s_yy n_y, 0)
+        force = np.zeros((len(conns), 3))
+        force[:, :2] = s * n_out[:, :2] * area[:, None]
+
+        total = np.zeros((self.n_matrix, 3))
+        np.add.at(total, i, force)
+        np.add.at(total, j[inner], -force[inner])
+        volume = np.array(self.mesh.volume, copy=False)[:self.n_matrix]
+        return total / volume[:, None]
+
+    def set_k0_reference(self, engine):
+        """
+        Keep the engine stress and connection forces at u = 0, before the equilibration step: with
+        a per-tag K0 the step moves the model, and the *_geo stress and the fault traction add
+        its change to the prescribed state (write_to_vtk, save_fault_traction).
+        """
+        engine.eval_stresses_and_velocities()
+        self._k0_stress_ref = -np.array(engine.total_stresses, copy=False).copy()
+        self._k0_force_ref = self._engine_forces(engine)
+
+    @staticmethod
+    def _engine_forces(engine):
+        """(n_conns, 3) engine force per directed connection: Hooke, Biot and thermal parts."""
+        force = np.array(engine.hooke_forces, copy=False).reshape(-1, 3).copy()
+        for name in ['biot_forces', 'thermal_forces']:
+            f = np.array(getattr(engine, name), copy=False)
+            if f.size:  # thermal_forces is empty for isothermal engines
+                force += f.reshape(-1, 3)
+        return force
 
     # ------------------------------------------------------------------
     # Fault surface with tractions for the FSP post-processing (fault.py)
@@ -765,8 +859,9 @@ class UnstructReservoirCustom(UnstructReservoirMech):
           pressure     pore pressure of the two sides of the fault [bar]
           temperature  temperature of the two sides of the fault [K] (thermal runs only)
           reservoir_sides  number of sides with reservoir permeability (0, 1, 2)
-          traction_equil (3) with idata.other.initial_stress = 'geostatic' only: the traction of
-                   the equilibrated model; traction is then the geostatic one plus its change
+          traction_equil (3) with idata.other.initial_stress = 'geostatic' or 'k0' only: the traction
+                   of the engine (equilibrated under gravity, or the gravity-free 'k0' model, in which
+                   it is not a physical stress); traction is then the geostatic one plus its change
                    since step 0
         and update <output_directory>/fault.pvd. Pressure and temperature are the mean of both
         sides, or the more permeable side (idata.other.fault_pressure, see _setup_fault_mapping).
@@ -783,12 +878,7 @@ class UnstructReservoirCustom(UnstructReservoirMech):
         if not self._fault_ok:
             return
 
-        force = np.zeros((self._fault_conn.size, 3))
-        for name in ['hooke_forces', 'biot_forces', 'thermal_forces']:
-            f = np.array(getattr(engine, name), copy=False)
-            if f.size:  # thermal_forces is empty for isothermal engines
-                force += f.reshape(-1, 3)[self._fault_conn]
-        traction = self._fault_scale * force
+        traction = self._fault_scale * self._engine_forces(engine)[self._fault_conn]
 
         X = np.array(engine.X, copy=False)
         p_id = self.cell_property.index('pressure')
@@ -802,11 +892,17 @@ class UnstructReservoirCustom(UnstructReservoirMech):
             if not hasattr(self, '_fault_traction_initial'):
                 from check_equil import stress_traction
                 self._fault_traction_initial = traction.copy()
-                sigma = self.geostatic_stress(self._fault['centers'][:, 2], pressure)
+                z = self._fault['centers'][:, 2]
+                # the mean of the two sides, the face stress k0_layer_force balances
+                sigma = 0.5 * sum(self.geostatic_stress(z, pressure, tags=self.tags[self._fault_cells[:, k]])
+                                  for k in range(2))
                 self._fault_traction_geo_initial = stress_traction(sigma, self._fault['normals'])
                 d = np.linalg.norm(self._fault_traction_geo_initial - traction, axis=1)
                 print('[INFO] geostatic fault traction: |geostatic - equilibrium| at step 0 is %.3g bar on '
                       'average, %.3g bar at most' % (d.mean(), d.max()))
+                if hasattr(self, '_k0_force_ref'):
+                    # what the equilibration step changed in the engine traction (set_k0_reference)
+                    self._fault_traction_geo_initial += traction - self._fault_scale * self._k0_force_ref[self._fault_conn]
             cell_data['traction_equil'] = split_by_blocks(traction, cells)
             traction = self._fault_traction_geo_initial + (traction - self._fault_traction_initial)
         cell_data.update({'traction': split_by_blocks(traction, cells),

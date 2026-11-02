@@ -126,6 +126,17 @@ def homog_geostatic():
     return idata
 
 
+def homog_k0():
+    # homog with the mechanics started from the prescribed K0 stress, without gravity in the
+    # momentum balance (main.set_k0_initial_force), instead of the equilibration under gravity
+    idata = homog()
+    idata.other.initial_stress = 'k0'
+    # the equilibrium check compares the engine stress with the K0 solution, and here the engine
+    # stress is the change from the prescribed state (tot_stress_geo is the full one)
+    idata.other.check_equil = False
+    return idata
+
+
 def homog_wells_west_x():
     # homog with both wells west of the fault on one line along x at the middle of the domain in y:
     # producer farthest west, then the injector well_offset from the fault, then the fault (where homog has it).

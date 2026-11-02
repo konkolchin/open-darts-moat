@@ -47,6 +47,33 @@ def heter_equilibrium():
     return idata
 
 
+def heter_k0():
+    # heter with the mechanics started from the prescribed K0 stress, without gravity in the
+    # momentum balance (main.set_k0_initial_force): one K for the whole domain, as in 'geostatic'
+    idata = heter()
+    idata.other.initial_stress = 'k0'
+    # the engine stress is the change from the prescribed state, see homog_k0
+    idata.other.check_equil = False
+    return idata
+
+
+def heter_k0_layers():
+    # heter_k0 with a K0 per lithology, nu/(1-nu) of each: sand 0.25, shale 1/3. The sigma_h jump
+    # across the fault where the reservoir faces the shale is balanced by the equilibration step.
+    idata = heter_k0()
+    idata.other.geostatic = dict(idata.other.geostatic,
+                                 k_tags={tag: float(nu / (1. - nu)) for tag, nu in zip(idata.other.matrix_tags, idata.rock.nu)})
+    return idata
+
+
+def heter_k0_layers_04_05():
+    # heter_k0_layers with K0 = 0.4 in the sand and 0.5 in the shale
+    idata = heter_k0()
+    sand, over, under = idata.other.matrix_tags
+    idata.other.geostatic = dict(idata.other.geostatic, k_tags={sand: 0.4, over: 0.5, under: 0.5})
+    return idata
+
+
 def heter_zero_rate_2D():
     # heter (geostatic) on a single y layer with the wells shut in, for 1000 years: checks that the
     # initial state stays put. With no wells, any displacement or stress change since step 0 comes
