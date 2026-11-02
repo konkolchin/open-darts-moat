@@ -40,9 +40,7 @@ def main():
     report_times = [target for target in report_times if target < model.ts_control.runtime] + [model.ts_control.runtime]
     for index, target in enumerate(report_times, start=1):
         elapsed = model.physics.engine.t
-        if elapsed >= 20.0 * 365.0:
-            maximum_step = 1.0
-        elif elapsed >= 30.0:
+        if elapsed >= 30.0:
             maximum_step = 12 / 24
         elif elapsed >= 1.0:
             maximum_step = 4 / 24
