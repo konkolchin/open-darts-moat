@@ -100,6 +100,7 @@ class PhysicsBase:
         cache: bool = False,
         history_fields: Iterable['HistoryField'] | None = None,
         cache_live_reload: bool = False,
+        cache_sync_interval_steps: int = 10,
     ) -> None:
         """
         Configure the OBL grid and physics state for a compositional simulation.
@@ -131,6 +132,9 @@ class PhysicsBase:
         :param state_spec: State specification (P, PT, PH, PS). Default is P (isothermal).
         :type state_spec: StateSpecification
         :param cache: Cache supporting points to disk between runs.
+        :param cache_live_reload: Import points published by parallel simulations.
+        :param cache_sync_interval_steps: Accepted timesteps between synchronizations;
+            zero disables automatic synchronization.
         :param history_fields: Optional :class:`HistoryField` descriptors declaring auxiliary
             OBL axes (e.g. ``sg_max`` for Killough hysteresis) that are fed into operator
             interpolation but are NOT Newton unknowns. Pass ``None`` or an empty list for
@@ -252,6 +256,13 @@ class PhysicsBase:
         self.timer = timer.node["simulation"]
         self.cache = cache
         self.cache_live_reload = cache_live_reload
+        if (
+            isinstance(cache_sync_interval_steps, bool | np.bool_)
+            or not isinstance(cache_sync_interval_steps, int | np.integer)
+            or cache_sync_interval_steps < 0
+        ):
+            raise ValueError("cache_sync_interval_steps must be a nonnegative integer")
+        self.cache_sync_interval_steps = int(cache_sync_interval_steps)
         # list of created interpolators
         # is used on destruction to save cache data
         if self.cache:
@@ -1459,68 +1470,96 @@ class PhysicsBase:
 
     def write_cache(self) -> None:
         """
-        Flush cached interpolator point data to disk.
+        Flush local supporting points, serializing writes with peer simulations.
 
-        Safe to call repeatedly: per-itor skip when ``point_data`` has not grown
-        since the previous flush. Existing cache files are updated by appending
-        framed delta records containing only supporting points materialized since
-        the last successful flush.
+        Unchanged interpolators are skipped. Appends and arena replacement share
+        one exclusive lock so concurrent writers cannot interleave cache records.
         """
-        # Only the process that created this cache may write it. A forked child (e.g. a
-        # parallel-evaluator worker) inherits this object but holds a stale interpolator
-        # copy; letting it write would race/corrupt the owner's cache files.
         if os.getpid() != getattr(self, '_cache_owner_pid', os.getpid()):
             return
         if not getattr(self, 'created_itors', None):
             return
-        if not hasattr(self, '_last_flushed_sizes'):
-            self._last_flushed_sizes = {}
-        if not hasattr(self, '_flushed_point_keys'):
-            self._flushed_point_keys = {}
+        for name in (
+            '_last_flushed_sizes',
+            '_flushed_point_keys',
+            '_cache_read_offsets',
+            '_cache_read_inodes',
+        ):
+            if not hasattr(self, name):
+                setattr(self, name, {})
         codec = self._cache_codec
         for itor, fname in self.created_itors:
             filename = self._cache_filename(fname)
             itor_id = id(itor)
             cur_size = codec._point_data_size(itor)
-            if self._last_flushed_sizes.get(itor_id, -1) == cur_size:
+            force_recompact = itor_id in getattr(self, '_force_recompact', ())
+            if (
+                self._last_flushed_sizes.get(itor_id, -1) == cur_size
+                and os.path.exists(filename)
+                and not force_recompact
+            ):
                 continue
-            # The cache is a C++-built mmap arena; an interpolator without that API
-            # (an older .so) is not cacheable here -> skip, no fallback.
             if not hasattr(itor, 'build_arena_file'):
                 self._last_flushed_sizes[itor_id] = cur_size
                 continue
 
-            # Temporarily ignore SIGINT/SIGTERM to avoid partial writes during sudden termination
-            prev_int = None
-            prev_term = None
+            previous_handlers = {}
             try:
-                try:
-                    prev_int = signal.signal(signal.SIGINT, signal.SIG_IGN)
-                except Exception:
-                    prev_int = None
-                try:
-                    prev_term = signal.signal(signal.SIGTERM, signal.SIG_IGN)
-                except Exception:
-                    prev_term = None
-                # Per-point evaluation epochs for the points about to be written, as raw
-                # arrays. Captured before _mark_point_data_*_flushed() clears the dirty
-                # trackers. (None, None) for interpolators without native epoch tracking
-                # (no epoch frame is written).
-                epoch_keys, epoch_vals = codec._point_data_epoch_delta_arrays(itor)
-
-                if codec._is_cache(filename):
-                    # Existing arena cache: append only the points materialized since the
-                    # last flush as a trailing DELTA(+EPOCH) frame, then recompact if the
-                    # un-compacted tail grew large.
-                    if itor_id in getattr(self, '_force_recompact', ()):
-                        # ABI/placement-mismatch recovery loaded everything into the
-                        # overlay; rebuild the arena with THIS binary's placement so future
-                        # loads mmap cleanly (a pure-replay run would otherwise never do it).
-                        # Carry historical epochs (old file) + this run's new epochs.
+                for sig in (signal.SIGINT, signal.SIGTERM):
+                    try:
+                        previous_handlers[sig] = signal.signal(sig, signal.SIG_IGN)
+                    except (ValueError, OSError):
+                        pass
+                with codec.cache_lock(filename, exclusive=True):
+                    previous_stat = (
+                        os.stat(filename) if os.path.exists(filename) else None
+                    )
+                    epoch_keys, epoch_vals = codec._point_data_epoch_delta_arrays(itor)
+                    if codec._is_cache(filename):
+                        if force_recompact:
+                            meta = codec._read_header(filename)
+                            codec._scan_occupied_into_overlay(itor, filename, meta)
+                            codec.merge_trailing_frames(itor, filename, 0)
+                            print(
+                                'Recompacting cache',
+                                filename,
+                                '(placement/ABI mismatch recovery)',
+                            )
+                            codec._write_base(
+                                itor,
+                                filename,
+                                itor.obl_arena_hash_id(),
+                                epoch_keys,
+                                epoch_vals,
+                                preserve_epochs_from=filename,
+                            )
+                            self._force_recompact.discard(itor_id)
+                        else:
+                            dkeys, dvals = codec._point_data_delta_arrays(itor)
+                            if dkeys is not None and len(dkeys):
+                                print(
+                                    'Appending point data for',
+                                    type(itor).__name__,
+                                    f'({len(dkeys)} new / {cur_size} total points) to',
+                                    filename,
+                                )
+                                codec._append_frame(
+                                    filename, codec._KIND_DELTA, dkeys, dvals
+                                )
+                                if epoch_keys is not None and len(epoch_keys):
+                                    codec._append_frame(
+                                        filename,
+                                        codec._KIND_EPOCH,
+                                        epoch_keys,
+                                        epoch_vals,
+                                    )
+                            codec._maybe_compact(itor, filename)
+                    else:
                         print(
-                            "Recompacting cache",
+                            'Writing point data for',
+                            type(itor).__name__,
+                            f'({cur_size} points) to',
                             filename,
-                            "(placement/ABI mismatch recovery)",
                         )
                         codec._write_base(
                             itor,
@@ -1528,58 +1567,88 @@ class PhysicsBase:
                             itor.obl_arena_hash_id(),
                             epoch_keys,
                             epoch_vals,
-                            preserve_epochs_from=filename,
                         )
-                        self._force_recompact.discard(itor_id)
-                        self._mark_point_data_flushed(itor, None, cur_size)
-                        continue
-                    dkeys, dvals = codec._point_data_delta_arrays(itor)
-                    if dkeys is not None and len(dkeys):
-                        print(
-                            "Appending point data for ",
-                            type(itor).__name__,
-                            f'({len(dkeys)} new / {cur_size} total points) to',
-                            filename,
-                        )
-                        codec._append_frame(filename, codec._KIND_DELTA, dkeys, dvals)
-                        if epoch_keys is not None and len(epoch_keys):
-                            codec._append_frame(
-                                filename, codec._KIND_EPOCH, epoch_keys, epoch_vals
+                        if not codec._verify_arena(filename, cur_size):
+                            print(
+                                'WARNING: cache write verification failed for', filename
                             )
-                    self._mark_point_data_delta_flushed(itor, None, cur_size)
-                    codec._maybe_compact(itor, filename)
-                    continue
 
-                # No arena cache yet (absent, or a foreign/older file at this path): write a
-                # fresh consolidated arena base atomically (any existing file is replaced by
-                # the os.replace). No re-flash -- the points are already in memory.
-                print(
-                    "Writing point data for ",
-                    type(itor).__name__,
-                    f'({cur_size} points) to',
-                    filename,
-                )
-                codec._write_base(
-                    itor,
-                    filename,
-                    itor.obl_arena_hash_id(),
-                    epoch_keys,
-                    epoch_vals,
-                )
-                if not codec._verify_arena(filename, cur_size):
-                    print("WARNING: cache write verification failed for", filename)
-                self._mark_point_data_flushed(itor, None, cur_size)
+                    self._mark_point_data_flushed(
+                        itor, None, codec._point_data_size(itor)
+                    )
+                    current_stat = os.stat(filename)
+                    if (
+                        previous_stat is None
+                        or previous_stat.st_ino != current_stat.st_ino
+                    ):
+                        self._cache_read_inodes[itor_id] = current_stat.st_ino
+                        self._cache_read_offsets[itor_id] = int(
+                            codec._read_header(filename)['arena_end']
+                        )
             finally:
-                if prev_int is not None:
-                    try:
-                        signal.signal(signal.SIGINT, prev_int)
-                    except Exception:
-                        pass
-                if prev_term is not None:
-                    try:
-                        signal.signal(signal.SIGTERM, prev_term)
-                    except Exception:
-                        pass
+                for sig, handler in previous_handlers.items():
+                    signal.signal(sig, handler)
+
+    def reload_cache_deltas(self) -> int:
+        """
+        Import newly published peer points without discarding local supporting points.
+
+        Enabled by ``cache_live_reload``. Call :meth:`sync_cache` when local points
+        are dirty. Replaced or truncated cache files are merged from their arena;
+        incomplete trailing records remain pending for the next poll.
+
+        :return: Number of new unique supporting points imported.
+        """
+        if os.getpid() != getattr(self, '_cache_owner_pid', os.getpid()):
+            return 0
+        if not getattr(self, 'cache_live_reload', False):
+            return 0
+        for name in ('_cache_read_offsets', '_cache_read_inodes'):
+            if not hasattr(self, name):
+                setattr(self, name, {})
+        imported_total = 0
+        codec = self._cache_codec
+        for itor, fname in getattr(self, 'created_itors', ()):
+            filename = self._cache_filename(fname)
+            if not os.path.exists(filename):
+                continue
+            itor_id = id(itor)
+            before = codec._point_data_size(itor)
+            if self._last_flushed_sizes.get(itor_id, 0) != before:
+                raise RuntimeError(
+                    'Flush local points before reloading; call sync_cache() instead.'
+                )
+            with codec.cache_lock(filename, exclusive=False):
+                stat = os.stat(filename)
+                offset = self._cache_read_offsets.get(itor_id, 0)
+                previous_inode = self._cache_read_inodes.get(itor_id)
+                replaced = previous_inode != stat.st_ino or stat.st_size < offset
+                if not replaced and stat.st_size == offset:
+                    continue
+                if replaced:
+                    meta = codec._read_header(filename)
+                    if meta is None:
+                        continue
+                    # Keep the live mapping: existing hypercube bodies can refer to it.
+                    # Bulk addition preserves the union with locally cached points.
+                    codec._scan_occupied_into_overlay(itor, filename, meta)
+                    offset = int(meta['arena_end'])
+                next_offset, _ = codec.merge_trailing_frames(itor, filename, offset)
+                self._cache_read_offsets[itor_id] = next_offset
+                self._cache_read_inodes[itor_id] = stat.st_ino
+            after = codec._point_data_size(itor)
+            imported_total += max(after - before, 0)
+            self._mark_point_data_flushed(itor, None, after)
+        return imported_total
+
+    def sync_cache(self) -> int:
+        """
+        Publish local points, then import peer points when live loading is enabled.
+
+        :return: Number of new unique supporting points imported.
+        """
+        self.write_cache()
+        return self.reload_cache_deltas()
 
     def _cache_filename(self, fname: str) -> str:
         filename = fname
@@ -1691,7 +1760,18 @@ class PhysicsBase:
         # arena attached, the codec went the ABI/placement-mismatch occupied-slot recovery
         # path -> flag the itor so write_cache rebuilds the arena with this binary's
         # placement (else a pure-replay run never recompacts).
-        n = self._cache_codec._load_cache(itor, pkl_path)
+        if not os.path.exists(pkl_path):
+            return None
+        with self._cache_codec.cache_lock(pkl_path, exclusive=False):
+            n = self._cache_codec._load_cache(itor, pkl_path)
+            if n is not None:
+                for name in ('_cache_read_offsets', '_cache_read_inodes'):
+                    if not hasattr(self, name):
+                        setattr(self, name, {})
+                self._cache_read_offsets[id(itor)] = int(
+                    self._cache_codec._read_header(pkl_path)['arena_end']
+                )
+                self._cache_read_inodes[id(itor)] = os.stat(pkl_path).st_ino
         if (
             n
             and self._cache_codec._is_cache(pkl_path)

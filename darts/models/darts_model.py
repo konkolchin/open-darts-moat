@@ -583,15 +583,33 @@ class DartsModel:
             )
 
     def after_converged_timestep(self):
-        """Hook called after each converged Newton timestep. Advances history fields by default.
+        """
+        Advance history fields and synchronize cache after a converged timestep.
 
         Subclasses that override this should call ``super().after_converged_timestep()`` to
-        preserve the history-field update. The base implementation simply delegates to
-        :meth:`update_history_fields_after_timestep`.
+        preserve history updates and periodic cache synchronization. The synchronization
+        interval counts accepted timesteps across report boundaries.
 
         :returns: None
         """
         self.update_history_fields_after_timestep()
+
+        physics = self.physics
+        interval = getattr(physics, 'cache_sync_interval_steps', 10)
+        if (
+            getattr(physics, 'cache', False)
+            and getattr(physics, 'cache_live_reload', False)
+            and interval > 0
+            and self.nonlinear_solver.stats.n_timesteps_total % interval == 0
+        ):
+            cache_timer = self.timer.node["cache I/O"]
+            cache_timer.start()
+            try:
+                imported = physics.sync_cache()
+            finally:
+                cache_timer.stop()
+            if imported and self.verbose:
+                print(f"Imported {imported} live OBL cache points")
 
     def update_history_fields_after_timestep(self):
         """User hook to advance OBL history variables (e.g. ``sg_max``) between timesteps.
@@ -1134,7 +1152,7 @@ class DartsModel:
         # to preserve newly evaluated points, so the cache progress survives SIGTERM/job cancel.
         if getattr(self.physics, 'cache', False):
             self.timer.node["cache I/O"].start()
-            self.physics.write_cache()
+            self.physics.sync_cache()
             self.timer.node["cache I/O"].stop()
 
         # The cumulative totals of every run() invocation go to the darts output

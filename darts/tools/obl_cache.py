@@ -464,6 +464,10 @@ class OblCacheCodec:
         # The current flush's epochs are already appended to `filename` as an EPOCH frame,
         # so preserving the file's epoch frames carries the full history (this flush + all
         # earlier ones) across the rebuild; no separate current-epoch arg is needed.
+        # Preserve every writer's points before atomically replacing the shared file.
+        # The PhysicsBase writer holds the exclusive cache lock throughout this operation.
+        self._scan_occupied_into_overlay(itor, filename, meta)
+        self.merge_trailing_frames(itor, filename, arena_end)
         print("Compacting cache", filename, f'(trailing {trailing} > {threshold})')
         self._write_base(
             itor, filename, hash_id, None, None, preserve_epochs_from=filename

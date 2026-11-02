@@ -9,6 +9,9 @@
   - `Output.store_well_time_data(production_accounting=True)` saves the inputs for `calculate_production_accounting()`, which produces field totals, injected PV, recovery factors, and applicable GOR from a dictionary, DataFrame, or CSV without model objects.
   - Component mass recovery accepts a user-selected component list; `components=None` selects the heaviest fluid component using property container zero.
 - Breaking changes:
+  - `PhysicsBase` restores `sync_cache()` and `reload_cache_deltas()` and adds the optional `cache_sync_interval_steps=10` argument. ([cache synchronization](https://gitlab.com/open-darts/open-darts/-/commit/deab0906d))\
+  {- Before: cache_live_reload=True  # no recurrent peer loading -}\
+  {+ Now:    cache_live_reload=True, cache_sync_interval_steps=10  # accepted timesteps; 0 for manual sync_cache() +}
   - Before: production accounting was calculated through `Output.calculate()` and related Output methods. Now: request `store_well_time_data(production_accounting=True)` and pass its result to `darts.tools.production_accounting.calculate_production_accounting()`. RF volume columns are `RF_volume_gross` and `RF_volume_net`. ([accounting API](https://gitlab.com/open-darts/open-darts/-/commit/7a33e86b691c604fade0fbdb1a92e98101c4a139))
   - Results of models with DFM wells change slightly; re-baseline their reference data ([!380](https://gitlab.com/open-darts/open-darts/-/merge_requests/380)).
 
@@ -39,6 +42,7 @@
 - **`gmres_restart`** (`sim_params` / `GPUSolverSpec`): the restart length of the GPU GMRES was hard-wired to 50 and unreachable from Python.
 - **`block_row_perm`** (`sim_params` / `GPUSolverSpec`): block-local equation reordering for the GPU chain (`linsolv_block_row_perm`). DARTS places local equation 0 on the pressure diagonal; when that equation is a non-flowing mineral balance its `d/dp` vanishes as the mineral is exhausted and the unpivoted cuSPARSE block-ILU(0) divides by it -- GMRES then reported 1e-5 while the TRUE residual was O(1)..1e5. The permutation `[n_vars-1, 0, .., n_vars-2]` re-pairs every balance with the unknown it controls (combines with `schur_elim_count`: the pairs stay in the original numbering). Applied to every block row except the well heads.
 - OBL and operators:
+  - Restored recurrent OBL cache loading for parallel simulations. Shared writers use file locks, and cache compaction preserves all writers' supporting points. With `cache_live_reload=True`, synchronization runs every 10 accepted timesteps and at report boundaries. ([cache synchronization](https://gitlab.com/open-darts/open-darts/-/commit/deab0906d))
   - A run that reuses an OBL point cache reads each cache file that fits in a quarter of the RAM once, sequentially, before mapping it, instead of paging it in one page per lookup: runs whose cache is on a rotational disk or a network file system and not in the page cache are no longer I/O-bound. Results are unchanged.
 - Solvers:
   - When the injection composition of a rate-controlled injector changes during a run (e.g. CO2/water switches in WAG), its complete wellhead state is reinitialized (pressure, composition and, in thermal models, temperature or enthalpy), preventing failures caused by a stale injector wellhead state during control switches. ([!378](https://gitlab.com/open-darts/open-darts/-/merge_requests/378))
