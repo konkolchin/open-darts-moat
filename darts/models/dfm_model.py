@@ -50,9 +50,10 @@ class DFMWellModel(DartsModel):
         """
         super().__init__()
         self.wells = {}
-        self.timer.node["simulation"].node["dfm_well_velocity_calculation"] = (
-            timer_node()
-        )
+        nodes = self.timer.node["simulation"].node
+        nodes["dfm_well_velocity_calculation"] = timer_node()
+        # the map stores a copy of the assigned node, so the tree's node is looked up
+        self._dfm_timer = nodes["dfm_well_velocity_calculation"]
 
     def init(self, discr_type: str = "tpfa", platform: str = "cpu", *args, **kwargs):
         """
@@ -200,11 +201,10 @@ class DFMWellModel(DartsModel):
         """
         if not self._dfm_native_pipes:
             return
-        timer = self.timer.node["simulation"].node["dfm_well_velocity_calculation"]
-        timer.start()
+        self._dfm_timer.start()
         for w, pipe in self._dfm_native_pipes:
             pipe.begin_attempt(self._well_states(w)[0], dt, t)
-        timer.stop()
+        self._dfm_timer.stop()
 
     def _fill_python_pipes(
         self, dt: float, t: float, iter_counter: int, in_assembly: bool = True
@@ -214,8 +214,7 @@ class DFMWellModel(DartsModel):
         ``engine.X``, and copy them into their wells."""
         if not self._dfm_python_pipes:
             return
-        timer = self.timer.node["simulation"].node["dfm_well_velocity_calculation"]
-        timer.start()
+        self._dfm_timer.start()
         for w, pipe in self._dfm_python_pipes:
             pipe._in_assembly = in_assembly
             try:
@@ -226,7 +225,7 @@ class DFMWellModel(DartsModel):
                 pipe._in_assembly = False
             w.phases_vels = vels
             w.phases_vels_ders = ders
-        timer.stop()
+        self._dfm_timer.stop()
 
     def update_dfm_well_vels_and_ders(self, dt: float, t: float, iter_counter: int):
         """
@@ -255,10 +254,9 @@ class DFMWellModel(DartsModel):
         state, before the engine commits it with ``post_newtonloop``; the Newton solver
         calls it, and a ``RecoverableEvaluationError`` fails the timestep.
         """
-        timer = self.timer.node["simulation"].node["dfm_well_velocity_calculation"]
-        timer.start()
+        self._dfm_timer.start()
         staged = self._stage_pipe_states()
-        timer.stop()
+        self._dfm_timer.stop()
         self._dfm_staged = (self.physics.engine.n_accepted_steps + 1, staged)
 
     def accept_pipe_states(self):
@@ -276,8 +274,7 @@ class DFMWellModel(DartsModel):
         epoch = self.physics.engine.n_accepted_steps
         if epoch == self._dfm_accept_epoch:
             return
-        timer = self.timer.node["simulation"].node["dfm_well_velocity_calculation"]
-        timer.start()
+        self._dfm_timer.start()
         tag, staged = self._dfm_staged or (None, None)
         if tag != epoch:
             staged = self._stage_pipe_states()
@@ -286,7 +283,7 @@ class DFMWellModel(DartsModel):
             self.wells[w.name].accept(staged[w.name])
             record = (t, np.array(w.phases_vels), w.dfm.level)
             self.dfm_history.setdefault(w.name, []).append(record)
-        timer.stop()
+        self._dfm_timer.stop()
         self._dfm_accept_epoch, self._dfm_staged = epoch, None
 
     def get_dfm_state(self):

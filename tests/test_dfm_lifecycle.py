@@ -350,7 +350,8 @@ def test_non_finite_derivative_at_a_later_iteration_fails_the_assembly(dfm_model
 
 def test_native_iterations_run_no_dfm_python(dfm_model):
     """From iteration 1 on, an assembly of native pipes is one engine call: the Python
-    DFM timer records nothing, while the engine's 'dfm wells' timer runs."""
+    DFM timer records iteration 0 and nothing after it, while the engine's 'dfm wells'
+    timer runs."""
     m = dfm_model(60 / 86400, **NATIVE)
     e, calls = m.physics.engine, []
     timer = m.timer.node["simulation"].node["dfm_well_velocity_calculation"]
@@ -358,9 +359,11 @@ def test_native_iterations_run_no_dfm_python(dfm_model):
     for name in ("begin_dfm_attempt", "_fill_python_pipes"):
         method = getattr(m, name)
         setattr(m, name, lambda *a, f=method, n=name: calls.append(n) or f(*a))
+    before = timer.get_timer()
     assert m.assemble_dfm_linear_system(DT, e.t, 0) == 0
     assert calls == ["begin_dfm_attempt", "_fill_python_pipes"]
     python, native = timer.get_timer(), engine_timer.get_timer()
+    assert python > before
     for i in (1, 2):
         assert m.assemble_dfm_linear_system(DT, e.t, i) == 0
     assert len(calls) == 2 and timer.get_timer() == python
