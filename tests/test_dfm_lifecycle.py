@@ -4,6 +4,9 @@ of a timestep attempt, the staged accept of a converged timestep, and the arithm
 a Newton iteration. States are compared on raw bits.
 """
 
+import os
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -130,6 +133,22 @@ def test_failing_accept_evaluation_cuts_the_step(dfm_model):
     assert e.n_accepted_steps == epoch + 1
 
 
+def test_failed_property_interpolation_cuts_the_step(dfm_model):
+    """A negative status of the property interpolator fails the attempt, instead of
+    accepting the zero-filled segment properties."""
+    m = dfm_model(60 / 86400)
+    e, itors = m.physics.engine, m.physics.property_itor
+    _, pipe, _, _ = dfm_well(m)
+    state, epoch, itor = accepted(pipe), e.n_accepted_steps, itors[0]
+    itors[0] = SimpleNamespace(evaluate_with_derivatives=lambda *args: -1)
+    assert not m.run_timestep(DT, e.t)
+    assert "property interpolation" in m.nonlinear_solver.status.divergence_reason
+    assert (accepted(pipe), e.n_accepted_steps) == (state, epoch)
+    itors[0] = itor
+    assert m.run_timestep(DT, e.t)
+    assert e.n_accepted_steps == epoch + 1
+
+
 @BACKENDS
 def test_run_timestep_loop_accepts_each_step(dfm_model, pipe_kw):
     """A script that calls run_timestep() directly starts each timestep from the one
@@ -218,6 +237,27 @@ def test_restart_restores_the_pipes_only_from_set_dfm_state(dfm_model, pipe_kw):
     assert raw(m.physics.engine.X) == raw(continuous.physics.engine.X)
     if pipe.backend == "native":
         assert sG[4] == 0 and w.dfm.out[5, 4] > 0
+
+
+def test_restart_on_a_new_model_continues_with_the_saved_prev_dt(dfm_model):
+    """A new model restarts the timestep size from dt_first; with the prev_dt of the
+    first run, the recipe of test_restart_restores_the_pipes_only_from_set_dfm_state
+    reproduces a continuous run bit for bit."""
+    from darts.engines import value_vector
+
+    continuous = dfm_model(60 / 86400)
+    continuous.run(10 / 86400, **OFF)
+    first = dfm_model(60 / 86400)
+    first.output.save_data_to_h5(kind="reservoir")
+    state, restart_file = first.get_dfm_state(), os.path.abspath(first.sol_filepath)
+    m = dfm_model()
+    w, _, _, _ = dfm_well(m)
+    w.init_state = value_vector(state["blocks"][w.name])
+    m.load_restart_data(restart_file)
+    m.set_dfm_state(state)
+    m.prev_dt = first.prev_dt
+    m.run(10 / 86400, **OFF)
+    assert raw(m.physics.engine.X) == raw(continuous.physics.engine.X)
 
 
 def test_run_record_holds_the_velocities_of_every_accepted_step(dfm_model):
@@ -363,11 +403,29 @@ def test_native_iterations_run_no_dfm_python(dfm_model):
     assert m.assemble_dfm_linear_system(DT, e.t, 0) == 0
     assert calls == ["begin_dfm_attempt", "_fill_python_pipes"]
     python, native = timer.get_timer(), engine_timer.get_timer()
-    assert python > before
+    assert 0 < python - before < 60
     for i in (1, 2):
         assert m.assemble_dfm_linear_system(DT, e.t, i) == 0
     assert len(calls) == 2 and timer.get_timer() == python
     assert engine_timer.get_timer() > native
+
+
+def test_python_evaluation_and_accepts_run_in_the_dfm_timer(dfm_model):
+    """The evaluation of a pipe in Python, the staged accept and the accept start and
+    stop the Python DFM timer of the tree: each moves it by its run time, while a stop
+    without a start moves it by the clock."""
+    m = dfm_model(60 / 86400, **PYTHON)
+    e = m.physics.engine
+    timer = m.timer.node["simulation"].node["dfm_well_velocity_calculation"]
+    m._dfm_accept_epoch = -1  # accept_pipe_states then stores a state
+    for step in (
+        lambda: m.assemble_dfm_linear_system(DT, e.t, 1),
+        m.stage_dfm_accept,
+        m.accept_pipe_states,
+    ):
+        before = timer.get_timer()
+        step()
+        assert 0 < timer.get_timer() - before < 60
 
 
 def test_native_views_survive_engine_init(dfm_model):

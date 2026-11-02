@@ -58,8 +58,10 @@ assembly with only native pipes is one `engine.assemble_linear_system(dt)` call,
 runs no DFM Python; with a pipe evaluated in Python, it is steps 2, 4 and 5. After each
 assembly the solver calls `apply_rhs_flux` and `commit_dfm_iterate`, which commits the
 flow direction at every interface for the implicit momentum presets. A Newton loop of
-its own calls `assemble_dfm_linear_system` in place of `engine.assemble_linear_system`;
-its line-search trials pass `max(1, i)` and do not call `commit_dfm_iterate`.
+its own calls `assemble_dfm_linear_system` in place of `engine.assemble_linear_system`
+and fails the attempt on a negative status, since the linear system then holds terms of
+an earlier iterate or non-finite values; its line-search trials pass `max(1, i)` and do
+not call `commit_dfm_iterate`.
 
 `assemble_dfm_linear_system` returns 0, or the negative status of the engine call that
 failed, on which the Newton solver cuts the timestep:
@@ -87,7 +89,13 @@ retry starts from the same lagged terms.
 - `load_restart_data` resets the model, so the pipes restart from rest. To continue them
   as in an uninterrupted run, keep `state = model.get_dfm_state()` with the restart
   data, set `w.init_state = value_vector(state["blocks"][w.name])` for every DFM well
-  `w` before `load_restart_data`, and call `model.set_dfm_state(state)` after it.
+  `w` before `load_restart_data`, and call `model.set_dfm_state(state)` after it. A new
+  model object also restarts the timestep size from `ts_control.dt_first`, whatever
+  `restart_dt` is passed to `run`; keep `model.prev_dt` with the restart data and set it
+  on the new model to continue with the same timesteps. `engine.init` writes the
+  injection stream into the wellhead block of a controlled injector: if the saved block
+  differs from it, as in `1ph_1comp_thermal_dfm_well_vs_olga`, `set_dfm_state` raises
+  unless the saved block is first written back into `engine.X` and `engine.Xn`.
 
 ## Pipe options
 
@@ -153,9 +161,9 @@ Newton iterate instead of the last accepted timestep:
   - `'fully_implicit'` also takes the momentum flux, for wells of at most 100 segments.
     Its `'upwind'` stencil can cycle where a feed joins or splits the flow; `'centred'`
     is the stencil of the lagged momentum flux.
-- Every preset lags the viscosities, the interfacial tension, the kinetic energy and the
-  momentum flux of the sources at the ends of the well, which `begin_attempt` evaluates
-  from the accepted state.
+- Every preset lags the viscosities, the interfacial tension and the momentum flux of the
+  sources at the ends of the well, which `begin_attempt` evaluates from the accepted
+  state.
 - `Pipe.momentum_policy` holds the bits the pipe runs. They drop below the preset's,
   with a warning, where a current term is not available:
   - an override of a friction method makes any implicit preset `'semi_explicit'`;
@@ -172,9 +180,10 @@ Newton iterate instead of the last accepted timestep:
   drops of the attempt, and `dfm_history` records the level of every accepted timestep.
   With `momentum_fallback=False`, the assembly fails with status −2.
 - Under `'implicit_local'` and `'fully_implicit'`, a face that held no liquid at the last
-  accepted timestep, in a well that held none, takes `sigma_default` [N/m] and
-  `mu_liquid_default` [Pa s] if it gains liquid within the timestep. With the default
-  `None`, the well then falls back to the closed form for the rest of the attempt.
+  accepted timestep, in a well that held none, takes `sigma_default` [N/m] and, with
+  `tang_2019`, `mu_liquid_default` [Pa s] if it gains liquid within the timestep. If a
+  default it reads is `None`, the well then falls back to the closed form for the rest of
+  the attempt.
 
 ## Attribute contract
 
@@ -183,8 +192,8 @@ Newton iterate instead of the last accepted timestep:
 | Methods | Run | An override |
 |---|---|---|
 | friction (`Pipe.friction_methods`): `calc_Fanning_friction_factor` and the methods it calls through `self`, `calc_Reynolds_number`, `wang_darcy_friction_factor` and `colebrook` | once per attempt, in `begin_attempt` | keeps the backend; lags the friction, so an implicit preset runs `'semi_explicit'`, with a warning |
-| drift-flux closures (`Pipe.closure_methods`): `update_profile_parameter`, `update_drift_velocity` | once per attempt, in `begin_attempt` | keeps the backend; lags the closures, with a warning (see the momentum presets) |
-| per iteration (`Pipe.per_iteration_methods`): `eval_phase_vels`, `eval_phase_vels_and_ders`, `evaluate`, `_segment_props`, `_get_local_op_derivatives`, `_interface_derivative_blocks`; also a definition of `calc_mixture_densities`, which `Pipe` no longer has | at every Newton iteration | keeps the legacy backend, with `'direct'` properties by default and a warning; raises with an explicit `'native'` or `'python'` backend or an implicit preset |
+| drift-flux closures (`Pipe.closure_methods`): `update_profile_parameter`, `update_drift_velocity` | once per attempt, in `begin_attempt` | keeps the backend; lags the closures, so `'implicit_local'` and `'fully_implicit'` drop their current closures, with a warning (see the momentum presets) |
+| per iteration (`Pipe.per_iteration_methods`): `eval_phase_vels`, `eval_phase_vels_and_ders`, `evaluate`, `_segment_props`, `_get_local_op_derivatives`, `_interface_derivative_blocks`; also a subclass method named `calc_mixture_densities`, which nothing calls | at every Newton iteration | keeps the legacy backend, with `'direct'` properties by default and a warning; raises with an explicit `'native'` or `'python'` backend or an implicit preset |
 
 - An override of `begin_attempt` calls `super().begin_attempt(...)`, which commits the
   lagged terms of a native pipe: an assembly fails with status −2 for a native well
@@ -212,7 +221,8 @@ An override of a per-iteration method keeps the contract of the Python evaluatio
   `muG` and `muL`), `iter_phases_props_face` (the interface `sG`, `sL`, `rhoG` and
   `rhoL`), `rhoM_face`, `rhoM_vM`, `vM`, `vG` and `vL` [m/s] hold the accepted state.
   A native pipe keeps them until the next accepted timestep; the Python backends
-  overwrite them at every iteration.
+  overwrite them at every iteration, except that `'python'` keeps `iter_phases_props`
+  until the next accepted timestep.
 - **Lagged terms.** `begin_attempt` sets the lagged terms of the attempt, among them
   `iter_phases_props0`, `iter_phases_props0_face`, `C00`, `vD0`, `w0` and `S_m`.
 - **Values of the last evaluation.** For a native pipe they are in the engine:

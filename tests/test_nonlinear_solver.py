@@ -400,7 +400,11 @@ def test_native_dfm_iterations_assemble_in_one_engine_call(make_newton):
     assert order() == first + tail
 
 
-ASSEMBLY_FAILURES = [(-1, "interpolation failed"), (-2, "DFM well evaluation failed")]
+ASSEMBLY_FAILURES = [
+    (-1, "interpolation failed"),
+    (-2, "DFM well evaluation failed"),
+    (-3, "failed"),  # no engine returns it: every negative status fails the step
+]
 
 
 @pytest.mark.parametrize("rc,reason", ASSEMBLY_FAILURES)

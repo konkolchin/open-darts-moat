@@ -31,6 +31,7 @@ import numpy as np
 from scipy.optimize import fsolve
 
 from darts.engines import index_vector, value_vector
+from darts.nonlinear_solvers import RecoverableEvaluationError
 from darts.pipes._velocity import (
     _average_phase_properties,
     _colebrook_fanning,
@@ -271,7 +272,7 @@ class Pipe:
                          - "fully_implicit": also the momentum flux at the current Newton iterate, with G solved for
                            the whole well at once and a Jacobian block that couples all segments of the well; for
                            wells of up to 100 segments. Needs the native backend
-                         Viscosities, interfacial tension, kinetic energy and boundary momentum stay lagged in every
+                         Viscosities, interfacial tension and boundary momentum stay lagged in every
                          preset. A subclass that overrides calc_Fanning_friction_factor or a method it calls through
                          self (Pipe.friction_methods) runs "semi_explicit", with a warning; one that overrides a
                          closure (Pipe.closure_methods), another drift-flux model, or enable_profile_parameter or
@@ -927,7 +928,7 @@ class Pipe:
         state unchanged: those of the last evaluation if it was at this state, otherwise those of :meth:`_segment_props`.
 
         :param X_dfm_well: Converged state of the pipe segments (ordered block by block)
-        :raises RecoverableEvaluationError: If a property evaluator cannot evaluate the state
+        :raises RecoverableEvaluationError: If a property evaluator or interpolator cannot evaluate the state
         """
         if np.ravel(X_dfm_well).tobytes() == self._props_state:
             return self.iter_phases_props
@@ -1404,9 +1405,13 @@ class Pipe:
             state = value_vector(np.ravel(X_dfm_well))
             values = value_vector(np.zeros(num_segments * self.n_prop_ops))
             prop_itor = self.physics.property_itor[0]
-            prop_itor.evaluate_with_derivatives(
+            rc = prop_itor.evaluate_with_derivatives(
                 state, self.block_idx, values, self.dvalues
             )
+            if rc < 0:
+                raise RecoverableEvaluationError(
+                    f"Pipe {self.name}: property interpolation failed (status {rc})"
+                )
 
             # Define a property array dictionary
             prop_arr = {prop: np.zeros(num_segments) for prop in pc.output_props}
