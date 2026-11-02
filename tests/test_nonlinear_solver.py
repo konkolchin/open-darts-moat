@@ -353,6 +353,9 @@ def test_pre_update_post_ordering(make_newton):
 
 
 def test_dfm_velocities_are_evaluated_between_prepare_and_finish(make_newton):
+    from types import SimpleNamespace
+
+    from darts.engines import ms_well
     from darts.models.dfm_pipe_model import DFMPipeModel
 
     solver, model, engine, elog = make_newton(res_seq=[1.0, 1e-12])
@@ -360,12 +363,24 @@ def test_dfm_velocities_are_evaluated_between_prepare_and_finish(make_newton):
     engine.finish_assembly = lambda dt: elog.append("finish") or 0
     model.has_dfm_well = True
     model.update_dfm_well_vels_and_ders = lambda dt, t, i: elog.append(f"dfm:{i}")
-    model.apply_rhs_flux = lambda dt, t: elog.append("rhs_flux")
+    model.reservoir.wells = [SimpleNamespace(name="I1", ms_type=ms_well.MS_Type.DFM)]
+    model.wells = {
+        "I1": SimpleNamespace(
+            apply_equipment_energy=lambda engine, well, dt: elog.append("pipe_energy")
+        )
+    }
+    model.pipe_network = SimpleNamespace(
+        apply_equipment_energy=lambda dt: elog.append("network_energy")
+    )
     assemble = DFMPipeModel.assemble_dfm_linear_system
     model.assemble_dfm_linear_system = lambda dt, t, i: assemble(model, dt, t, i)
     solver.run_timestep(1.0, 0.0)
-    order = [e for e in elog if e in ("prepare", "finish", "rhs_flux") or "dfm" in e]
-    cycle = lambda i: ["prepare", f"dfm:{i}", "finish", "rhs_flux"]
+    order = [
+        e
+        for e in elog
+        if e in ("prepare", "finish", "pipe_energy", "network_energy") or "dfm" in e
+    ]
+    cycle = lambda i: ["prepare", f"dfm:{i}", "finish", "pipe_energy", "network_energy"]
     assert order == cycle(0) + cycle(1)
     assert "assemble" not in elog
 
