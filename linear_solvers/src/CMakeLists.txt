@@ -227,8 +227,8 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/od_emit_template_instantiations.cma
 set(_od_linsolv_gen_dir ${CMAKE_CURRENT_BINARY_DIR}/generated)
 file(MAKE_DIRECTORY ${_od_linsolv_gen_dir})
 
-# Solvers/containers whose smallest meaningful block size is 1; max tracks
-# max(OPENDARTS_MAX_DIMS+1, 13). Includes the CUDA-only solvers (their .inc is
+# Solvers/containers whose smallest meaningful block size is 1, up to
+# OD_LINSOLV_NMAX. Includes the CUDA-only solvers (their .inc is
 # generated unconditionally; it is only #included when the TU is compiled), the
 # in-tree SuperLU direct solver (thirdparty/superlu submodule, built by default),
 # the block-CSR matrix container, and the default block preconditioners/solvers.
