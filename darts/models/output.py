@@ -16,28 +16,7 @@ from darts.engines import (
 )
 from darts.physics.base.operator_evaluator import PropertyOperators
 from darts.tools.hdf5_tools import load_hdf5_to_dict
-from darts.tools.production_accounting import (
-    _containers,
-    _evaluate_standard_phase_state,
-    _fluid_definition,
-    _initial_states,
-    _pore_volumes,
-    _region_ids,
-    _resolve_well_regions,
-    _standard_phase_state,
-    _well_names,
-    calculate,
-    calculate_compositional_recovery_factor,
-    calculate_compositional_stoiip,
-    calculate_field_totals,
-    calculate_gor,
-    calculate_initial_inventory,
-    calculate_injected_pore_volumes,
-    calculate_volume_recovery_factors,
-    compute_component_rf,
-    convert_rates_to_standard_conditions,
-    resolve_well_roles,
-)
+from darts.tools.production_accounting import _prepare_accounting_data
 from darts.tools.vtk_io import write_lines_vtp, write_pvd
 
 ENERGY_RATE_TYPES = (
@@ -184,27 +163,6 @@ class Output:
     * The key naming formats for the rates stored in the ``time_data`` dictionary can be
       found `here <https://open-darts.gitlab.io/open-darts/technical_reference/wells.html>`_.
     """
-
-    _containers = _containers
-    _fluid_definition = _fluid_definition
-    _well_names = _well_names
-    _pore_volumes = _pore_volumes
-    _region_ids = _region_ids
-    _resolve_well_regions = _resolve_well_regions
-    _standard_phase_state = staticmethod(_standard_phase_state)
-    _evaluate_standard_phase_state = staticmethod(_evaluate_standard_phase_state)
-    _initial_states = _initial_states
-    resolve_well_roles = resolve_well_roles
-    convert_rates_to_standard_conditions = convert_rates_to_standard_conditions
-    calculate_field_totals = calculate_field_totals
-    calculate_injected_pore_volumes = calculate_injected_pore_volumes
-    calculate_volume_recovery_factors = calculate_volume_recovery_factors
-    calculate_initial_inventory = calculate_initial_inventory
-    calculate_compositional_stoiip = calculate_compositional_stoiip
-    calculate_compositional_recovery_factor = calculate_compositional_recovery_factor
-    calculate_gor = calculate_gor
-    compute_component_rf = compute_component_rf
-    calculate = calculate
 
     def __init__(
         self,
@@ -2212,6 +2170,16 @@ class Output:
         save_output_files: bool = False,
         ref_pressure: float = 1.01325,
         ref_temperature: float = 288.15,
+        *,
+        production_accounting: bool = False,
+        standard_pressure: float = 1.01325,
+        standard_temperature: float = 288.15,
+        well_roles: dict[str, str] | None = None,
+        well_regions: dict[str, int] | None = None,
+        formation_volume_factors: dict[str, float] | None = None,
+        accounting_mode: str = "auto",
+        solution_gas_oil_ratio: float | None = None,
+        vaporized_oil_gas_ratio: float | None = None,
     ):
         """
         Compute and store well time data including rates and bottom-hole pressure and temperature (BHT and BHP)
@@ -2245,6 +2213,47 @@ class Output:
         :param ref_temperature: Reference temperature [K] used when
             energy_rate_relative_to_ref_state=True, default is 288.15 (15 deg C).
         :type ref_temperature: float
+        :param production_accounting: Include standard-condition phase rates and
+            reporting inputs. Enables phase volumetric and component molar/mass
+            rates regardless of their individual flags. Constant inputs repeat
+            at every reporting time: ``initial_pore_volume`` [m3],
+            ``initial_mass_{component}`` [kg], ``initial_volume_{phase}_rc`` [m3],
+            ``molecular_weight_{component}`` [kg/kmol], ``well_{well}_role``,
+            ``standard_pressure`` [bar], and ``standard_temperature`` [K].
+            Adds ``STOIIP`` [standard m3] for an oil phase using the selected route.
+            Saves ``accounting_mode`` and supplied conversion constants as metadata.
+            Initial inventory uses the saved cellwise initial state.
+        :type production_accounting: bool
+        :param standard_pressure: Standard pressure for accounting [bar].
+        :type standard_pressure: float
+        :param standard_temperature: Standard temperature for accounting [K].
+        :type standard_temperature: float
+        :param well_roles: Optional producer/injector roles; otherwise inferred
+            from signed component rates. Required for zero-rate or reversing wells.
+        :type well_roles: dict[str, str], optional
+        :param well_regions: Optional property-container region for each well flash.
+        :type well_regions: dict[str, int], optional
+        :param formation_volume_factors: Constant FVFs [reservoir m3/standard m3]
+            keyed by the exact phase names defined in physics, e.g.
+            {"oil": 1.2, "wat": 1.01}. Required for every phase in dead-oil/black-oil
+            accounting; missing or extra keys are rejected. Used for rates and
+            STOIIP, and saved as formation_volume_factor_{phase} columns.
+            Omit for compositional accounting.
+        :type formation_volume_factors: dict[str, float], optional
+        :param accounting_mode: auto (detect known property containers),
+            compositional (standard-condition flashes), dead_oil (fixed phases),
+            or black_oil (FVFs plus dissolved gas and optional vaporized oil).
+            Compositional is the automatic route for other/custom containers;
+            use an explicit mode if the container type does not identify the fluid.
+        :type accounting_mode: str
+        :param solution_gas_oil_ratio: Nonnegative Rs [standard gas m3/stock-tank oil m3],
+            required for black-oil accounting. Producing GOR is calculated separately.
+        :type solution_gas_oil_ratio: float, optional
+        :param vaporized_oil_gas_ratio: Nonnegative Rv [stock-tank oil m3/standard gas m3]
+            for black-oil accounting; defaults to zero.
+        :type vaporized_oil_gas_ratio: float, optional
+        :return: Time-series columns, including accounting inputs when requested.
+        :rtype: dict
         """
         # Start timer for storing well time data
         self.timer.start()
@@ -2264,6 +2273,11 @@ class Output:
 
         # Store BHP and BHT
         self.store_bhp_bht(h5_well_data, time_data_dict)
+
+        if production_accounting:
+            phase_volumetric_rate = True
+            component_molar_rate = True
+            component_mass_rate = True
 
         # Store types of well rates in a list to be calculated
         rate_types = []
@@ -2307,6 +2321,20 @@ class Output:
             )
             # Store wellhead rates
             self.store_wellhead_rates(time_data_dict, rates_wellhead, rate_type)
+
+        if production_accounting:
+            time_data_dict = _prepare_accounting_data(
+                self,
+                time_data_dict,
+                standard_pressure=standard_pressure,
+                standard_temperature=standard_temperature,
+                well_roles=well_roles,
+                well_regions=well_regions,
+                formation_volume_factors=formation_volume_factors,
+                accounting_mode=accounting_mode,
+                solution_gas_oil_ratio=solution_gas_oil_ratio,
+                vaporized_oil_gas_ratio=vaporized_oil_gas_ratio,
+            )
 
         # Export the dict
         if save_output_files:

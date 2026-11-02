@@ -4,7 +4,12 @@
 - When the injection composition of a rate-controlled injector changes during a run (e.g. CO2/water switches in WAG), its complete wellhead state is reinitialized (pressure, composition and, in thermal models, temperature or enthalpy), preventing failures caused by a stale injector wellhead state during control switches ([!378](https://gitlab.com/open-darts/open-darts/-/merge_requests/378)). Changing only the injection temperature updates the temperature target enforced during Newton iterations, but does not automatically reinitialize the wellhead temperature or enthalpy in `X` and `Xn`. Single-component injectors also skip this automatic reinitialization.
 - Solvers:
   - DFM wells: the phase-velocity derivatives use the operators of the current Newton iterate, evaluated after the injector wellhead update, so DFM models need fewer Newton iterations ([!380](https://gitlab.com/open-darts/open-darts/-/merge_requests/380)).
+- Output:
+  - Reservoir inventories can be evaluated at any saved timestep and include regional pressure-dependent rock compaction.
+  - `Output.store_well_time_data(production_accounting=True)` saves the inputs for `calculate_production_accounting()`, which produces field totals, injected PV, recovery factors, and applicable GOR from a dictionary, DataFrame, or CSV without model objects.
+  - Component mass recovery accepts a user-selected component list; `components=None` selects the heaviest fluid component using property container zero.
 - Breaking changes:
+  - Before: production accounting was calculated through `Output.calculate()` and related Output methods. Now: request `store_well_time_data(production_accounting=True)` and pass its result to `darts.tools.production_accounting.calculate_production_accounting()`. RF volume columns are `RF_volume_gross` and `RF_volume_net`. ([accounting API](https://gitlab.com/open-darts/open-darts/-/commit/7a33e86b691c604fade0fbdb1a92e98101c4a139))
   - Results of models with DFM wells change slightly; re-baseline their reference data ([!380](https://gitlab.com/open-darts/open-darts/-/merge_requests/380)).
 
 # 2.1.0 [26-10-2026]
