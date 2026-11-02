@@ -15,7 +15,7 @@
   - DFM pipes accept `momentum='fully_implicit'`, which also evaluates the momentum flux at the current Newton iterate, with a Newton Jacobian that is exact except for a secant friction slope where the flow just reversed, for wells of up to 100 segments; viscosities, interfacial tension and boundary momentum stay lagged ([!MR](https://gitlab.com/open-darts/open-darts/-/merge_requests/MR)).
   - Fixed: on the TPFA super engines, a failed interpolation of the block operators during assembly cuts the timestep instead of continuing with the previous Jacobian ([!MR](https://gitlab.com/open-darts/open-darts/-/merge_requests/MR)).
   - DFM models can declare per-timestep source rates with `DFMWellModel.dfm_sources`, which the engine adds at every Newton iteration without building a dense array in Python ([!MR](https://gitlab.com/open-darts/open-darts/-/merge_requests/MR)).
-  - Fixed: sources declared with `dfm_sources` on the wellhead segment of a controlled DFM well no longer enter the control equation; they are skipped with a warning ([!MR](https://gitlab.com/open-darts/open-darts/-/merge_requests/MR)).
+  - Fixed: sources declared with `dfm_sources` and `LinearDFMWellIPR` inflow on the wellhead segment of a controlled DFM well no longer enter the control equation; they are skipped with a warning ([!MR](https://gitlab.com/open-darts/open-darts/-/merge_requests/MR)).
 - `save_dfm_well_props` writes the phase velocities the simulation used instead of re-running the drift-flux model: faster DFM post-processing, and correct velocities for pipes that rescale them ([!MR](https://gitlab.com/open-darts/open-darts/-/merge_requests/MR)).
 - Breaking changes:
   - Results of models with DFM wells change slightly; re-baseline their reference data ([!380](https://gitlab.com/open-darts/open-darts/-/merge_requests/380)).
@@ -25,6 +25,7 @@
   - DFM pipes default to OBL properties and the native backend: Newton iterations take the phase saturations and densities from the engine's well operators and evaluate the drift-flux velocities in C++, so with a warm OBL cache (physics `cache=True`) the pipes take 8-11× less time; pipes with numerical derivatives, an overridden per-iteration `Pipe` method or a property interpolator that does not reproduce the well operators keep their previous evaluation, with a warning. Results of models that used the default `prop_eval_method='direct'` change; re-baseline, or pass `prop_eval_method='direct', backend='legacy'` to keep them ([!MR](https://gitlab.com/open-darts/open-darts/-/merge_requests/MR)):\
   {- Before: Pipe(..., prop_eval_method="direct", backend=None)  # backend "legacy" -}\
   {+ Now:    Pipe(..., prop_eval_method=None, backend=None)  # "OBL" and "native" +}
+  - `LinearDFMWellIPR` is evaluated in C++ with analytic derivatives; re-baseline models that use it ([!MR](https://gitlab.com/open-darts/open-darts/-/merge_requests/MR)).
 
 # 2.1.0 [26-10-2026]
 - **PT evaluation for saturation initialization is now inferred automatically.** `PropertyContainer.compute_saturation(state_pt=None, evaluate_PT_from_PHflash=False)` is now `compute_saturation(state_pt=None)`. When `state_pt` is supplied, PH/PS flash objects automatically use their direct PT evaluation path. **Migration:** `compute_saturation(state, evaluate_PT_from_PHflash=True)` → `compute_saturation(state)`.

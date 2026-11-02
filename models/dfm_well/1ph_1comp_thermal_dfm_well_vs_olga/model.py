@@ -210,10 +210,6 @@ class Model(DFMWellModel):
             ],
         )
 
-    def apply_rhs_flux(self, dt: float, t: float):
-        super().apply_rhs_flux(dt, t)
-        self.linear_ipr.apply(dt=dt, t=t)
-
     def set_well_controls(self):
         """
         For the DFM well, the mass-rate control is imposed through the top DFM connection velocity:

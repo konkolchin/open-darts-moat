@@ -1,9 +1,10 @@
+import warnings
 from dataclasses import dataclass
 from enum import Enum
 
 import numpy as np
 
-from darts.engines import ms_well, value_vector
+from darts.engines import index_vector, ms_well, value_vector
 
 
 class PI_Type(Enum):
@@ -35,11 +36,19 @@ class LinearDFMWellIPR:
       - PI_Type.VOLUMETRIC: m3/day/bar
 
     The total rate is converted to component molar rates using the upstream
-    state and added directly to the engine RHS/Jacobian.
+    state. The engine evaluates the connections inside its assembly, from the
+    operators of the upstream block and with analytic derivatives, and adds them
+    to its residual and Jacobian after the control rows.
 
-    Store an instance on the model after defining its perforations, and call
-    ``self.linear_ipr.apply(dt=dt, t=t)`` from the model's ``apply_rhs_flux``
-    override after ``super().apply_rhs_flux(dt, t)``.
+    Create an instance in the model's ``set_wells`` after defining its
+    perforations: it adds itself to ``DFMWellModel.dfm_iprs``, whose reset registers
+    the connections with the engine. A connection on the head block of a well with a
+    control other than NONE is skipped, with one warning, since the control
+    equations replace the rows of that block.
+
+    The Python evaluation stays as the reference of the tests:
+    :meth:`apply_python` adds the connections to the assembled system, with
+    derivatives by finite differences, for an instance that is not in ``dfm_iprs``.
 
     The perforations of the connections have a zero well index, so
     ``Output.store_well_time_data()`` reports zero perforation rates for them.
@@ -53,15 +62,50 @@ class LinearDFMWellIPR:
         composition_eps: float = 1e-8,
         thermal_eps: float = 1e-6,
     ):
+        if not hasattr(model, "dfm_iprs"):
+            raise TypeError(
+                "A model with a LinearDFMWellIPR must derive from "
+                "darts.models.dfm_model.DFMWellModel."
+            )
         self.model = model
         self.connections = tuple(connections)
         self.pressure_eps_bar = float(pressure_eps_bar)
         self.composition_eps = float(composition_eps)
         self.thermal_eps = float(thermal_eps)
         self._resolved_connections = None
+        self._apply_warned = False
+        model.dfm_iprs.append(self)
+
+    def register(self):
+        """Register the connections with the engine, before its init resolves their
+        Jacobian positions; :meth:`DFMWellModel.reset` calls it."""
+        physics = self.model.physics
+        mw = value_vector(physics.property_containers[0].Mw[: physics.nc])
+        for connection in self.connections:
+            physics.engine.register_dfm_ipr(
+                *self._connection_blocks(connection),
+                connection.pi,
+                list(PI_Type).index(self._normalize_pi_type(connection.pi_type)),
+                connection.ipr_pressure_offset,
+                connection.ipr_intercept,
+                mw,
+            )
 
     def apply(self, dt: float, t: float = None):
-        del t
+        """Does nothing, with one warning: the engine evaluates the connections inside
+        its assembly, so a model drops this call from its ``apply_rhs_flux``."""
+        if not self._apply_warned:
+            warnings.warn(
+                "LinearDFMWellIPR.apply does nothing: the engine evaluates the "
+                "connections inside its assembly. Remove the call.",
+                stacklevel=2,
+            )
+        self._apply_warned = True
+
+    def apply_python(self, dt: float):
+        """Add the connections to the assembled residual and Jacobian in Python, with
+        derivatives by finite differences: the reference of the tests, for an instance
+        that is not in ``DFMWellModel.dfm_iprs``."""
         if not self.connections:
             return
 
@@ -138,34 +182,7 @@ class LinearDFMWellIPR:
         jac_diags = np.asarray(self.model.physics.engine.jac_diags)
         resolved = []
         for connection in self.connections:
-            well = self.model.reservoir.get_well(connection.well_name)
-            if well.ms_type != ms_well.MS_Type.DFM:
-                raise NotImplementedError(
-                    "LinearDFMWellIPR currently supports only DFM wells."
-                )
-            if not 0 <= connection.perforation_index < len(well.perforations):
-                raise IndexError(
-                    f"Perforation index {connection.perforation_index} is out of bounds for well {connection.well_name!r}."
-                )
-
-            perf_segment_local, res_block_idx, well_index, well_indexD = (
-                well.perforations[connection.perforation_index]
-            )
-            if well_index != 0.0:
-                raise ValueError(
-                    f"Perforation {connection.perforation_index} of well {connection.well_name!r} "
-                    f"has a non-zero well index (WI={well_index}). LinearDFMWellIPR manages "
-                    "the well-reservoir flux directly; a non-zero well_index would cause double-counting. "
-                    "Set well_index=0.0 when calling add_perforation()."
-                )
-            if well_indexD != 0.0:
-                raise ValueError(
-                    f"Perforation {connection.perforation_index} of well {connection.well_name!r} "
-                    f"has a non-zero thermal well index (WID={well_indexD}). LinearDFMWellIPR manages "
-                    "the well-reservoir flux directly; a non-zero well_indexD would cause double-counting. "
-                    "Set well_indexD=0.0 when calling add_perforation()."
-                )
-            well_block_idx = well.well_body_idx + perf_segment_local
+            well_block_idx, res_block_idx = self._connection_blocks(connection)
             resolved.append(
                 {
                     "spec": connection,
@@ -184,6 +201,38 @@ class LinearDFMWellIPR:
 
         self._resolved_connections = tuple(resolved)
         return self._resolved_connections
+
+    def _connection_blocks(self, connection) -> tuple[int, int]:
+        """The well block and the reservoir block of a connection on a perforation
+        with zero well indices."""
+        well = self.model.reservoir.get_well(connection.well_name)
+        if well.ms_type != ms_well.MS_Type.DFM:
+            raise NotImplementedError(
+                "LinearDFMWellIPR currently supports only DFM wells."
+            )
+        if not 0 <= connection.perforation_index < len(well.perforations):
+            raise IndexError(
+                f"Perforation index {connection.perforation_index} is out of bounds for well {connection.well_name!r}."
+            )
+
+        perf_segment_local, res_block_idx, well_index, well_indexD = well.perforations[
+            connection.perforation_index
+        ]
+        if well_index != 0.0:
+            raise ValueError(
+                f"Perforation {connection.perforation_index} of well {connection.well_name!r} "
+                f"has a non-zero well index (WI={well_index}). LinearDFMWellIPR manages "
+                "the well-reservoir flux directly; a non-zero well_index would cause double-counting. "
+                "Set well_index=0.0 when calling add_perforation()."
+            )
+        if well_indexD != 0.0:
+            raise ValueError(
+                f"Perforation {connection.perforation_index} of well {connection.well_name!r} "
+                f"has a non-zero thermal well index (WID={well_indexD}). LinearDFMWellIPR manages "
+                "the well-reservoir flux directly; a non-zero well_indexD would cause double-counting. "
+                "Set well_indexD=0.0 when calling add_perforation()."
+            )
+        return well.well_body_idx + perf_segment_local, res_block_idx
 
     def _find_csr_block_position(self, row_block: int, col_block: int) -> int:
         jac_rows = np.asarray(self.model.physics.engine.jac_rows)
@@ -393,11 +442,35 @@ class LinearDFMWellIPR:
             return 0.0
         if self.model.physics.state_spec == self.model.physics.StateSpecification.PH:
             return float(state[-1])
+        if self.model.physics.state_spec == self.model.physics.StateSpecification.PS:
+            return self._operator_molar_enthalpy(state)
         state_vector = value_vector(state.tolist())
         return float(
             self.model.physics.property_containers[0].compute_total_enthalpy(
                 state_vector
             )
+        )
+
+    def _operator_molar_enthalpy(self, state: np.ndarray) -> float:
+        """Sum S_j D_j H_j / sum S_j D_j over the phases with S_j > 0, from the well
+        operators at a state in which the last variable is not the temperature."""
+        physics, ops = self.model.physics, self.model.physics.well_operators
+        values = value_vector(np.zeros(physics.n_ops))
+        physics.acc_flux_w_itor.evaluate_with_derivatives(
+            value_vector(state.tolist()),
+            index_vector([0]),
+            values,
+            value_vector(np.zeros(physics.n_ops * physics.n_vars)),
+        )
+        values = np.asarray(values)
+        phases = np.arange(physics.nph)
+        phases = phases[values[ops.SAT_OP + phases] > 0]
+        weights = values[ops.SAT_OP + phases] * values[ops.DENS_OP + phases]
+        total = float(np.sum(weights))
+        return (
+            float(np.sum(weights * values[ops.ENTH_OP + phases])) / total
+            if total > 0
+            else 0.0
         )
 
     def _total_molar_density(self, state: np.ndarray) -> float:

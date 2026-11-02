@@ -79,6 +79,11 @@ void pybind_engine_base (py::module &m)
 				engine_base& e = self.cast<engine_base&>(); \
 				return py::array_t<value_t>({ (py::ssize_t)e.dfm_src_blocks.size(), (py::ssize_t)e.n_vars }, e.dfm_src.data(), self); \
 			}, "(n_src, n_vars) writable view of the source rates, with the sign of set_rhs_flux; finish_assembly adds them times dt to the residual") \
+	   .def("clear_dfm_iprs", &engine_base::clear_dfm_iprs, "Forget the registered linear IPR connections") \
+	   .def("register_dfm_ipr", &engine_base::register_dfm_ipr, py::arg("well_block"), py::arg("res_block"), py::arg("pi"), \
+			py::arg("basis"), py::arg("offset"), py::arg("intercept"), py::arg("Mw"), \
+			"Register a linear IPR connection before init, which resolves its Jacobian positions; basis: 0 kmol/day, " \
+			"1 kg/day, 2 m3/day at upstream conditions; Mw: value_vector of the molar weights of the components") \
 	   .def("commit_dfm_iterate", &engine_base::commit_dfm_iterate, \
 			"Commit the flow signs of the last DFM evaluation, the reference of the implicit momentum presets' safeguard") \
 	   .def_readwrite("n_solid", &engine_base::n_solid) \

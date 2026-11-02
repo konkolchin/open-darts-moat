@@ -33,7 +33,9 @@ class DFMWellModel(DartsModel):
             self.reservoir.add_well("I1", ms_well.MS_Type.DFM, well_geometry=geometry)
 
     A source of mass and energy that holds for a timestep attempt is declared in
-    :meth:`dfm_sources`.
+    :meth:`dfm_sources`, and a linear IPR between a well segment and a reservoir cell by
+    creating a :class:`~darts.pipes.linear_dfm_well_ipr.LinearDFMWellIPR` in
+    :meth:`set_wells`.
 
     DFM wells run only on the CPU platform, with the TPFA discretization and without
     the adjoint method. To combine DFM wells with live plots, list
@@ -41,6 +43,7 @@ class DFMWellModel(DartsModel):
     classes: ``class Model(DartsModelWithLivePlots, DFMWellModel)``.
 
     :ivar wells: Pipe of each DFM well, keyed by well name
+    :ivar dfm_iprs: Linear IPRs whose connections each :meth:`reset` registers with the engine
     :ivar dfm_history: Run record of each DFM well, keyed by well name: the time [day], the
         ``ms_well.phases_vels`` [m/day] and the ``ms_well.dfm.level`` of every timestep
         accepted since the last :meth:`reset`, which
@@ -53,6 +56,7 @@ class DFMWellModel(DartsModel):
         """
         super().__init__()
         self.wells = {}
+        self.dfm_iprs = []
         nodes = self.timer.node["simulation"].node
         nodes["dfm_well_velocity_calculation"] = timer_node()
         # the map stores a copy of the assigned node, so the tree's node is looked up
@@ -101,8 +105,9 @@ class DFMWellModel(DartsModel):
 
     def reset(self):
         """
-        Initialize the engine as :meth:`DartsModel.reset` does, clear the state of every
-        DFM pipe and the run record, and bind every pipe to its well
+        Register the connections of :attr:`dfm_iprs` with the engine, initialize it as
+        :meth:`DartsModel.reset` does, clear the state of every DFM pipe and the run
+        record, and bind every pipe to its well
         (:meth:`~darts.pipes.pipe.Pipe.bind_engine`): after :meth:`load_restart_data`,
         the pipes start from rest unless :meth:`set_dfm_state` restores them.
 
@@ -116,6 +121,9 @@ class DFMWellModel(DartsModel):
             w.ms_type == ms_well.MS_Type.DFM for w in self.reservoir.wells
         ):
             raise TypeError(f"DFM wells need a TPFA super engine, not {engine}.")
+        self.physics.engine.clear_dfm_iprs()
+        for ipr in self.dfm_iprs:
+            ipr.register()
         super().reset()
         # an inherited dfm_sources is what an overriding set_rhs_flux replaces
         if self._keeps_set_rhs_flux() and "dfm_sources" in vars(type(self)):

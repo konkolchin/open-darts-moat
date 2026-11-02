@@ -532,6 +532,19 @@ public:
 	/// @brief Add dfm_src * dt to the residual, after the control rows. A source on the head block of a well whose control
 	/// is not NONE is skipped, since the control equations replace the rows of that block; the first skip warns
 	void add_dfm_sources(value_t dt);
+	/// @brief Linear IPR connections; init_dfm_wells resolves their Jacobian positions
+	std::vector<dfm_ipr> dfm_iprs;
+	/// @brief Forget the registered linear IPR connections
+	void clear_dfm_iprs() { dfm_iprs.clear(); }
+	/// @brief Register a linear IPR connection before init. Throws for an unknown basis
+	/// @param basis dfm_ipr_basis of the total rate
+	/// @param Mw [nc] molar weights [kg/kmol] of the components
+	void register_dfm_ipr(index_t well_block, index_t res_block, value_t pi, int basis, value_t offset, value_t intercept,
+		const std::vector<value_t>& Mw);
+	/// @brief Add the rates of the linear IPR connections and their derivatives to the residual and the Jacobian, after
+	/// the control rows. A connection on the head block of a well whose control is not NONE is skipped on both of its
+	/// blocks, so that the reservoir does not exchange what the head block would not receive; the first skip warns
+	void add_dfm_iprs(value_t dt);
 	/// @brief Phase velocities [nph] and their derivatives [nph][upper segment | lower segment][var] at DFM interface k
 	/// in the row of its upper segment (forward, -v) or of its lower segment (+v). Defined out of line: inlined, the
 	/// signs would let the compiler contract the flux terms of the row loop into FMAs with a different rounding.
@@ -541,8 +554,14 @@ protected:
 	timer_node* dfm_timer = nullptr;
 	/// @brief [n_src] the well whose head block holds each source, or nullptr
 	std::vector<ms_well*> dfm_src_heads;
-	/// @brief whether a source was skipped since set_dfm_source_blocks
-	bool dfm_src_warned = false;
+	/// @brief [n_ipr] the well whose head block holds each linear IPR connection, or nullptr
+	std::vector<ms_well*> dfm_ipr_heads;
+	/// @brief what the linear IPR connections read besides the state and the operators; set by init_dfm_wells
+	dfm_ipr_fluid dfm_fluid;
+	/// @brief whether a source or linear IPR connection on a head block was skipped since init_dfm_wells
+	bool dfm_head_warned = false;
+	/// @brief Whether a term on the head block of well head is skipped, since its control is not NONE; the first skip warns
+	bool dfm_head_skipped(ms_well* head);
 public:
 
 	/// @brief unsorted map containing well information (BHP, rates)

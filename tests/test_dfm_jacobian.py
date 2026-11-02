@@ -266,8 +266,7 @@ def test_dfm_jacobian(
         assert w.dfm.level == w.dfm.policy and w.dfm.n_fallback == 0
         assert velocity < 1e-6 and assembly < 1e-4, errors
     elif prop_eval_method == "OBL":
-        # 'OBL' properties are operator values; the IPR of the OLGA models
-        # differentiates its flux numerically
-        assert velocity < 1e-8 and assembly < 1e-5, errors
+        # 'OBL' properties are operator values
+        assert max(velocity, assembly) < 1e-8, errors
     else:
         assert max(velocity, assembly) < DIRECT_BOUND[name], errors

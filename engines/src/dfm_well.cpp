@@ -186,6 +186,111 @@ void dfm_add_source(value_t* rhs, const value_t* src, index_t n_vars, value_t dt
         rhs[v] += src[v] * dt;
 }
 
+void dfm_add_ipr(const dfm_ipr& c, const dfm_ipr_fluid& f, const value_t* X, const value_t* vals, const value_t* ders,
+                 const value_t* cell_spe, value_t dt, value_t* rhs, value_t* jac)
+{
+    const dfm_layout& L = f.L;
+    const index_t nv = L.n_vars, nc = f.nc, last = nc - 1;
+    const value_t q = c.intercept + c.pi * (X[c.well_block * nv + L.p_var] - X[c.res_block * nv + L.p_var] - c.offset);
+    const index_t up = q >= 0.0 ? c.well_block : c.res_block;
+    const value_t* x = X + up * nv;
+    const value_t* v = vals + (size_t)up * L.n_ops;
+    const value_t* d = ders + (size_t)up * L.n_ops * nv;
+
+    // overall composition, clamped and renormalised; on[i]: the clamp leaves z[i] to the state
+    value_t z[DFM_MAX_VARS], on[DFM_MAX_VARS], fixed = 0.0, sum = 0.0;
+    for (index_t i = 0; i < last; i++)
+        z[i] = x[1 + i], fixed += z[i];
+    z[last] = 1.0 - fixed;
+    for (index_t i = 0; i < nc; i++)
+    {
+        on[i] = z[i] >= f.z_min ? 1.0 : 0.0;
+        z[i] = std::max(z[i], f.z_min), sum += z[i];
+    }
+    for (index_t i = 0; i < nc; i++)
+        z[i] /= sum;
+    /// d z[i] / d x[j]
+    const auto dz = [&](index_t i, index_t j) -> value_t {
+        if (j < 1 || j >= nc)
+            return 0.0;
+        const index_t k = j - 1;
+        return ((i == k ? on[k] : 0.0) - (i == last ? on[last] : 0.0) - z[i] * (on[k] - on[last])) / sum;
+    };
+
+    value_t mw = 0.0, dmw[DFM_MAX_VARS];
+    for (index_t i = 0; i < nc; i++)
+        mw += f.Mw[i] * z[i];
+    for (index_t j = 0; j < nv; j++)
+    {
+        dmw[j] = 0.0;
+        for (index_t i = 0; i < nc; i++)
+            dmw[j] += f.Mw[i] * dz(i, j);
+    }
+
+    // total molar density and molar enthalpy density of the phases present
+    value_t rho = 0.0, rho_h = 0.0, drho[DFM_MAX_VARS] = {}, drho_h[DFM_MAX_VARS] = {};
+    for (index_t p = 0; p < f.nph; p++)
+    {
+        const value_t s = v[L.sat_op + p], D = v[L.dens_op + p], H = v[L.enth_op + p];
+        if (s <= 0.0)
+            continue;
+        rho += s * D, rho_h += s * D * H;
+        for (index_t j = 0; j < nv; j++)
+        {
+            const value_t dsD = d[(L.sat_op + p) * nv + j] * D + s * d[(L.dens_op + p) * nv + j];
+            drho[j] += dsD;
+            drho_h[j] += dsD * H + s * D * d[(L.enth_op + p) * nv + j];
+        }
+    }
+
+    // molar rate m(q, upstream state) and its derivatives over q and over the upstream state at constant q
+    value_t m = q, dm_dq = 1.0, dm[DFM_MAX_VARS] = {};
+    if (c.basis == IPR_MASS)
+    {
+        m = q / mw, dm_dq = 1.0 / mw;
+        for (index_t j = 0; j < nv; j++)
+            dm[j] = -m * dmw[j] / mw;
+    }
+    else if (c.basis == IPR_VOLUMETRIC)
+    {
+        m = q * rho, dm_dq = rho;
+        for (index_t j = 0; j < nv; j++)
+            dm[j] = q * drho[j];
+    }
+
+    value_t h = 0.0, dh[DFM_MAX_VARS] = {};
+    if (nv > nc && f.h_is_state)
+        h = x[nv - 1], dh[nv - 1] = 1.0;
+    else if (nv > nc && rho > 0.0)
+    {
+        h = rho_h / rho;
+        for (index_t j = 0; j < nv; j++)
+            dh[j] = (drho_h[j] - h * drho[j]) / rho;
+    }
+
+    const value_t spe = cell_spe[up];
+    const size_t nv2 = (size_t)nv * nv;
+    for (index_t r = 0; r < nv; r++)
+    {
+        // rate of equation r per unit of the molar rate
+        const value_t e = r < nc ? z[r] : h + spe * mw;
+        const value_t rate = m * e;
+        rhs[c.well_block * nv + r] += rate * dt;
+        rhs[c.res_block * nv + r] -= rate * dt;
+        for (index_t j = 0; j < nv; j++)
+        {
+            const value_t de = r < nc ? dz(r, j) : dh[j] + spe * dmw[j];
+            const value_t du = dm[j] * e + m * de;
+            const value_t dq = j == L.p_var ? dm_dq * e * c.pi : 0.0;
+            const value_t dw = (up == c.well_block ? du : 0.0) + dq, dres = (up == c.res_block ? du : 0.0) - dq;
+            jac[c.jac_ww * nv2 + r * nv + j] += dw * dt;
+            jac[c.jac_wr * nv2 + r * nv + j] += dres * dt;
+            jac[c.jac_rw * nv2 + r * nv + j] -= dw * dt;
+            jac[c.jac_rr * nv2 + r * nv + j] -= dres * dt;
+        }
+    }
+}
+
 void dfm_test_friction(const dfm_params& P, index_t n, const value_t* Re, value_t* phi, value_t* dphi)
 {
     for (index_t i = 0; i < n; i++)

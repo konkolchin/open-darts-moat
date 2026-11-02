@@ -29,11 +29,12 @@ interface m joins segments m and m + 1, and a positive velocity points from m to
    dense (`w.dfm.dense`) if its pipe takes the momentum flux at the current state
    (`momentum='fully_implicit'`): its Jacobian block then couples every pair of its
    segments.
-2. `DFMWellModel.reset`, called by `init`, initializes the engine, which sizes the DFM
-   arrays `w.dfm` of every DFM well `w`. It then clears the state of every pipe and the
-   run record `dfm_history`, and binds every pipe to its well with `Pipe.bind_engine`,
-   which checks the source of the pipe's properties (see the options) and writes the
-   static data of a native pipe into `w.dfm`.
+2. `DFMWellModel.reset`, called by `init`, registers the linear IPR connections of
+   `dfm_iprs` with the engine and initializes it, which sizes the DFM arrays `w.dfm` of
+   every DFM well `w` and finds the Jacobian blocks of the connections. It then clears
+   the state of every pipe and the run record `dfm_history`, and binds every pipe to its
+   well with `Pipe.bind_engine`, which checks the source of the pipe's properties (see
+   the options) and writes the static data of a native pipe into `w.dfm`.
 
 ### Newton iterations
 
@@ -53,7 +54,8 @@ At iteration 0 of every timestep attempt:
 5. `_write_attempt_inputs` writes the source rates of the attempt, `dfm_sources(t)`, into
    `engine.dfm_src`.
 6. `engine.finish_assembly(dt)` evaluates the native pipes, assembles the Jacobian and
-   the residual, and adds `engine.dfm_src * dt` to the residual.
+   the residual, adds `engine.dfm_src * dt` to the residual, and adds the linear IPR
+   connections to both.
 
 Steps 2 and 6 release the GIL, and the pipes run between them. From iteration 1 on, an
 assembly with only native pipes is one `engine.assemble_linear_system(dt)` call, which
@@ -216,6 +218,14 @@ Newton iterate instead of the last accepted timestep:
   every Newton iteration and can depend on the iterate: `dfm_sources` is not called, so
   that no source counts twice, and a source on a controlled wellhead enters its control
   equations.
+- A `LinearDFMWellIPR` created in `set_wells` adds itself to `dfm_iprs`. The engine
+  evaluates its connections in the assembly: the total rate `intercept + pi * (p_well -
+  p_res - offset)`, positive into the reservoir, converts to molar rates with the state
+  and the operators of the upstream block. The molar enthalpy is the last variable in
+  PH, and the sum of the `S_j D_j H_j` over the sum of the `S_j D_j` otherwise. A
+  connection on the head block of a well with a control other than NONE is skipped on
+  both its blocks, with the warning of the sources. `LinearDFMWellIPR.apply` does
+  nothing, with one warning, so a model drops the call from its `apply_rhs_flux`.
 
 An override of a per-iteration method keeps the contract of the Python evaluation:
 

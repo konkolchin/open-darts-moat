@@ -135,6 +135,39 @@ struct dfm_well
 /// contracted into an FMA, as an engine TU could, the sum would round differently from a separate product and sum.
 void dfm_add_source(value_t* rhs, const value_t* src, index_t n_vars, value_t dt);
 
+/// Unit of the total rate of a linear IPR connection, per day: kmol, kg, or m3 at upstream conditions
+enum dfm_ipr_basis : uint8_t { IPR_MOLAR, IPR_MASS, IPR_VOLUMETRIC, N_IPR_BASIS };
+/// n_vars of a NC = 30 thermal super engine
+constexpr index_t DFM_MAX_VARS = 31;
+
+/// Linear IPR connection between a well block and a reservoir block: the total rate, positive from the well into the
+/// reservoir, is intercept + pi (p_well - p_res - offset)
+struct dfm_ipr
+{
+    index_t well_block, res_block;
+    value_t pi, offset, intercept;
+    uint8_t basis;
+    index_t jac_ww = -1, jac_wr = -1, jac_rw = -1, jac_rr = -1; ///< Jacobian blocks (row, column) of well w and reservoir r
+};
+
+/// What the linear IPR connections of an engine read besides the state and the operators
+struct dfm_ipr_fluid
+{
+    dfm_layout L;
+    index_t nc = 0, nph = 0;
+    bool h_is_state = false;     ///< the last variable is the molar enthalpy: state_spec PH, not PS
+    value_t z_min = 0;           ///< the overall composition is clamped at z_min and renormalised
+    std::vector<value_t> Mw;     ///< [nc] kg/kmol
+};
+
+/// Add the rates of connection c, times dt, with their analytic derivatives, to the residual rhs and the Jacobian values
+/// jac (blocks of n_vars x n_vars, row-major). The mass, volumetric and energy conversions use the upstream block:
+/// its overall composition and Mw for z and mw, and the sum of its operators S_j D_j and S_j D_j H_j over the phases
+/// with S_j > 0 for the total molar density and, unless f.h_is_state, the molar enthalpy, which is 0 for a zero
+/// density. The energy row also carries the potential energy cell_spe[up] mw of the molar rate.
+void dfm_add_ipr(const dfm_ipr& c, const dfm_ipr_fluid& f, const value_t* X, const value_t* vals, const value_t* ders,
+                 const value_t* cell_spe, value_t dt, value_t* rhs, value_t* jac);
+
 // Test entry points of darts.engines.dfm_closures. They are defined in dfm_well.cpp, the only TU that includes the
 // kernel headers: a copy of their inline functions compiled in another TU, with other flags, could replace it at link.
 /// phi = f Re and dphi/dRe of the friction law of P at n Reynolds numbers, each from a cold Colebrook start

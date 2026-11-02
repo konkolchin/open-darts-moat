@@ -1,6 +1,6 @@
 """
 Per-attempt sources of DFM wells (``DFMWellModel.dfm_sources``) on the models of
-``models/dfm_well``.
+``models/dfm_well``, and the native linear IPR (``LinearDFMWellIPR``).
 
 - A run with the sources in ``dfm_sources`` assembles the systems of the same run with
   them in a ``set_rhs_flux`` that a subclass adds, through a cut timestep: the Jacobian
@@ -15,11 +15,21 @@ Per-attempt sources of DFM wells (``DFMWellModel.dfm_sources``) on the models of
   switch to a rate control assembles the systems of a run whose rates vanish there.
 - The first call fixes the blocks until the next reset, and ``engine.dfm_src`` keeps its
   buffer across ``engine.init``.
+- On a CO2-H2O model with two-phase blocks in P, PT, PH and PS, and with a liquid upstream
+  block, injecting and producing, the rows and Jacobian blocks the IPR connection adds
+  against central differences of its residual, and against the Python reference
+  ``LinearDFMWellIPR.apply_python``. A run with the native IPR ends on the state of a run
+  with the reference.
+- An IPR connection on the head block of a controlled well is skipped on both its blocks,
+  and shares the one warning of the sources.
+- From iteration 1 on, the 4 public models run no DFM Python.
 """
 
 import importlib.util
 import shutil
+import sys
 import warnings
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -27,10 +37,30 @@ import pytest
 
 pytest.importorskip("darts.engines")
 
-COUPLED = Path(__file__).resolve().parents[1] / "models" / "dfm_well"
-COUPLED = COUPLED / "2ph_1comp_coupled_dfm_well_reservoir"
+TESTS = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location(
+    "two_phase_ipr", TESTS / "dfm_scenarios" / "two_phase_ipr.py"
+)
+two_phase_ipr = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(two_phase_ipr)
+PI_Type = two_phase_ipr.PI_Type
+MODELS_DIR = TESTS.parent / "models" / "dfm_well"
+COUPLED = "2ph_1comp_coupled_dfm_well_reservoir"
+MODELS = (
+    "1ph_1comp_thermal_dfm_well_vs_olga",
+    COUPLED,
+    "2ph_2comp_isothermal_dfm_inclined_well_vs_olga",
+    "2ph_2comp_isothermal_dfm_vertical_well_vs_olga",
+)
 OBL = dict(prop_eval_method="OBL")
 DT = 1 / 86400  # day
+IPR_DT = 0.01  # day
+INJECTION, PRODUCTION = 1, -1
+directions = pytest.mark.parametrize(
+    "direction", [INJECTION, PRODUCTION], ids=["injection", "production"]
+)
+bases = pytest.mark.parametrize("basis", list(PI_Type), ids=lambda b: b.name)
+specs = pytest.mark.parametrize("spec", two_phase_ipr.THERMAL)
 OFF = dict(save_well_data=False, save_well_data_after_run=False, verbose=0)
 OFF.update(save_reservoir_data=False)
 
@@ -39,12 +69,12 @@ class _Done(Exception):
     """Ends a run after its accepted timesteps."""
 
 
-def coupled_class(work, patch):
-    """The Model of the coupled model, in a copy of its folder at work, the current
+def public_class(name, work, patch):
+    """The Model of a public model, in a copy of its folder at work, the current
     directory."""
     from darts.engines import redirect_darts_output
 
-    shutil.copytree(COUPLED, work)
+    shutil.copytree(MODELS_DIR / name, work)
     patch.chdir(work)
     spec = importlib.util.spec_from_file_location(f"dfm_{work.name}", work / "model.py")
     module = importlib.util.module_from_spec(spec)
@@ -112,8 +142,8 @@ def two_wells(cls):
     return TwoWells
 
 
-def make(cls):
-    m = cls()
+def make(cls, *args, **kw):
+    m = cls(*args, **kw)
     m.init(platform="cpu")
     m.set_output()
     return m
@@ -191,7 +221,7 @@ def test_sources_equal_set_rhs_flux_through_a_cut(case, tmp_path, monkeypatch):
     runs = {}
     for kind in ("sources", "set_rhs_flux"):
         with monkeypatch.context() as patch:
-            cls = coupled_class(tmp_path / kind, patch)
+            cls = public_class(COUPLED, tmp_path / kind, patch)
             if case == "two_wells_mixed":
                 cls = two_wells(cls)
             else:
@@ -230,7 +260,7 @@ def warnings_in_log(work):
 
     write_to_darts_output("")  # flushes the stream
     text = (work / "run.log").read_text()
-    return text.count("sources on the head block of a controlled well")
+    return text.count("on the head block of a controlled well")
 
 
 def test_source_on_a_controlled_head_is_skipped_with_one_warning(dfm_model, tmp_path):
@@ -348,7 +378,7 @@ def test_the_first_call_fixes_the_blocks_until_reset(dfm_model):
 
 
 def test_a_class_with_both_hooks_keeps_set_rhs_flux_and_warns(tmp_path, monkeypatch):
-    cls = coupled_class(tmp_path / "work", monkeypatch)
+    cls = public_class(COUPLED, tmp_path / "work", monkeypatch)
     with warnings.catch_warnings():
         warnings.filterwarnings("error", ".*keeps set_rhs_flux")
         make(dense(cls))  # replaces the dfm_sources of its parent
@@ -379,3 +409,488 @@ def test_shim_writes_the_sources_of_a_copied_newton_loop(dfm_model):
     shim = np.array(e.RHS)
     assert m.assemble_dfm_linear_system(DT, e.t, 0) == 0
     assert np.array(e.RHS).tobytes() == shim.tobytes()
+
+
+def ipr_models(spec, pi_type, work, patch, direction=INJECTION, **kw):
+    """The two-phase models with the native connection and without it, at a state whose
+    pressures drive the flow in direction at iteration 0 of an attempt, and that state."""
+    from darts.engines import redirect_darts_output
+
+    work.mkdir()
+    patch.chdir(work)
+    redirect_darts_output("run.log")
+    m = make(two_phase_ipr.Model, spec, pi_type, **kw)
+    ref = make(two_phase_ipr.Model, spec, pi_type, native=False, **kw)
+    nv = m.physics.n_vars
+    well_block, res_block = m.linear_ipr._connection_blocks(m.linear_ipr.connections[0])
+    x = np.array(m.physics.engine.X)
+    x[well_block * nv] += 0.5 * direction
+    x[res_block * nv] -= 0.5 * direction
+    assemble_at(m, x, 0)
+    assemble_at(ref, x, 0)
+    return m, ref, x, well_block, res_block
+
+
+def assemble_at(m, x, iteration=1):
+    """The residual and Jacobian values of m at the state x."""
+    e = m.physics.engine
+    np.asarray(e.X)[:] = x
+    assert m.assemble_dfm_linear_system(IPR_DT, 0.0, iteration) == 0
+    return np.array(e.RHS), np.array(e.jac_vals)
+
+
+def ipr_rows(m, *blocks):
+    """The state rows of blocks."""
+    nv = m.physics.n_vars
+    return np.array([b * nv + v for b in blocks for v in range(nv)])
+
+
+def jacobian_blocks(m, values, *blocks):
+    """The square matrix of the Jacobian values over the rows and columns of blocks."""
+    nv, find = m.physics.n_vars, m.linear_ipr._find_csr_block_position
+    return np.block(
+        [
+            [
+                values[find(i, j) * nv**2 : (find(i, j) + 1) * nv**2].reshape(nv, nv)
+                for j in blocks
+            ]
+            for i in blocks
+        ]
+    )
+
+
+def ipr_fd_error(m, ref, x, steps, *blocks):
+    """Largest difference of the Jacobian blocks that the connection adds from central
+    differences of its residual, each row scaled by its largest entry."""
+    rows = ipr_rows(m, *blocks)
+    (rhs, jac), (rhs0, jac0) = assemble_at(m, x), assemble_at(ref, x)
+    untouched = np.setdiff1d(np.arange(x.size), rows)
+    assert rhs[untouched].tobytes() == rhs0[untouched].tobytes()
+    analytic = jacobian_blocks(m, jac - jac0, *blocks)
+    # no other block of the Jacobian holds a term of the connection
+    assert np.count_nonzero(jac - jac0) == np.count_nonzero(analytic)
+    numeric = np.zeros_like(analytic)
+    for k, i in enumerate(rows):
+        h = steps[i % m.physics.n_vars]
+        plus, minus = x.copy(), x.copy()
+        plus[i] += h
+        minus[i] -= h
+        high, low = (
+            assemble_at(m, s)[0] - assemble_at(ref, s)[0] for s in (plus, minus)
+        )
+        numeric[:, k] = (high - low)[rows] / (2 * h)
+    return (np.abs(analytic - numeric).max(axis=1) / np.abs(analytic).max(axis=1)).max()
+
+
+@bases
+@directions
+@specs
+def test_ipr_derivatives_against_finite_differences(
+    spec, direction, basis, tmp_path, monkeypatch
+):
+    m, ref, x, well_block, res_block = ipr_models(
+        spec, basis, tmp_path / "work", monkeypatch, direction
+    )
+    # the upstream block holds two phases
+    ops, n_ops = m.physics.well_operators, m.physics.n_ops
+    vals = np.asarray(m.physics.engine.op_vals_arr).reshape(-1, n_ops)
+    upstream = well_block if direction == INJECTION else res_block
+    assert vals[upstream, ops.SAT_OP : ops.SAT_OP + 2].min() > 0.1
+    steps = 1e-4 * np.asarray(m.physics.axes_step)
+    assert ipr_fd_error(m, ref, x, steps, well_block, res_block) < 2e-6
+
+
+@bases
+@directions
+@pytest.mark.parametrize(
+    "spec, thermal", [("PT", None), ("PH", -41250.0), ("PS", -100.5)]
+)
+def test_ipr_derivatives_of_a_liquid_upstream_block(
+    spec, thermal, direction, basis, tmp_path, monkeypatch
+):
+    """The sums over the phases present leave the absent gas out."""
+    m, ref, x, well_block, res_block = ipr_models(
+        spec, basis, tmp_path / "work", monkeypatch, direction, z=0.005, thermal=thermal
+    )
+    ops, n_ops = m.physics.well_operators, m.physics.n_ops
+    vals = np.asarray(m.physics.engine.op_vals_arr).reshape(-1, n_ops)
+    upstream = well_block if direction == INJECTION else res_block
+    assert vals[upstream, ops.SAT_OP] == 0
+    steps = 1e-4 * np.asarray(m.physics.axes_step)
+    assert ipr_fd_error(m, ref, x, steps, well_block, res_block) < 2e-6
+
+
+def finish_with_operators(m, x, block, ops, value):
+    """The residual of m at x, with operators of block overwritten by value after their
+    evaluation."""
+    e = m.physics.engine
+    np.asarray(e.X)[:] = x
+    assert e.prepare_assembly(IPR_DT) == 0
+    np.asarray(e.op_vals_arr).reshape(-1, m.physics.n_ops)[block, ops] = value
+    assert e.finish_assembly(IPR_DT) == 0
+    return np.array(e.RHS)
+
+
+@pytest.mark.parametrize("spec, thermal", [("PT", None), ("PS", -100.5)])
+def test_ipr_reads_the_operators_of_the_phases_present(
+    spec, thermal, tmp_path, monkeypatch
+):
+    """Operators of an absent phase do not count, and a block without phases has no
+    enthalpy: its energy rate is the potential energy."""
+    m, ref, x, well, res = ipr_models(
+        spec,
+        PI_Type.MOLAR,
+        tmp_path / "work",
+        monkeypatch,
+        PRODUCTION,
+        z=0.005,
+        thermal=thermal,
+    )
+    for model in (m, ref):
+        np.asarray(model.reservoir.mesh.cell_spe)[res] += 1e3
+    ops, nv, ipr = m.physics.well_operators, m.physics.n_vars, m.linear_ipr
+    rows = ipr_rows(m, well, res)
+    gas = [ops.DENS_OP, ops.ENTH_OP]  # phase 0
+    rhs = finish_with_operators(m, x, res, gas, np.nan)
+    assert rhs[rows].tobytes() == assemble_at(m, x)[0][rows].tobytes()
+
+    sat = [ops.SAT_OP, ops.SAT_OP + 1]
+    added = finish_with_operators(m, x, res, sat, 0.0)
+    added -= finish_with_operators(ref, x, res, sat, 0.0)
+    c = ipr.connections[0]
+    q = c.ipr_intercept + c.pi * (x[well * nv] - x[res * nv] - c.ipr_pressure_offset)
+    z = ipr._state_overall_composition(x[res * nv : (res + 1) * nv])
+    energy = q * 1e3 * ipr._mean_molecular_weight(z) * IPR_DT
+    assert q < 0 and added[[well * nv + 2, res * nv + 2]] == pytest.approx(
+        [energy, -energy], rel=1e-9
+    )
+
+
+@pytest.mark.parametrize(
+    "z, enthalpy",
+    [(5e-11, -41450.0), (10 * 1e-11, -41450.0), (1 - 5e-11, -6281.0)],
+    ids=["first_clamped", "first_at_the_clamp", "last_clamped"],
+)
+@directions
+def test_ipr_derivatives_of_a_clamped_composition(
+    z, enthalpy, direction, tmp_path, monkeypatch
+):
+    """A component below sim_eps counts as sim_eps with a zero own derivative, and one at
+    sim_eps has the derivative of a step up. The background of an assembly would drown
+    a step of the size of the clamp, so the differences are of the Python reference."""
+    m, ref, x, well_block, res_block = ipr_models(
+        "PH",
+        PI_Type.MASS,
+        tmp_path / "work",
+        monkeypatch,
+        direction,
+        z=z,
+        thermal=enthalpy,
+    )
+    nv, ipr = m.physics.n_vars, ref.linear_ipr
+    x[well_block * nv + 1] = x[res_block * nv + 1] = z
+    (rhs, jac), (_, jac0) = assemble_at(m, x), assemble_at(ref, x)
+
+    def rates(state):
+        r = ipr._evaluate_connection_flux(
+            ipr._get_resolved_connections()[0],
+            state[well_block * nv : (well_block + 1) * nv],
+            state[res_block * nv : (res_block + 1) * nv],
+        )
+        return np.r_[r["well_residual"], r["res_residual"]]
+
+    rows = ipr_rows(m, well_block, res_block)
+    analytic = jacobian_blocks(m, jac - jac0, well_block, res_block) / IPR_DT
+    numeric = np.zeros_like(analytic)
+    for k, i in enumerate(rows):
+        h = np.array([2e-4, 1e-11, 0.05])[i % nv]
+        step = x.copy()
+        step[i] += h
+        numeric[:, k] = (rates(step) - rates(x)) / h
+    # the row of the absent component holds the rounding of the subtracted background
+    floor = 1e-8 * np.abs(analytic[[0, 1, 3, 4]]).max()
+    scale = np.maximum(np.abs(analytic).max(axis=1), floor)
+    assert (np.abs(analytic - numeric).max(axis=1) / scale).max() < 1e-3
+    ref.linear_ipr.apply_python(IPR_DT)
+    assert rhs[rows].tobytes() == np.array(ref.physics.engine.RHS)[rows].tobytes()
+
+
+def assert_native_matches_python_reference(m, ref, x, well_block, res_block, exact):
+    """The system of the native connection and the one of apply_python, whose derivatives
+    are forward differences. They use the same formulas: the residuals are identical
+    where the state alone defines the rates, in PH and, with the operators of its helper,
+    in PS; otherwise the flash of the reference differs from the interpolated operators by
+    the error of the OBL grid. The blocks have different potential energies, so that the
+    term of the upstream block counts."""
+    for model in (m, ref):
+        np.asarray(model.reservoir.mesh.cell_spe)[res_block] += 1e3
+    rhs, jac = assemble_at(m, x)
+    assemble_at(ref, x)
+    ref.linear_ipr.apply_python(IPR_DT)
+    e = ref.physics.engine
+    ref_rhs, ref_jac = np.array(e.RHS), np.array(e.jac_vals)
+    rows = ipr_rows(m, well_block, res_block)
+    others = np.setdiff1d(np.arange(x.size), rows)
+    assert rhs[others].tobytes() == ref_rhs[others].tobytes()
+    if exact:
+        assert rhs[rows].tobytes() == ref_rhs[rows].tobytes()
+    else:
+        assert 0 < (np.abs(rhs - ref_rhs)[rows] / np.abs(rhs[rows])).max() < 5e-3
+    a, b = (jacobian_blocks(m, v, well_block, res_block) for v in (jac, ref_jac))
+    # the derivatives of a reference on the flash are not those of the OBL grid
+    bound = 1e-8 if exact else 1e-3
+    assert (np.abs(a - b).max(axis=1) / np.abs(a).max(axis=1)).max() < bound
+
+
+@directions
+@bases
+@specs
+def test_native_ipr_against_the_python_reference(
+    spec, basis, direction, tmp_path, monkeypatch
+):
+    system = ipr_models(spec, basis, tmp_path / "work", monkeypatch, direction)
+    exact = spec != "PT" and basis != PI_Type.VOLUMETRIC
+    assert_native_matches_python_reference(*system, exact)
+
+
+@directions
+@specs
+def test_ipr_with_three_components(spec, direction, tmp_path, monkeypatch):
+    """The composition derivatives over two independent variables."""
+    m, ref, x, well_block, res_block = ipr_models(
+        spec, PI_Type.MASS, tmp_path / "work", monkeypatch, direction, z=[0.32, 0.22]
+    )
+    steps = 1e-4 * np.asarray(m.physics.axes_step)
+    assert ipr_fd_error(m, ref, x, steps, well_block, res_block) < 2e-6
+    assert_native_matches_python_reference(
+        m, ref, x, well_block, res_block, spec != "PT"
+    )
+
+
+def test_ps_helper_evaluates_the_enthalpy_of_the_state(tmp_path, monkeypatch):
+    """In PS the helper of the reference takes the enthalpy from the operators at the
+    state instead of a PT flash at the entropy: close to the PS flash, and without one."""
+    m, _, x, well_block, _ = ipr_models(
+        "PS", PI_Type.MASS, tmp_path / "work", monkeypatch
+    )
+    nv, ipr = m.physics.n_vars, m.linear_ipr
+    pc = m.physics.property_containers[0]
+    state = x[well_block * nv : (well_block + 1) * nv]
+    flash, evaluate = [], pc.flash_ev.evaluate
+    pc.flash_ev.evaluate = lambda *a, **k: flash.append(a) or evaluate(*a, **k)
+    h = ipr._state_molar_enthalpy(state)
+    assert not flash
+    pc.evaluate(state)
+    pc.evaluate_thermal(state)
+    weights = pc.sat[pc.ph] * pc.dens_m[pc.ph]
+    expected = np.sum(weights * pc.enthalpy[pc.ph]) / np.sum(weights)
+    assert abs(h - expected) < 1e-2 * abs(expected)
+
+
+@specs
+def test_run_with_the_native_ipr_ends_on_the_state_of_the_reference(
+    spec, tmp_path, monkeypatch
+):
+    """Both runs converge from the same two-phase state, with the Newton solver on the
+    analytic and the finite-difference derivatives, to within its tolerance, or the error
+    of the OBL grid in PT, whose reference runs on the flash."""
+    from darts.engines import redirect_darts_output
+
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    redirect_darts_output("run.log")
+
+    class Reference(two_phase_ipr.Model):
+        def apply_rhs_flux(self, dt, t):
+            super().apply_rhs_flux(dt, t)
+            self.linear_ipr.apply_python(dt)
+
+    finals = []
+    for cls, native in ((two_phase_ipr.Model, True), (Reference, False)):
+        m = make(cls, spec, PI_Type.MASS, native)
+        m.ts_control.dt_first = m.ts_control.dt_max = 1e-5
+        assert m.run(20 * 1e-5, **OFF) == 0
+        finals.append(np.array(m.physics.engine.X))
+    scale = np.tile(np.abs(m.state), finals[0].size // m.state.size)
+    bound = 1e-5 if spec == "PT" else 1e-9
+    assert 0 < np.abs((finals[0] - finals[1]) / scale).max() < bound
+
+
+def head_models(tmp_path, patch):
+    """The PT model with a connection on its head block and a source on it, and the model
+    without both, at the same state. Returns them, the state and the blocks."""
+    m, ref, x, head, res = ipr_models(
+        "PT", PI_Type.MASS, tmp_path / "head_0", patch, segment=1
+    )
+    assert head == m.reservoir.wells[0].well_head_idx
+    source = np.array([-1.0, -2.0, -3.0])
+    m.dfm_sources = lambda t: [(head, source)]
+    m.reset()
+    assemble_at(m, x, 0)
+    return m, ref, x, head, res, source
+
+
+def set_head_rate_control(m):
+    from darts.engines import well_control_iface as wci
+
+    m.physics.set_well_controls(
+        wctrl=m.reservoir.wells[0].control,
+        control_type=wci.MASS_RATE,
+        is_inj=True,
+        phase_name="G",
+        target=86400.0,
+        inj_composition=[1 - 1e-10],
+        inj_temp=320.0,
+    )
+
+
+def test_ipr_on_a_controlled_head_is_skipped_with_one_warning(tmp_path, monkeypatch):
+    """From a NONE control through a rate control and back: the connection acts on the
+    head block and its reservoir block, is skipped on both with the source and one
+    warning, and acts again."""
+    from darts.engines import well_control_iface as wci
+
+    m, ref, x, head, res, source = head_models(tmp_path, monkeypatch)
+    log, rows = tmp_path / "head_0", ipr_rows(m, head, res)
+
+    def assert_connection_acts():
+        for model in (m, ref):
+            assemble_at(model, x)
+        rhs, jac = assemble_at(m, x)
+        rhs0, jac0 = assemble_at(ref, x)
+        assert (jac != jac0).any()
+        assert (rhs[rows] != rhs0[rows]).all()
+        others = np.setdiff1d(np.arange(x.size), rows)
+        assert rhs[others].tobytes() == rhs0[others].tobytes()
+        ref.linear_ipr.apply_python(IPR_DT)
+        rates = np.array(ref.physics.engine.RHS)
+        rates[rows[:3]] += source * IPR_DT
+        assert np.allclose(rhs[rows], rates[rows], rtol=1e-3, atol=0)
+
+    assert_connection_acts()
+    assert warnings_in_log(log) == 0
+    for model in (m, ref):
+        set_head_rate_control(model)
+    for _ in range(2):
+        for model in (m, ref):
+            assemble_at(model, x)
+    rhs, jac = assemble_at(m, x)
+    rhs0, jac0 = assemble_at(ref, x)
+    assert rhs.tobytes() == rhs0.tobytes() and jac.tobytes() == jac0.tobytes()
+    assert warnings_in_log(log) == 1
+    for model in (m, ref):
+        ph = model.physics
+        model.reservoir.wells[0].control = wci(
+            ph.n_vars, ph.n_ops, ph.thermal, ph.well_ctrl_itor, ph.thermal_var_itor
+        )
+    assert_connection_acts()
+    assert warnings_in_log(log) == 1
+
+
+def test_run_across_a_switch_warns_once_for_ipr_and_source(tmp_path, monkeypatch):
+    m, _, _, _, _, _ = head_models(tmp_path, monkeypatch)
+    log = tmp_path / "head_0"
+    m.ts_control.dt_first = m.ts_control.dt_max = 1e-5
+    assert m.run(5e-5, **OFF) == 0
+    assert warnings_in_log(log) == 0
+    set_head_rate_control(m)
+    assert m.run(5e-5, **OFF) == 0
+    assert warnings_in_log(log) == 1
+
+
+def test_apply_does_nothing_and_warns_once(tmp_path, monkeypatch):
+    m, _, x, _, _ = ipr_models("PT", PI_Type.MASS, tmp_path / "work", monkeypatch)
+    e, (rhs, jac) = m.physics.engine, assemble_at(m, x)
+    with pytest.warns(UserWarning, match="does nothing") as record:
+        m.linear_ipr.apply(IPR_DT)
+        m.linear_ipr.apply(IPR_DT, 0.0)
+    assert len(record) == 1
+    assert np.array(e.RHS).tobytes() == rhs.tobytes()
+    assert np.array(e.jac_vals).tobytes() == jac.tobytes()
+
+
+def test_reset_registers_the_connections_once(tmp_path, monkeypatch):
+    m, _, x, _, _ = ipr_models("PT", PI_Type.MASS, tmp_path / "work", monkeypatch)
+    rhs, jac = assemble_at(m, x, 0)
+    m.reset()
+    again, jac_again = assemble_at(m, x, 0)
+    assert again.tobytes() == rhs.tobytes() and jac_again.tobytes() == jac.tobytes()
+
+
+def test_invalid_connections_raise_at_init(tmp_path, monkeypatch):
+    from darts.engines import redirect_darts_output
+
+    monkeypatch.chdir(tmp_path)
+    redirect_darts_output("run.log")
+
+    class Darcy(two_phase_ipr.Model):
+        def set_wells(self):
+            super().set_wells()
+            self.reservoir.get_well("I1").perforations = [(1, 0, 1.0, 0.0)]
+
+    with pytest.raises(ValueError, match="non-zero well index"):
+        make(Darcy, "PT", PI_Type.MASS)
+    with pytest.raises(TypeError, match="DFMWellModel"):
+        two_phase_ipr.LinearDFMWellIPR(object(), [])
+
+
+def test_engine_refuses_invalid_connections(tmp_path, monkeypatch):
+    from darts.engines import value_vector
+    from darts.models.darts_model import DartsModel
+
+    m, _, _, well, res = ipr_models("PT", PI_Type.MASS, tmp_path / "work", monkeypatch)
+    e, mw = m.physics.engine, value_vector([44.0, 18.0])
+    with pytest.raises(ValueError, match="Unknown basis"):
+        e.register_dfm_ipr(well, res, 1.0, 3, 0.0, 0.0, mw)
+    for blocks, weights, message in (
+        ((res, well), mw, "joins a well block"),
+        ((well, res + 1), mw, "no perforation"),
+        ((well, res), value_vector([44.0]), "molar weight"),
+    ):
+        e.clear_dfm_iprs()
+        e.register_dfm_ipr(*blocks, 1.0, 0, 0.0, 0.0, weights)
+        with pytest.raises(RuntimeError, match=message):
+            DartsModel.reset(m)
+
+
+@pytest.mark.parametrize("name", MODELS)
+def test_no_dfm_python_in_later_iterations(name, tmp_path, monkeypatch):
+    """From iteration 1 on, the only Python of the DFM modules and the model is the
+    assembly call and the commit of the flow directions, and the DFM timer stands still."""
+    import darts.models.dfm_model
+    import darts.pipes.pipe
+
+    m = make(public_class(name, tmp_path / name, monkeypatch))
+    timer = m.timer.node["simulation"].node["dfm_well_velocity_calculation"]
+    files = (str(tmp_path), Path(darts.pipes.pipe.__file__).parent.as_posix())
+    files += (darts.models.dfm_model.__file__,)
+    window, calls = dict(open=False, iteration=0), {0: Counter(), 1: Counter()}
+    assemble, commit, moved = m.assemble_dfm_linear_system, m.commit_dfm_iterate, []
+
+    def profile(frame, event, arg):
+        code = frame.f_code
+        if window["open"] and event == "call" and code.co_filename.startswith(files):
+            calls[min(window["iteration"], 1)][code.co_name] += 1
+
+    def assemble_dfm_linear_system(dt, t, iter_counter):
+        window.update(open=True, iteration=iter_counter, timer=timer.get_timer())
+        return assemble(dt, t, iter_counter)
+
+    def commit_dfm_iterate():
+        commit()
+        window["open"] = False
+        if window["iteration"] > 0 and timer.get_timer() != window["timer"]:
+            moved.append(window["iteration"])
+
+    m.assemble_dfm_linear_system = assemble_dfm_linear_system
+    m.commit_dfm_iterate = commit_dfm_iterate
+    sys.setprofile(profile)
+    try:
+        assert m.run(30 / 86400, **OFF) == 0
+    finally:
+        sys.setprofile(None)
+    # the profile sees the DFM Python of iteration 0
+    assert calls[0]["begin_attempt"] and calls[0]["_write_attempt_inputs"]
+    assert set(calls[1]) == {"assemble_dfm_linear_system", "commit_dfm_iterate"}
+    assert not moved

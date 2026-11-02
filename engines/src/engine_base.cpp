@@ -241,6 +241,33 @@ void engine_base::init_dfm_wells(index_t nph, const dfm_layout& L)
 	dfm_if_status.assign(dfm_if.size(), DFM_OK);
 	dfm_timer = dfm_if.empty() ? nullptr : &timer->node["jacobian assembly"].node["dfm wells"];
 	dfm_src_blocks.clear();
+	dfm_head_warned = false;
+
+	const auto block_position = [&](index_t row, index_t col) {
+		const index_t* found = std::find(cols + rows[row], cols + rows[row + 1], col);
+		if (found == cols + rows[row + 1])
+			throw std::runtime_error("The linear IPR connection between blocks " + std::to_string(row) + " and " +
+				std::to_string(col) + " has no perforation in the Jacobian");
+		return index_t(found - cols);
+	};
+	dfm_fluid.L = L, dfm_fluid.nc = nc, dfm_fluid.nph = nph, dfm_fluid.z_min = params->sim_eps;
+	dfm_fluid.h_is_state = state_spec == StateSpecification::PH;
+	dfm_ipr_heads.assign(dfm_iprs.size(), nullptr);
+	for (size_t k = 0; k < dfm_iprs.size(); k++)
+	{
+		dfm_ipr& c = dfm_iprs[k];
+		if (n_vars > DFM_MAX_VARS || (index_t)dfm_fluid.Mw.size() != nc)
+			throw std::runtime_error("The linear IPR needs at most " + std::to_string(DFM_MAX_VARS) + " variables per "
+				"block and the molar weight of every component");
+		if (c.well_block < n_res || c.well_block >= n_blocks || c.res_block < 0 || c.res_block >= n_res)
+			throw std::runtime_error("A linear IPR connection joins a well block and a reservoir block, not blocks " +
+				std::to_string(c.well_block) + " and " + std::to_string(c.res_block));
+		c.jac_ww = diag[c.well_block], c.jac_rr = diag[c.res_block];
+		c.jac_wr = block_position(c.well_block, c.res_block), c.jac_rw = block_position(c.res_block, c.well_block);
+		for (ms_well* w : wells)
+			if (w->well_head_idx == c.well_block)
+				dfm_ipr_heads[k] = w;
+	}
 }
 
 int engine_base::evaluate_dfm_wells(value_t dt)
@@ -339,24 +366,46 @@ void engine_base::set_dfm_source_blocks(const std::vector<index_t>& blocks)
 			if (w->well_head_idx == blocks[k])
 				heads[k] = w;
 	}
-	dfm_src_blocks = blocks, dfm_src_heads = std::move(heads), dfm_src_warned = false;
+	dfm_src_blocks = blocks, dfm_src_heads = std::move(heads);
 	dfm_src.assign(blocks.size() * n_vars, 0.0);
+}
+
+bool engine_base::dfm_head_skipped(ms_well* head)
+{
+	if (!head || head->control.get_well_control_type() == well_control_iface::WellControlType::NONE)
+		return false;
+	if (!dfm_head_warned)
+		std::cout << "WARNING: sources and IPR connections on the head block of a controlled well, first of well " <<
+			head->name << ", are skipped: the control equations replace the rows of that block.\n";
+	dfm_head_warned = true;
+	return true;
 }
 
 void engine_base::add_dfm_sources(value_t dt)
 {
 	for (size_t k = 0; k < dfm_src_blocks.size(); k++)
-	{
-		ms_well* head = dfm_src_heads[k];
-		if (!head || head->control.get_well_control_type() == well_control_iface::WellControlType::NONE)
+		if (!dfm_head_skipped(dfm_src_heads[k]))
 			dfm_add_source(&RHS[dfm_src_blocks[k] * n_vars], &dfm_src[k * n_vars], n_vars, dt);
-		else if (!dfm_src_warned)
-		{
-			std::cout << "WARNING: sources on the head block of a controlled well, first of well " << head->name <<
-				", are skipped: the control equations replace the rows of that block.\n";
-			dfm_src_warned = true;
-		}
-	}
+}
+
+void engine_base::register_dfm_ipr(index_t well_block, index_t res_block, value_t pi, int basis, value_t offset,
+	value_t intercept, const std::vector<value_t>& Mw)
+{
+	if (basis < 0 || basis >= N_IPR_BASIS)
+		throw std::invalid_argument("Unknown basis " + std::to_string(basis) + " of a linear IPR connection");
+	dfm_ipr c{};
+	c.well_block = well_block, c.res_block = res_block, c.pi = pi, c.offset = offset, c.intercept = intercept;
+	c.basis = (uint8_t)basis;
+	dfm_iprs.push_back(c);
+	dfm_fluid.Mw = Mw;
+}
+
+void engine_base::add_dfm_iprs(value_t dt)
+{
+	for (size_t k = 0; k < dfm_iprs.size(); k++)
+		if (!dfm_head_skipped(dfm_ipr_heads[k]))
+			dfm_add_ipr(dfm_iprs[k], dfm_fluid, X.data(), op_vals_arr.data(), op_ders_arr.data(), mesh->cell_spe.data(), dt,
+				RHS.data(), Jacobian->get_values());
 }
 
 void engine_base::dfm_row_velocities(index_t k, bool forward, index_t nph, value_t* vel, value_t* dvel) const
@@ -3437,6 +3486,7 @@ int engine_base::finish_assembly(value_t deltat)
 	assemble_jacobian_array(deltat, X, Jacobian, RHS);
 	add_dfm_nonlocal();
 	add_dfm_sources(deltat);
+	add_dfm_iprs(deltat);
 
 	//Jacobian->write_matrix_to_file("jac_tpfa.txt");
 

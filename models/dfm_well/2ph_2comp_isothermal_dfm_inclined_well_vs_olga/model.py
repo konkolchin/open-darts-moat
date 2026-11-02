@@ -229,10 +229,6 @@ class Model(DFMWellModel):
             ],
         )
 
-    def apply_rhs_flux(self, dt: float, t: float):
-        super().apply_rhs_flux(dt, t)
-        self.linear_ipr.apply(dt=dt, t=t)
-
     def dfm_sources(self, t: float) -> list:
         inj_comp = self.wells["I1"].source_sinks["RampUpRate1"].inj_fluid_props["composition"]
 
