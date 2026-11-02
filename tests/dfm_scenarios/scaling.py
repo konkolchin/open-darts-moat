@@ -107,19 +107,16 @@ class ScalingModel(Model):
                 name, (1, 1, 1), well_seg_idx=seg, well_diameter=geom.pipe_ID
             )
 
-    def set_rhs_flux(self, t=None):
-        """The source of every well at its wellhead, as Model.set_rhs_flux for one."""
-        nv, mw = self.physics.n_vars, self.physics.property_containers[0].Mw
-        rhs = np.zeros(self.reservoir.mesh.n_blocks * nv)
+    def dfm_sources(self, t):
+        """The source of every well at its wellhead, as Model.dfm_sources for one."""
+        mw, sources = self.physics.property_containers[0].Mw, []
         for w in self.reservoir.wells:
             source = self.wells[w.name].source_sinks["RampUpRate1"]
             comp, block = source.inj_fluid_props["composition"], w.well_head_idx
             potential = self.reservoir.mesh.cell_spe[block] * np.sum(mw * comp)
             energy = source.inj_fluid_props["molar_enthalpy"] + potential
-            rhs[block * nv : (block + 1) * nv] = (
-                -np.append(comp, energy) * source.current_rate
-            )
-        return rhs
+            sources.append((block, -np.append(comp, energy) * source.current_rate))
+        return sources
 
 
 def timer(node, name):

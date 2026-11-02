@@ -240,6 +240,7 @@ void engine_base::init_dfm_wells(index_t nph, const dfm_layout& L)
 				" has " + std::to_string(n_if_conns[k]) + " DFM connections instead of 2");
 	dfm_if_status.assign(dfm_if.size(), DFM_OK);
 	dfm_timer = dfm_if.empty() ? nullptr : &timer->node["jacobian assembly"].node["dfm wells"];
+	dfm_src_blocks.clear();
 }
 
 int engine_base::evaluate_dfm_wells(value_t dt)
@@ -323,6 +324,39 @@ void engine_base::add_dfm_nonlocal()
 		if (w->ms_type == ms_well::MS_Type::DFM && w->dfm.dense && (w->dfm.level & POL_ACCEL))
 			w->dfm.add_nonlocal(Jacobian->get_values(), Jacobian->get_diag_ind() + w->well_head_idx);
 	dfm_timer->stop();
+}
+
+void engine_base::set_dfm_source_blocks(const std::vector<index_t>& blocks)
+{
+	if (!dfm_src.empty() && blocks.size() * n_vars != dfm_src.size())
+		throw std::invalid_argument("A DFM model keeps the number of its source blocks across engine.init");
+	std::vector<ms_well*> heads(blocks.size(), nullptr);
+	for (size_t k = 0; k < blocks.size(); k++)
+	{
+		if (blocks[k] < 0 || blocks[k] >= mesh->n_blocks)
+			throw std::invalid_argument("DFM source block " + std::to_string(blocks[k]) + " is not a block of the mesh");
+		for (ms_well* w : wells)
+			if (w->well_head_idx == blocks[k])
+				heads[k] = w;
+	}
+	dfm_src_blocks = blocks, dfm_src_heads = std::move(heads), dfm_src_warned = false;
+	dfm_src.assign(blocks.size() * n_vars, 0.0);
+}
+
+void engine_base::add_dfm_sources(value_t dt)
+{
+	for (size_t k = 0; k < dfm_src_blocks.size(); k++)
+	{
+		ms_well* head = dfm_src_heads[k];
+		if (!head || head->control.get_well_control_type() == well_control_iface::WellControlType::NONE)
+			dfm_add_source(&RHS[dfm_src_blocks[k] * n_vars], &dfm_src[k * n_vars], n_vars, dt);
+		else if (!dfm_src_warned)
+		{
+			std::cout << "WARNING: sources on the head block of a controlled well, first of well " << head->name <<
+				", are skipped: the control equations replace the rows of that block.\n";
+			dfm_src_warned = true;
+		}
+	}
 }
 
 void engine_base::dfm_row_velocities(index_t k, bool forward, index_t nph, value_t* vel, value_t* dvel) const
@@ -3402,6 +3436,7 @@ int engine_base::finish_assembly(value_t deltat)
 	const int rc = evaluate_dfm_wells(deltat);
 	assemble_jacobian_array(deltat, X, Jacobian, RHS);
 	add_dfm_nonlocal();
+	add_dfm_sources(deltat);
 
 	//Jacobian->write_matrix_to_file("jac_tpfa.txt");
 

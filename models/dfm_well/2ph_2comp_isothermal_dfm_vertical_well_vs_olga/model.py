@@ -197,7 +197,7 @@ class Model(DFMWellModel):
                                           composition=inj_phase_comp, pressure=pipe_head_pressure,
                                           temperature=ambient_temperature, phase_name=inj_phase_name, verbose=verbose,
                                           )
-        # The following dict will be used in set_rhs_flux and pipe velocity evaluation
+        # The following dict will be used in dfm_sources and pipe velocity evaluation
         source_sinks = {"RampUpRate1": ramp_up_rate}
 
         # %% Store well props
@@ -236,7 +236,7 @@ class Model(DFMWellModel):
         super().apply_rhs_flux(dt, t)
         self.linear_ipr.apply(dt=dt, t=t)
 
-    def set_rhs_flux(self, t: float = None) -> np.ndarray:
+    def dfm_sources(self, t: float) -> list:
         inj_comp = self.wells["I1"].source_sinks["RampUpRate1"].inj_fluid_props["composition"]
 
         # Get updated ramp-up injection rate (rate is updated in pipe.py)
@@ -248,8 +248,4 @@ class Model(DFMWellModel):
 
         inj_rates = component_rate
 
-        rhs_flux = np.zeros(self.reservoir.mesh.n_blocks * self.physics.n_vars)
-        well_head_start_idx = (self.reservoir.get_well("I1").well_head_idx + inj_segment_idx) * self.physics.n_vars
-        rhs_flux[well_head_start_idx:well_head_start_idx + self.physics.n_vars:] = - inj_rates
-
-        return rhs_flux
+        return [(self.reservoir.get_well("I1").well_head_idx + inj_segment_idx, -inj_rates)]

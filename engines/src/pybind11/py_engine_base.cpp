@@ -73,6 +73,12 @@ void pybind_engine_base (py::module &m)
 			"Copy of the interface in dfm_if of each connection from dfm_slot_base on, -2 for a coupling-only connection " \
 			"of a dense DFM well, or -1") \
 	   .def_readonly("dfm_slot_base", &engine_base::dfm_slot_base, "Connection index of the first well row") \
+	   .def("set_dfm_source_blocks", &engine_base::set_dfm_source_blocks, py::arg("blocks"), \
+			"Fix the blocks (index_vector) with per-attempt sources until the next init, at zero rates") \
+	   .def_property_readonly("dfm_src", [](py::object self) { \
+				engine_base& e = self.cast<engine_base&>(); \
+				return py::array_t<value_t>({ (py::ssize_t)e.dfm_src_blocks.size(), (py::ssize_t)e.n_vars }, e.dfm_src.data(), self); \
+			}, "(n_src, n_vars) writable view of the source rates, with the sign of set_rhs_flux; finish_assembly adds them times dt to the residual") \
 	   .def("commit_dfm_iterate", &engine_base::commit_dfm_iterate, \
 			"Commit the flow signs of the last DFM evaluation, the reference of the implicit momentum presets' safeguard") \
 	   .def_readwrite("n_solid", &engine_base::n_solid) \

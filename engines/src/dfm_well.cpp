@@ -180,6 +180,12 @@ void dfm_well::add_nonlocal(value_t* jac, const index_t* diag)
             fi_nonlocal(W, r, s, jac + (diag[r] - r + s) * nv * nv);
 }
 
+void dfm_add_source(value_t* rhs, const value_t* src, index_t n_vars, value_t dt)
+{
+    for (index_t v = 0; v < n_vars; v++)
+        rhs[v] += src[v] * dt;
+}
+
 void dfm_test_friction(const dfm_params& P, index_t n, const value_t* Re, value_t* phi, value_t* dphi)
 {
     for (index_t i = 0; i < n; i++)

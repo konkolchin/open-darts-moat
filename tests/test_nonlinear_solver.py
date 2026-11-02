@@ -368,6 +368,7 @@ def dfm_spy(make_newton, python_pipes, prepare_rcs=(), finish_rcs=()):
     model.has_dfm_well, model._dfm_python_pipes = True, python_pipes
     model.begin_dfm_attempt = lambda dt, t: elog.append("begin")
     model._fill_python_pipes = lambda dt, t, i: elog.append(f"dfm:{i}")
+    model._write_attempt_inputs = lambda dt, t: elog.append("dfm:inputs")
     model.apply_rhs_flux = lambda dt, t: elog.append("rhs_flux")
     model.commit_dfm_iterate = lambda: elog.append("commit")
     model.stage_dfm_accept = lambda: elog.append("stage")
@@ -384,18 +385,21 @@ def test_dfm_velocities_are_evaluated_between_prepare_and_finish(make_newton):
     solver, order = dfm_spy(make_newton, python_pipes=["pipe"])
     solver.run_timestep(1.0, 0.0)
     cycle = lambda i: ["prepare", f"dfm:{i}", "finish", "rhs_flux", "commit"]
-    # iteration 0 first accepts a step converged outside this solver (a no-op here) and
-    # begins the attempt of the native pipes; each assembly commits the flow signs; the
-    # converged step is staged before post_newtonloop commits it, accepted after
+    # iteration 0 first accepts a step converged outside this solver (a no-op here),
+    # begins the attempt of the native pipes and, once every pipe has begun, writes the
+    # inputs of the attempt; each assembly commits the flow signs; the converged step is
+    # staged before post_newtonloop commits it, accepted after
     tail = ["stage", "post_newtonloop:1", "accept"]
-    first = ["accept", "prepare", "begin", "dfm:0", "finish", "rhs_flux", "commit"]
+    first = ["accept", "prepare", "begin", "dfm:0", "dfm:inputs", "finish"]
+    first += ["rhs_flux", "commit"]
     assert order() == first + cycle(1) + tail
 
 
 def test_native_dfm_iterations_assemble_in_one_engine_call(make_newton):
     solver, order = dfm_spy(make_newton, python_pipes=[])
     solver.run_timestep(1.0, 0.0)
-    first = ["accept", "prepare", "begin", "dfm:0", "finish", "rhs_flux", "commit"]
+    first = ["accept", "prepare", "begin", "dfm:0", "dfm:inputs", "finish"]
+    first += ["rhs_flux", "commit"]
     tail = ["assemble", "rhs_flux", "commit", "stage", "post_newtonloop:1", "accept"]
     assert order() == first + tail
 

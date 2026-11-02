@@ -50,12 +50,14 @@ At iteration 0 of every timestep attempt:
    others.
 4. The pipes evaluated in Python begin their attempt and write their velocities and
    derivatives into `w.phases_vels` and `w.phases_vels_ders`.
-5. `engine.finish_assembly(dt)` evaluates the native pipes and assembles the Jacobian
-   and the residual.
+5. `_write_attempt_inputs` writes the source rates of the attempt, `dfm_sources(t)`, into
+   `engine.dfm_src`.
+6. `engine.finish_assembly(dt)` evaluates the native pipes, assembles the Jacobian and
+   the residual, and adds `engine.dfm_src * dt` to the residual.
 
-Steps 2 and 5 release the GIL, and the pipes run between them. From iteration 1 on, an
+Steps 2 and 6 release the GIL, and the pipes run between them. From iteration 1 on, an
 assembly with only native pipes is one `engine.assemble_linear_system(dt)` call, which
-runs no DFM Python; with a pipe evaluated in Python, it is steps 2, 4 and 5. After each
+runs no DFM Python; with a pipe evaluated in Python, it is steps 2, 4 and 6. After each
 assembly the solver calls `apply_rhs_flux` and `commit_dfm_iterate`, which commits the
 flow direction at every interface for the implicit momentum presets. A Newton loop of
 its own calls `assemble_dfm_linear_system` in place of `engine.assemble_linear_system`
@@ -202,6 +204,18 @@ Newton iterate instead of the last accepted timestep:
   attempt. A source with `get_boundary_momentum_flux` gives the momentum flux at its end
   of the well, and under `momentum_flux='upwind'` its `phase_momentum_fluxes` must add
   up to it.
+- The mass and energy rates of a source go into `DFMWellModel.dfm_sources(t)`, which
+  returns a list of (block, rates) with the rate of every engine variable, in the sign
+  of `set_rhs_flux`: negative for an inflow. It runs once per attempt, after the pipes
+  have updated `current_rate`, and the engine adds `rates * dt` to the residual at every
+  Newton iteration of the attempt, so the rates cannot depend on the iterate. The blocks
+  of the first call hold until the next `reset`. A source on the head block of a well
+  with a control other than NONE is skipped, with one warning, since the control
+  equations replace the rows of that block.
+- A model that overrides `set_rhs_flux` keeps that path, which adds a dense array at
+  every Newton iteration and can depend on the iterate: `dfm_sources` is not called, so
+  that no source counts twice, and a source on a controlled wellhead enters its control
+  equations.
 
 An override of a per-iteration method keeps the contract of the Python evaluation:
 

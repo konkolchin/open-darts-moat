@@ -521,6 +521,17 @@ public:
 	/// @brief Add the non-local Jacobian blocks of the dense DFM wells whose level has POL_ACCEL, from the factors in
 	/// their dfm_well::fi; after the control rows
 	void add_dfm_nonlocal();
+	/// @brief [n_src] blocks with per-attempt sources
+	std::vector<index_t> dfm_src_blocks;
+	/// @brief [n_src * n_vars] source rates, kmol/day per component and kJ/day of energy, with the sign of set_rhs_flux
+	std::vector<value_t> dfm_src;
+	/// @brief Fix the blocks with per-attempt sources until the next init, at zero rates. Throws for a block outside the
+	/// mesh and for another number of blocks than at the first call, since numpy views of dfm_src keep the engine alive
+	/// but not its buffer, which therefore never moves
+	void set_dfm_source_blocks(const std::vector<index_t>& blocks);
+	/// @brief Add dfm_src * dt to the residual, after the control rows. A source on the head block of a well whose control
+	/// is not NONE is skipped, since the control equations replace the rows of that block; the first skip warns
+	void add_dfm_sources(value_t dt);
 	/// @brief Phase velocities [nph] and their derivatives [nph][upper segment | lower segment][var] at DFM interface k
 	/// in the row of its upper segment (forward, -v) or of its lower segment (+v). Defined out of line: inlined, the
 	/// signs would let the compiler contract the flux terms of the row loop into FMAs with a different rounding.
@@ -528,6 +539,10 @@ public:
 protected:
 	/// @brief timer of evaluate_dfm_wells, a child of "jacobian assembly"; set by init_dfm_wells for models with DFM wells
 	timer_node* dfm_timer = nullptr;
+	/// @brief [n_src] the well whose head block holds each source, or nullptr
+	std::vector<ms_well*> dfm_src_heads;
+	/// @brief whether a source was skipped since set_dfm_source_blocks
+	bool dfm_src_warned = false;
 public:
 
 	/// @brief unsorted map containing well information (BHP, rates)

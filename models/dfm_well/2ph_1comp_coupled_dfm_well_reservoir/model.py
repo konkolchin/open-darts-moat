@@ -235,7 +235,7 @@ class Model(DFMWellModel):
         ramp_up_rate = RampUpRate(well_1_name, well_1_geometry, self.physics, self.ts_control.dt_first, inj_segment_idx,
                                   inflow_or_outflow, target_inj_rate, ramp_up_period, inj_fluid_props,
                                   verbose=verbose)
-        # The following dict will be used in set_rhs_flux and pipe velocity evaluation
+        # The following dict will be used in dfm_sources and pipe velocity evaluation
         source_sinks = {"RampUpRate1": ramp_up_rate}
 
         # %% Store well props
@@ -249,7 +249,7 @@ class Model(DFMWellModel):
         well_1_perforated_segment = well_1_geometry.num_segments
         self.reservoir.add_perforation(well_1_name, res_cell_idx=(1, 1, 1), well_seg_idx=well_1_perforated_segment, well_diameter=well_1_geometry.pipe_ID)
 
-    def set_rhs_flux(self, t: float = None) -> np.ndarray:
+    def dfm_sources(self, t: float) -> list:
         inj_comp = self.wells["I1"].source_sinks["RampUpRate1"].inj_fluid_props["composition"]
 
         # Get updated ramp-up injection rate (rate is updated in pipe.py)
@@ -270,15 +270,11 @@ class Model(DFMWellModel):
 
         inj_rates = np.append(component_rate, inj_energy_rate)
 
-        rhs_flux = np.zeros(self.reservoir.mesh.n_blocks * self.physics.n_vars)
-        well_head_start_idx = (self.reservoir.get_well("I1").well_head_idx + inj_segment_idx) * self.physics.n_vars
-        rhs_flux[well_head_start_idx:well_head_start_idx+self.physics.n_vars:] = - inj_rates
-
-        return rhs_flux
+        return [(self.reservoir.get_well("I1").well_head_idx + inj_segment_idx, -inj_rates)]
 
     def set_well_controls(self):
         # When using well controls, make sure all the unnecessary sources/sinks from the pipe are removed and the
-        # function set_rhs_flux is commented out.
+        # function dfm_sources is commented out.
         inj_composition = []
         w = self.reservoir.wells[0]
 

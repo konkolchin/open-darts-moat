@@ -3,7 +3,7 @@ import warnings
 
 import numpy as np
 
-from darts.engines import ms_well, timer_node
+from darts.engines import index_vector, ms_well, timer_node
 from darts.models.darts_model import DartsModel
 
 
@@ -31,6 +31,9 @@ class DFMWellModel(DartsModel):
         def set_wells(self):
             self.wells = {"I1": Pipe("I1", geometry, self.physics, self.reservoir, ic)}
             self.reservoir.add_well("I1", ms_well.MS_Type.DFM, well_geometry=geometry)
+
+    A source of mass and energy that holds for a timestep attempt is declared in
+    :meth:`dfm_sources`.
 
     DFM wells run only on the CPU platform, with the TPFA discretization and without
     the adjoint method. To combine DFM wells with live plots, list
@@ -114,8 +117,16 @@ class DFMWellModel(DartsModel):
         ):
             raise TypeError(f"DFM wells need a TPFA super engine, not {engine}.")
         super().reset()
+        # an inherited dfm_sources is what an overriding set_rhs_flux replaces
+        if self._keeps_set_rhs_flux() and "dfm_sources" in vars(type(self)):
+            warnings.warn(
+                f"{type(self).__name__} keeps set_rhs_flux, so its dfm_sources are "
+                "not used.",
+                stacklevel=2,
+            )
         self._dfm_accept_epoch = self.physics.engine.n_accepted_steps
         self._dfm_staged = None
+        self._dfm_src_blocks = self._dfm_src = None
         self.dfm_history = {}
         pipes = [(w, self.wells[w.name]) for w in self._dfm_wells()]
         for w, pipe in pipes:
@@ -144,6 +155,26 @@ class DFMWellModel(DartsModel):
         self.accept_pipe_states()
         super().after_converged_timestep()
 
+    def dfm_sources(self, t: float):
+        """
+        Source rates of a timestep attempt, which do not depend on the Newton iterate. It
+        is called once per attempt, after every pipe has updated the rates of its
+        ``source_sinks``, and the engine adds ``rates * dt`` to the residual at every
+        Newton iteration of the attempt. The blocks of the first call hold until the next
+        :meth:`reset`. A source on the head block of a well with a control other than
+        NONE is skipped, with one warning, since the control equations replace the rows
+        of that block.
+
+        A model that overrides ``set_rhs_flux`` keeps that path: this method is not
+        called, so that no source counts twice, and a class that defines both is warned.
+
+        :param t: Simulation time at the start of the timestep [day]
+        :return: List of (block, rates) with the rate of every engine variable, in
+            kmol/day per component and kJ/day of energy, with the sign of
+            ``set_rhs_flux``: negative for an inflow
+        """
+        return []
+
     def assemble_dfm_linear_system(self, dt: float, t: float, iter_counter: int):
         """
         Assemble the linear system of one Newton iteration with the DFM well velocities
@@ -153,8 +184,9 @@ class DFMWellModel(DartsModel):
         the current state. At iteration 0 the native pipes then evaluate the lagged terms
         of the attempt (:meth:`begin_dfm_attempt`), and the pipes evaluated in Python
         pass their velocities and derivatives, which use these operators, at every
-        iteration (:meth:`_fill_python_pipes`), before the engine evaluates the native
-        pipes and assembles. Without pipes evaluated in Python, iterations from 1 on are
+        iteration (:meth:`_fill_python_pipes`), and the sources of the attempt are written
+        (:meth:`_write_attempt_inputs`), before the engine evaluates the native pipes and
+        assembles. Without pipes evaluated in Python, iterations from 1 on are
         one ``engine.assemble_linear_system`` call. At iteration 0, a converged timestep
         that no Newton solver accepted is accepted first.
 
@@ -177,6 +209,8 @@ class DFMWellModel(DartsModel):
             if iter_counter == 0:
                 self.begin_dfm_attempt(dt, t)
             self._fill_python_pipes(dt, t, iter_counter)
+            if iter_counter == 0:
+                self._write_attempt_inputs(dt, t)
             rc = engine.finish_assembly(dt)
         return rc
 
@@ -228,12 +262,37 @@ class DFMWellModel(DartsModel):
             w.phases_vels_ders = ders
         self._dfm_timer.stop()
 
+    def _keeps_set_rhs_flux(self):
+        """Whether the sources of the model stay in an override of ``set_rhs_flux``."""
+        return type(self).set_rhs_flux is not DartsModel.set_rhs_flux
+
+    def _write_attempt_inputs(self, dt: float, t: float):
+        """Write the rates of :meth:`dfm_sources` into ``engine.dfm_src``, after every pipe
+        has begun its attempt; the first call after a reset fixes the source blocks."""
+        if self._keeps_set_rhs_flux():
+            return
+        self._dfm_timer.start()
+        sources = self.dfm_sources(t)
+        blocks = [block for block, _ in sources]
+        if self._dfm_src_blocks is None:
+            self.physics.engine.set_dfm_source_blocks(index_vector(blocks))
+            self._dfm_src_blocks, self._dfm_src = blocks, self.physics.engine.dfm_src
+        if blocks != self._dfm_src_blocks:
+            raise ValueError(
+                f"dfm_sources returned the blocks {blocks} instead of "
+                f"{self._dfm_src_blocks}, which hold until the next reset."
+            )
+        for k, (_, rates) in enumerate(sources):
+            self._dfm_src[k] = rates
+        self._dfm_timer.stop()
+
     def update_dfm_well_vels_and_ders(self, dt: float, t: float, iter_counter: int):
         """
         Deprecated: a Newton loop calls :meth:`assemble_dfm_linear_system`. Begin the
         attempt of the native pipes at iteration 0 and evaluate the pipes evaluated in
         Python at ``engine.X``, the 'python' backend with the well operators at that
-        state; a 'legacy' pipe takes the operator derivatives of the last assembly.
+        state; a 'legacy' pipe takes the operator derivatives of the last assembly. Then
+        write the sources of the attempt at iteration 0.
 
         :param dt: Timestep size [day]
         :param t: Simulation time at the start of the timestep [day]
@@ -248,6 +307,8 @@ class DFMWellModel(DartsModel):
         if iter_counter == 0:
             self.begin_dfm_attempt(dt, t)
         self._fill_python_pipes(dt, t, iter_counter, in_assembly=False)
+        if iter_counter == 0:
+            self._write_attempt_inputs(dt, t)
 
     def stage_dfm_accept(self):
         """

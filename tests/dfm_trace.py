@@ -82,7 +82,7 @@ SCENARIOS["stub-top"] = dict(
     model="vertical", driver="ci", pipe_kw={}, stub="top", max_steps=20
 )
 # Model methods that run between engine.prepare_assembly and engine.finish_assembly
-DFM_CALLS = ("begin_dfm_attempt", "_fill_python_pipes")
+DFM_CALLS = ("begin_dfm_attempt", "_fill_python_pipes", "_write_attempt_inputs")
 SEG = ("xG_mass", "xL_mass", "sG", "sL", "rhoG", "rhoL", "muG", "muL")
 FACE = ("sG", "sL", "rhoG", "rhoL")
 # Pipe attributes in the order Pipe.eval_phase_vels computes them

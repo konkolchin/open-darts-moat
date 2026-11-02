@@ -131,6 +131,10 @@ struct dfm_well
     void add_nonlocal(value_t* jac, const index_t* diag);
 };
 
+/// Add the source rates src [n_vars] of one block, times dt, to its residual rows rhs [n_vars]. Defined in dfm_well.cpp:
+/// contracted into an FMA, as an engine TU could, the sum would round differently from a separate product and sum.
+void dfm_add_source(value_t* rhs, const value_t* src, index_t n_vars, value_t dt);
+
 // Test entry points of darts.engines.dfm_closures. They are defined in dfm_well.cpp, the only TU that includes the
 // kernel headers: a copy of their inline functions compiled in another TU, with other flags, could replace it at link.
 /// phi = f Re and dphi/dRe of the friction law of P at n Reynolds numbers, each from a cold Colebrook start
