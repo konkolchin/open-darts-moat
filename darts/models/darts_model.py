@@ -271,12 +271,12 @@ class DartsModel:
             well.ms_type == ms_well.MS_Type.DFM for well in self.reservoir.wells
         )
         if self.has_dfm_well:
-            from darts.models.dfm_model import DFMWellModel
+            from darts.models.dfm_pipe_model import DFMPipeModel
 
-            if not isinstance(self, DFMWellModel):
+            if not isinstance(self, DFMPipeModel):
                 raise TypeError(
                     "A model with DFM wells must derive from "
-                    "darts.models.dfm_model.DFMWellModel instead of DartsModel."
+                    "darts.models.dfm_pipe_model.DFMPipeModel instead of DartsModel."
                 )
 
         # Initialize physics and Engine object

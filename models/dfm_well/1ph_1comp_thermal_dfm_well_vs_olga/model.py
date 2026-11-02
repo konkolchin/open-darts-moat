@@ -1,6 +1,6 @@
 import numpy as np
 
-from darts.models.dfm_model import DFMWellModel
+from darts.models.dfm_pipe_model import DFMPipeModel
 from darts.engines import ms_well, value_vector, well_control_iface
 from darts.nonlinear_solvers import NewtonSolver, ChopSpec
 
@@ -25,7 +25,7 @@ from darts.pipes.linear_dfm_well_ipr import (
 )
 
 
-class Model(DFMWellModel):
+class Model(DFMPipeModel):
     def __init__(self):
         # Call base class constructor
         super().__init__()

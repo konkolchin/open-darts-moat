@@ -881,9 +881,10 @@ class Model(DartsModel):
         converged = self.physics.engine.post_newtonloop(dt, t, converged)
         solver.stats.update(converged, status)
 
-        self.ts_control.time.append(t)
-        solver.n_newton_iters.append(status.n_newton)
-        self.ts_control.time_step_size.append(dt)
+        if converged:
+            self.ts_control.time.append(t)
+            solver.n_newton_iters.append(status.n_newton)
+            self.ts_control.time_step_size.append(dt)
 
         self.timer.node["simulation"].stop()
 

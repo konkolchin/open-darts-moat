@@ -751,13 +751,6 @@ class Model(DartsModel):
                 X[:] = Xn
             except Exception:
                 pass
-            # Mirror the base method's per-step history bookkeeping for the failed step.
-            try:
-                self.ts_control.time.append(t)
-                self.nonlinear_solver.n_newton_iters.append(self.nonlinear_solver.status.n_newton)
-                self.ts_control.time_step_size.append(dt)
-            except Exception:
-                pass
             return 0  # converged = False -> run() else-branch cuts dt
 
     def apply_rhs_flux(self, dt: float, t: float):

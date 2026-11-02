@@ -97,6 +97,8 @@ def run_testing(platform, overwrite, heavy_models, test_all_models):
             os.path.join('dfm_well', '2ph_2comp_isothermal_dfm_vertical_well_vs_olga'),
             # Two-phase isothermal inclined well flow in a DFM well to benchmark against OLGA well simulator
             os.path.join('dfm_well', '2ph_2comp_isothermal_dfm_inclined_well_vs_olga'),
+            # Closed-loop geothermal heat extraction through a U-shaped DFM well
+            os.path.join('dfm_well', '1ph_1comp_u_shaped_well'),
         ]
 
     # Poromechanics. Every case runs the in-tree FS-CPR on the open-source
