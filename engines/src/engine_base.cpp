@@ -403,9 +403,13 @@ void engine_base::register_dfm_ipr(index_t well_block, index_t res_block, value_
 void engine_base::add_dfm_iprs(value_t dt)
 {
 	for (size_t k = 0; k < dfm_iprs.size(); k++)
+	{
+		if (dfm_iprs[k].jac_rw < 0)
+			throw std::runtime_error("A linear IPR connection was registered after engine.init; call DFMWellModel.reset");
 		if (!dfm_head_skipped(dfm_ipr_heads[k]))
 			dfm_add_ipr(dfm_iprs[k], dfm_fluid, X.data(), op_vals_arr.data(), op_ders_arr.data(), mesh->cell_spe.data(), dt,
 				RHS.data(), Jacobian->get_values());
+	}
 }
 
 void engine_base::add_dfm_heat(value_t dt)

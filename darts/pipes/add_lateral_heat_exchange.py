@@ -185,8 +185,6 @@ class SemiAnalyticalWellLateralHeatTransfer:
 
         self.segment_lengths = pipe_geometry.segment_lengths
 
-        self.q_lateral_heat = []
-
         if verbose:
             print(
                 f'** SemiAnalyticalWellLateralHeatTransfer for the well "{pipe_name}" is added!'
@@ -237,7 +235,7 @@ class SemiAnalyticalWellLateralHeatTransfer:
         # Lateral heat rate evaluation
         if self.Ui is not None:
             # For constant overall heat transfer coefficient
-            self.q_lateral_heat = (
+            q_lateral_heat = (
                 2
                 * np.pi
                 * self.K_earth
@@ -249,7 +247,7 @@ class SemiAnalyticalWellLateralHeatTransfer:
             # Calculate the overall heat transfer coefficient using Willhite's formula
             U_to = "Willhite's formula"
             r_to = "tubing_outside_radius"
-            self.q_lateral_heat = (
+            q_lateral_heat = (
                 2
                 * np.pi
                 * self.K_earth
@@ -259,10 +257,10 @@ class SemiAnalyticalWellLateralHeatTransfer:
             )
 
         # Set the lateral heat rate of the perforated well segments to zero
-        self.q_lateral_heat[self.perforated_segments] = 0
+        q_lateral_heat[self.perforated_segments] = 0
 
         return (
-            self.q_lateral_heat * 24 * 60 * 60 / 1000
+            q_lateral_heat * 24 * 60 * 60 / 1000
         )  # Multiplying the heat rate by 24 * 60 * 60 / 1000 converts the unit from Joule/second to kJ/day
 
     def conductance(self, simulation_timer):
@@ -297,7 +295,7 @@ class SemiAnalyticalWellLateralHeatTransferAssembler:
 
     It adds itself to ``DFMWellModel.dfm_heat``, whose reset enables the heat of the well.
 
-    The Python evaluation stays as the reference of the tests: :meth:`apply_python` adds
+    The Python evaluation is the reference of the tests: :meth:`apply_python` adds
     the heat to the assembled system, with T from the state in PT and from a flash in PH,
     for an instance that is not in ``dfm_heat``.
     """

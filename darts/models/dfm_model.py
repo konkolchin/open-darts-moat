@@ -119,13 +119,23 @@ class DFMWellModel(DartsModel):
         :raises TypeError: If the model has a DFM well and its engine is not a TPFA super
             engine (``engine_super_cpu*`` or ``engine_super_gpu*``): other engines, such
             as the MPFA and mechanics engines, would run the well without its drift-flux
-            velocities
+            velocities. If its class defines :meth:`dfm_sources` and it has no DFM well:
+            the Newton solver would never call it
         """
         engine = type(self.physics.engine).__name__
         if not engine.startswith(("engine_super_cpu", "engine_super_gpu")) and any(
             w.ms_type == ms_well.MS_Type.DFM for w in self.reservoir.wells
         ):
             raise TypeError(f"DFM wells need a TPFA super engine, not {engine}.")
+        if (
+            not self._dfm_wells()
+            and not self._keeps_set_rhs_flux()
+            and type(self).dfm_sources is not DFMWellModel.dfm_sources
+        ):
+            raise TypeError(
+                f"{type(self).__name__} has no DFM well, so its dfm_sources would never "
+                "run: use set_rhs_flux."
+            )
         self.physics.engine.clear_dfm_iprs()
         for ipr in self.dfm_iprs:
             ipr.register()
@@ -142,6 +152,7 @@ class DFMWellModel(DartsModel):
         self._dfm_accept_epoch = self.physics.engine.n_accepted_steps
         self._dfm_staged = None
         self._dfm_src_blocks = self._dfm_src = None
+        self._dfm_registered = self._dfm_terms()
         self.dfm_history = {}
         pipes = [(w, self.wells[w.name]) for w in self._dfm_wells()]
         for w, pipe in pipes:
@@ -176,9 +187,10 @@ class DFMWellModel(DartsModel):
         is called once per attempt, after every pipe has updated the rates of its
         ``source_sinks``, and the engine adds ``rates * dt`` to the residual at every
         Newton iteration of the attempt. The blocks of the first call hold until the next
-        :meth:`reset`. A source on the head block of a well with a control other than
-        NONE is skipped, with one warning, since the control equations replace the rows
-        of that block.
+        :meth:`reset`, which may change the blocks but not their number once it is
+        non-zero; a source that starts later declares zero rates from the first attempt.
+        A source on the head block of a well with a control other than NONE is skipped,
+        with one warning, since the control equations replace the rows of that block.
 
         A model that overrides ``set_rhs_flux`` keeps that path: this method is not
         called, so that no source counts twice, and a class that defines both is warned.
@@ -281,10 +293,24 @@ class DFMWellModel(DartsModel):
         """Whether the sources of the model stay in an override of ``set_rhs_flux``."""
         return type(self).set_rhs_flux is not DartsModel.set_rhs_flux
 
+    def _dfm_terms(self):
+        """What a reset registers: the linear IPRs with their connections, and the
+        lateral heat."""
+        return [(ipr, *ipr.connections) for ipr in self.dfm_iprs], self.dfm_heat.copy()
+
     def _write_attempt_inputs(self, dt: float, t: float):
         """Write the heat conductances of :attr:`dfm_heat` into their wells and, unless the
         model keeps ``set_rhs_flux``, its sources into the engine, after every pipe has
-        begun its attempt."""
+        begun its attempt. Raises ``RuntimeError`` if :attr:`dfm_iprs`, their connections
+        or :attr:`dfm_heat` changed after the last :meth:`reset`, since only a reset
+        registers them."""
+        if self._dfm_terms() != self._dfm_registered:
+            raise RuntimeError(
+                "dfm_iprs, their connections or dfm_heat changed after the last reset, "
+                "which registers them with the engine: create a LinearDFMWellIPR or "
+                "lateral heat assembler in set_wells, or call reset, which restarts the "
+                "run."
+            )
         self._dfm_timer.start()
         for heat in self.dfm_heat:
             heat.write_attempt_inputs(dt, t)
@@ -295,7 +321,7 @@ class DFMWellModel(DartsModel):
     def _write_sources(self, t: float):
         """Write the rates of :meth:`dfm_sources` into ``engine.dfm_src``; the first call
         after a reset fixes the source blocks."""
-        sources = self.dfm_sources(t)
+        sources = list(self.dfm_sources(t))
         blocks = [block for block, _ in sources]
         if self._dfm_src_blocks is None:
             self.physics.engine.set_dfm_source_blocks(index_vector(blocks))
@@ -303,7 +329,8 @@ class DFMWellModel(DartsModel):
         if blocks != self._dfm_src_blocks:
             raise ValueError(
                 f"dfm_sources returned the blocks {blocks} instead of "
-                f"{self._dfm_src_blocks}, which hold until the next reset."
+                f"{self._dfm_src_blocks}, which hold until the next reset; a number "
+                "that is not zero also holds after it."
             )
         for k, (_, rates) in enumerate(sources):
             self._dfm_src[k] = rates

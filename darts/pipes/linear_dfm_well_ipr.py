@@ -42,11 +42,12 @@ class LinearDFMWellIPR:
 
     Create an instance in the model's ``set_wells`` after defining its
     perforations: it adds itself to ``DFMWellModel.dfm_iprs``, whose reset registers
-    the connections with the engine. A connection on the head block of a well with a
-    control other than NONE is skipped, with one warning, since the control
-    equations replace the rows of that block.
+    the connections with the engine. Every instance there acts, so a second instance on
+    a perforation raises ``ValueError``; connections that add up go into one instance.
+    A connection on the head block of a well with a control other than NONE is skipped,
+    with one warning, since the control equations replace the rows of that block.
 
-    The Python evaluation stays as the reference of the tests:
+    The Python evaluation is the reference of the tests:
     :meth:`apply_python` adds the connections to the assembled system, with
     derivatives by finite differences, for an instance that is not in ``dfm_iprs``.
 
@@ -69,6 +70,17 @@ class LinearDFMWellIPR:
             )
         self.model = model
         self.connections = tuple(connections)
+        taken = {
+            (c.well_name, c.perforation_index)
+            for other in model.dfm_iprs
+            for c in other.connections
+        }
+        if any((c.well_name, c.perforation_index) in taken for c in self.connections):
+            raise ValueError(
+                "A perforation of these connections already has a LinearDFMWellIPR, and "
+                "every instance in DFMWellModel.dfm_iprs acts: remove the other instance "
+                "from dfm_iprs, or put connections that add up into one instance."
+            )
         self.pressure_eps_bar = float(pressure_eps_bar)
         self.composition_eps = float(composition_eps)
         self.thermal_eps = float(thermal_eps)

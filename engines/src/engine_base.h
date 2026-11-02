@@ -526,7 +526,7 @@ public:
 	/// @brief [n_src * n_vars] source rates, kmol/day per component and kJ/day of energy, with the sign of set_rhs_flux
 	std::vector<value_t> dfm_src;
 	/// @brief Fix the blocks with per-attempt sources until the next init, at zero rates. Throws for a block outside the
-	/// mesh and for another number of blocks than at the first call, since numpy views of dfm_src keep the engine alive
+	/// mesh and for another number of blocks once it is non-zero, since numpy views of dfm_src keep the engine alive
 	/// but not its buffer, which therefore never moves
 	void set_dfm_source_blocks(const std::vector<index_t>& blocks);
 	/// @brief Add dfm_src * dt to the residual, after the control rows. A source on the head block of a well whose control
@@ -543,7 +543,8 @@ public:
 		const std::vector<value_t>& Mw);
 	/// @brief Add the rates of the linear IPR connections and their derivatives to the residual and the Jacobian, after
 	/// the control rows. A connection on the head block of a well whose control is not NONE is skipped on both of its
-	/// blocks, so that the reservoir does not exchange what the head block would not receive; the first skip warns
+	/// blocks, so that the reservoir does not exchange what the head block would not receive; the first skip warns.
+	/// Throws for a connection registered after init, whose Jacobian positions are not resolved
 	void add_dfm_iprs(value_t dt);
 	/// @brief Add the lateral heat of the DFM wells with dfm_well::heat to the energy rows and the Jacobian, after the
 	/// control rows. The head block of a well whose control is not NONE takes none, since the control equations replace

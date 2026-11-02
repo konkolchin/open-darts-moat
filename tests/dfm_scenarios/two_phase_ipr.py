@@ -4,7 +4,8 @@ segments, one of which has an IPR connection with a pressure offset and an inter
 radial reservoir at its depth, with CO2-H2O or CO2-C1-H2O in the state specification P,
 PT, PH or PS, uniform in the middle of an OBL cell of every axis: 100 bar, the composition
 z and the thermal variable, or 320 K in P. On request the well exchanges heat with an
-earth from 300 K at the wellhead to 350 K, except at its perforated segment.
+earth from 300 K at the wellhead to 350 K, except at its perforated segment, and a second
+well, the same, perforates the second ring.
 """
 
 import darts  # noqa: F401  (its libstdc++ must load before numpy's)
@@ -56,7 +57,15 @@ class Initial:
 
 class Model(DFMWellModel):
     def __init__(
-        self, spec, pi_type, native=True, segment=3, z=0.52, thermal=None, heat=None
+        self,
+        spec,
+        pi_type,
+        native=True,
+        segment=3,
+        z=0.52,
+        thermal=None,
+        heat=None,
+        n_wells=1,
     ):
         """
         :param spec: State specification, 'P', 'PT', 'PH' or 'PS'
@@ -67,10 +76,11 @@ class Model(DFMWellModel):
         :param thermal: Thermal variable, by default that of THERMAL
         :param heat: Whether the engine assembles the lateral heat, which is only stored
             if False; None for a well without it
+        :param n_wells: Number of wells, 1 or 2
         """
         super().__init__()
         self.pi_type, self.native, self.segment = pi_type, native, segment
-        self.heat = heat
+        self.heat, self.n_wells = heat, n_wells
         self.state = np.r_[100.0, z, THERMAL[spec] if thermal is None else thermal]
         grid = dict(nr=2, nz=1, dr=5, dz=50, R0=0.05, R1=10, logspace=True)
         rock = dict(
@@ -141,43 +151,46 @@ class Model(DFMWellModel):
                 pc.output_props[key] = lambda jj=j, ii=i: pc.x_mass[jj, ii]
 
     def set_wells(self):
-        geometry = PipeGeometry("I1", 50 * np.ones(5), 0.1, 0.0, 2.5e-5, False)
-        self.wells["I1"] = Pipe(
-            "I1",
-            geometry,
-            self.physics,
-            self.reservoir,
-            Initial(self.state),
-            verbose=False,
-        )
-        self.reservoir.add_well("I1", ms_well.MS_Type.DFM, well_geometry=geometry)
-        self.reservoir.add_perforation(
-            "I1", (1, 1, 1), self.segment, 0.1, well_index=0.0, well_indexD=0.0
-        )
-        pi = PI[self.pi_type]
-        self.linear_ipr = LinearDFMWellIPR(
-            self, [LinearDFMWellIPRConnection("I1", 0, pi, self.pi_type, 0.2, 0.3 * pi)]
-        )
+        for ring in range(1, self.n_wells + 1):
+            name = f"I{ring}"
+            geometry = PipeGeometry(name, 50 * np.ones(5), 0.1, 0.0, 2.5e-5, False)
+            self.wells[name] = Pipe(
+                name,
+                geometry,
+                self.physics,
+                self.reservoir,
+                Initial(self.state),
+                verbose=False,
+            )
+            self.reservoir.add_well(name, ms_well.MS_Type.DFM, well_geometry=geometry)
+            self.reservoir.add_perforation(
+                name, (ring, 1, 1), self.segment, 0.1, well_index=0.0, well_indexD=0.0
+            )
+            pi = PI[self.pi_type]
+            self.linear_ipr = LinearDFMWellIPR(
+                self,
+                [LinearDFMWellIPRConnection(name, 0, pi, self.pi_type, 0.2, 0.3 * pi)],
+            )
+            if self.heat is not None:
+                evaluator = SemiAnalyticalWellLateralHeatTransfer(
+                    name,
+                    geometry,
+                    dict(T=np.linspace(300.0, 350.0, 5), c=1250.0, K=2.1, rho=2650.0),
+                    outermost_layer_OD=0.12,
+                    Ui=50.0,
+                    perforated_segments=[self.segment - 1],
+                )
+                self.lateral_heat = SemiAnalyticalWellLateralHeatTransferAssembler(
+                    self, self.reservoir.get_well(name), evaluator
+                )
         if not self.native:
             self.dfm_iprs.clear()
-        if self.heat is not None:
-            evaluator = SemiAnalyticalWellLateralHeatTransfer(
-                "I1",
-                geometry,
-                dict(T=np.linspace(300.0, 350.0, 5), c=1250.0, K=2.1, rho=2650.0),
-                outermost_layer_OD=0.12,
-                Ui=50.0,
-                perforated_segments=[self.segment - 1],
-            )
-            self.lateral_heat = SemiAnalyticalWellLateralHeatTransferAssembler(
-                self, self.reservoir.get_well("I1"), evaluator
-            )
-            if not self.heat:
-                self.dfm_heat.clear()
+        if not self.heat:
+            self.dfm_heat.clear()
 
     def set_initial_conditions(self):
         mesh = self.reservoir.mesh
         mesh.initial_state.resize(mesh.n_res_blocks * self.state.size)
         np.asarray(mesh.initial_state)[:] = np.tile(self.state, mesh.n_res_blocks)
-        for w in self.reservoir.wells:
+        for w in self._dfm_wells():
             w.init_state = value_vector(np.tile(self.state, w.num_segments))

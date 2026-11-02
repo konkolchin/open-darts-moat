@@ -27,6 +27,9 @@ Per-attempt sources of DFM wells (``DFMWellModel.dfm_sources``) on the models of
   the other rows on raw bits, the energy rows to the rounding of the temperature operator.
   The energy rows of PH, PT and PS models against central differences of the residual. A
   controlled head block takes no heat, without a warning.
+- The skip of a controlled head is per well and holds under a rate and a BHP control.
+- A term created or changed after the last reset, or a second instance on a perforation,
+  raises.
 - From iteration 1 on, the 4 public models run no DFM Python.
 """
 
@@ -35,6 +38,7 @@ import shutil
 import sys
 import warnings
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -74,17 +78,23 @@ class _Done(Exception):
     """Ends a run after its accepted timesteps."""
 
 
+def in_work(work, patch):
+    """Make the folder work the current directory, with the darts log in it."""
+    from darts.engines import redirect_darts_output
+
+    work.mkdir(exist_ok=True)
+    patch.chdir(work)
+    redirect_darts_output("run.log")
+
+
 def public_class(name, work, patch):
     """The Model of a public model, in a copy of its folder at work, the current
     directory."""
-    from darts.engines import redirect_darts_output
-
     shutil.copytree(MODELS_DIR / name, work)
-    patch.chdir(work)
+    in_work(work, patch)
     spec = importlib.util.spec_from_file_location(f"dfm_{work.name}", work / "model.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    redirect_darts_output("run.log")
     return module.Model
 
 
@@ -246,16 +256,26 @@ def test_sources_equal_set_rhs_flux_through_a_cut(case, tmp_path, monkeypatch):
     assert runs["sources"][1].tobytes() == runs["set_rhs_flux"][1].tobytes()
 
 
-def set_rate_control(m):
+def set_rate_control(m, target, well=0, **kw):
     from darts.engines import well_control_iface as wci
 
     m.physics.set_well_controls(
-        wctrl=m.reservoir.wells[0].control,
+        wctrl=m.reservoir.wells[well].control,
         control_type=wci.MASS_RATE,
         is_inj=True,
         phase_name="G",
-        target=2 * 86400.0,
+        target=target,
         inj_composition=[1 - 1e-10],
+        **kw,
+    )
+
+
+def to_none_control(m, well=0):
+    from darts.engines import well_control_iface as wci
+
+    ph = m.physics
+    m.reservoir.wells[well].control = wci(
+        ph.nph, ph.nc, ph.thermal, ph.well_ctrl_itor, ph.thermal_var_itor
     )
 
 
@@ -272,8 +292,6 @@ def test_source_on_a_controlled_head_is_skipped_with_one_warning(dfm_model, tmp_
     """From a NONE control through a rate control and back, at one state of the vertical
     model: the source adds rates * dt to the head block only, is skipped with one warning
     under the rate control, and acts again."""
-    from darts.engines import well_control_iface as wci
-
     m, log = dfm_model(60 / 86400), tmp_path / "vertical_0"
     e, ph, w = m.physics.engine, m.physics, m.reservoir.wells[0]
     t, a = e.t, w.well_head_idx * ph.n_vars
@@ -300,15 +318,13 @@ def test_source_on_a_controlled_head_is_skipped_with_one_warning(dfm_model, tmp_
 
     assert_source_acts()
     assert warnings_in_log(log) == 0
-    set_rate_control(m)
+    set_rate_control(m, 2 * 86400.0)
     with_source, without = residuals()
     assert with_source.tobytes() == without.tobytes()
     assert warnings_in_log(log) == 1
     residuals()
     assert warnings_in_log(log) == 1
-    w.control = wci(
-        ph.n_vars, ph.n_ops, ph.thermal, ph.well_ctrl_itor, ph.thermal_var_itor
-    )
+    to_none_control(m)
     assert_source_acts()
     assert warnings_in_log(log) == 1
 
@@ -329,7 +345,7 @@ def test_run_across_a_switch_to_rate_control(dfm_model, tmp_path):
         assert m.run(30 / 86400, **OFF) == 0
         n_before = len(systems)
         assert warnings_in_log(log) == 0 and m._dfm_src.any()
-        set_rate_control(m)
+        set_rate_control(m, 2 * 86400.0)
         switched.append(True)
         assert m.run(10 / 86400, **OFF) == 0
         assert warnings_in_log(log) == 1 and len(systems) > n_before
@@ -343,7 +359,7 @@ def test_a_body_or_reservoir_source_acts_under_a_rate_control(dfm_model, tmp_pat
     and one in a reservoir block act, without a warning."""
     m = dfm_model()
     e, nv, head = m.physics.engine, m.physics.n_vars, m.reservoir.wells[0].well_head_idx
-    set_rate_control(m)
+    set_rate_control(m, 2 * 86400.0)
     blocks, rates = [head + 1, 0], np.array([-1.0, -2.0])
     m.dfm_sources = lambda t: [(block, rates) for block in blocks]
     assert m.assemble_dfm_linear_system(DT, 0.0, 0) == 0
@@ -380,6 +396,15 @@ def test_the_first_call_fixes_the_blocks_until_reset(dfm_model):
     assert m.assemble_dfm_linear_system(DT, 0.0, 0) == 0
     assert m._dfm_src_blocks == [head + 1]
     assert np.shares_memory(view, m._dfm_src) and not view.any()
+
+
+def test_sources_from_a_generator_are_written(dfm_model):
+    m = dfm_model(60 / 86400)
+    hook = m.dfm_sources
+    m.dfm_sources = lambda t: (source for source in hook(t))
+    m._dfm_src[:] = 0.0
+    assert m.assemble_dfm_linear_system(DT, m.physics.engine.t, 0) == 0
+    assert m._dfm_src.any()
 
 
 def test_a_class_with_both_hooks_keeps_set_rhs_flux_and_warns(tmp_path, monkeypatch):
@@ -419,11 +444,7 @@ def test_shim_writes_the_sources_of_a_copied_newton_loop(dfm_model):
 def ipr_models(spec, pi_type, work, patch, direction=INJECTION, **kw):
     """The two-phase models with the native connection and without it, at a state whose
     pressures drive the flow in direction at iteration 0 of an attempt, and that state."""
-    from darts.engines import redirect_darts_output
-
-    work.mkdir()
-    patch.chdir(work)
-    redirect_darts_output("run.log")
+    in_work(work, patch)
     m = make(two_phase_ipr.Model, spec, pi_type, **kw)
     ref = make(two_phase_ipr.Model, spec, pi_type, native=False, **kw)
     nv = m.physics.n_vars
@@ -674,7 +695,7 @@ def test_ipr_with_three_components(spec, direction, tmp_path, monkeypatch):
 
 def test_ps_helper_evaluates_the_enthalpy_of_the_state(tmp_path, monkeypatch):
     """In PS the helper of the reference takes the enthalpy from the operators at the
-    state instead of a PT flash at the entropy: close to the PS flash, and without one."""
+    state: close to the PS flash, and without one."""
     m, _, x, well_block, _ = ipr_models(
         "PS", PI_Type.MASS, tmp_path / "work", monkeypatch
     )
@@ -699,12 +720,7 @@ def test_run_with_the_native_ipr_ends_on_the_state_of_the_reference(
     """Both runs converge from the same two-phase state, with the Newton solver on the
     analytic and the finite-difference derivatives, to within its tolerance, or the error
     of the OBL grid in PT, whose reference runs on the flash."""
-    from darts.engines import redirect_darts_output
-
-    work = tmp_path / "work"
-    work.mkdir()
-    monkeypatch.chdir(work)
-    redirect_darts_output("run.log")
+    in_work(tmp_path / "work", monkeypatch)
 
     class Reference(two_phase_ipr.Model):
         def apply_rhs_flux(self, dt, t):
@@ -736,26 +752,10 @@ def head_models(tmp_path, patch):
     return m, ref, x, head, res, source
 
 
-def set_head_rate_control(m):
-    from darts.engines import well_control_iface as wci
-
-    m.physics.set_well_controls(
-        wctrl=m.reservoir.wells[0].control,
-        control_type=wci.MASS_RATE,
-        is_inj=True,
-        phase_name="G",
-        target=86400.0,
-        inj_composition=[1 - 1e-10],
-        inj_temp=320.0,
-    )
-
-
 def test_ipr_on_a_controlled_head_is_skipped_with_one_warning(tmp_path, monkeypatch):
     """From a NONE control through a rate control and back: the connection acts on the
     head block and its reservoir block, is skipped on both with the source and one
     warning, and acts again."""
-    from darts.engines import well_control_iface as wci
-
     m, ref, x, head, res, source = head_models(tmp_path, monkeypatch)
     log, rows = tmp_path / "head_0", ipr_rows(m, head, res)
 
@@ -776,7 +776,7 @@ def test_ipr_on_a_controlled_head_is_skipped_with_one_warning(tmp_path, monkeypa
     assert_connection_acts()
     assert warnings_in_log(log) == 0
     for model in (m, ref):
-        set_head_rate_control(model)
+        set_rate_control(model, 86400.0, inj_temp=320.0)
     for _ in range(2):
         for model in (m, ref):
             assemble_at(model, x)
@@ -785,10 +785,7 @@ def test_ipr_on_a_controlled_head_is_skipped_with_one_warning(tmp_path, monkeypa
     assert rhs.tobytes() == rhs0.tobytes() and jac.tobytes() == jac0.tobytes()
     assert warnings_in_log(log) == 1
     for model in (m, ref):
-        ph = model.physics
-        model.reservoir.wells[0].control = wci(
-            ph.n_vars, ph.n_ops, ph.thermal, ph.well_ctrl_itor, ph.thermal_var_itor
-        )
+        to_none_control(model)
     assert_connection_acts()
     assert warnings_in_log(log) == 1
 
@@ -799,20 +796,9 @@ def test_run_across_a_switch_warns_once_for_ipr_and_source(tmp_path, monkeypatch
     m.ts_control.dt_first = m.ts_control.dt_max = 1e-5
     assert m.run(5e-5, **OFF) == 0
     assert warnings_in_log(log) == 0
-    set_head_rate_control(m)
+    set_rate_control(m, 86400.0, inj_temp=320.0)
     assert m.run(5e-5, **OFF) == 0
     assert warnings_in_log(log) == 1
-
-
-def test_apply_does_nothing_and_warns_once(tmp_path, monkeypatch):
-    m, _, x, _, _ = ipr_models("PT", PI_Type.MASS, tmp_path / "work", monkeypatch)
-    e, (rhs, jac) = m.physics.engine, assemble_at(m, x)
-    with pytest.warns(UserWarning, match="does nothing") as record:
-        m.linear_ipr.apply(IPR_DT)
-        m.linear_ipr.apply(IPR_DT, 0.0)
-    assert len(record) == 1
-    assert np.array(e.RHS).tobytes() == rhs.tobytes()
-    assert np.array(e.jac_vals).tobytes() == jac.tobytes()
 
 
 def test_reset_registers_the_connections_once(tmp_path, monkeypatch):
@@ -824,20 +810,32 @@ def test_reset_registers_the_connections_once(tmp_path, monkeypatch):
 
 
 def test_invalid_connections_raise_at_init(tmp_path, monkeypatch):
-    from darts.engines import redirect_darts_output
-
-    monkeypatch.chdir(tmp_path)
-    redirect_darts_output("run.log")
+    in_work(tmp_path, monkeypatch)
 
     class Darcy(two_phase_ipr.Model):
         def set_wells(self):
             super().set_wells()
             self.reservoir.get_well("I1").perforations = [(1, 0, 1.0, 0.0)]
 
+    class Second(two_phase_ipr.Model):
+        def set_wells(self):
+            super().set_wells()
+            connections = self.linear_ipr.connections
+            self.linear_ipr = two_phase_ipr.LinearDFMWellIPR(self, connections)
+
     with pytest.raises(ValueError, match="non-zero well index"):
         make(Darcy, "PT", PI_Type.MASS)
+    with pytest.raises(ValueError, match="already has a LinearDFMWellIPR"):
+        make(Second, "PT", PI_Type.MASS)
     with pytest.raises(TypeError, match="DFMWellModel"):
         two_phase_ipr.LinearDFMWellIPR(object(), [])
+    m = make(two_phase_ipr.Model, "PT", PI_Type.MASS, native=False)
+    connection = two_phase_ipr.LinearDFMWellIPRConnection
+    for perforation in (0, 1):  # another perforation of the well is free
+        two_phase_ipr.LinearDFMWellIPR(
+            m, [connection("I1", perforation, 1.0, PI_Type.MASS)]
+        )
+    assert len(m.dfm_iprs) == 2
 
 
 def test_engine_refuses_invalid_connections(tmp_path, monkeypatch):
@@ -859,14 +857,85 @@ def test_engine_refuses_invalid_connections(tmp_path, monkeypatch):
             DartsModel.reset(m)
 
 
+def test_a_term_created_after_the_last_reset_raises_until_the_next(
+    tmp_path, monkeypatch
+):
+    """Only a reset registers it: an added connection, an added assembler, a connection in
+    place of another, which keeps their number, and new connections of an instance."""
+    in_work(tmp_path, monkeypatch)
+    m = make(two_phase_ipr.Model, "PT", PI_Type.MASS, False, heat=False)
+    both = make(two_phase_ipr.Model, "PT", PI_Type.MASS, heat=True)
+    x, ipr, heat = np.array(m.physics.engine.X), m.linear_ipr, m.lateral_heat
+    assembler = two_phase_ipr.SemiAnalyticalWellLateralHeatTransferAssembler
+
+    def replace_connection():
+        m.dfm_iprs.clear()
+        two_phase_ipr.LinearDFMWellIPR(m, ipr.connections)
+
+    for create in (
+        lambda: two_phase_ipr.LinearDFMWellIPR(m, ipr.connections),
+        lambda: assembler(m, heat.well, heat.lateral_heat_ev),
+        replace_connection,
+    ):
+        create()
+        with pytest.raises(RuntimeError, match="after the last reset"):
+            assemble_at(m, x, 0)
+        m.reset()
+        assemble_at(m, x, 0)
+    assert assemble_at(m, x, 0)[0].tobytes() == assemble_at(both, x, 0)[0].tobytes()
+    connection = m.dfm_iprs[0].connections[0]
+    m.dfm_iprs[0].connections = (replace(connection, pi=2 * connection.pi),)
+    with pytest.raises(RuntimeError, match="after the last reset"):
+        assemble_at(m, x, 0)
+
+
+def test_a_connection_registered_after_init_raises(tmp_path, monkeypatch):
+    """The engine has not resolved its Jacobian positions, next to resolved ones or alone."""
+    m, _, x, _, _ = ipr_models("PT", PI_Type.MASS, tmp_path / "work", monkeypatch)
+    rhs = assemble_at(m, x, 0)[0]
+    for before in (lambda: None, m.physics.engine.clear_dfm_iprs):
+        before()
+        m.linear_ipr.register()
+        with pytest.raises(RuntimeError, match="registered after engine.init"):
+            assemble_at(m, x)
+    m.reset()
+    assert assemble_at(m, x, 0)[0].tobytes() == rhs.tobytes()
+
+
+def test_sources_of_a_model_without_a_dfm_well_raise(tmp_path, monkeypatch):
+    """The Newton solver writes dfm_sources only for a DFM well; set_rhs_flux needs none."""
+    from darts.engines import ms_well
+    from darts.engines import well_control_iface as wci
+
+    in_work(tmp_path, monkeypatch)
+
+    class EPM(two_phase_ipr.Model):
+        def set_wells(self):
+            self.reservoir.add_well("I1", ms_well.MS_Type.EPM, well_diameter=0.1)
+            self.reservoir.add_perforation("I1", (1, 1, 1), well_diameter=0.1)
+
+        def set_well_controls(self):
+            wctrl = self.reservoir.wells[0].control
+            self.physics.set_well_controls(wctrl, wci.BHP, False, 99.0)
+
+    class Sources(EPM):
+        def dfm_sources(self, t):
+            return []
+
+    class KeepsFlux(Sources):
+        def set_rhs_flux(self, t=None):
+            return np.zeros(self.reservoir.mesh.n_blocks * self.physics.n_vars)
+
+    with pytest.raises(TypeError, match="no DFM well"):
+        make(Sources, "PT", PI_Type.MASS)
+    assert not make(EPM, "PT", PI_Type.MASS).has_dfm_well
+    assert not make(KeepsFlux, "PT", PI_Type.MASS).has_dfm_well
+
+
 def heat_models(spec, work, patch, **kw):
     """The two-phase models with the native lateral heat and with its assembler only
     stored, at iteration 0 of an attempt, and their state."""
-    from darts.engines import redirect_darts_output
-
-    work.mkdir()
-    patch.chdir(work)
-    redirect_darts_output("run.log")
+    in_work(work, patch)
     m, ref = (
         make(two_phase_ipr.Model, spec, PI_Type.MASS, heat=heat, **kw)
         for heat in (True, False)
@@ -904,8 +973,8 @@ def test_heat_derivatives_against_finite_differences(spec, kw, tmp_path, monkeyp
     """What the heat adds to the Jacobian against central differences of what it adds to
     the residual: only the energy row of the diagonal block of each segment, except at the
     perforated segment. The steps stay inside the OBL cell, where a central difference of
-    the interpolated temperature is exact: smaller ones drown in the rounding of energy
-    rows of order 1e10."""
+    the interpolated temperature is exact, and are large against the rounding of the
+    energy rows."""
     m, ref, x = heat_models(spec, tmp_path / "work", monkeypatch, **kw)
     nv, rows = m.physics.n_vars, energy_rows(m)
     axes = np.asarray(m.physics.axes_step)
@@ -972,15 +1041,6 @@ def compare_with_python_heat(m):
     return stats
 
 
-def to_none_control(m):
-    from darts.engines import well_control_iface as wci
-
-    ph = m.physics
-    m.reservoir.wells[0].control = wci(
-        ph.n_vars, ph.n_ops, ph.thermal, ph.well_ctrl_itor, ph.thermal_var_itor
-    )
-
-
 @pytest.mark.parametrize(
     "pipe",
     [{}, dict(backend="python", **OBL), dict(momentum="fully_implicit")],
@@ -1010,7 +1070,7 @@ def test_energy_rows_against_the_python_assembler_at_every_assembly(
     assert m.nonlinear_solver.stats.n_timesteps_wasted == 1
     none = stats["n"]
     assert none > 0 and stats["controlled"] == 0
-    set_head_rate_control(m)
+    set_rate_control(m, 86400.0, inj_temp=320.0)
     assert m.run(5e-5, **OFF) == 0
     controlled = stats["controlled"]
     assert controlled == stats["n"] - none > 0
@@ -1040,12 +1100,58 @@ def test_controlled_head_takes_no_heat(tmp_path, monkeypatch):
 
     assert_head(True)
     for model in (m, ref):
-        set_head_rate_control(model)
+        set_rate_control(model, 86400.0, inj_temp=320.0)
     assert_head(False)
     for model in (m, ref):
         to_none_control(model)
     assert_head(True)
     assert warnings_in_log(tmp_path / "work") == 0
+
+
+@pytest.mark.parametrize("control", ["rate", "bhp"])
+def test_the_head_skip_is_per_well(control, tmp_path, monkeypatch):
+    """Two wells with a source, a connection and lateral heat on their head blocks, each
+    controlled in turn: the head and the cell of the controlled well hold none of the
+    three, its body keeps the heat, and the other well is that without any control. One
+    warning per engine init."""
+    from darts.engines import well_control_iface as wci
+
+    in_work(tmp_path, monkeypatch)
+    kw = dict(segment=1, n_wells=2)
+    m = make(two_phase_ipr.Model, "PT", PI_Type.MASS, heat=True, **kw)
+    ref = make(two_phase_ipr.Model, "PT", PI_Type.MASS, False, heat=False, **kw)
+    nv, x = m.physics.n_vars, np.array(m.physics.engine.X)
+    heads = [w.well_head_idx for w in m.reservoir.wells]
+    cells = [ipr._connection_blocks(ipr.connections[0])[1] for ipr in m.dfm_iprs]
+    m.dfm_sources = lambda t: [(h, np.array([-1.0, -0.5, -2e3])) for h in heads]
+    for heat in m.dfm_heat:
+        heat.lateral_heat_ev.perforated_segments = []
+
+    def well_system(system, well):
+        """The rows of the head and the cell of a well, and the diagonal block of the head."""
+        rows = system[0][ipr_rows(m, heads[well], cells[well])]
+        return rows.tobytes() + jacobian_blocks(m, system[1], heads[well]).tobytes()
+
+    free, without = assemble_at(m, x, 0), assemble_at(ref, x, 0)
+    rows = ipr_rows(m, *heads, *cells)
+    assert (free[0][rows] != without[0][rows]).all()
+    for controlled, other in ((1, 0), (0, 1)):
+        for model in (m, ref):
+            to_none_control(model, other)
+            if control == "rate":
+                set_rate_control(model, 86400.0, controlled, inj_temp=320.0)
+            else:
+                wctrl = model.reservoir.wells[controlled].control
+                model.physics.set_well_controls(wctrl, wci.BHP, False, 95.0)
+        system, without = assemble_at(m, x, 0), assemble_at(ref, x, 0)
+        assert well_system(system, controlled) == well_system(without, controlled)
+        assert well_system(system, other) == well_system(free, other)
+        body = (heads[controlled] + 1) * nv + nv - 1
+        assert system[0][body] != without[0][body]
+    assert warnings_in_log(tmp_path) == 1
+    m.reset()
+    assemble_at(m, x, 0)
+    assert warnings_in_log(tmp_path) == 2
 
 
 @pytest.mark.parametrize("spec, bound", [("PT", 1e-11), ("PH", 1e-3)])
@@ -1055,12 +1161,7 @@ def test_run_with_the_native_heat_against_the_python_assembler(
     """The same counts and, in PT, whose temperature operator is the state, the same state
     to the tolerance of the Newton solver; in PH to the error of the OBL grid, whose
     temperature replaces the flash of the reference."""
-    from darts.engines import redirect_darts_output
-
-    work = tmp_path / "work"
-    work.mkdir()
-    monkeypatch.chdir(work)
-    redirect_darts_output("run.log")
+    in_work(tmp_path / "work", monkeypatch)
 
     class Reference(two_phase_ipr.Model):
         def apply_rhs_flux(self, dt, t):
@@ -1161,12 +1262,15 @@ def test_heat_arrays_keep_their_buffer_across_reset(tmp_path, monkeypatch):
     assert assemble_at(m, x, 0)[0].tobytes() == rhs.tobytes() and view.any()
 
 
-def test_heat_apply_does_nothing_and_warns_once(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "term, args", [("linear_ipr", (IPR_DT,)), ("lateral_heat", (IPR_DT, 0.0))]
+)
+def test_apply_does_nothing_and_warns_once(term, args, tmp_path, monkeypatch):
     m, _, x = heat_models("PH", tmp_path / "work", monkeypatch)
     e, (rhs, jac) = m.physics.engine, assemble_at(m, x)
     with pytest.warns(UserWarning, match="does nothing") as record:
-        m.lateral_heat.apply(IPR_DT, 0.0)
-        m.lateral_heat.apply(dt=IPR_DT, t=0.0)
+        getattr(m, term).apply(*args)
+        getattr(m, term).apply(dt=IPR_DT, t=0.0)
     assert len(record) == 1
     assert np.array(e.RHS).tobytes() == rhs.tobytes()
     assert np.array(e.jac_vals).tobytes() == jac.tobytes()
@@ -1179,10 +1283,7 @@ def test_a_model_that_keeps_set_rhs_flux_gets_the_heat(tmp_path, monkeypatch):
         def set_rhs_flux(self, t=None):
             return np.zeros(self.reservoir.mesh.n_blocks * self.physics.n_vars)
 
-    from darts.engines import redirect_darts_output
-
-    monkeypatch.chdir(tmp_path)
-    redirect_darts_output("run.log")
+    in_work(tmp_path, monkeypatch)
     m, native = (
         make(Keeps, "PT", PI_Type.MASS, heat=True),
         make(two_phase_ipr.Model, "PT", PI_Type.MASS, heat=True),
@@ -1205,15 +1306,14 @@ def test_shim_writes_the_heat_of_a_copied_newton_loop(tmp_path, monkeypatch):
 
 
 def test_invalid_lateral_heat_raises(tmp_path, monkeypatch):
-    from darts.engines import dfm_well, redirect_darts_output
+    from darts.engines import dfm_well
 
     Assembler = two_phase_ipr.SemiAnalyticalWellLateralHeatTransferAssembler
     with pytest.raises(TypeError, match="DFMWellModel"):
         Assembler(object(), None, None)
     with pytest.raises(ValueError, match="engine.init"):
         dfm_well().enable_heat()
-    monkeypatch.chdir(tmp_path)
-    redirect_darts_output("run.log")
+    in_work(tmp_path, monkeypatch)
     with pytest.raises(NotImplementedError, match="energy equation"):
         make(two_phase_ipr.Model, "P", PI_Type.MASS, heat=True)
     m = make(two_phase_ipr.Model, "PT", PI_Type.MASS, heat=True)

@@ -190,6 +190,47 @@ Newton iterate instead of the last accepted timestep:
   default it reads is `None`, the well then falls back to the closed form for the rest of
   the attempt.
 
+## Sources, linear IPR and lateral heat
+
+- The mass and energy rates of a source go into `DFMWellModel.dfm_sources(t)`, which
+  returns a list of (block, rates) with the rate of every engine variable, in the sign
+  of `set_rhs_flux`: negative for an inflow. It runs once per attempt, after the pipes
+  have updated `current_rate`, and the engine adds `rates * dt` to the residual at every
+  Newton iteration of the attempt, so the rates cannot depend on the iterate. The blocks
+  of the first call hold until the next `reset`, which may change the blocks but not
+  their number once it is non-zero; a source that starts later declares zero rates from
+  the first attempt. A source on the head block of a well with a control other than NONE
+  is skipped, with one warning, since the control equations replace the rows of that
+  block. A model without a DFM well whose class defines `dfm_sources` raises `TypeError`
+  at `reset`, since the Newton solver would never call it.
+- A model that overrides `set_rhs_flux` keeps that path, which adds a dense array at
+  every Newton iteration and can depend on the iterate: `dfm_sources` is not called, so
+  that no source counts twice, and a source on a controlled wellhead enters its control
+  equations.
+- A `LinearDFMWellIPR` created in `set_wells` adds itself to `dfm_iprs`. The engine
+  evaluates its connections in the assembly: the total rate `intercept + pi * (p_well -
+  p_res - offset)`, positive into the reservoir, converts to molar rates with the state
+  and the operators of the upstream block. The molar enthalpy is the last variable in
+  PH, and the sum of the `S_j D_j H_j` over the sum of the `S_j D_j` otherwise. A
+  connection on the head block of a well with a control other than NONE is skipped on
+  both its blocks, with the warning of the sources. Every instance in `dfm_iprs` acts, so
+  a second instance on a perforation raises `ValueError`; connections that add up go into
+  one instance. `LinearDFMWellIPR.apply` does nothing, with one warning, so a model drops
+  the call from its `apply_rhs_flux`.
+- A `SemiAnalyticalWellLateralHeatTransferAssembler` created in `set_wells` adds itself to
+  `dfm_heat`. Once per attempt, the model writes the conductance `C(t + dt)` of every
+  segment, zero at a perforated one, and the earth temperature `T_earth` into
+  `w.dfm.heat`. At every Newton iteration the engine subtracts `C * (T_earth - T) * dt`
+  from the energy row of the segment, with `T` from the temperature operator, and adds
+  `C * dt * dT/dx` to the Jacobian. The head block of a well with a control other than
+  NONE takes no heat, since the control equations replace its rows. A model that keeps
+  `set_rhs_flux` gets the heat too. The assembler's `apply` does nothing, with one
+  warning, so a model drops the call from its `apply_rhs_flux`.
+- `reset` registers the instances of `dfm_iprs` and `dfm_heat` with the engine. If the
+  lists or the connections of an instance change after it, for example by an instance
+  created later, the next attempt raises `RuntimeError`: create it in `set_wells`, or call
+  `reset`, which restarts the run.
+
 ## Attribute contract
 
 ### Overriding `Pipe` methods
@@ -206,36 +247,8 @@ Newton iterate instead of the last accepted timestep:
 - Sources enter through `source_sinks` (`RampUpRate` and its subclasses) once per
   attempt. A source with `get_boundary_momentum_flux` gives the momentum flux at its end
   of the well, and under `momentum_flux='upwind'` its `phase_momentum_fluxes` must add
-  up to it.
-- The mass and energy rates of a source go into `DFMWellModel.dfm_sources(t)`, which
-  returns a list of (block, rates) with the rate of every engine variable, in the sign
-  of `set_rhs_flux`: negative for an inflow. It runs once per attempt, after the pipes
-  have updated `current_rate`, and the engine adds `rates * dt` to the residual at every
-  Newton iteration of the attempt, so the rates cannot depend on the iterate. The blocks
-  of the first call hold until the next `reset`. A source on the head block of a well
-  with a control other than NONE is skipped, with one warning, since the control
-  equations replace the rows of that block.
-- A model that overrides `set_rhs_flux` keeps that path, which adds a dense array at
-  every Newton iteration and can depend on the iterate: `dfm_sources` is not called, so
-  that no source counts twice, and a source on a controlled wellhead enters its control
-  equations.
-- A `LinearDFMWellIPR` created in `set_wells` adds itself to `dfm_iprs`. The engine
-  evaluates its connections in the assembly: the total rate `intercept + pi * (p_well -
-  p_res - offset)`, positive into the reservoir, converts to molar rates with the state
-  and the operators of the upstream block. The molar enthalpy is the last variable in
-  PH, and the sum of the `S_j D_j H_j` over the sum of the `S_j D_j` otherwise. A
-  connection on the head block of a well with a control other than NONE is skipped on
-  both its blocks, with the warning of the sources. `LinearDFMWellIPR.apply` does
-  nothing, with one warning, so a model drops the call from its `apply_rhs_flux`.
-- A `SemiAnalyticalWellLateralHeatTransferAssembler` created in `set_wells` adds itself to
-  `dfm_heat`. Once per attempt, the model writes the conductance `C(t + dt)` of every
-  segment, zero at a perforated one, and the earth temperature `T_earth` into
-  `w.dfm.heat`. At every Newton iteration the engine subtracts `C * (T_earth - T) * dt`
-  from the energy row of the segment, with `T` from the temperature operator, and adds
-  `C * dt * dT/dx` to the Jacobian. The head block of a well with a control other than
-  NONE takes no heat, since the control equations replace its rows. A model that keeps
-  `set_rhs_flux` gets the heat too. The assembler's `apply` does nothing, with one
-  warning, so a model drops the call from its `apply_rhs_flux`.
+  up to it. Its mass and energy rates go into `dfm_sources` (see sources, linear IPR and
+  lateral heat).
 
 An override of a per-iteration method keeps the contract of the Python evaluation:
 
