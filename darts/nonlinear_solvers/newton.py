@@ -291,12 +291,11 @@ class NewtonSolver(NonlinearSolver):
             # A RecoverableEvaluationError raised by a property/flash evaluator (OBL
             # supporting-point generation) fails this attempt like the divergence guard.
             try:
-                # Update well phase velocities and derivatives if DFM wells are used
+                # Assemble Jacobian and residual of reservoir and well blocks
                 if model.has_dfm_well:
-                    model.update_dfm_well_vels_and_ders(dt, t, i)
-
-                # assemble Jacobian and residual of reservoir and well blocks
-                engine.assemble_linear_system(dt)
+                    model.assemble_dfm_linear_system(dt, t, i)
+                else:
+                    engine.assemble_linear_system(dt)
 
                 # apply RHS flux
                 model.apply_rhs_flux(dt, t)
@@ -402,9 +401,10 @@ class NewtonSolver(NonlinearSolver):
                 status.well_residual,
             )
 
-        model.ts_control.time.append(t)
-        self.n_newton_iters.append(status.n_newton)
-        model.ts_control.time_step_size.append(dt)
+        if converged:
+            model.ts_control.time.append(t)
+            self.n_newton_iters.append(status.n_newton)
+            model.ts_control.time_step_size.append(dt)
 
         self.timer.node["simulation"].stop()
         return converged
