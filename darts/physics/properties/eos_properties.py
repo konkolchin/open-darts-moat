@@ -6,7 +6,7 @@ from dartsflash.dartsflash import (
     DARTSFlash,
     R,  # Gas constant [J/mol.K]
 )
-from dartsflash.libflash import EoS, VdWP
+from dartsflash.libflash import AQEoS, EoS, VdWP
 
 
 class EoSProperty:
@@ -28,8 +28,6 @@ class EoSProperty:
         flash_results_getter: Callable = None,
         eos: EoS = None,
         root_flag: EoS.RootFlag = EoS.RootFlag.STABLE,
-        ions: list = None,
-        combined_ions_stoichiometry: list = None,
     ):
         """
         Constructor of EoSProperty object. Option to either provide flash object + phase idx, or EoS object directly.
@@ -48,8 +46,6 @@ class EoSProperty:
         :param eos: Derived object from :class:`dartsflash.libflash.EoS`
         :type eos: EoS
         :param root_flag: EoS root flag, 0) STABLE, 1) MIN (Liquid), 2) MAX (Vapour); default is STABLE
-        :param ions: List of ions, default is None
-        :param combined_ions_stoichiometry: List of normalized ion stoichiometry in case they have been lumped in flash output, default is None
         """
         assert (
             flash_ev is not None
@@ -74,10 +70,6 @@ class EoSProperty:
         # EoS object and RootFlag
         self.eos = eos
         self.root_flag = root_flag
-
-        # Ions and combined ions
-        self.ions = ions
-        self.combined_ions_stoichiometry = combined_ions_stoichiometry
 
     @property
     def flash_results(self):
@@ -106,13 +98,7 @@ class EoSProperty:
             return self._from_flash(eos_results)
 
         self.eos.set_root_flag(self.root_flag)
-        return self._from_eos(pressure, temperature, self._phase_composition(x))
-
-    def _phase_composition(self, x):
-        """Phase composition with the lumped ions expanded, if any."""
-        if self.combined_ions_stoichiometry is not None:
-            return np.append(x[:-1], x[-1] * np.array(self.combined_ions_stoichiometry))
-        return x
+        return self._from_eos(pressure, temperature, x)
 
     def _from_flash(self, eos_results):
         raise NotImplementedError
@@ -127,6 +113,13 @@ class EoSDensity(EoSProperty):
     """
 
     calc_flag = "calc_mass_density"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # AQEoS has no volume model: V() returns the sentinel -1
+        assert not isinstance(self.eos, AQEoS), (
+            "EoSDensity cannot be evaluated for an AQEoS-type object: use a density correlation instead"
+        )
 
     def _from_flash(self, eos_results):
         return eos_results.get_phase_mass_density().value  # kg/m3, intensive

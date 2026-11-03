@@ -9,7 +9,12 @@ from darts.physics.base.physics import (
     PhysicsBase,
     timer_node,
 )
-from darts.physics.properties.eos_properties import EoSDensity, EoSEnthalpy, EoSFugacity
+from darts.physics.properties.eos_properties import (
+    EoSDensity,
+    EoSEnthalpy,
+    EoSEntropy,
+    EoSFugacity,
+)
 
 # Default DARTSFlash.FlashType set_mixture() requests for a given
 # PhysicsBase.StateSpecification, when the caller's init_flash_kwargs doesn't
@@ -197,6 +202,10 @@ class EoSPhysics(PhysicsBase):
         """
         Get EoSDensity object that evaluates phase mass density for specified phase from FlashResults
 
+        Evaluates from the current flash result, so it is only valid after the PropertyContainer has run its flash
+        for the state. There is a plain-EoS route too, for evaluating at an arbitrary (p, T, x) without a flash
+        (e.g. pipe/well initialization): ``EoSDensity(eos=..., root_flag=...)``.
+
         :param phase_idx: Phase index in flash output
         :param region: Key of property region in PropertyContainers, defaults to 0
         """
@@ -211,6 +220,10 @@ class EoSPhysics(PhysicsBase):
         """
         Get EoSEnthalpy object that evaluates phase enthalpy for specified phase from FlashResults
 
+        Evaluates from the current flash result, so it is only valid after the PropertyContainer has run its flash
+        for the state. There is a plain-EoS route too, for evaluating at an arbitrary (p, T, x) without a flash
+        (e.g. pipe/well initialization): ``EoSEnthalpy(eos=..., root_flag=...)``.
+
         :param phase_idx: Phase index in flash output
         :param region: Key of property region in PropertyContainers, defaults to 0
         """
@@ -221,9 +234,31 @@ class EoSPhysics(PhysicsBase):
             flash_results_getter=lambda: self.property_containers[region].flash_results,
         )
 
+    def get_entropy_ev_from_flash(self, phase_idx: int, region: int = None):
+        """
+        Get EoSEntropy object that evaluates phase entropy for specified phase from FlashResults
+
+        Evaluates from the current flash result, so it is only valid after the PropertyContainer has run its flash
+        for the state. There is a plain-EoS route too, for evaluating at an arbitrary (p, T, x) without a flash
+        (e.g. pipe/well initialization): ``EoSEntropy(eos=..., root_flag=...)``.
+
+        :param phase_idx: Phase index in flash output
+        :param region: Key of property region in PropertyContainers, defaults to 0
+        """
+        region = region if region is not None else 0
+        return EoSEntropy(
+            flash_ev=self.flash_evs[region][self.state_spec],
+            phase_idx=phase_idx,
+            flash_results_getter=lambda: self.property_containers[region].flash_results,
+        )
+
     def get_fugacity_ev_from_flash(self, phase_idx: int, region: int = None):
         """
         Get EoSFugacity object that evaluates component fugacities for specified phase from FlashResults
+
+        Evaluates from the current flash result, so it is only valid after the PropertyContainer has run its flash
+        for the state. There is a plain-EoS route too, for evaluating at an arbitrary (p, T, x) without a flash
+        (e.g. pipe/well initialization): ``EoSFugacity(eos=..., root_flag=...)``.
 
         :param phase_idx: Phase index in flash output
         :param region: Key of property region in PropertyContainers, defaults to 0
