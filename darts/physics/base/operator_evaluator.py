@@ -436,7 +436,7 @@ class OperatorsBase(operator_set_evaluator_iface):
             # since the callers read the results from self.property.
             row = np.zeros(self.flash.property.flash_row_width())
             self.flash.property.get_flash_snapshot(row)
-            self.property.set_flash_results(row)
+            self.property.set_flash_results(row, state_np)
 
     def evaluate_property_container(self, state_np):
         """
@@ -889,7 +889,7 @@ class FlashOperators(OperatorsBase):
             return
         cached = self._point_itor.try_get_point(key)
         if cached is not None:
-            self.property.set_flash_results(cached)
+            self.property.set_flash_results(cached, state_np)
             self.cache_hits += 1
             return
 

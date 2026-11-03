@@ -232,7 +232,7 @@ class PropertyContainer(BasePropertyContainer):
         )
         row[base_species + n_aq + n_gas] = self.flash_fluid_volume
 
-    def set_flash_results(self, row) -> None:
+    def set_flash_results(self, row, state) -> None:
         """
         Restore raw flash outputs from a row produced by :meth:`get_flash_snapshot`,
         skipping the equilibrium solve.
@@ -240,6 +240,8 @@ class PropertyContainer(BasePropertyContainer):
         :param row: Row obtained from :meth:`get_flash_snapshot` (or read back from
                     the flash point store)
         :type row: numpy.ndarray
+        :param state: state the row was taken at, not needed for this container's own flash outputs
+        :type state: value_vector
         """
         nc = self.nc
         self.flash_nu_v = float(row[0])

@@ -1,6 +1,8 @@
 from typing import Any
 
 import numpy as np
+from dartsflash.dartsflash import DARTSFlash
+from dartsflash.libflash import FlashResults, PXFlashResults, StateSpecification
 
 from darts.engines import value_vector
 from darts.nonlinear_solvers import RecoverableEvaluationError
@@ -388,11 +390,16 @@ class PropertyContainer:
 
         return enthalpy
 
-    def run_flash(self, pressure, state_spec_2, zc, evaluate_PT: bool = False):
-        # Normalize fluid compositions
-        zc_norm = (
+    def normalize_fluid_composition(self, zc):
+        """
+        Normalize the composition ``zc`` returned by :meth:`get_state` to the mole fractions of the fluid components.
+        """
+        return (
             zc if not self.ns else zc[: self.nc_fl] / (1.0 - np.sum(zc[self.nc_fl :]))
         )
+
+    def run_flash(self, pressure, state_spec_2, zc, evaluate_PT: bool = False):
+        zc_norm = self.normalize_fluid_composition(zc)
 
         # Evaluates flash, then uses getter for nu and x - for compatibility with DARTS-flash
         if evaluate_PT:
@@ -496,7 +503,7 @@ class PropertyContainer:
         row[self.np_fl + self.np_fl * self.nc_fl] = self.temperature
         row[self.np_fl + self.np_fl * self.nc_fl + 1] = self.pressure
 
-    def set_flash_results(self, row: np.ndarray) -> None:
+    def set_flash_results(self, row: np.ndarray, state) -> None:
         """
         Restore flash results from a row produced by :meth:`get_flash_snapshot`,
         skipping :meth:`run_flash`.
@@ -507,6 +514,9 @@ class PropertyContainer:
         :param row: Row obtained from :meth:`get_flash_snapshot` (or read back from
                     the flash point store)
         :type row: numpy.ndarray
+        :param state: state the row was taken at [pres, comp_0, ..., comp_N-1, temperature (optional)], which holds
+                      the feed composition of the flash results
+        :type state: value_vector
         """
         self.clean_arrays()
         self.nu = row[: self.np_fl].copy()
@@ -518,6 +528,43 @@ class PropertyContainer:
         self.ph = np.flatnonzero(self.nu > 0)
         self.temperature = row[self.np_fl + self.np_fl * self.nc_fl]
         self.pressure = row[self.np_fl + self.np_fl * self.nc_fl + 1]
+
+        # Stateless property evaluation requires to set flash results to DARTSFlash object
+        if isinstance(self.flash_ev, DARTSFlash):
+            self._set_flash_ev_results(state)
+
+    def _set_flash_ev_results(self, state) -> None:
+        """
+        Make ``flash_ev.get_flash_results()`` return the flash results held by this container, so that the
+        EoS property evaluators that read the phase EoS and root from the flash result (see
+        :meth:`~darts.physics.eos_physics.EoSPhysics.get_density_ev_from_flash`) are consistent with
+        results restored from a row rather than from the last flash evaluation.
+
+        Results are (re)built from the stateless arrays (p, T, z, nu, x) -- the EoS and root of each phase follow from the FlashParams -- as
+        ``FlashResults`` in case of PT-evaluation (``evaluate_PT_bool`` or a PTFlash),
+        and as ``PXFlashResults`` otherwise. They hold until the next ``flash_ev.evaluate()``.
+        """
+        flash_ev = self.flash_ev
+        z = self.normalize_fluid_composition(self.get_state(state)[2])
+        if self.evaluate_PT_bool or flash_ev.flash_type <= DARTSFlash.FlashType.PTFlash:
+            results = FlashResults(
+                flash_ev.flash_params, StateSpecification.TEMPERATURE
+            )
+        else:
+            results = PXFlashResults(
+                flash_ev.flash_params,
+                StateSpecification.ENTHALPY
+                if flash_ev.flash_type == DARTSFlash.FlashType.PHFlash
+                else StateSpecification.ENTROPY,
+            )
+        results.set_flash_results(
+            float(self.pressure),
+            float(self.temperature),
+            list(z),
+            list(self.nu),
+            list(self.x.ravel()),
+        )
+        flash_ev.set_flash_results(results)
 
     def evaluate_properties(self, state):
         """

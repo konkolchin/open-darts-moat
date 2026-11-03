@@ -87,8 +87,8 @@ class BlackOilProperties(PropertyContainer):
         row[base + 1] = self.xgo
         row[base + 2] = self.V
 
-    def set_flash_results(self, row) -> None:
-        super().set_flash_results(row)
+    def set_flash_results(self, row, state) -> None:
+        super().set_flash_results(row, state)
         base = super().flash_row_width()
         self.pbub = row[base]
         self.xgo = row[base + 1]
