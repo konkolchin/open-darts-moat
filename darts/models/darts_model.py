@@ -794,10 +794,15 @@ class DartsModel:
                 n_blocks=self.reservoir.mesh.n_res_blocks,
             )
 
-        # save initial conditions to *.h5 file
         print(rf'Restarting model from {reservoir_filepath} at day {time_res[0]}.')
-        self.output.save_data_to_h5(kind='reservoir')
-        if well_restart_data:
+        # An in-place continuation already contains this saved state and time.
+        if os.path.normcase(os.path.abspath(reservoir_filepath)) != os.path.normcase(
+            os.path.abspath(self.output.sol_filepath)
+        ):
+            self.output.save_data_to_h5(kind='reservoir')
+        if well_restart_data and os.path.normcase(
+            os.path.abspath(well_filepath)
+        ) != os.path.normcase(os.path.abspath(self.output.well_filepath)):
             self.output.save_data_to_h5(kind='well')
 
         return

@@ -761,3 +761,179 @@ def test_saved_conversion_metadata_is_required_and_constant():
     data.loc[1, "formation_volume_factor_oil"] = 1.3
     with pytest.raises(ValueError, match="must be constant"):
         calculate_production_accounting(data)
+
+
+@pytest.mark.parametrize('mechanics_layout', [False, True])
+@pytest.mark.parametrize(
+    'rate_type',
+    [
+        'phase_molar_rate',
+        'phase_mass_rate',
+        'phase_volumetric_rate',
+        'component_molar_rate',
+        'component_mass_rate',
+        'energy_rate',
+        'energy_rate_relative_to_ref_state',
+    ],
+)
+def test_well_rate_time_batches_preserve_gravity_upwinding_and_units(
+    rate_type, mechanics_layout
+):
+    """
+    Check bounded batches against analytic rates with phase-dependent upwinding.
+    """
+    from darts.engines import well_control_iface
+
+    thermal = rate_type.startswith('energy_rate')
+    n_vars = 3 if thermal else 2
+    n_state = n_vars + 1
+    n_ts, n_conns = 3001, 3
+    pc = SimpleNamespace(nph=2, nc_fl=2, Mw=np.array([16.0, 100.0]))
+    ne = 3 if thermal else 2
+    flux_start, lambda_start, grav_start = 0, 2 * ne, 2 * ne + 2
+    n_res_ops = grav_start + 4
+    codes = [
+        well_control_iface.MOLAR_RATE,
+        well_control_iface.MASS_RATE,
+        well_control_iface.VOLUMETRIC_RATE,
+        well_control_iface.ADVECTIVE_HEAT_RATE,
+    ]
+    n_well_ops = (max(int(code) for code in codes) + 1) * 2 + 3
+    calls = []
+
+    def properties(states):
+        p, z = states[:, 0], states[:, 1]
+        mobility = (0.1 + 0.001 * p[:, None]) * np.column_stack((1 + z, 2 - z)) * 1.7
+        density = (1 + 0.002 * p[:, None]) * np.array([2.0, 5.0])
+        return mobility, density, np.column_stack((z, 1 - z))
+
+    def evaluate(states, indices, values, derivatives, reservoir):
+        a = np.asarray(states).reshape(-1, n_state)
+        count = len(a)
+        calls.append(count)
+        assert count <= 4096
+        np.testing.assert_array_equal(np.asarray(indices), np.arange(count))
+        np.testing.assert_allclose(a[:, -1], 0.7)
+        mobility, density, composition = properties(a)
+        out = np.asarray(values).reshape(count, -1)
+        out[:] = 0
+        if reservoir:
+            flux = np.zeros((count, 2, ne))
+            flux[:, :, :2] = density[:, :, None] * composition[:, None, :]
+            out[:, flux_start:lambda_start] = flux.reshape(count, -1)
+            out[:, lambda_start:grav_start] = mobility
+            out[:, grav_start : grav_start + 2] = np.column_stack(
+                (100 + 0.1 * a[:, 0], 800 + 0.2 * a[:, 0])
+            )
+        else:
+            molar = mobility * density
+            mass = molar * (composition @ pc.Mw)[:, None]
+            temperature = a[:, 2] if thermal else np.full(count, 300.0)
+            heat = molar * temperature[:, None] * np.array([0.2, 0.4])
+            for code, array in zip(codes, (molar, mass, mobility, heat), strict=True):
+                first = int(code) * 2
+                out[:, first : first + 2] = array
+
+    reservoir_operator = SimpleNamespace(
+        ne=ne,
+        n_ops=n_res_ops,
+        FLUX_OP=flux_start,
+        LAMBDA_OP=lambda_start,
+        GRAV_OP=grav_start,
+        PC_OP=grav_start + 2,
+    )
+    offset = 3 if mechanics_layout else 0
+    width = n_vars + offset
+    engine = SimpleNamespace(get_n_vars=lambda: width, P_VAR=offset)
+    physics = SimpleNamespace(
+        property_containers={0: pc},
+        reservoir_operators={0: reservoir_operator},
+        well_ctrl_operators=SimpleNamespace(n_ops=n_well_ops),
+        n_well_ctrl_itor_ops=n_well_ops,
+        n_vars=n_vars,
+        n_state=n_state,
+        engine=engine,
+        history=SimpleNamespace(fields=[SimpleNamespace(default=0.7)]),
+        acc_flux_itor={
+            0: SimpleNamespace(
+                evaluate_with_derivatives=lambda *args: evaluate(*args, reservoir=True)
+            )
+        },
+        well_ctrl_itor=SimpleNamespace(
+            evaluate_with_derivatives=lambda *args: evaluate(*args, reservoir=False)
+        ),
+        StateSpecification=SimpleNamespace(PT='PT', PH='PH'),
+        state_spec='PT',
+    )
+    output = Output.__new__(Output)
+    output.physics = physics
+    output._calc_ref_enthalpies = lambda composition, molar, **kwargs: np.broadcast_to(
+        [20.0, 30.0], molar.shape
+    )
+    t = np.arange(n_ts, dtype=float)
+    primary = np.zeros((n_ts, 3, n_vars))
+    primary[:, :, 0] = np.array([100.0, 102.0, 97.0]) + np.sin(
+        t[:, None] / 41
+    ) * np.array([2.0, -1.0, 1.0])
+    primary[:, :, 1] = 0.4 + 0.15 * np.sin(t[:, None] / 33 + np.array([0.0, 1.0, 2.0]))
+    if thermal:
+        primary[:, :, 2] = 300 + np.cos(t[:, None] / 37 + np.array([0.0, 1.0, 2.0]))
+    stored = np.zeros((n_ts, 3, width))
+    stored[:, :, offset:] = primary
+    names = (
+        ['ux', 'uy', 'uz'][:offset]
+        + ['pressure', 'z']
+        + (['temperature'] if thermal else [])
+    )
+    m, p = np.array([0, 0, 1]), np.array([1, 2, 2])
+    grav = np.array([0.03, -0.02, 0.01])
+    trans = np.array([0.5, 1.2, 0.9])
+    data = {
+        'static': {'block_m': m, 'block_p': p, 'grav_coef': grav},
+        'dynamic': {
+            'time': t,
+            'cell_id': np.arange(3),
+            'X': stored,
+            'variable_names': names,
+        },
+    }
+    actual = output.calc_rates_at_conns(
+        data, np.arange(n_conns), trans, thermal, rate_type
+    )
+    expected = np.empty_like(actual)
+    for phase in range(2):
+        pressure_m, pressure_p = primary[:, m, 0], primary[:, p, 0]
+        density_m = 100 + 0.1 * pressure_m if phase == 0 else 800 + 0.2 * pressure_m
+        density_p = 100 + 0.1 * pressure_p if phase == 0 else 800 + 0.2 * pressure_p
+        potential = pressure_p - pressure_m + 0.5 * (density_m + density_p) * grav
+        upstream = np.where((potential < 0)[:, :, None], primary[:, m], primary[:, p])
+        pressure, composition = upstream[:, :, 0], upstream[:, :, 1]
+        mobility = (
+            (0.1 + 0.001 * pressure)
+            * (1 + composition if phase == 0 else 2 - composition)
+            * 1.7
+        )
+        molar = mobility * (1 + 0.002 * pressure) * (2 if phase == 0 else 5)
+        if rate_type == 'phase_volumetric_rate':
+            op = mobility
+        elif rate_type == 'phase_mass_rate':
+            op = molar * (16 * composition + 100 * (1 - composition))
+        elif rate_type.startswith('energy_rate'):
+            op = molar * upstream[:, :, 2] * (0.2 if phase == 0 else 0.4)
+            if rate_type == 'energy_rate_relative_to_ref_state':
+                op -= molar * (20 if phase == 0 else 30)
+        else:
+            op = molar
+        if rate_type.startswith('component_'):
+            comp_rate = molar[:, :, None] * np.stack(
+                (composition, 1 - composition), axis=2
+            )
+            if rate_type == 'component_mass_rate':
+                comp_rate *= pc.Mw
+            expected[:, :, phase * 2 : (phase + 1) * 2] = (
+                -comp_rate * trans[None, :, None] * potential[:, :, None]
+            )
+        else:
+            expected[:, :, phase] = -op * trans * potential
+    np.testing.assert_allclose(actual, expected, rtol=2e-14, atol=1e-10)
+    assert len(calls) > 4
