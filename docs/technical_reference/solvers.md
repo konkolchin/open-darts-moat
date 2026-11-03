@@ -94,9 +94,9 @@ default) for user procedures around each nonlinear iteration.
 Every linear solver reports one of three outcomes per solve (the unified
 `linear_solver::solve()` convention): **converged**, **not converged but usable** (the
 iteration budget ran out on a finite, non-regressing residual), or **hard failure**
-(non-finite or growing residual, backend error). A hard failure always aborts the Newton
-iteration and cuts the timestep. What happens on a *usable but non-converged* solve is a
-nonlinear-solver policy, not the linear solver's decision:
+(non-finite or growing residual, non-finite solution, backend error). A hard failure always
+aborts the Newton iteration and cuts the timestep. What happens on a *usable but
+non-converged* solve is a nonlinear-solver policy, not the linear solver's decision:
 
 ```python
 self.nonlinear_solver.spec.on_linear_nonconvergence = 'cut'      # default

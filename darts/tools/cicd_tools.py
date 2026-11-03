@@ -29,6 +29,8 @@ def check_performance(
 ):
     """
     Function to check the performance data to make sure whether the performance has been changed
+
+    A NaN or inf in the current or the reference solution fails the comparison.
     """
     diff_norm_normalized_tol = diff_norm_normalized_tol_
     diff_abs_max_normalized_tol = diff_abs_max_normalized_tol_
@@ -126,14 +128,17 @@ def check_performance(
                 denom = sol_range if use_range else sol_scale
                 diff_norm_normalized = diff_norm / (len(sol_et) * denom)
                 diff_abs_max_normalized = np.max(diff_abs) / denom
+                # fails unless within tolerance, so a NaN in either solution fails
                 if use_range:
-                    is_failed = (
-                        diff_norm_normalized > diff_norm_normalized_tol
-                        or diff_abs_max_normalized > diff_abs_max_normalized_tol
+                    is_failed = not (
+                        diff_norm_normalized <= diff_norm_normalized_tol
+                        and diff_abs_max_normalized <= diff_abs_max_normalized_tol
                     )
                     scale_label = "range"
                 else:
-                    is_failed = diff_abs_max_normalized > diff_abs_max_normalized_tol
+                    is_failed = not (
+                        diff_abs_max_normalized <= diff_abs_max_normalized_tol
+                    )
                     scale_label = "scale"
                 if is_failed:
                     fail += 1

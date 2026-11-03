@@ -363,7 +363,7 @@ def run_python(m, days=0, restart_dt=0, init_step = False,
             if init_step:
                 # The equilibrium step is static (find_equilibrium): a smaller dt leaves the
                 # mechanical system and the state unchanged, so a retry repeats the same failed
-                # solve and cutting dt would loop forever.
+                # solve.
                 n_init_cuts += 1
                 if n_init_cuts >= max_init_cuts:
                     raise RuntimeError(
@@ -373,6 +373,9 @@ def run_python(m, days=0, restart_dt=0, init_step = False,
             new_time -= dt
             dt /= mult_dt
             print("Cut timestep to %.5e" % dt)
+            if dt <= m.ts_control.dt_min:
+                raise RuntimeError('Stop simulation. Reason: reached min. timestep '
+                                   + str(m.ts_control.dt_min) + ' dt=' + str(dt))
 
     # update current engine time
     m.e.t = runtime

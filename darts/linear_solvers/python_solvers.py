@@ -433,9 +433,9 @@ class PardisoSolver(PythonLinearSolver):
         )
         # PyPardisoSolver reuses its symbolic analysis when the pattern is
         # unchanged; only the numerical factorisation repeats. It raises on a
-        # singular/failed factorisation, so a returned solution is well-defined;
-        # still guard against a non-finite result (return nonzero so the Newton
-        # loop cuts the timestep) for parity with the C++ direct-solver checks.
+        # singular/failed factorisation, but a NaN right-hand side still returns
+        # a NaN solution: report it as a hard failure (2) so the Newton loop cuts
+        # the timestep, as the engines do for the C++ solvers.
         self._pardiso.factorize(mat)
         sol[:] = self._pardiso.solve(mat, rhs)
         # Direct solve: report a single "iteration" and no iterative residual,

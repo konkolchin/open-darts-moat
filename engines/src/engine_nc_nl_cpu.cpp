@@ -949,6 +949,7 @@ int engine_nc_nl_cpu<NC>::solve_linear_equation()
 	timer->node["linear solver solve"].start();
 	r_code = linear_solver->solve(&RHS[0], &dX[0]);
 	timer->node["linear solver solve"].stop();
+	r_code = check_linear_solution(r_code);
 
 	/*if (1) //changed this to write jacobian to file!
 	{
