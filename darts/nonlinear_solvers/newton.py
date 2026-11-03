@@ -314,8 +314,11 @@ class NewtonSolver(NonlinearSolver):
 
                 copy_data_to_device(engine.RHS, engine.get_RHS_d())
 
-            # reservoir residual (overridable via compute_reservoir_residual)
+            # reservoir and well residuals (overridable via compute_reservoir_residual
+            # and compute_well_residual); both before the stationary-point break, so
+            # the verdict after it judges this iterate's wells too
             status.newton_residual = self.compute_reservoir_residual()
+            status.well_residual = self.compute_well_residual()
 
             max_residual[i] = status.newton_residual
             counter = 0
@@ -326,13 +329,13 @@ class NewtonSolver(NonlinearSolver):
                     < spec.stationary_point_tolerance
                 ):
                     counter += 1
-            if counter > 2:
+            # a stall ends the loop only while the reservoir residual is not converged;
+            # a converged one, zero included, leaves the iterations to the wells
+            if counter > 2 and status.newton_residual >= spec.tolerance:
                 if verbose:
                     print("Stationary point detected!")
                 break
 
-            # well residual (overridable via compute_well_residual)
-            status.well_residual = self.compute_well_residual()
             residual_history.append(
                 (
                     status.newton_residual,  # matrix residual

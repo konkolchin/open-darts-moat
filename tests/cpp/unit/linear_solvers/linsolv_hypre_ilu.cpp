@@ -111,7 +111,8 @@ int test_linsolv_hypre_ilu_solver()
 
   std::cout << "\nError: " << error << std::endl;
 
-  if(error >= tolerance*10)
+  // fails unless the error is within the tolerance, so a NaN error fails
+  if(!(error < tolerance*10))
     error_output += 1;
 
   return error_output;

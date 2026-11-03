@@ -271,7 +271,10 @@ def test_traction_is_conservative(thermal):
     for k, (m, p) in enumerate(zip(disc.cell_m, disc.cell_p, strict=False)):
         if p < disc.n_cells:
             mismatch = forces[k] + forces[index[(p, m)]]
-            worst = max(worst, np.linalg.norm(mismatch) / np.linalg.norm(forces[k]))
+            # np.maximum propagates a NaN, so the assert below fails on it
+            worst = np.maximum(
+                worst, np.linalg.norm(mismatch) / np.linalg.norm(forces[k])
+            )
     assert worst < 1e-10
 
 
@@ -333,8 +336,9 @@ def test_roller_vol_strain_independent_of_cells():
             continue
         entries = np.arange(disc.offset[k], disc.offset[k + 1])
         cells = entries[disc.stencil[entries] < disc.n_cells]
-        worst = max(worst, np.abs(disc.vol_strain[cells]).max())
-        scale = max(scale, np.abs(disc.vol_strain[entries]).max())
+        # np.maximum propagates a NaN, so the assert below fails on it
+        worst = np.maximum(worst, np.abs(disc.vol_strain[cells]).max())
+        scale = np.maximum(scale, np.abs(disc.vol_strain[entries]).max())
     assert scale > 0.0
     assert worst < 1e-12 * scale
 
