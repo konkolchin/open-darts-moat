@@ -218,9 +218,11 @@ def read_thm_solution_from_vtk(m, folder : str, timestep: int, flow_folder=None)
         thm_sol.delta_pressure, thm_sol.delta_temperature = dp, dt
 
     # source prisms: only the cells whose pressure or temperature changed by at least these amounts; the others
-    # add (almost) nothing to the nucleus-of-strain sum, which costs points x sources
-    dp_threshold_for_prisms = 0.5 * bars2mpa  # [MPa] (0.5 bar)
-    dT_threshold_for_prisms = 0.5  # [K]
+    # add (almost) nothing to the nucleus-of-strain sum, which costs points x sources. The library takes the dT of
+    # its thermal term from the nearest source, so outside the sources a point gets the dT of a cooled cell nearby;
+    # idata.other.nucleus_source_thresholds = (0, 0) makes every cell a source, at the cost of the sum
+    dp_threshold_for_prisms, dT_threshold_for_prisms = getattr(
+        m.idata.other, 'nucleus_source_thresholds', (0.5 * bars2mpa, 0.5))  # [MPa] (0.5 bar), [K]
     rsv = ((np.abs(thm_sol.delta_pressure) >= dp_threshold_for_prisms) |
            (np.abs(thm_sol.delta_temperature) >= dT_threshold_for_prisms))
 

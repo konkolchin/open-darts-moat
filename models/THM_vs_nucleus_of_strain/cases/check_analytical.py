@@ -49,6 +49,9 @@ def _check_thermoelastic(mesh):
     # conduction 100x lower outside the reservoir (default 260 kJ/m/day/K everywhere), so the cooled
     # zone does not grow into the over- and underburden and stays a layer
     idata.rock.thermal_conductivity_non_rsv = 2.6  # [kJ/m/day/K]
+    # every cell a nucleus-of-strain source (|dp| >= 0 MPa, |dT| >= 0 K): the thermal term of the library takes the
+    # dT of the nearest source, which is then the cell of the point itself
+    idata.other.nucleus_source_thresholds = (0.0, 0.0)
 
     idata.other.shut_in_time = 100 * 365.25  # [days] wells switched to rate 0 at this time
     idata.other.runtime_years = 105
