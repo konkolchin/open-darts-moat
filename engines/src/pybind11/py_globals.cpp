@@ -129,6 +129,7 @@ void pybind_globals(py::module &m)
     .def_readwrite("weno_epsilon", &sim_params::weno_epsilon)
     .def_readwrite("weno_power", &sim_params::weno_power)
     .def_readwrite("weno_bound_fallback", &sim_params::weno_bound_fallback)
+    .def_readwrite("weno_face_bound", &sim_params::weno_face_bound)
     .def_readwrite("weno_condition_limit", &sim_params::weno_condition_limit)
     .def_readwrite("weno_max_candidates", &sim_params::weno_max_candidates)
     .def_readwrite("linear_print_level", &sim_params::linear_print_level);

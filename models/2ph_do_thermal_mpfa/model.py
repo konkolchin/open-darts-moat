@@ -1,5 +1,5 @@
 from darts.models.darts_model import DartsModel
-from darts.engines import value_vector, ms_well
+from darts.engines import value_vector, ms_well, sim_params
 from darts.nonlinear_solvers import NewtonSolver
 import numpy as np
 
@@ -13,7 +13,8 @@ from darts.physics.properties.enthalpy import EnthalpyBasic
 from reservoir import UnstructReservoir
 
 class Model(DartsModel):
-    def __init__(self, discr_type='mpfa', mesh_file='meshes/wedge.msh'):
+    def __init__(self, discr_type='mpfa', mesh_file='meshes/wedge.msh', layers=True, heat_cond=0.2 * 86400.0,
+                 transport_scheme='spu'):
         # call base class constructor
         super().__init__()
 
@@ -24,7 +25,8 @@ class Model(DartsModel):
         self.physics_type = 'dead_oil'
 
         self.set_physics()
-        self.set_reservoir(mesh_file)
+        self.set_reservoir(mesh_file, layers, heat_cond)
+        self.params.transport_scheme = {'spu': sim_params.spu, 'weno2': sim_params.weno2}[transport_scheme]
 
         # solver/time-stepping config moved to set_solver() (called at top of reset())
         self.timer.node["initialization"].stop()
@@ -42,13 +44,14 @@ class Model(DartsModel):
     def init(self, platform='cpu'):
         DartsModel.init(self, discr_type=self.discr_type, platform=platform)
 
-    def set_reservoir(self, mesh_file):
-        self.reservoir = UnstructReservoir(self.discr_type, mesh_file, n_vars=self.physics.n_vars)
+    def set_reservoir(self, mesh_file, layers=True, heat_cond=0.2 * 86400.0):
+        self.reservoir = UnstructReservoir(self.discr_type, mesh_file, n_vars=self.physics.n_vars, layers=layers,
+                                           heat_cond=heat_cond)
 
         hcap = np.array(self.reservoir.mesh.heat_capacity, copy=False)
         rcond = np.array(self.reservoir.mesh.rock_cond, copy=False)
         hcap.fill(2200)
-        rcond.fill(181.44)
+        rcond.fill(heat_cond)
 
         if self.discr_type == 'mpfa':
             self.reservoir.mesh.pz_bounds.resize(self.physics.n_vars * self.reservoir.n_bounds)
@@ -63,40 +66,24 @@ class Model(DartsModel):
 
     def set_wells(self):
         # well model or boundary conditions
-        if self.discr_type == 'mpfa':
-            Lx = max([pt.values[0] for pt in self.reservoir.discr_mesh.nodes])
-            Ly = max([pt.values[1] for pt in self.reservoir.discr_mesh.nodes])
-            Lz = max([pt.values[2] for pt in self.reservoir.discr_mesh.nodes])
-            dx = np.sqrt(np.mean(self.reservoir.volume_all_cells) / \
-                    ( max([pt.values[2] for pt in self.reservoir.discr_mesh.nodes]) - min([pt.values[2] for pt in self.reservoir.discr_mesh.nodes])))
+        Lx = max([pt.values[0] for pt in self.reservoir.discr_mesh.nodes])
+        Ly = max([pt.values[1] for pt in self.reservoir.discr_mesh.nodes])
+        Lz = max([pt.values[2] for pt in self.reservoir.discr_mesh.nodes])
+        dx = np.sqrt(np.mean(self.reservoir.volume_all_cells) / \
+                ( max([pt.values[2] for pt in self.reservoir.discr_mesh.nodes]) - min([pt.values[2] for pt in self.reservoir.discr_mesh.nodes])))
 
-            n_cells = self.reservoir.discr_mesh.n_cells
-            pt_x = np.array([c.values[0] for c in self.reservoir.discr_mesh.centroids])[:n_cells]
-            pt_y = np.array([c.values[1] for c in self.reservoir.discr_mesh.centroids])[:n_cells]
-            pt_z = np.array([c.values[2] for c in self.reservoir.discr_mesh.centroids])[:n_cells]
+        n_cells = self.reservoir.discr_mesh.n_cells
+        pt_x = np.array([c.values[0] for c in self.reservoir.discr_mesh.centroids])[:n_cells]
+        pt_y = np.array([c.values[1] for c in self.reservoir.discr_mesh.centroids])[:n_cells]
+        pt_z = np.array([c.values[2] for c in self.reservoir.discr_mesh.centroids])[:n_cells]
 
-            x0 = 0.1 * Lx
-            y0 = 0.1 * Ly
-            self.id1 = ((pt_x - x0) ** 2 + (pt_y - y0) ** 2 + pt_z ** 2).argmin()
+        x0 = 0.1 * Lx
+        y0 = 0.1 * Ly
+        self.id1 = ((pt_x - x0) ** 2 + (pt_y - y0) ** 2 + pt_z ** 2).argmin()
 
-            x0 = 0.9 * Lx
-            y0 = 0.9 * Ly
-            self.id2 = ((pt_x - x0) ** 2 + (pt_y - y0) ** 2 + pt_z ** 2).argmin()
-        else:
-            pts = self.reservoir.unstr_discr.mesh_data.points
-            Lx = np.max(pts[:,0])
-            Ly = np.max(pts[:,1])
-            Lz = np.max(pts[:,2])
-
-            c = np.array([c.centroid for c in self.reservoir.unstr_discr.mat_cell_info_dict.values()])
-
-            x0 = 0.1 * Lx
-            y0 = 0.1 * Ly
-            self.id1 = ((c[:,0] - x0) ** 2 + (c[:,1] - y0) ** 2 + c[:,2] ** 2).argmin()
-
-            x0 = 0.9 * Lx
-            y0 = 0.9 * Ly
-            self.id2 = ((c[:,0] - x0) ** 2 + (c[:,1] - y0) ** 2 + c[:,2] ** 2).argmin()
+        x0 = 0.9 * Lx
+        y0 = 0.9 * Ly
+        self.id2 = ((pt_x - x0) ** 2 + (pt_y - y0) ** 2 + pt_z ** 2).argmin()
 
         self.reservoir.add_well("PROD001", depth=0)
         self.reservoir.add_perforation(self.reservoir.wells[-1], int(self.id1), well_index=self.reservoir.well_index)

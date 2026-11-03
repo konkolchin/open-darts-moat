@@ -10,6 +10,7 @@
 #include "globals.h"
 #include "ms_well.h"
 #include "engine_base.h"
+#include "weno_reconstruction.hpp"
 #include "evaluator_iface.h"
 
 #ifdef OPENDARTS_LINEAR_SOLVERS
@@ -78,6 +79,14 @@ public:
 
   // number of variables per jacobian matrix block
   const static uint16_t N_VARS_SQ = N_VARS * N_VARS;
+
+  // WENO2 cell fields per phase: lambda and lambda * beta[NE]; this engine has no potential energy term
+  const static uint8_t WENO_FIELDS_PER_PHASE = 1 + NE;
+  const static uint8_t WENO_FLUX_FIELD = 1;
+  std::vector<value_t> weno_field_values;
+  std::vector<value_t> weno_field_derivatives;
+  uint64_t weno_geometry_fallback_count = 0;
+  uint64_t weno_bound_fallback_count = 0;
 
   uint8_t get_n_vars() const override { return N_VARS; };
   uint16_t get_n_ops() const override { return N_OPS; };

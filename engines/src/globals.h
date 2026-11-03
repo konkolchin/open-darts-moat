@@ -139,6 +139,7 @@ public:
     weno_epsilon = 1.e-12;
     weno_power = 2;
     weno_bound_fallback = true;
+    weno_face_bound = 2.0;
     weno_condition_limit = 1.e8;
     weno_max_candidates = 16;
   }
@@ -203,6 +204,7 @@ public:
   value_t weno_epsilon;                 // nonlinear WENO weight regularization
   index_t weno_power;                   // nonlinear WENO weight exponent
   bool weno_bound_fallback;             // revert non-finite/negative reconstructions to SPU
+  value_t weno_face_bound;              // largest face value as a multiple of the cell value, 0: unbounded
   value_t weno_condition_limit;         // setup-time condition-number ceiling
   index_t weno_max_candidates;          // setup-time candidates retained per cell
 };

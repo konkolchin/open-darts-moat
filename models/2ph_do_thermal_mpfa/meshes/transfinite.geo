@@ -5,8 +5,7 @@ lc_frac = 600;
 l = 100;
 phi = Pi / 4;
 h = 10;
-Nx_pt = 50 + 1;
-Ny_pt = 50 + 1;
+DefineConstant[Nx_pt = 51, Ny_pt = 51];
 Nz = 1;
 
 Point(1) = {0, 0, 0, lc};
@@ -33,10 +32,9 @@ Line Loop(1) = {4,1,-2,3};
 Plane Surface(1) = {1};
 Transfinite Surface{1} = {1, 2, 3, 4};
 //Plane Surface(1) = {1, -2};
-Point{5} In Surface{1};
 Recombine Surface{1};
 
-out[] = Extrude {0, 0, h} { 
+out[] = Extrude {0, 0, h} {
 		Surface{1};
 		Layers{Nz};
 		Recombine;

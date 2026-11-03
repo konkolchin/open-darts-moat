@@ -11,9 +11,9 @@ coefficients through `conn_mesh`. The Super engine combines those coefficients
 with cell-centred, state-dependent OBL operators during every nonlinear assembly
 and computes the nonlinear WENO weights, residual, and complete Jacobian.
 
-The initial production target is the Super CPU TPFA engine on matrix cells. The
+The production targets are the Super CPU TPFA and MPFA engines on matrix cells. The
 spatial reconstruction must support hexahedra, tetrahedra, wedges/prisms, and
-pyramids, including mixed-topology meshes. WENO reconstruction for MPFA, GPU,
+pyramids, including mixed-topology meshes. WENO reconstruction for GPU,
 fracture transport, mechanics, wells, and adjoints is a later extension, but the
 static data contract should not prevent those ports.
 
@@ -463,6 +463,13 @@ value and derivative. Energy coefficients must not be assumed nonnegative becaus
 their sign can depend on the enthalpy reference. Use a finite/local-range safeguard
 for energy.
 
+A cell also exports at most `weno_face_bound` (default 2) times its own value, for
+every field and by magnitude. On simplices a candidate plane through the neighbours
+can give a positive face value at a cell whose phase is immobile, so the sign check
+above does not see it, and the cell keeps draining until Newton fails. The bound is
+continuous as the cell value vanishes and is inactive on resolved smooth fields, where
+the relative change from a cell to its face is small.
+
 Every fallback increments a reason-specific counter. Silent per-face degradation
 is not acceptable.
 
@@ -596,7 +603,7 @@ counts must remain unchanged solely from enabling WENO.
 
 ### Phase 8: later engine ports
 
-After CPU TPFA acceptance, extend the same static data contract to MPFA, GPU,
+After CPU acceptance, extend the same static data contract to GPU,
 mechanics, fractures, and adjoints. Until implemented, these combinations must
 fail explicitly rather than claim WENO while silently using a different global
 scheme.

@@ -474,7 +474,8 @@ void dis::Discretizer::prepare_weno_static(
 		const auto connections_it = connections_by_pair.find(pair);
 		if (connections_it == connections_by_pair.end())
 			continue;
-		size_t& cursor = pair_cursor[pair];
+		// Keyed by direction: an MPFA list holds both directions of a face, each with its own entry
+		size_t& cursor = pair_cursor[{block_m, block_p}];
 		if (cursor >= connections_it->second.size())
 			continue;
 		const GeometricConnection& connection = connections_it->second[cursor++];

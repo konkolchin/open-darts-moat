@@ -34,6 +34,7 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::init(conn_mesh *mesh_, std::vector<ms_
 	                                        operator_set_gradient_evaluator_iface* thermal_var_etor_,
                                             sim_params *params_, timer_node *timer_)
 {
+	weno_check_setup(mesh_, params_, opt_history_matching);
 
 	// prepare dg_dx_n_temp for adjoint method
 	if (opt_history_matching)
@@ -52,6 +53,7 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::init(conn_mesh *mesh_, std::vector<ms_
 
 
 	init_base(mesh_, well_list_, acc_flux_op_set_list_, thermal_var_etor_, params_, timer_);
+	this->expose_jacobian();
 
 	return 0;
 }
@@ -693,8 +695,10 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
 
 	CFL_max = 0;
 
-	// adjoint method
-	value_t fm = 1.0;  // fluxes multiplier
+	const bool use_weno = params->transport_scheme == sim_params::WENO2;
+	if (use_weno)
+		weno_prepare_fields<NP, NE, N_VARS, N_OPS, FLUX_OP, LAMBDA_OP, GRAV_OP, false>(
+			n_res_blocks, op_vals_arr, op_ders_arr, weno_field_values, weno_field_derivatives);
 
 #ifdef _OPENMP
   //#pragma omp parallel reduction (max: CFL_max)
@@ -710,7 +714,7 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
 	memset(Jac, 0, rows[end] * N_VARS_SQ * sizeof(value_t));
 #endif //_OPENMP
 
-	index_t r_ind, r_ind1, r_ind2, r_ind3, r_ind4, r_ind5, r_ind6, r_ind7, l_ind, l_ind1, upwd_idx[NP];
+	index_t r_ind, r_ind1, r_ind2, r_ind3, r_ind4, r_ind6, r_ind7, l_ind, l_ind1, upwd_idx[NP];
 	index_t j, diag_idx, jac_idx, nebr_jac_idx, csr_idx_start, csr_idx_end, upwd_jac_idx[NP], conn_id = 0, st_id = 0, conn_st_id = 0;
     value_t p_diff, gamma_p_diff, t_diff, gamma_t_diff, phi_i, phi_j, phi_avg, phi_0_avg, pc_diff[NP], diff_diff[NP * NE], phase_p_diff[NP], ZEROS[NP * NE];
 	value_t avg_density, *buf_c, *buf_diff, avg_heat_cond_multiplier, phase_presence_mult, t_cur, p_cur;
@@ -718,11 +722,24 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
 	value_t CFL_in[NC], CFL_out[NC];
     value_t CFL_max_local = 0;
     int connected_with_well;
+	// Upwind flux operator and mobility of a connection. WENO2 reconstructs their product at the
+	// face: upw_flux holds it and upw_lambda is 1, so every SPU expression below stays as it is.
+	value_t upw_flux[NP * NE], upw_lambda[NP];
+	bool weno_face[NP];
+	WenoReconstruction reconstruction;
+	uint64_t weno_geometry_fallback_local = 0, weno_bound_fallback_local = 0;
+	// adjoint method; fluxes multiplier, per thread (written for every connection)
+	value_t fm = 1.0;
 
-	std::fill_n(Jac, mesh->n_links * N_VARS * N_VARS, 0.0);
-	std::fill(RHS.begin(), RHS.end(), 0.0);
-	std::fill(fluxes.begin(), fluxes.end(), 0.0);
 	std::fill_n(ZEROS, NP * NE, 0.0);
+
+	// each thread zeroes only its own part of RHS and fluxes (Jac is cleared above), as
+	// clearing the whole arrays here would wipe entries already accumulated by other threads;
+	// connections are ordered by block_m, so thread's connections are [conn_id, conn_end)
+	conn_id = std::lower_bound(block_m, block_m + n_conns, start) - block_m;
+	const index_t conn_end = std::lower_bound(block_m, block_m + n_conns, end) - block_m;
+	numa_set(RHS.data(), 0, start * N_VARS, end * N_VARS);
+	numa_set(fluxes.data(), 0, conn_id * N_VARS, conn_end * N_VARS);
 
     for (index_t i = start; i < end; ++i)
     { // loop over grid blocks
@@ -837,31 +854,48 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
 				phase_p_diff[p] = p_diff - pc_diff[p] + avg_density * rhs[conn_id];
 
 				// identify upwind flow direction
-				if (phase_p_diff[p] >= 0)
+				const bool upwind_is_m = phase_p_diff[p] >= 0;
+				upwd_idx[p] = upwind_is_m ? i : j;
+				upwd_jac_idx[p] = upwind_is_m ? diag_ind[i] : nebr_jac_idx;
+				const bool res_conn = use_weno && i < n_res_blocks && j < n_res_blocks;
+				weno_face[p] = res_conn && (upwind_is_m ? mesh->weno_face_status_m[conn_id] : mesh->weno_face_status_p[conn_id]);
+				if (res_conn && !weno_face[p])
+					weno_geometry_fallback_local++;
+				upw_lambda[p] = weno_face[p] ? 1.0 : op_vals_arr[upwd_idx[p] * N_OPS + LAMBDA_OP + p];
+				for (c = 0; c < NE; c++)
 				{
-					upwd_idx[p] = i;
-					upwd_jac_idx[p] = diag_ind[i];
-					for (c = 0; c < NE; c++)
+					if (weno_face[p])
 					{
-						if (c < NC)
-							CFL_out[c] += phase_p_diff[p] * op_vals_arr[upwd_idx[p] * N_OPS + FLUX_OP + p * NE + c] *
-															op_vals_arr[upwd_idx[p] * N_OPS + LAMBDA_OP + p];
-						fluxes[N_VARS * conn_id + P_VAR + c] += phase_p_diff[p] * op_vals_arr[upwd_idx[p] * N_OPS + FLUX_OP + p * NE + c] *
-																					op_vals_arr[upwd_idx[p] * N_OPS + LAMBDA_OP + p];
+						const std::vector<value_t> &coefs = upwind_is_m ? mesh->weno_connection_candidate_coefficient_m : mesh->weno_connection_candidate_coefficient_p;
+						const std::vector<index_t> &coef_offset = upwind_is_m ? mesh->weno_connection_candidate_coefficient_offset_m : mesh->weno_connection_candidate_coefficient_offset_p;
+						const std::vector<index_t> &slots = upwind_is_m ? mesh->weno_connection_dependency_slot_m : mesh->weno_connection_dependency_slot_p;
+						const std::vector<index_t> &slot_offset = upwind_is_m ? mesh->weno_connection_dependency_offset_m : mesh->weno_connection_dependency_offset_p;
+						const index_t *sources = &mesh->weno_cell_dependency_cell[mesh->weno_cell_dependency_offset[upwd_idx[p]]];
+						weno_reconstruct_scalar<NP, WENO_FIELDS_PER_PHASE>(mesh, params, weno_field_values, upwd_idx[p], p, WENO_FLUX_FIELD + c,
+							&coefs[coef_offset[conn_id]], c < NC, true, reconstruction);
+						if (reconstruction.bound_fallback)
+							weno_bound_fallback_local++;
+						upw_flux[p * NE + c] = reconstruction.value;
+						// upwind derivative: every cell of the reconstruction stencil
+						for (index_t dep = 0; dep < reconstruction.n_dependencies; dep++)
+						{
+							const size_t field = (static_cast<size_t>(sources[dep]) * NP + p) * WENO_FIELDS_PER_PHASE + WENO_FLUX_FIELD + c;
+							for (v = 0; v < NE; v++)
+								Jac[slots[slot_offset[conn_id] + dep] * N_VARS_SQ + (P_VAR + c) * N_VARS + v] += dt * phase_p_diff[p] *
+									reconstruction.derivative[dep] * weno_field_derivatives[field * N_VARS + v];
+						}
 					}
-				}
-				else
-				{
-					upwd_idx[p] = j;
-					upwd_jac_idx[p] = nebr_jac_idx;
-					for (c = 0; c < NE; c++)
+					else
+						upw_flux[p * NE + c] = op_vals_arr[upwd_idx[p] * N_OPS + FLUX_OP + p * NE + c];
+
+					if (c < NC)
 					{
-						if (c < NC && j < n_res_blocks)
-							CFL_in[c] += -phase_p_diff[p] * op_vals_arr[upwd_idx[p] * N_OPS + FLUX_OP + p * NE + c] *
-															op_vals_arr[upwd_idx[p] * N_OPS + LAMBDA_OP + p];
-						fluxes[N_VARS * conn_id + P_VAR + c] += phase_p_diff[p] * op_vals_arr[upwd_idx[p] * N_OPS + FLUX_OP + p * NE + c] *
-																					op_vals_arr[upwd_idx[p] * N_OPS + LAMBDA_OP + p];
+						if (upwind_is_m)
+							CFL_out[c] += phase_p_diff[p] * upw_flux[p * NE + c] * upw_lambda[p];
+						else if (j < n_res_blocks)
+							CFL_in[c] += -phase_p_diff[p] * upw_flux[p * NE + c] * upw_lambda[p];
 					}
+					fluxes[N_VARS * conn_id + P_VAR + c] += phase_p_diff[p] * upw_flux[p * NE + c] * upw_lambda[p];
 				}
 			}
 
@@ -897,8 +931,6 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
 						for (c = 0; c < NE; c++)
 						{
 							l_ind1 = st_id * N_VARS_SQ + (P_VAR + c) * N_VARS;						// jacobian
-							r_ind = upwd_idx[p] * N_OPS + FLUX_OP + p * NE + c;						// flux upwind multiplier
-							r_ind5 = upwd_idx[p] * N_OPS + LAMBDA_OP + p;							// lambda upwind multiplier
 							r_ind1 = (stencil[conn_st_id] * N_OPS + PC_OP + p) * N_VARS;			// capillary operator
 							r_ind2 = i * N_OPS + UPSAT_OP + p;										// diffusion multipliers
 							r_ind4 = j * N_OPS + UPSAT_OP + p;
@@ -906,11 +938,11 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
 							r_ind6 = i * N_OPS + DENS_OP + p;
 							r_ind7 = j * N_OPS + DENS_OP + p;
 							// pressure contribution to flux
-							Jac[l_ind1 + P_VAR] += dt * op_vals_arr[r_ind] * op_vals_arr[r_ind5] * tran[conn_st_id];
+							Jac[l_ind1 + P_VAR] += dt * upw_flux[p * NE + c] * upw_lambda[p] * tran[conn_st_id];
 							for (v = 0; v < NE; v++)
 							{
 								// capillary contribution to flux
-								Jac[l_ind1 + v] -= dt * op_vals_arr[r_ind] * op_vals_arr[r_ind5] * tran[conn_st_id] * op_ders_arr[r_ind1 + v];
+								Jac[l_ind1 + v] -= dt * upw_flux[p * NE + c] * upw_lambda[p] * tran[conn_st_id] * op_ders_arr[r_ind1 + v];
 								// component diffusion
 								if (i < mesh->n_res_blocks && j < mesh->n_res_blocks)
 								{
@@ -955,15 +987,15 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
 					r_ind3 = (upwd_idx[p] * N_OPS + LAMBDA_OP + p) * N_STATE;
 					for (v = 0; v < NE; v++)
 					{
-						if (upwd_jac_idx[p] < csr_idx_end)
+						if (!weno_face[p] && upwd_jac_idx[p] < csr_idx_end)
 						{
 							Jac[upwd_jac_idx[p] * N_VARS_SQ + (P_VAR + c) * N_VARS + v] += dt * phase_p_diff[p] *
 								(op_vals_arr[r_ind2] * op_ders_arr[r_ind1 + v] + op_ders_arr[r_ind3 + v] * op_vals_arr[r_ind]);
 						}
 						// gravity
-						Jac[l_ind + v] += dt * rhs[conn_id] * op_vals_arr[r_ind] * op_vals_arr[r_ind2] * op_ders_arr[(i * N_OPS + GRAV_OP + p) * N_STATE + v] / 2.0;// *grav_pc_der_i[v];
+						Jac[l_ind + v] += dt * rhs[conn_id] * upw_flux[p * NE + c] * upw_lambda[p] * op_ders_arr[(i * N_OPS + GRAV_OP + p) * N_STATE + v] / 2.0;// *grav_pc_der_i[v];
 						if (nebr_jac_idx < csr_idx_end)
-							Jac[l_ind1 + v] += dt * rhs[conn_id] * op_vals_arr[r_ind] * op_vals_arr[r_ind2] * op_ders_arr[(j * N_OPS + GRAV_OP + p) * N_STATE + v] / 2.0;// *grav_pc_der_j[v];
+							Jac[l_ind1 + v] += dt * rhs[conn_id] * upw_flux[p * NE + c] * upw_lambda[p] * op_ders_arr[(j * N_OPS + GRAV_OP + p) * N_STATE + v] / 2.0;// *grav_pc_der_j[v];
 					}
 				}
 			}
@@ -1083,10 +1115,14 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
     {
       if (CFL_max < CFL_max_local)
         CFL_max = CFL_max_local;
+      weno_geometry_fallback_count += weno_geometry_fallback_local;
+      weno_bound_fallback_count += weno_bound_fallback_local;
     }
   } // end of omp parallel
 #else
   CFL_max = CFL_max_local;
+  weno_geometry_fallback_count += weno_geometry_fallback_local;
+  weno_bound_fallback_count += weno_bound_fallback_local;
 #endif
 
   for (ms_well *w : wells)

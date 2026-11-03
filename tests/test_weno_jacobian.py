@@ -1,7 +1,10 @@
+import importlib
 import importlib.util
+import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 
 def load_2ph_model():
@@ -72,3 +75,72 @@ def test_weno_jacobian_matches_finite_difference():
         # that the test exercised an expanded WENO dependency rather than only SPU.
         remote_slice = analytic[remote_row * n_vars : (remote_row + 1) * n_vars]
         assert np.linalg.norm(remote_slice, ord=np.inf) > 1.0e-8
+
+
+@pytest.fixture
+def quarter_five_spot(monkeypatch):
+    # The model imports its siblings by bare name: other models' modules of the same
+    # name must not be picked up, and these must not outlive the test
+    siblings = ("quarter_five_spot", "model", "reservoir")
+    for name in siblings:
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    folder = Path(__file__).parents[1] / "models" / "2ph_do_thermal_mpfa"
+    monkeypatch.syspath_prepend(str(folder))
+    yield importlib.import_module("quarter_five_spot")
+    for name in siblings:
+        sys.modules.pop(name, None)
+
+
+@pytest.mark.parametrize("flux", ["tpfa", "mpfa"])
+@pytest.mark.parametrize("mesh", ["hex", "wedge"])
+def test_weno_thermal_jacobian_on_layered_rock(
+    quarter_five_spot, mesh, flux, tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    mesh_file = quarter_five_spot.generate_mesh(mesh, 6, str(tmp_path))
+    model = quarter_five_spot.QuarterFiveSpot(
+        mesh_file, flux, "weno2", layers=True, n_steps=12
+    )
+    model.init()
+
+    engine = model.physics.engine
+    n_vars, n_reservoir = engine.get_n_vars(), model.reservoir.mesh.n_res_blocks
+    state = np.asarray(engine.X)
+    # A rough state with both phases mobile exercises every candidate, and the face bound on wedges
+    rng = np.random.default_rng(7)
+    state[0 : n_reservoir * n_vars : n_vars] = 200.0 + 3.0 * rng.uniform(
+        -1, 1, n_reservoir
+    )
+    state[1 : n_reservoir * n_vars : n_vars] = 0.90 + 0.06 * rng.uniform(
+        -1, 1, n_reservoir
+    )
+    state[2 : n_reservoir * n_vars : n_vars] = 340.0 + 6.0 * rng.uniform(
+        -1, 1, n_reservoir
+    )
+
+    dt = 5.0
+    source_cell = n_reservoir // 2
+    engine.assemble_linear_system(dt)
+    assert mesh == "hex" or engine.weno_bound_fallback_count > 0
+    for variable, epsilon in enumerate((1.0e-4, 1.0e-7, 1.0e-4)):
+        engine.assemble_linear_system(dt)
+        analytic = jacobian_column(engine, source_cell, variable)
+        source_index = source_cell * n_vars + variable
+        original = state[source_index]
+        state[source_index] = original + epsilon
+        engine.assemble_linear_system(dt)
+        residual_plus = np.array(engine.RHS, copy=True)
+        state[source_index] = original - epsilon
+        engine.assemble_linear_system(dt)
+        residual_minus = np.array(engine.RHS, copy=True)
+        state[source_index] = original
+
+        finite_difference = (residual_plus - residual_minus) / (2.0 * epsilon)
+        for equation in range(n_vars):
+            expected = finite_difference[equation : n_reservoir * n_vars : n_vars]
+            np.testing.assert_allclose(
+                analytic[equation : n_reservoir * n_vars : n_vars],
+                expected,
+                rtol=2.0e-4,
+                atol=1.0e-5 * np.abs(expected).max(),
+            )

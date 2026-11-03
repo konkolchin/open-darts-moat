@@ -1,5 +1,5 @@
 a = 1000;
-lc = 50.0;//3;
+DefineConstant[lc = 50.0];
 lc_frac = 1;
 l = 0.5 * a;
 phi = Pi / 10;
@@ -26,7 +26,7 @@ Line Loop(1) = {4,1,-2,3};
 Plane Surface(1) = {1};
 //Line{5} In Surface{1};
 
-out[] = Extrude {0, 0, h} { 
+out[] = Extrude {0, 0, h} {
 		Surface{1};
 		Layers{Nz};
 		Recombine;

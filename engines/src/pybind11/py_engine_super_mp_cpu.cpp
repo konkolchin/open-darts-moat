@@ -32,6 +32,8 @@ struct engine_super_mp_exposer
 		.def_readwrite("fluxes", &engine_super_mp_cpu<NC, NP, THERMAL>::fluxes) \
 		.def_readwrite("dX", &engine_super_mp_cpu<NC, NP, THERMAL>::dX) \
 		.def_readwrite("RHS", &engine_super_mp_cpu<NC, NP, THERMAL>::RHS) \
+		.def_readonly("weno_geometry_fallback_count", &engine_super_mp_cpu<NC, NP, THERMAL>::weno_geometry_fallback_count) \
+		.def_readonly("weno_bound_fallback_count", &engine_super_mp_cpu<NC, NP, THERMAL>::weno_bound_fallback_count) \
 		.def_property_readonly_static("P_VAR", [](py::object) {return engine_super_mp_cpu<NC, NP, THERMAL>::P_VAR; }) \
 		.def_property_readonly_static("Z_VAR", [](py::object) {return engine_super_mp_cpu<NC, NP, THERMAL>::Z_VAR; }) \
 		.def_property_readonly_static("T_VAR", [](py::object) {return engine_super_mp_cpu<NC, NP, THERMAL>::T_VAR; }) \

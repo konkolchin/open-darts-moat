@@ -1047,6 +1047,8 @@ int conn_mesh::finalize_weno_static()
 
   // Duplicate target-side face query vectors into final directed connection
   // order.  Appended well/DFM connections have no entries and remain SPU.
+  // MPFA connections are directed already and its boundary faces are SPU too.
+  const bool mpfa = !offset.empty();
   weno_face_reference_m.assign(static_cast<size_t>(3) * n_conns, 0.0);
   weno_face_reference_p.assign(static_cast<size_t>(3) * n_conns, 0.0);
   weno_face_status_m.assign(n_conns, 0);
@@ -1055,16 +1057,23 @@ int conn_mesh::finalize_weno_static()
   for (index_t one_way = 0; one_way < one_way_weno_connections; ++one_way)
   {
     const index_t forward = one_way_to_conn_index_forward[one_way];
-    const index_t reverse = one_way_to_conn_index_reverse[one_way];
+    if (forward < 0)
+      continue;
     for (index_t d = 0; d < 3; ++d)
     {
       weno_face_reference_m[3 * forward + d] = one_way_weno_face_reference_m[3 * one_way + d];
       weno_face_reference_p[3 * forward + d] = one_way_weno_face_reference_p[3 * one_way + d];
-      weno_face_reference_m[3 * reverse + d] = one_way_weno_face_reference_p[3 * one_way + d];
-      weno_face_reference_p[3 * reverse + d] = one_way_weno_face_reference_m[3 * one_way + d];
     }
     weno_face_status_m[forward] = one_way_weno_face_status_m[one_way];
     weno_face_status_p[forward] = one_way_weno_face_status_p[one_way];
+    if (mpfa)
+      continue;
+    const index_t reverse = one_way_to_conn_index_reverse[one_way];
+    for (index_t d = 0; d < 3; ++d)
+    {
+      weno_face_reference_m[3 * reverse + d] = one_way_weno_face_reference_p[3 * one_way + d];
+      weno_face_reference_p[3 * reverse + d] = one_way_weno_face_reference_m[3 * one_way + d];
+    }
     weno_face_status_m[reverse] = one_way_weno_face_status_p[one_way];
     weno_face_status_p[reverse] = one_way_weno_face_status_m[one_way];
   }
@@ -1080,13 +1089,14 @@ int conn_mesh::finalize_weno_static()
 
   // Physical connections stay in their existing sorted row order.  Build a
   // separate, expanded fixed BCSR graph containing every possible WENO
-  // derivative column for either upwind direction.
+  // derivative column for either upwind direction, on top of the MPFA flux stencils.
   physical_row_offset.assign(static_cast<size_t>(n_blocks) + 1, 0);
   for (const index_t row : block_m)
     ++physical_row_offset[row + 1];
   std::partial_sum(physical_row_offset.begin(), physical_row_offset.end(), physical_row_offset.begin());
 
-  cell_stencil.assign(n_blocks, {});
+  if (!mpfa)
+    cell_stencil.assign(n_blocks, {});
   for (index_t row = 0; row < n_blocks; ++row)
   {
     auto& columns = cell_stencil[row];
@@ -1094,7 +1104,8 @@ int conn_mesh::finalize_weno_static()
     for (index_t connection = physical_row_offset[row]; connection < physical_row_offset[row + 1]; ++connection)
     {
       const index_t neighbour = block_p[connection];
-      columns.push_back(neighbour);
+      if (neighbour < n_blocks)
+        columns.push_back(neighbour);
       if (weno_face_status_m[connection])
       {
         columns.insert(columns.end(),
@@ -1139,7 +1150,7 @@ int conn_mesh::finalize_weno_static()
   {
     const index_t row = block_m[connection];
     const index_t neighbour = block_p[connection];
-    connection_jacobian_slot[connection] = jacobian_slot(row, neighbour);
+    connection_jacobian_slot[connection] = neighbour < n_blocks ? jacobian_slot(row, neighbour) : -1;
 
     if (weno_face_status_m[connection])
       for (index_t dependency = weno_cell_dependency_offset[row];
@@ -1487,12 +1498,14 @@ conn_mesh::reverse_and_sort_mpfa()
 	if (one_way_gravity_flux.size()) grav_flux.resize(n_two_way_conns);
 	index_t f_acc = 0, conn_id, conn_counter = 0, size;
 	vector<index_t> ind;
+	one_way_to_conn_index_forward.assign(n_conns, -1);
 	for (index_t i = 0; i < n_blocks; i++)
 	{
 		const auto& cur_cell = t_idxs[i];
 		for (const auto& conn : cur_cell)
 		{
 			conn_id = conn.conn_id;
+			one_way_to_conn_index_forward[conn_id] = conn_counter;
 			block_m[conn_counter] = i;
 			block_p[conn_counter] = conn.second;
 			offset[conn_counter] = f_acc;
@@ -1522,6 +1535,9 @@ conn_mesh::reverse_and_sort_mpfa()
 	offset.back() = f_acc;
 
 	n_conns = n_two_way_conns;
+
+	if (weno_enabled)
+		finalize_weno_static();
 
 	return 0;
 }

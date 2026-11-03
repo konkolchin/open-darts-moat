@@ -40,10 +40,7 @@ def run(discr_type, mesh_file, test=False):
     m.output_directory = output_directory
     # Write to vtk using class methods of unstructured discretizer (uses within meshio write to vtk function):
     if not test:
-        if discr_type == 'mpfa':
-            m.reservoir.write_to_vtk(output_directory, m.cell_property + ['perm'], 0, m.physics)
-        else:
-            m.reservoir.write_to_vtk_old_discretizer(output_directory, m.cell_property, 0, m.physics)
+        m.reservoir.write_to_vtk(output_directory, m.cell_property + ['perm'], 0, m.physics)
 
     # Run over all reporting time-steps:
     ith_step = 0
@@ -53,10 +50,7 @@ def run(discr_type, mesh_file, test=False):
         m.run(days=size_report_step)
 
         if not test:
-            if discr_type == 'mpfa':
-                m.reservoir.write_to_vtk(output_directory, m.cell_property, ith_step + 1, m.physics)
-            else:
-                m.reservoir.write_to_vtk_old_discretizer(output_directory, m.cell_property, ith_step + 1, m.physics)
+            m.reservoir.write_to_vtk(output_directory, m.cell_property, ith_step + 1, m.physics)
 
         ith_step += 1
 
@@ -67,8 +61,6 @@ def run(discr_type, mesh_file, test=False):
 
 
 if __name__ == '__main__':
-    # 'tpfa' - Python discretizer + tpfa super engine
-    # 'mpfa' - C++ (new) discretizer + mpfa super engine
-    # permeabilitties and heat conductivities are different between 'tpfa' and 'mpfa'
+    # 'tpfa' / 'mpfa' - C++ discretizer + tpfa / mpfa super engine
     # run(discr_type='tpfa', mesh_file='meshes/wedge.msh')
     run(discr_type='mpfa', mesh_file='meshes/wedge.msh', test=True)

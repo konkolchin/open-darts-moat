@@ -1,4 +1,6 @@
 from darts.engines import conn_mesh, ms_well, ms_well_vector
+import darts.engines
+from darts.reservoirs.reservoir_base import ReservoirBase
 from scipy.spatial.transform import Rotation
 import numpy as np
 import meshio
@@ -15,7 +17,6 @@ import darts.discretizer as dis
 from darts.discretizer import Mesh, Elem, Discretizer, BoundaryCondition, elem_loc, elem_type, matrix33, vector_matrix33, vector_vector3, matrix, value_vector, index_vector
 import datetime
 from dataclasses import dataclass, field
-from darts.reservoirs.mesh.unstruct_discretizer import UnstructDiscretizer
 from darts.reservoirs.mesh.transcalc import TransCalculations
 import copy
 
@@ -29,7 +30,7 @@ class PorPerm:
 
 # Definitions for the unstructured reservoir class:
 class UnstructReservoir:
-    def __init__(self, discr_type, mesh_file, n_vars):
+    def __init__(self, discr_type, mesh_file, n_vars, layers=True, heat_cond=0.2 * 86400.0):
         """
         Class constructor for UnstructReservoir class
         :param permx: Matrix permeability in the x-direction (scalar or vector)
@@ -39,8 +40,12 @@ class UnstructReservoir:
         :param mesh_file: Name and relative path to the mesh-file (string)
         :param poro: Matrix (and fracture?) porosity (scalar or vector)
         :param bound_cond: switch which determines the type of boundary conditions used (string)
+        :param layers: bands of rotated anisotropic permeability, otherwise uniform isotropic rock
+        :param heat_cond: isotropic rock heat conductivity [kJ/m/day/K]
         """
         self.discr_type = discr_type
+        self.layers = layers
+        self.heat_cond = heat_cond
         # Create mesh object (C++ object used by DARTS for all mesh related quantities):
         self.mesh = conn_mesh()
 
@@ -61,17 +66,22 @@ class UnstructReservoir:
             self.volume[:] = self.volume_all_cells
             self.bc[:self.bc_input.size] = self.bc_input
         else:
-            cell_m, cell_p, tran, tran_thermal = self.unstr_discr.calc_connections_all_cells()
-            # self.unstr_discr.write_conn2p_to_file(cell_m, cell_p, tran, file_name='conn2p.dat')
-            self.mesh.init(index_vector(cell_m), index_vector(cell_p), value_vector(tran), value_vector(tran_thermal))
+            # One-way matrix connections only: the boundary faces are closed
+            ids = np.array(self.discr.get_one_way_tpfa_transmissibilities())
+            ids = ids[(np.array(self.discr.cell_m)[ids] < self.n_matrix) & (np.array(self.discr.cell_p)[ids] < self.n_matrix)]
+            self.cell_m = np.array(self.discr.cell_m)[ids]
+            self.cell_p = np.array(self.discr.cell_p)[ids]
+            first_stencil_entry = np.array(self.discr.flux_offset)[ids]
+            tran = np.fabs(np.array(self.discr.flux_vals)[first_stencil_entry])
+            tran_thermal = np.fabs(np.array(self.discr.flux_vals_thermal)[first_stencil_entry])
+            self.mesh.init(darts.engines.index_vector(self.cell_m), darts.engines.index_vector(self.cell_p),
+                           darts.engines.value_vector(tran), darts.engines.value_vector(tran_thermal))
             self.depth = np.array(self.mesh.depth, copy=False)
             self.volume = np.array(self.mesh.volume, copy=False)
-            self.depth[:] = self.unstr_discr.depth_all_cells[:self.unstr_discr.mat_cells_tot]
-            self.volume[:] = self.unstr_discr.volume_all_cells
+            self.depth[:] = self.depth_all_cells[:self.n_matrix]
+            self.volume[:] = self.volume_all_cells
 
         # Write to files (in case someone needs this for Eclipse or other simulator):
-        #self.unstr_discr.write_volume_to_file(file_name='vol.dat')
-        #self.unstr_discr.write_depth_to_file(file_name='depth.dat')
 
         # Create numpy arrays wrapped around mesh data (no copying, this will severely slow down the process!)
         self.poro = np.array(self.mesh.poro, copy=False)
@@ -110,119 +120,105 @@ class UnstructReservoir:
         self.diff_mult = self.diff_coef / self.porperm[0].perm / TransCalculations.darcy_constant
         frac_aper = 1.E-4
 
-        if discr_type == 'mpfa':
-            self.mesh_data = meshio.read(self.mesh_file)
+        self.mesh_data = meshio.read(self.mesh_file)
 
-            # physical tags from Gmsh scripts (see meshes/*.geo)
-            domain_tags = dict()
-            domain_tags[elem_loc.MATRIX] = set([99991])
-            domain_tags[elem_loc.FRACTURE] = set([])#9991, 9992])
-            domain_tags[elem_loc.BOUNDARY] = set([991, 992, 993, 994, 995, 996])
-            domain_tags[elem_loc.FRACTURE_BOUNDARY] = set()  # is this for poromechanics??
+        # physical tags from Gmsh scripts (see meshes/*.geo)
+        domain_tags = dict()
+        domain_tags[elem_loc.MATRIX] = set([99991])
+        domain_tags[elem_loc.FRACTURE] = set([])#9991, 9992])
+        domain_tags[elem_loc.BOUNDARY] = set([991, 992, 993, 994, 995, 996])
+        domain_tags[elem_loc.FRACTURE_BOUNDARY] = set()  # is this for poromechanics??
 
-            self.discr_mesh = Mesh()
+        self.discr_mesh = Mesh()
 
-            self.n_fracs = 0
-            # for i, block in enumerate(self.mesh_data.cell_data['gmsh:physical']):
-            #     self.n_fracs += np.isin(self.mesh_data.cell_data['gmsh:physical'][i],
-            #                        list(domain_tags[elem_loc.FRACTURE])).sum()
-            # self.discr_mesh.init_apertures = value_vector(frac_aper * np.ones(self.n_fracs))
+        self.n_fracs = 0
+        # for i, block in enumerate(self.mesh_data.cell_data['gmsh:physical']):
+        #     self.n_fracs += np.isin(self.mesh_data.cell_data['gmsh:physical'][i],
+        #                        list(domain_tags[elem_loc.FRACTURE])).sum()
+        # self.discr_mesh.init_apertures = value_vector(frac_aper * np.ones(self.n_fracs))
 
-            self.discr_mesh.gmsh_mesh_processing(self.mesh_file, domain_tags)
+        self.discr_mesh.gmsh_mesh_processing(self.mesh_file, domain_tags)
 
-            self.discr = Discretizer()
-            self.discr.grav_vec = matrix([0.0, 0.0, 0.0], 1, 3)  # 0.0??
-            self.tags = np.array(self.discr_mesh.tags, copy=False)
-            self.cpp_bc_flow, self.cpp_bc_heat = self.set_boundary_conditions(domain_tags)
-            self.discr.set_mesh(self.discr_mesh)
-            self.discr.init()
+        self.discr = Discretizer()
+        self.discr.grav_vec = matrix([0.0, 0.0, 0.0], 1, 3)  # 0.0??
+        self.tags = np.array(self.discr_mesh.tags, copy=False)
+        self.cpp_bc_flow, self.cpp_bc_heat = self.set_boundary_conditions(domain_tags)
+        self.discr.set_mesh(self.discr_mesh)
+        self.discr.init()
 
-            self.n_matrix = self.discr_mesh.region_ranges[elem_loc.MATRIX][1] - self.discr_mesh.region_ranges[elem_loc.MATRIX][0]
-            #self.n_fracs = self.discr_mesh.region_ranges[elem_loc.FRACTURE][1] - self.discr_mesh.region_ranges[elem_loc.FRACTURE][0]
-            self.n_bounds = self.discr_mesh.region_ranges[elem_loc.BOUNDARY][1] - self.discr_mesh.region_ranges[elem_loc.BOUNDARY][0]
+        self.n_matrix = self.discr_mesh.region_ranges[elem_loc.MATRIX][1] - self.discr_mesh.region_ranges[elem_loc.MATRIX][0]
+        #self.n_fracs = self.discr_mesh.region_ranges[elem_loc.FRACTURE][1] - self.discr_mesh.region_ranges[elem_loc.FRACTURE][0]
+        self.n_bounds = self.discr_mesh.region_ranges[elem_loc.BOUNDARY][1] - self.discr_mesh.region_ranges[elem_loc.BOUNDARY][0]
 
-            self.depth_all_cells = np.zeros(self.n_matrix + self.n_fracs + self.n_bounds)
-            self.volume_all_cells = np.zeros(self.n_matrix + self.n_fracs)
-            self.porosity = np.zeros(self.n_matrix + self.n_fracs)
+        self.depth_all_cells = np.zeros(self.n_matrix + self.n_fracs + self.n_bounds)
+        self.volume_all_cells = np.zeros(self.n_matrix + self.n_fracs)
+        self.porosity = np.zeros(self.n_matrix + self.n_fracs)
 
-            # self.perm_base = np.diag([1000.0, 10.0, 10.0])
-            # L = max([pt.values[0] for pt in self.discr_mesh.nodes])
+        # self.perm_base = np.diag([1000.0, 10.0, 10.0])
+        # L = max([pt.values[0] for pt in self.discr_mesh.nodes])
 
-            centroids = np.array(self.discr_mesh.centroids)
-            volumes = np.array(self.discr_mesh.volumes, copy=False)
-            L = max([pt.values[0] for pt in self.discr_mesh.nodes])
-            pp = self.porperm[0]
+        centroids = np.array(self.discr_mesh.centroids)
+        volumes = np.array(self.discr_mesh.volumes, copy=False)
+        L = max([pt.values[0] for pt in self.discr_mesh.nodes])
+        pp = self.porperm[0]
+        if self.layers:
             self.perm_base = np.diag((pp.perm * pp.anisotropy[0], pp.perm * pp.anisotropy[1], pp.perm * pp.anisotropy[2]))
-            self.heat_cond = 0.2 * 86400.0
-            # loop over elements
-            for i, cell_id in enumerate(range(self.discr_mesh.region_ranges[elem_loc.MATRIX][0], self.discr_mesh.region_ranges[elem_loc.MATRIX][1])):
-                c = centroids[cell_id].values
-                pp = self.porperm[0]
-                if c[0] + c[1] <= L / 2:
-                    r = R.from_rotvec([0, 0, np.pi / 4])
-                elif c[0] + c[1] <= L:
-                    r = R.from_rotvec([0, 0, 0])
-                elif c[0] + c[1] <= 3 * L / 2:
-                    r = R.from_rotvec([0, 0, np.pi / 2])
-                else:
-                    r = R.from_rotvec([0, 0, np.pi / 4])
-                perm = r.as_matrix().dot(self.perm_base).dot(r.as_matrix().T)
-                self.discr.perms.append(matrix33(value_vector(perm.flatten())))
-                self.discr.heat_conductions.append(matrix33(self.heat_cond, self.heat_cond, self.heat_cond))
-                self.porosity[i] = pp.poro
-                self.depth_all_cells[i] = c[2]  # why not c[2]??
-                self.volume_all_cells[i] = volumes[cell_id]
-            for i, cell_id in enumerate(range(self.discr_mesh.region_ranges[elem_loc.FRACTURE][0], self.discr_mesh.region_ranges[elem_loc.FRACTURE][1])):
-                c = centroids[cell_id].values
-                pp = self.porperm[1]
-                self.discr.perms.append(matrix33(pp.perm * pp.anisotropy[0], pp.perm * pp.anisotropy[1], pp.perm * pp.anisotropy[2]))
-                self.porosity[self.n_matrix + i] = pp.poro
-                self.depth_all_cells[self.n_matrix + i] = c[2]  # why not c[2]??
-                self.volume_all_cells[self.n_matrix + i] = volumes[cell_id]
+        else:  # the geometric mean of the in-plane permeabilities of a band
+            self.perm_base = np.eye(3) * pp.perm * np.sqrt(pp.anisotropy[0] * pp.anisotropy[1])
+        # loop over elements
+        for i, cell_id in enumerate(range(self.discr_mesh.region_ranges[elem_loc.MATRIX][0], self.discr_mesh.region_ranges[elem_loc.MATRIX][1])):
+            c = centroids[cell_id].values
+            pp = self.porperm[0]
+            if not self.layers:
+                r = R.from_rotvec([0, 0, 0])
+            elif c[0] + c[1] <= L / 2:
+                r = R.from_rotvec([0, 0, np.pi / 4])
+            elif c[0] + c[1] <= L:
+                r = R.from_rotvec([0, 0, 0])
+            elif c[0] + c[1] <= 3 * L / 2:
+                r = R.from_rotvec([0, 0, np.pi / 2])
+            else:
+                r = R.from_rotvec([0, 0, np.pi / 4])
+            perm = r.as_matrix().dot(self.perm_base).dot(r.as_matrix().T)
+            self.discr.perms.append(matrix33(value_vector(perm.flatten())))
+            self.discr.heat_conductions.append(matrix33(self.heat_cond, self.heat_cond, self.heat_cond))
+            self.porosity[i] = pp.poro
+            self.depth_all_cells[i] = c[2]  # why not c[2]??
+            self.volume_all_cells[i] = volumes[cell_id]
+        for i, cell_id in enumerate(range(self.discr_mesh.region_ranges[elem_loc.FRACTURE][0], self.discr_mesh.region_ranges[elem_loc.FRACTURE][1])):
+            c = centroids[cell_id].values
+            pp = self.porperm[1]
+            self.discr.perms.append(matrix33(pp.perm * pp.anisotropy[0], pp.perm * pp.anisotropy[1], pp.perm * pp.anisotropy[2]))
+            self.porosity[self.n_matrix + i] = pp.poro
+            self.depth_all_cells[self.n_matrix + i] = c[2]  # why not c[2]??
+            self.volume_all_cells[self.n_matrix + i] = volumes[cell_id]
 
-            #self.discr.calc_tpfa_transmissibilities(domain_tags)
+        if discr_type == 'mpfa':
             self.discr.reconstruct_pressure_temperature_gradients_per_cell(self.cpp_bc_flow, self.cpp_bc_heat)
             self.discr.calc_mpfa_transmissibilities(True)
-
-            # self.pz_bounds = np.zeros(self.n_vars * self.n_bounds)
-            # self.pz_bounds[::self.n_vars] = self.p_init
-            # self.pz_bounds[1::self.n_vars] = self.s_init
-            self.bc_input = np.zeros(self.n_vars * (self.discr_mesh.region_ranges[elem_loc.BOUNDARY][1] - self.discr_mesh.region_ranges[elem_loc.BOUNDARY][0]))
-            # loop over boundaries
-            for i, bound_id in enumerate(range(self.discr_mesh.region_ranges[elem_loc.BOUNDARY][0], self.discr_mesh.region_ranges[elem_loc.BOUNDARY][1])):
-                # elem = self.discr_mesh.elems[bound_id]
-                c = centroids[bound_id].values
-                self.depth_all_cells[bound_id] = c[2]
-                #cur_a = bc_a[i]
-                #cur_b = bc_b[i]
-                #cur_r = bc_r[i]
-                self.bc_input[self.n_vars * i] = 0.0
-                self.bc_input[self.n_vars * i + self.n_vars - 1] = 0.0
-                #self.bc_flow.extend([cur_a, cur_b, cur_r])
-                #TODO use merged a,b,r
-
-                #if cur_a == 1 and cur_b == 0:
-                #    self.pz_bounds[id * self.n_vars] = cur_r
-                #    self.pz_bounds[id * self.n_vars + 1] = self.s_init
         else:
-            self.mesh_data = meshio.read(self.mesh_file)
-            pp = self.porperm[0]
-            self.porosity = pp.poro
-            # Construct instance of Unstructured Discretization class:
-            physical_tags = {'matrix': [99991], 'boundary': [991, 992, 993, 994, 995, 996],
-                             'fracture': [], 'fracture_boundary': []}
+            self.discr.calc_tpfa_transmissibilities(domain_tags)
 
-            self.unstr_discr = UnstructDiscretizer(mesh_file=self.mesh_file, physical_tags=physical_tags)
+        # self.pz_bounds = np.zeros(self.n_vars * self.n_bounds)
+        # self.pz_bounds[::self.n_vars] = self.p_init
+        # self.pz_bounds[1::self.n_vars] = self.s_init
+        self.bc_input = np.zeros(self.n_vars * (self.discr_mesh.region_ranges[elem_loc.BOUNDARY][1] - self.discr_mesh.region_ranges[elem_loc.BOUNDARY][0]))
+        # loop over boundaries
+        for i, bound_id in enumerate(range(self.discr_mesh.region_ranges[elem_loc.BOUNDARY][0], self.discr_mesh.region_ranges[elem_loc.BOUNDARY][1])):
+            # elem = self.discr_mesh.elems[bound_id]
+            c = centroids[bound_id].values
+            self.depth_all_cells[bound_id] = c[2]
+            #cur_a = bc_a[i]
+            #cur_b = bc_b[i]
+            #cur_r = bc_r[i]
+            self.bc_input[self.n_vars * i] = 0.0
+            self.bc_input[self.n_vars * i + self.n_vars - 1] = 0.0
+            #self.bc_flow.extend([cur_a, cur_b, cur_r])
+            #TODO use merged a,b,r
 
-            self.unstr_discr.load_mesh(permx=pp.perm * pp.anisotropy[0],
-                                       permy=pp.perm * pp.anisotropy[1],
-                                       permz=pp.perm * pp.anisotropy[2],
-                                       frac_aper=frac_aper,
-                                       cache=False)
-            # Store volumes and depth to single numpy arrays:
-            self.unstr_discr.store_volume_all_cells()
-            self.unstr_discr.store_depth_all_cells()
-            self.unstr_discr.store_centroids_all_cells()
+            #if cur_a == 1 and cur_b == 0:
+            #    self.pz_bounds[id * self.n_vars] = cur_r
+            #    self.pz_bounds[id * self.n_vars + 1] = self.s_init
 
     def set_boundary_conditions(self, physical_tags):
         bc_flow = BoundaryCondition()
@@ -339,6 +335,16 @@ class UnstructReservoir:
     def init_reservoir(self, verbose):
         pass
 
+    def prepare_weno(self, params):
+        """Attach WENO2 geometry before wells are added; engine cells follow the discretizer numbering."""
+        as_vector = lambda values: index_vector(np.asarray(values, dtype=np.int32))
+        mpfa = self.discr_type == 'mpfa'
+        self.discr.prepare_weno_static(as_vector(np.arange(self.mesh.n_res_blocks)), self.mesh.n_res_blocks,
+                                       self.discr.cell_m if mpfa else as_vector(self.cell_m),
+                                       self.discr.cell_p if mpfa else as_vector(self.cell_p),
+                                       params.weno_condition_limit, params.weno_max_candidates)
+        ReservoirBase._attach_weno_static(self, self.discr.weno)
+
     def prepare_velocity_reconstruction(self):
         n_dim = 3
         self.mat_flux = {}
@@ -402,97 +408,6 @@ class UnstructReservoir:
             f.write(row + '\n')# + row_cells + '\n' + row_vals + '\n')
         f.close()
 
-    def write_to_vtk_old_discretizer(self, output_directory, cell_property, ith_step, physics):
-        """
-        Class method which writes output of unstructured grid to VTK format
-        :param output_directory: directory of output files
-        :param property_array: np.array containing all cell properties (N_cells x N_prop)
-        :param cell_property: list with property names (visible in ParaView (format strings)
-        :param ith_step: integer containing the output step
-        :return:
-        """
-        # First check if output directory already exists:
-        if not os.path.exists(output_directory):
-            os.makedirs(output_directory)
-
-        # Temporarily store mesh_data in copy:
-        Mesh = meshio.read(self.unstr_discr.mesh_file)
-
-        # Allocate empty new cell_data dictionary:
-        props_num = len(cell_property)
-        if props_num > physics.n_vars: props_num = physics.n_vars
-        property_array = np.array(physics.engine.X, copy=False)
-        available_matrix_geometries = ['hexahedron', 'wedge', 'tetra']
-        available_fracture_geometries = ['quad', 'triangle']
-
-        # Matrix
-        geom_id = 0
-        Mesh.cells = []
-        cell_data = {}
-        for ith_geometry in self.unstr_discr.mesh_data.cells_dict.keys():
-            if ith_geometry in available_matrix_geometries:
-                Mesh.cells.append(self.unstr_discr.mesh_data.cells[geom_id])
-                for i in range(props_num):
-                    if cell_property[i] not in cell_data: cell_data[cell_property[i]] = []
-                    cell_data[cell_property[i]].append(property_array[i:props_num * self.unstr_discr.mat_cells_tot:props_num])
-
-                if ith_step == 0:
-                    if 'perm' not in cell_data: cell_data['perm'] = []
-                #     if 'cell_id' not in cell_data: cell_data['cell_id'] = []
-                    cell_data['perm'].append(np.zeros((self.unstr_discr.mat_cells_tot, 3), dtype=np.float64))
-                    cell_data['perm'][-1][:,0] = self.unstr_discr.perm_x_cell
-                    cell_data['perm'][-1][:,1] = self.unstr_discr.perm_y_cell
-                    cell_data['perm'][-1][:,2] = self.unstr_discr.perm_z_cell
-                #     cell_data['cell_id'].append(np.zeros(len(cell_ids), dtype=np.int64))
-                #     for i, cell_id in enumerate(cell_ids):
-                #         cell_data['perm'][-1][i] = np.array(self.discr.perms[cell_id].values)
-                #         cell_data['cell_id'][-1][i] = cell_id
-
-                # if 'cell_id' not in cell_data:
-                #     cell_data['cell_id'] = []
-                # cell_data['cell_id'].append(np.array([cell_id for cell_id, cell in self.unstr_discr.mat_cell_info_dict.items() if cell.geometry_type == ith_geometry], dtype=np.int64))
-
-                # if 'vel' not in cell_data: cell_data['vel'] = []
-                # vel = self.reconstruct_velocities(property_array[::2])
-                # cell_data['vel'].append(vel)
-            geom_id += 1
-
-        # Store solution for each time-step:
-        mesh = meshio.Mesh(
-            Mesh.points,
-            Mesh.cells,
-            cell_data=cell_data)
-        meshio.write("{:s}/solution{:d}.vtk".format(output_directory, ith_step), mesh)
-
-
-        # for ith_geometry in self.unstr_discr.mesh_data.cells:
-        #     # Extract left and right bound of array slicing:
-        #
-        #     # Store matrix or fractures cells in appropriate location
-        #     if ith_geometry == 'hexahedron' or ith_geometry == 'wedge':
-        #         # Add matrix data to dictionary:
-        #         cell_data[ith_geometry] = {}
-        #         for i in range(len(cell_property)):
-        #             cell_data[ith_geometry][cell_property[i]] = property_array[:, i]
-        #
-        #         cell_data[ith_geometry]['matrix_cell_bool'] = np.ones(((self.unstr_discr.matrix_cell_count),))
-        #         cell_data[ith_geometry]['perm'] = np.zeros((self.unstr_discr.matrix_cell_count, 9))
-        #         for cell_id in self.unstr_discr.mat_cell_info_dict.keys():
-        #             cell_data[ith_geometry]['perm'][cell_id] = self.unstr_discr.permeability[cell_id].flatten()
-        #
-        #         vel = self.reconstruct_velocities(property_array[:, 0])
-        #         cell_data[ith_geometry]['velocity'] = vel
-        #         cell_data[ith_geometry]['matrix_cell_bool'] = np.ones(((self.unstr_discr.matrix_cell_count),))
-        #
-        #         # vel = self.reconstruct_velocities(property_array[:, 0])
-        #         # cell_data[ith_geometry]['velocity'] = vel
-        #
-        # # Store solution for each time-step:
-        # Mesh.cell_data = cell_data
-        # print('Writing data to VTK file for {:d}-th reporting step'.format(ith_step))
-        # meshio.write("{:s}/solution{:d}.vtk".format(output_directory, ith_step), Mesh)
-        return 0
-
     def write_to_vtk(self, output_directory, cell_property, ith_step, physics):
         """
         Class method which writes output of unstructured grid to VTK format
@@ -518,8 +433,6 @@ class UnstructReservoir:
                                        'pyramid': elem_type.PYRAMID}
         available_fracture_geometries = ['quad', 'triangle']
 
-        fluxes = np.array(physics.engine.fluxes, copy=False)
-        # vels = self.reconstruct_velocities(fluxes[physics.engine.P_VAR::physics.n_vars])
 
         # Matrix
         cells = []

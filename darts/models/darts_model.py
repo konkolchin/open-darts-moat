@@ -307,13 +307,11 @@ class DartsModel:
         self.params.sim_eps = self.physics.sim_eps
 
         if self.params.transport_scheme == sim_params.weno2:
-            if discr_type != "tpfa" or platform != "cpu":
+            if not type(self.physics.engine).__name__.startswith(
+                ("engine_super_cpu", "engine_super_mp_cpu")
+            ):
                 raise ValueError(
-                    "WENO2 currently requires TPFA and the Super CPU engine"
-                )
-            if not type(self.physics.engine).__name__.startswith("engine_super_cpu"):
-                raise ValueError(
-                    "WENO2 is currently implemented only by the Super CPU engine"
+                    "WENO2 is implemented only by the Super CPU engines (TPFA and MPFA)"
                 )
             init_timer.node["WENO geometry"] = timer_node()
             init_timer.node["WENO geometry"].start()
