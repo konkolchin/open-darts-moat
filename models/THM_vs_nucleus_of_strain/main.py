@@ -951,6 +951,7 @@ if __name__ == '__main__':
     #cases += ['heter']
     # initial stress: equilibration under gravity vs the prescribed K0 state with the mechanics gravity off
     #cases += ['heter_equilibrium', 'heter_k0', 'homog_k0']
+    cases += ['heter_k0']
     # same as homog but with the mechanics->flow coupling on
     #cases += ['homog_coupled']
     # vertical fault, hexahedral mesh (gen_fault_msh_vertical_hex)
