@@ -196,18 +196,17 @@ def input_data_base(thermal=True):
     idata.other.check_stress_depth = 2200.0
 
     # initial stress the fault output and the *_geo vtk fields start from (notes/initial_stresses_heter.md):
-    # 'equilibrium', the stress of the equilibration step, or 'geostatic', a laterally uniform
+    # 'equilibrium', the stress of the equilibration step under gravity, or 'k0', a laterally uniform
     # state prescribed from the overburden weight (check_equil.geostatic_stress) to which the
-    # THM-induced change since step 0 is added. The equilibration step runs in both modes, it
-    # still sets the reference volumetric strain; only its stress is replaced. 'k0' starts from the
-    # same geostatic state, but the mechanics runs without gravity and in equilibrium at u = 0
-    # (main.set_k0_initial_force), so the engine solves for the change from that state.
+    # THM-induced change since step 0 is added. In 'k0' the mechanics runs without gravity and in
+    # equilibrium at u = 0 (main.set_k0_initial_force), so the engine solves for the change from that
+    # state. The equilibration step runs in both modes.
     idata.other.initial_stress = 'equilibrium'
-    # parameters of 'geostatic' and 'k0': horizontal-to-vertical effective stress ratios kx, ky and the
+    # parameters of 'k0': horizontal-to-vertical effective stress ratios kx, ky and the
     # biot coefficient they are applied with, one value each for the whole domain. None: K0 =
     # nu/(1-nu) and the biot of the first matrix tag (the reservoir). Sv is integrated down the
     # column at equil_column_xy.
-    # k_tags ('k0' only): {matrix tag: K} for both horizontal directions, a K0 per lithology in place of
+    # k_tags: {matrix tag: K} for both horizontal directions, a K0 per lithology in place of
     # kx, ky in the cells of those tags. The jump of sigma_h where tags with different K face each
     # other across the fault is out of balance; the equilibration step solves for it elastically
     # (main.set_k0_initial_force) and the output keeps that correction.

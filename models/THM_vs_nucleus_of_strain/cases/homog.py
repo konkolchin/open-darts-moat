@@ -118,13 +118,6 @@ def _homog(idata):
 
     return idata
 
-def homog_geostatic():
-    # homog starting from the prescribed geostatic stress: with one nu in the whole domain it is the
-    # uniaxial-strain state the equilibration step reaches, so it checks the geostatic path
-    idata = homog()
-    idata.other.initial_stress = 'geostatic'
-    return idata
-
 
 def homog_k0():
     # homog with the mechanics started from the prescribed K0 stress, without gravity in the

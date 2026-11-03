@@ -542,7 +542,7 @@ class UnstructReservoirCustom(UnstructReservoirMech):
                 for j in range(6):
                     cell_data['delta_tot_stress'][-1][:, j] = total_stresses[j::6] - self.tot_stress_initial[j::6]
 
-                if self.geostatic_mode():
+                if self.k0_mode():
                     # the prescribed initial state plus the THM-induced change since step 0,
                     # which the linear elasticity makes independent of the initial state
                     if not hasattr(self, 'tot_stress_geo_initial'):
@@ -635,22 +635,22 @@ class UnstructReservoirCustom(UnstructReservoirMech):
         return 0
 
     # ------------------------------------------------------------------
-    # Prescribed geostatic initial stress (idata.other.initial_stress = 'geostatic' or 'k0')
+    # Prescribed geostatic initial stress (idata.other.initial_stress = 'k0')
     # ------------------------------------------------------------------
     def initial_stress_mode(self):
         mode = getattr(self.idata.other, 'initial_stress', 'equilibrium')
-        if mode not in ('equilibrium', 'geostatic', 'k0'):
-            raise ValueError("idata.other.initial_stress must be 'equilibrium', 'geostatic' or 'k0', got %r" % mode)
+        if mode == 'geostatic':
+            raise ValueError("idata.other.initial_stress = 'geostatic' is not supported: use 'k0', the same prescribed "
+                             "state with the mechanics gravity off")
+        if mode not in ('equilibrium', 'k0'):
+            raise ValueError("idata.other.initial_stress must be 'equilibrium' or 'k0', got %r" % mode)
         return mode
-
-    def geostatic_mode(self):
-        """True if the output starts from the prescribed geostatic stress ('geostatic' and 'k0')."""
-        return self.initial_stress_mode() in ('geostatic', 'k0')
 
     def k0_mode(self):
         """
-        True for 'k0': the mechanics runs without gravity and starts in equilibrium at u = 0
-        (main.set_k0_initial_force), so the engine stress is the change from the prescribed state.
+        True for 'k0': the output starts from the prescribed geostatic stress, and the mechanics runs
+        without gravity and starts in equilibrium at u = 0 (main.set_k0_initial_force), so the engine
+        stress is the change from the prescribed state.
         """
         return self.initial_stress_mode() == 'k0'
 
@@ -859,10 +859,9 @@ class UnstructReservoirCustom(UnstructReservoirMech):
           pressure     pore pressure of the two sides of the fault [bar]
           temperature  temperature of the two sides of the fault [K] (thermal runs only)
           reservoir_sides  number of sides with reservoir permeability (0, 1, 2)
-          traction_equil (3) with idata.other.initial_stress = 'geostatic' or 'k0' only: the traction
-                   of the engine (equilibrated under gravity, or the gravity-free 'k0' model, in which
-                   it is not a physical stress); traction is then the geostatic one plus its change
-                   since step 0
+          traction_equil (3) with idata.other.initial_stress = 'k0' only: the traction of the
+                   gravity-free engine model, which is not a physical stress; traction is then the
+                   geostatic one plus its change since step 0
         and update <output_directory>/fault.pvd. Pressure and temperature are the mean of both
         sides, or the more permeable side (idata.other.fault_pressure, see _setup_fault_mapping).
         """
@@ -887,7 +886,7 @@ class UnstructReservoirCustom(UnstructReservoirMech):
         from fault import split_by_blocks
         cells = self._fault['cells']
         cell_data = {}
-        if self.geostatic_mode():
+        if self.k0_mode():
             # the first call is step 0, the equilibrated state the THM-induced change is taken from
             if not hasattr(self, '_fault_traction_initial'):
                 from check_equil import stress_traction
