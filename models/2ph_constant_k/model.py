@@ -168,6 +168,8 @@ class Model(DartsModel):
                 # initial pressures needed for pressure well controls
                 if np.isscalar(self.p_init):
                     self.p_init_well[well_name].append(self.p_init)
+                elif self.p_init.ndim == 1:
+                    self.p_init_well[well_name].append(self.p_init[idx])
                 elif self.p_init.ndim == 2:
                     self.p_init_well[well_name].append(self.p_init[i,j])
                 elif self.p_init.ndim == 3:
@@ -274,7 +276,6 @@ class Model(DartsModel):
                                              Mw=Mw, eps_z=epsilon, temperature=1.)
 
         """ properties correlations """
-        property_container.flash_ev = ConstantK(len(self.components), K, self.zero)
         property_container.density_ev = dict([('gas', DensityBasic(compr=1e-3, dens0=200)),
                                               ('oil', DensityBasic(compr=1e-5, dens0=600))])
         property_container.viscosity_ev = dict([('gas', ConstFunc(0.1)),
@@ -286,22 +287,11 @@ class Model(DartsModel):
         max_p = 500.
         thermal = False
         state_spec = PhysicsBase.StateSpecification.PT if thermal else PhysicsBase.StateSpecification.P
-        if n_comps != 20:
-            comp_axes_max = [1. - (n_comps - 1) * epsilon, 0.9]
-            if n_comps > 3:
-                comp_axes_max += [0.7]
-            if n_comps > 4:
-                comp_axes_max += [0.5]
-            if n_comps > 5:
-                comp_axes_max += (n_comps - 5) * [0.4]
-        else:
-            comp_axes_max = [1. - (n_comps - 1) * epsilon]
-            comp_axes_max += [2. * m for m in [0.240, 0.120, 0.090, 0.070, 0.070, 0.060, 0.060, 0.050, 0.045,
-                                               0.040, 0.035, 0.030, 0.025, 0.020, 0.015, 0.010, 0.007, 0.005]]
-        assert len(comp_axes_max) == n_comps - 1
-        p_step = (max_p - 40.0) / max(self.obl_points - 1, 1)
-        z_denom = max(self.obl_points - 1, 1)
-        axes_step = [p_step] + [m / z_denom for m in comp_axes_max]
+        property_container.flash_ev = {state_spec: ConstantK(len(self.components), K, self.zero)}
+        grid_intervals = max(self.obl_points - 1, 1)
+        p_step = (max_p - 40.0) / grid_intervals
+        z_step = (1.0 - (n_comps - 1) * epsilon) / grid_intervals
+        axes_step = [p_step] + [z_step] * (n_comps - 1)
         axes_origin = [40.0] + [epsilon] * (n_comps - 1)
         self.physics = PhysicsBase(self.components, phases, self.timer, state_spec=state_spec,
                                      axes_step=axes_step, axes_origin=axes_origin,
@@ -374,14 +364,14 @@ class Model(DartsModel):
 
         zero = self.physics.axes_origin[1]
         if self.reservoir_type == '1D':
-            self.physics.set_well_controls(wctrl=injector.control, is_control=True, control_type=well_control_iface.MOLAR_RATE,
+            self.physics.set_well_controls(wctrl=injector.control, control_type=well_control_iface.MOLAR_RATE,
                                            is_inj=True, target=1., phase_name='gas', inj_composition=self.inj_composition)
-            self.physics.set_well_controls(wctrl=producer.control, is_control=True, control_type=well_control_iface.BHP,
+            self.physics.set_well_controls(wctrl=producer.control, control_type=well_control_iface.BHP,
                                            is_inj=False, target=50.)
         elif self.reservoir_type == '2D':
-            self.physics.set_well_controls(wctrl=injector.control, is_control=True, control_type=well_control_iface.MOLAR_RATE,
+            self.physics.set_well_controls(wctrl=injector.control, control_type=well_control_iface.MOLAR_RATE,
                                            is_inj=True, target=300., phase_name='gas', inj_composition=self.inj_composition)
-            self.physics.set_well_controls(wctrl=producer.control, is_control=True, control_type=well_control_iface.BHP,
+            self.physics.set_well_controls(wctrl=producer.control, control_type=well_control_iface.BHP,
                                            is_inj=False, target=50.)
 
     def set_rhs_flux(self, t: float = None, dt: float = None):

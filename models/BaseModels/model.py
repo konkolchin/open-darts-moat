@@ -353,11 +353,12 @@ class CompProperties(PropertyContainer):
         super().__init__(phases_name, components_name, Mw, eps_z=eps_z, temperature=1.)
 
     def run_flash(self, pressure, temperature, zc, state_spec=None):
-        # state_spec argument is required in PropertyContainer but is not needed in this model
+        flash_key = self.state_spec if state_spec is None else state_spec
+        flash_ev = self.flash_ev[flash_key]
 
         zc_r = zc[:-1] / (1 - zc[-1])
-        self.flash_ev.evaluate(pressure, temperature, zc_r)
-        flash_results = self.flash_ev.get_flash_results()
+        flash_ev.evaluate(pressure, temperature, zc_r)
+        flash_results = flash_ev.get_flash_results()
         nu = np.array(flash_results.nu)
         xr = np.array(flash_results.X).reshape(self.nph-1, self.nc-1)
         V = nu[0]

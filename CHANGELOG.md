@@ -88,6 +88,7 @@
   - Reference files of the open-source CPU lane have no `_odls` suffix (`perf_lin.pkl`, `well_time_data_lin.pkl`); the iterative and GPU lanes keep `_iter` / `_gpu`. Local `pkl_*` dirs used by `helper_scripts/replace_pkls.sh` are named after the lane suffix (`pkl_lin`, `pkl_lin_iter`, `pkl_gpu`, ...). ([!369](https://gitlab.com/open-darts/open-darts/-/merge_requests/369))
   - Performance reference files no longer store wall-clock timers. ([!369](https://gitlab.com/open-darts/open-darts/-/merge_requests/369))
 - Breaking changes:
+  - `PropertyContainer.check_properties()` now normalizes flash evaluators into state-keyed dictionaries for all subclasses, including custom `evaluate()` and `run_flash()` implementations. Before: custom methods used `self.flash_ev.evaluate(...)`. Now: select `self.flash_ev[flash_key]`, where `flash_key` is the requested state specification or `self.state_spec`. ([!351](https://gitlab.com/open-darts/open-darts/-/merge_requests/351))
   - A linear solve that exhausts its iteration budget now cuts the timestep instead of applying the inexact update; models whose solves hit the budget take more cuts and their results can change. ([!373](https://gitlab.com/open-darts/open-darts/-/merge_requests/373))\
   {- Before: self.nonlinear_solver.spec.on_linear_nonconvergence = 'accept'  # default -}\
   {+ Now:    self.nonlinear_solver.spec.on_linear_nonconvergence = 'cut'     # default; 'accept' restores the old behaviour +}

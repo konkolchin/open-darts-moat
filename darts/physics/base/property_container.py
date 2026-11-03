@@ -202,10 +202,9 @@ class PropertyContainer:
             ``{self.state_spec: <flash>}`` for a P/PT-formulation;
             ``{PT: <PT-flash>, self.state_spec: <PH/PS-flash>}`` for a PH/PS one
 
-        A subclass that overrides both :meth:`run_flash` and :meth:`evaluate` (e.g. a
-        model with its own flash logic, calling ``self.flash_ev.evaluate(...)``
-        directly) opts out of this dict convention entirely: flash_ev is left exactly
-        as the model set it.
+        All subclasses using this check follow the same dictionary convention,
+        including those overriding evaluate() or run_flash(). Custom flash
+        implementations select the evaluator using the requested state key.
 
         :param state_spec: Physics state specification (P, PT, PH, PS). Default None is treated as PT.
         :type state_spec: PhysicsBase.StateSpecification, optional
@@ -216,40 +215,34 @@ class PropertyContainer:
             state_spec if state_spec is not None else PhysicsBase.StateSpecification.PT
         )
 
-        # TODO: to be simplified once all models use base run_flash()
-        uses_base_flash_dispatch = (
-            type(self).run_flash is PropertyContainer.run_flash
-            and type(self).evaluate is PropertyContainer.evaluate
-        )
-        if uses_base_flash_dispatch:
-            if self.state_spec <= PhysicsBase.StateSpecification.PT:
-                # P/PT-formulation: flash_ev = {state_spec: Flash}
-                if not isinstance(self.flash_ev, dict):
-                    assert self.flash_ev is not None and not isinstance(
-                        self.flash_ev, list | tuple | np.ndarray
-                    ), (
-                        "flash_ev must be a single flash object (or a dict keyed by "
-                        "PhysicsBase.StateSpecification), not "
-                        f"{type(self.flash_ev).__name__}"
-                    )
-                    self.flash_ev = {self.state_spec: self.flash_ev}
-                required_keys = (self.state_spec,)
-            else:
-                # PH/PS-formulation: flash_ev = {PT: PT-flash, state_spec: PX-flash}
-                assert isinstance(self.flash_ev, dict), (
-                    f"For a {self.state_spec.name} state specification, flash_ev "
-                    "must be a dict with two entries: "
-                    "{PhysicsBase.StateSpecification.PT: <PT-flash>, "
-                    f"PhysicsBase.StateSpecification.{self.state_spec.name}: "
-                    f"<{self.state_spec.name}-flash>}}"
+        if self.state_spec <= PhysicsBase.StateSpecification.PT:
+            # P/PT-formulation: flash_ev = {state_spec: Flash}
+            if not isinstance(self.flash_ev, dict):
+                assert self.flash_ev is not None and not isinstance(
+                    self.flash_ev, list | tuple | np.ndarray
+                ), (
+                    "flash_ev must be a single flash object (or a dict keyed by "
+                    "PhysicsBase.StateSpecification), not "
+                    f"{type(self.flash_ev).__name__}"
                 )
-                required_keys = (PhysicsBase.StateSpecification.PT, self.state_spec)
+                self.flash_ev = {self.state_spec: self.flash_ev}
+            required_keys = (self.state_spec,)
+        else:
+            # PH/PS-formulation: flash_ev = {PT: PT-flash, state_spec: PX-flash}
+            assert isinstance(self.flash_ev, dict), (
+                f"For a {self.state_spec.name} state specification, flash_ev "
+                "must be a dict with two entries: "
+                "{PhysicsBase.StateSpecification.PT: <PT-flash>, "
+                f"PhysicsBase.StateSpecification.{self.state_spec.name}: "
+                f"<{self.state_spec.name}-flash>}}"
+            )
+            required_keys = (PhysicsBase.StateSpecification.PT, self.state_spec)
 
-            for key in required_keys:
-                assert self.flash_ev.get(key), (
-                    f"flash_ev is missing the {key.name}-flash entry "
-                    f"(PhysicsBase.StateSpecification.{key.name})"
-                )
+        for key in required_keys:
+            assert self.flash_ev.get(key), (
+                f"flash_ev is missing the {key.name}-flash entry "
+                f"(PhysicsBase.StateSpecification.{key.name})"
+            )
 
         # Check that all phases have a density and enthalpy/conductivity evaluator in case of thermal
         # and all mobile phases have a viscosity/diffusion/relperm evaluator

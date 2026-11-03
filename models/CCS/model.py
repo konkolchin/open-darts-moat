@@ -142,9 +142,10 @@ class Model(DartsModel):
         ax_origin = [1.0] + [epsilon] * nz
         if state_spec == PhysicsBase.StateSpecification.PT:
             ax_step.append(0.1)
+            ax_origin.append(0.0)
         elif state_spec == PhysicsBase.StateSpecification.PH:
             ax_step.append(10.)  # Enthalpy cell size [kJ/kmol].
-        ax_origin.append(0.0)
+            ax_origin.append(0.0)
         self.physics = EoSPhysics(components, phases, self.timer,
                                   axes_step=ax_step, axes_origin=ax_origin,
                                   epsilon_z=epsilon, state_spec=state_spec, cache=False,

@@ -92,7 +92,8 @@ class BlackOilProperties(PropertyContainer):
 
         self.clean_arrays()
         # two-phase flash - assume water phase is always present and water component last
-        xgo, V, pbub = self.flash_ev.evaluate(pressure, zc)
+        flash_key = self.state_spec if state_spec is None else state_spec
+        xgo, V, pbub = self.flash_ev[flash_key].evaluate(pressure, zc)
         for i in range(self.nph):
             self.x[i, i] = 1
 
