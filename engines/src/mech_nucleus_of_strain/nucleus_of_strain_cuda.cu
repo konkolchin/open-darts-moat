@@ -55,8 +55,8 @@ __device__ inline double pow_1_d(int i, int j, int k)
 // One thread per evaluation point; each thread loops over all prisms.
 
 __global__ void compute_geomech_kernel(
-    const double* __restrict__ coordinates,  // [3 * n_eval_points]  y,x,z interleaved
-    const double* __restrict__ prisms,       // [6 * n_prisms]       y1,y2,x1,x2,z2,z1
+    const double* __restrict__ coordinates,  // [3 * n_eval_points]  x,y,z interleaved
+    const double* __restrict__ prisms,       // [6 * n_prisms]       x1,x2,y1,y2,z2,z1
     const double* __restrict__ pressure,     // [n_prisms]
     const double* __restrict__ temperature,  // [n_prisms]
     double mult_p,
@@ -74,8 +74,8 @@ __global__ void compute_geomech_kernel(
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx >= n_eval_points) return;
 
-    double yp = coordinates[3 * idx + 0];
-    double xp = coordinates[3 * idx + 1];
+    double xp = coordinates[3 * idx + 0];
+    double yp = coordinates[3 * idx + 1];
     double zp_coord = coordinates[3 * idx + 2];
 
     double acc_ux_p = 0.0;
@@ -94,8 +94,8 @@ __global__ void compute_geomech_kernel(
         for (int i = 0; i < 2; i++) {
             for (int j = 0; j < 2; j++) {
                 for (int k = 0; k < 2; k++) {
-                    double y_prism = prism[1 - i];
-                    double x_prism = prism[3 - j];
+                    double x_prism = prism[1 - i];
+                    double y_prism = prism[3 - j];
                     double z_prism = prism[5 - k];
 
                     double Yv  = yp - y_prism;

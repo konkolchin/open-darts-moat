@@ -22,7 +22,8 @@ def gen_fault_msh_no_damage_zone(fault=False, mesh_dir='no_damage_zone', mesh_ro
                                  dip_degrees=DIP_DEGREES,
                                  domain_w=DOMAIN_W, domain_h=DOMAIN_H, layer_dy=LAYER_DY,
                                  reservoir_thickness=RESERVOIR_THICKNESS, fault_offset=FAULT_OFFSET,
-                                 depth_shift=DEPTH_SHIFT, mesh_lc=MESH_LC, *, bnd_tags, matrix_tags, fault_tag):
+                                 depth_shift=DEPTH_SHIFT, mesh_lc=MESH_LC, rsv_x_range=None, rsv_y_range=None, *,
+                                 bnd_tags, matrix_tags, fault_tag):
     """
     Generate the simulation mesh (fault=False) or its fault-tagged twin (fault=True).
 
@@ -49,6 +50,12 @@ def gen_fault_msh_no_damage_zone(fault=False, mesh_dir='no_damage_zone', mesh_ro
         are refined to 0.1 of it and the reservoir boundaries to 0.5, so lowering it
         refines everything, the fault included. The cell count grows roughly with its
         square: the 2D section is extruded in layers of fixed layer_dy.
+    :param rsv_x_range: (x1, x2) [m], a laterally limited reservoir: the reservoir layer is the
+        reservoir only between x1 and x2 and the overburden tag (seal) outside. Vertical lines at
+        x1 (in the left reservoir block) and x2 (in the right one) split the section, so the mesh
+        conforms to them; both must lie off the fault. None: the whole width.
+    :param rsv_y_range: (y1, y2) [m], the same along y: the extrusion is split at y1 and y2, which
+        must lie on the layer_dy layers. Both ranges together make a reservoir block.
     """
     gmsh.initialize()
     # redirect gmsh's own Info:/Warning: output to a .log file (written below) instead of
@@ -130,39 +137,88 @@ def gen_fault_msh_no_damage_zone(fault=False, mesh_dir='no_damage_zone', mesh_ro
     l7 = geo.addLine(p7, p8, tag=7)
     l8 = geo.addLine(p8, p1, tag=8)
 
-    l9 = geo.addLine(p3, p16, tag=9)
-    l10 = geo.addLine(p4, p18, tag=10)
-    l11 = geo.addLine(p8, p15, tag=11)
-    l12 = geo.addLine(p7, p17, tag=12)
     l13 = geo.addLine(p18, p17, tag=13)
     l14 = geo.addLine(p17, p16, tag=14)
     l15 = geo.addLine(p16, p15, tag=15)
     l16 = geo.addLine(p15, p20, tag=16)   # fault extension into deep (underburden)
     l17 = geo.addLine(p18, p19, tag=17)   # fault extension into shallow (overburden)
 
+    # the reservoir boundaries from the domain sides to the fault, as chains of lines: one line, or two
+    # split at the lateral reservoir end rsv_x_range (x2 in the right block, x1 in the left one)
+    if rsv_x_range is not None:
+        x1, x2 = (float(x) for x in rsv_x_range)
+        # the fault x over the left (D - a .. D + b) and the right (D - b .. D + a) reservoir blocks
+        left_fault_x = max(fault_x_at(D - a), fault_x_at(D + b))
+        right_fault_x = min(fault_x_at(D - b), fault_x_at(D + a))
+        if not (0.0 < x1 < left_fault_x and right_fault_x < x2 < W):
+            raise ValueError(f'rsv_x_range {rsv_x_range} must lie between the domain sides and the fault '
+                             f'(x1 < {left_fault_x:g} m, x2 > {right_fault_x:g} m)')
+        q9 = geo.addPoint(x2, 0, D + a, mult * lc)   # right block, bottom
+        q10 = geo.addPoint(x2, 0, D - b, mult * lc)  # right block, top
+        q11 = geo.addPoint(x1, 0, D + b, mult * lc)  # left block, bottom
+        q12 = geo.addPoint(x1, 0, D - a, mult * lc)  # left block, top
+        l9 = [geo.addLine(p3, q9, tag=9), geo.addLine(q9, p16)]
+        l10 = [geo.addLine(p4, q10, tag=10), geo.addLine(q10, p18)]
+        l11 = [geo.addLine(p8, q11, tag=11), geo.addLine(q11, p15)]
+        l12 = [geo.addLine(p7, q12, tag=12), geo.addLine(q12, p17)]
+        v_right = geo.addLine(q10, q9)  # the lateral reservoir ends
+        v_left = geo.addLine(q12, q11)
+    else:
+        l9 = [geo.addLine(p3, p16, tag=9)]
+        l10 = [geo.addLine(p4, p18, tag=10)]
+        l11 = [geo.addLine(p8, p15, tag=11)]
+        l12 = [geo.addLine(p7, p17, tag=12)]
+
+    def rev(chain):  # a chain of lines traversed backwards
+        return [-line for line in reversed(chain)]
+
     # Curve loops. cl5/cl6 are degenerate ([line, -line]) so the fault tip
     # lines l16/l17 get embedded INSIDE surfaces s1/s4 (buried fault tips).
-    cl1 = geo.addCurveLoop([l1, l2, l9, l15, -l11, l8], tag=1)
-    cl2 = geo.addCurveLoop([l3, l10, l13, l14, -l9], tag=2)
-    cl3 = geo.addCurveLoop([-l12, l7, l11, -l15, -l14], tag=3)
-    cl4 = geo.addCurveLoop([l4, l5, l6, l12, -l13, -l10], tag=4)
+    cl1 = geo.addCurveLoop([l1, l2] + l9 + [l15] + rev(l11) + [l8], tag=1)
+    cl4 = geo.addCurveLoop([l4, l5, l6] + l12 + [-l13] + rev(l10), tag=4)
     cl5 = geo.addCurveLoop([l16, -l16], tag=5)
     cl6 = geo.addCurveLoop([l17, -l17], tag=6)
 
     s1 = geo.addPlaneSurface([cl1, -cl5], tag=1)   # deep  -> underburden
-    s2 = geo.addPlaneSurface([cl2], tag=2)         # reservoir (deep side of fault)
-    s3 = geo.addPlaneSurface([cl3], tag=3)         # reservoir (shallow side of fault)
     s4 = geo.addPlaneSurface([cl4, -cl6], tag=4)   # shallow -> overburden
+    if rsv_x_range is None:
+        cl2 = geo.addCurveLoop([l3] + l10 + [l13, l14] + rev(l9), tag=2)
+        cl3 = geo.addCurveLoop(rev(l12) + [l7] + l11 + [-l15, -l14], tag=3)
+        s2 = geo.addPlaneSurface([cl2], tag=2)         # reservoir (deep side of fault)
+        s3 = geo.addPlaneSurface([cl3], tag=3)         # reservoir (shallow side of fault)
+        reservoir_surfaces, seal_surfaces = [s2, s3], []
+    else:
+        # each reservoir block split at its lateral end: the part at the fault stays reservoir, the
+        # part towards the domain side becomes seal
+        s2_out = geo.addPlaneSurface([geo.addCurveLoop([l3, l10[0], v_right, -l9[0]])])
+        s2 = geo.addPlaneSurface([geo.addCurveLoop([l10[1], l13, l14, -l9[1], -v_right])])
+        s3_out = geo.addPlaneSurface([geo.addCurveLoop([-l12[0], l7, l11[0], -v_left])])
+        s3 = geo.addPlaneSurface([geo.addCurveLoop([v_left, l11[1], -l15, -l14, -l12[1]])])
+        reservoir_surfaces, seal_surfaces = [s2, s3], [s2_out, s3_out]
+        print(f"reservoir laterally limited to x = {x1:g} .. {x2:g} m")
 
     geo.synchronize()
 
-    # --------- Extrude the section in +y with n_extrude layers ----------
-    surfaces_to_extrude = [s1, s2, s3, s4]
-    surface_extrusion_map = {}
-    for surf in surfaces_to_extrude:
-        extruded = geo.extrude([(2, surf)], 0, H, 0, [n_extrude], recombine=True)
-        surface_extrusion_map[surf] = extruded
+    # --------- Extrude the section in +y with layers of layer_dy ----------
+    # in segments split at the lateral reservoir ends along y, each starting from the y = y0 face of
+    # the last, so neighbouring segments share their faces
+    y_breaks = [0.0, H] if rsv_y_range is None else [0.0] + [float(y) for y in rsv_y_range] + [H]
+    surfaces_to_extrude = [s1] + reservoir_surfaces + [s4] + seal_surfaces  # the original order without the ranges
+    # volumes of every section surface, per y segment, and whether the segment is inside rsv_y_range
+    surface_volumes = {surf: [] for surf in surfaces_to_extrude}
+    start = {surf: surf for surf in surfaces_to_extrude}
+    for y0, y1 in zip(y_breaks[:-1], y_breaks[1:]):
+        n_layers = (y1 - y0) / layer_dy
+        if not 0 < y1 - y0 or abs(n_layers - round(n_layers)) > 1e-6:
+            raise ValueError(f'rsv_y_range {rsv_y_range} must lie inside (0, {H:g}) on the {layer_dy:g} m layers')
+        inside = rsv_y_range is None or (y0 >= rsv_y_range[0] - tol and y1 <= rsv_y_range[1] + tol)
+        for surf in surfaces_to_extrude:
+            extruded = geo.extrude([(2, start[surf])], 0, y1 - y0, 0, [int(round(n_layers))], recombine=True)
+            start[surf] = extruded[0][1]  # the far face, where the next segment starts
+            surface_volumes[surf].append((extruded[1][1], inside))
     geo.synchronize()
+    if rsv_y_range is not None:
+        print(f"reservoir laterally limited to y = {rsv_y_range[0]:g} .. {rsv_y_range[1]:g} m")
 
     all_surfaces = gmsh.model.getEntities(2)
 
@@ -211,7 +267,8 @@ def gen_fault_msh_no_damage_zone(fault=False, mesh_dir='no_damage_zone', mesh_ro
 
     # ------------------------------------------------------------
     # Identify internal reservoir horizontal surfaces (constant z at the
-    # damage-zone boundaries) so they are NOT mistaken for the fault.
+    # damage-zone boundaries), and the internal planes of constant x or y of
+    # a laterally limited reservoir, so they are NOT mistaken for the fault.
     # ------------------------------------------------------------
     boundary_surfaces = set(left_surfaces + right_surfaces + front_surfaces +
                             back_surfaces + top_surfaces + bottom_surfaces)
@@ -223,6 +280,10 @@ def gen_fault_msh_no_damage_zone(fault=False, mesh_dir='no_damage_zone', mesh_ro
         _, _, z_min, _, _, z_max = gmsh.model.getBoundingBox(dim, tag)
         if abs(z_min - z_max) < tol and any(abs(z_min - z) < tol for z in expected_z_levels):
             reservoir_hz_surfaces.append(tag)
+        # the lateral reservoir ends and the faces between the y segments: planes of constant x or y
+        x_min, y_min, _, x_max, y_max, _ = gmsh.model.getBoundingBox(dim, tag)
+        if abs(x_max - x_min) < tol or abs(y_max - y_min) < tol:
+            reservoir_hz_surfaces.append(tag)
 
     # Fault surfaces = internal, non-boundary, non-horizontal-reservoir surfaces.
     fault_surfaces = [tag for dim, tag in all_surfaces
@@ -233,20 +294,18 @@ def gen_fault_msh_no_damage_zone(fault=False, mesh_dir='no_damage_zone', mesh_ro
     # ------------------------------------------------------------
     # Volume physical groups (robust: read volumes from the extrusion map).
     #   s1 -> deep   (underburden),  s4 -> shallow (overburden)
-    #   s2, s3       -> reservoir
+    #   s2, s3       -> reservoir inside rsv_y_range, seal (overburden tag) outside it
+    #   the parts of the reservoir blocks outside rsv_x_range -> seal
     # ------------------------------------------------------------
-    def vol_of(surf):
-        for e in surface_extrusion_map[surf]:
-            if e[0] == 3:
-                return e[1]
-        return None
-
-    under_vol = vol_of(s1)
-    over_vol = vol_of(s4)
-    res_vols = [vol_of(s2), vol_of(s3)]
+    under_vol = [v for v, _ in surface_volumes[s1]]
+    over_vol = [v for v, _ in surface_volumes[s4]] + [v for s in seal_surfaces for v, _ in surface_volumes[s]]
+    res_vols = []
+    for s in reservoir_surfaces:
+        for v, inside in surface_volumes[s]:
+            (res_vols if inside else over_vol).append(v)
     gmsh.model.addPhysicalGroup(3, res_vols, tag=RESERVOIR, name="RESERVOIR")
-    gmsh.model.addPhysicalGroup(3, [over_vol], tag=OVERBURDEN, name="OVERBURDEN")
-    gmsh.model.addPhysicalGroup(3, [under_vol], tag=UNDERBURDEN, name="UNDERBURDEN")
+    gmsh.model.addPhysicalGroup(3, over_vol, tag=OVERBURDEN, name="OVERBURDEN")
+    gmsh.model.addPhysicalGroup(3, under_vol, tag=UNDERBURDEN, name="UNDERBURDEN")
 
     print(f"LEFT={left_surfaces} RIGHT={right_surfaces} "
           f"FRONT={front_surfaces} BACK={back_surfaces} "

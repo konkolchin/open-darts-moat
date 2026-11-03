@@ -30,7 +30,12 @@ class RockProps:
             self.compressibility = None  # [1/bar]
 
         if type_mech == 'thermoporoelasticity':  # THM
-            self.th_expn = None  # thermal expansion coefficient # [1/K] #TODO Linear?
+            # thermal expansion coefficient [1/K], multiplied by the stiffness C by the caller before set_reservoir:
+            # the mech_discretizer takes C:A [bar/K], A = th_expn * I, and does not apply C itself;
+            # for isotropic rock with linear th_expn, the user should set
+            #     th_expn = 3 * K_d * th_expn, since C:I = 3 * K_d * I,
+            # where K_d = λ + 2μ/3 is the drained bulk modulus of the rock skeleton and I the identity matrix
+            self.th_expn = None
 
     def get_permxyz(self):
         if self.perm is None:

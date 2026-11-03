@@ -72,6 +72,215 @@ def perforation_interval(centroids, candidate_ids, x, y, cell_lateral_size):
     return float(z.min()), float(z.max())
 
 
+def well_names_and_coords(idata):
+    """Names (PRD<k>, INJ<k>) and [X, Y, Z1, Z2] of the wells of a case (idata.other.wells_type)."""
+    o = idata.other
+    if o.wells_type == 'none':
+        return [], []
+    # producers and/or injectors, one of each kind unless the case lists more
+    prod_coords = getattr(o, 'prod_wells_coords', None) or [o.prod_well_coords]
+    inj_coords = getattr(o, 'inj_wells_coords', None) or [o.inj_well_coords]
+    if o.wells_type == 'prod':
+        inj_coords = []
+    elif o.wells_type == 'inj':
+        prod_coords = []
+    well_names = [f'PRD{k + 1}' for k in range(len(prod_coords))] + \
+                 [f'INJ{k + 1}' for k in range(len(inj_coords))]
+    return well_names, np.array(list(prod_coords) + list(inj_coords))
+
+
+def select_well_perforations(idata, centroids_3d, matrix_tags, cell_nodes, perm_diag):
+    """
+    Perforated cells and well indices of every well of the case.
+
+    Depends on the mesh only through its arguments, so the THM model (mech discretizer) and
+    the TH model (model_TH.py, TPFA discretizer) perforate the same cells with the same well
+    indices although they number the cells differently.
+
+    :param centroids_3d: (n_matrix, 3) cell centres.
+    :param matrix_tags: (n_matrix,) physical tag of every matrix cell.
+    :param cell_nodes: cell_nodes(cell_id) -> (n_pts, 3) node coordinates of the cell.
+    :param perm_diag: perm_diag(cell_id) -> (kxx, kyy, kzz) [mD].
+    :return: list of (well name, perforated cell ids sorted by depth, well indices).
+    """
+    well_names, well_coords = well_names_and_coords(idata)
+    print('well_coords:', well_coords)
+    print('centroids_mean depth:', centroids_3d[:, 2].mean())
+
+    step_z_perf = 1 # [m] should be smaller that cell dz
+
+    # Which cells a perforation may land in. Cases that tag their reservoir
+    # (damage_zone, no_*) say so through well_perforation_tags; the
+    # struct-like cases have one tag everywhere and define the reservoir by
+    # coordinates instead - the same box that gives those cells their
+    # reservoir properties in set_heterogeneous_props_by_interpolation. Either
+    # way a tiny centroid-distance difference cannot put a perforation into the
+    # over- or underburden.
+    o = idata.other
+    perforation_tags = getattr(o, 'well_perforation_tags', None)
+    if perforation_tags is not None:
+        candidate_ids = np.flatnonzero(np.isin(matrix_tags, perforation_tags))
+        if candidate_ids.size == 0:
+            raise ValueError(
+                f'No matrix cells found with well perforation tags {perforation_tags}'
+            )
+    else:
+        in_reservoir = (
+            (centroids_3d[:, 0] >= o.rsv_x1) & (centroids_3d[:, 0] <= o.rsv_x2)
+            & (centroids_3d[:, 1] >= o.rsv_y1) & (centroids_3d[:, 1] <= o.rsv_y2)
+            & (centroids_3d[:, 2] >= o.rsv_top) & (centroids_3d[:, 2] <= o.rsv_bottom)
+        )
+        candidate_ids = np.flatnonzero(in_reservoir)
+        if candidate_ids.size == 0:
+            raise ValueError('No matrix cells found inside the reservoir bounds')
+
+    wells = []
+    for i, coord in enumerate(well_coords): # process each well
+        # Depth range to perforate, taken from the mesh: the cells around this
+        # well's location, not a constant from the case. For a flat layer that
+        # reproduces rsv_top..rsv_bottom; where a fault juxtaposes the layer
+        # (homog, heter, ...) each well gets its own interval, ~200 m apart.
+        # lateral size of the cell nearest the well, so the column is selected in
+        # units of the local mesh rather than a hardcoded radius
+        lateral = np.hypot(centroids_3d[candidate_ids, 0] - coord[0],
+                           centroids_3d[candidate_ids, 1] - coord[1])
+        pts_near = cell_nodes(int(candidate_ids[lateral.argmin()]))
+        extent = pts_near.max(axis=0) - pts_near.min(axis=0)
+        z1, z2 = perforation_interval(centroids_3d, candidate_ids, coord[0], coord[1],
+                                      cell_lateral_size=0.5 * float(np.hypot(extent[0], extent[1])))
+        # The derived interval should be the reservoir at this well. Where the
+        # reservoir is one flat layer, that is rsv_top..rsv_bottom up to half a
+        # cell at each end (the interval runs between cell centres). A larger
+        # disagreement means the mesh and the case describe different things -
+        # wrong perforation tags, a stale mesh, or a well outside the reservoir -
+        # so say so rather than perforating silently in the wrong place.
+        # Faulted cases juxtapose the layer, so there the check does not apply.
+        if perforation_tags is None:
+            half_cell = 0.5 * float(extent[2])
+            for label, derived, expected in (('top', z1, o.rsv_top),
+                                             ('bottom', z2, o.rsv_bottom)):
+                if abs(derived - expected) > half_cell + step_z_perf:
+                    print(f'[WARN] well {well_names[i]}: perforation interval {label} '
+                          f'{derived:.1f} m is {derived - expected:.1f} m off the '
+                          f'reservoir {label} {expected:.1f} m (cell {extent[2]:.1f} m); '
+                          f'check the mesh, the reservoir bounds and the well location')
+        if coord[2] is not None and coord[3] is not None:
+            # a case may ask for less than the whole interval it crosses
+            z1, z2 = max(z1, coord[2]), min(z2, coord[3] + step_z_perf)
+        print(f'well {well_names[i]} perforation interval from the mesh: '
+              f'{z1:.1f} .. {z2:.1f} m')
+        z_points = np.arange(z1, z2, step_z_perf)
+        ids = set()
+        for z in z_points: # find a cell with the closest center
+            distances_sq = (
+                (centroids_3d[candidate_ids, 0] - coord[0]) ** 2
+                + (centroids_3d[candidate_ids, 1] - coord[1]) ** 2
+                + (centroids_3d[candidate_ids, 2] - z) ** 2
+            )
+            cell = candidate_ids[distances_sq.argmin()]
+            ids.add(int(cell))
+        ids_1 = list(ids)
+
+        # sort perforations by depth
+        perf_depths = centroids_3d[ids_1, 2]
+        perf_sorted_indices = np.argsort(perf_depths)
+        ids_1 = np.array(ids_1)[perf_sorted_indices]
+
+        well_indices = []
+        for cell_id in ids_1:
+            pts = cell_nodes(cell_id)
+            # Calculate well_index (very primitive way....):
+            rw = 0.0762 # m
+            # onstruct a right hexahedron around cell nodes
+            dx = np.max(pts, axis=0)[0] - np.min(pts, axis=0)[0]
+            dy = np.max(pts, axis=0)[1] - np.min(pts, axis=0)[1]
+            dz = np.max(pts, axis=0)[2] - np.min(pts, axis=0)[2]
+            mean_perm_xx, mean_perm_yy, mean_perm_zz = perm_diag(cell_id)
+            rp_z = 0.28 * np.sqrt((mean_perm_yy / mean_perm_xx) ** 0.5 * dx ** 2 +
+                                  (mean_perm_xx / mean_perm_yy) ** 0.5 * dy ** 2) / \
+                   ((mean_perm_xx / mean_perm_yy) ** 0.25 + (mean_perm_yy / mean_perm_xx) ** 0.25)
+            wi_x = 0.0
+            wi_y = 0.0
+            wi_z = 2 * np.pi * np.sqrt(mean_perm_xx * mean_perm_yy) * dz / np.log(rp_z / rw)
+            well_indices.append(np.sqrt(wi_x ** 2 + wi_y ** 2 + wi_z ** 2))
+        wells.append((well_names[i], ids_1, well_indices))
+    return wells
+
+
+def set_case_well_controls(physics, wells, well_cell_ids, initial_pressure, initial_temperature, idata):
+    """
+    Well controls of the case (idata.other.wctrl_type, well_rate / delta_p, delta_temp_inj), with
+    targets relative to the initial state of the first perforated cell of every well.
+    Shared by the THM and the TH model (model_TH.py).
+    """
+    thermal = idata.other.physics_type == 'single_phase_thermal'
+    for i, w in enumerate(wells):
+        p_cell = initial_pressure[well_cell_ids[i][0]] # from the first perforation of the current well
+        t_cell = initial_temperature[well_cell_ids[i][0]]
+
+        delta_temp_inj = idata.other.delta_temp_inj
+        delta_p = idata.other.delta_p
+        well_rate = idata.other.well_rate
+        wctrl_type = idata.other.wctrl_type
+
+        if 'PRD' in w.name:
+            target = p_cell - delta_p if wctrl_type == well_control_iface.BHP else well_rate
+            print('prod well', w.name, 'control', wctrl_type, 'target', fmt(target))
+            physics.set_well_controls(wctrl=w.control,
+                                      control_type=wctrl_type,
+                                      is_inj=False,
+                                      target=target)
+        elif 'INJ' in w.name:
+            inj = []
+            inj_temp = None
+            if thermal:
+                inj_temp = t_cell - delta_temp_inj
+            target = p_cell + delta_p if wctrl_type == well_control_iface.BHP else well_rate
+            print('inj well', w.name, 'control', wctrl_type, 'target ' + fmt(target), 'inj_temp = ' + fmt(inj_temp))
+            physics.set_well_controls(wctrl=w.control,
+                                      control_type=wctrl_type,
+                                      is_inj=True,
+                                      target=target,
+                                      inj_composition=inj,
+                                      inj_temp=inj_temp)
+
+
+def set_case_fluid_properties(property_container, physics_type):
+    """Fluid correlations of the case on top of the THMCModel.set_physics defaults; shared with model_TH.py."""
+    if physics_type == 'single_phase_thermal':
+        # MaoDuan2009 requires ABSOLUTE temperature in Kelvin; this model runs on a relative
+        # temperature scale with baseline 0 (OBL range -50..50). MaoDuan2009Shifted maps the
+        # model baseline T=0 to 373.15 K (assume 100 degrees C in the reservoir)
+        # so the correlation always sees a physical absolute temperature
+        # and returns a positive viscosity. See set_input_data() t_ref note.
+        components = property_container.components_name
+        property_container.viscosity_ev = dict([('wat', MaoDuan2009Shifted(components, t_abs0=373.15))])
+        property_container.density_ev = dict([('wat', DensityBasicTdep(dens0=1000))])
+
+
+def initial_state_depth_table(physics, idata, min_depth, max_depth, thermal):
+    """
+    Hydrostatic depth table of the initial state from p (and T) at the top, as
+    Initialize.solve_up_and_downwards computes it with the case's temperature gradient.
+    :return: (depths, {variable: values}) for set_initial_conditions_from_depth_table
+    """
+    boundary_state = {}
+    if thermal:
+        boundary_state['temperature'] = idata.initial.temperature_at_ref_depth
+    boundary_state['pressure'] = idata.initial.pressure_at_ref_depth
+    init = Initialize(physics=physics, algorithm='multilinear', is_barycentric=False)
+
+    nb = 100
+    nc = physics.nc
+    z = np.zeros((nb, nc))
+    z[:, 0] = 1 - idata.obl.zero  # liquid is below GOC
+    primary_specs = {var: z[:, i] for i, var in enumerate(physics.components[:-1])}
+    X = init.solve_up_and_downwards(depth_bottom=max_depth, depth_top=min_depth, depth_known=min_depth,
+                                    nb=nb, primary_specs=primary_specs, boundary_state=boundary_state,
+                                    dTdh=idata.initial.temperature_gradient).reshape((nb, physics.n_vars))
+    return init.depths, {var: X[:, i] for i, var in enumerate(physics.vars)}
+
+
 class Model(THMCModel):
     def __init__(self, model_folder, idata=None,
                  decouple_geomech=False, generate_mesh=False, dummy='no',
@@ -155,44 +364,12 @@ class Model(THMCModel):
 
     def set_physics(self):
         super().set_physics()
-        if self.physics_type == 'single_phase':
-            pass
-        elif self.physics_type == 'single_phase_thermal':
-            # pass
-            # MaoDuan2009 requires ABSOLUTE temperature in Kelvin; this model runs on a relative
-            # temperature scale with baseline 0 (OBL range -50..50). MaoDuan2009Shifted maps the
-            # model baseline T=0 to 373.15 K (assume 100 degrees C in the reservoir)
-            # so the correlation always sees a physical absolute temperature
-            # and returns a positive viscosity. See set_input_data() t_ref note.
-            components = self.physics.components
-            property_container = self.physics.property_containers[0]
-            property_container.viscosity_ev = dict([('wat', MaoDuan2009Shifted(components, t_abs0=373.15))])
-            property_container.density_ev = dict([('wat', DensityBasicTdep(dens0=1000))])
+        set_case_fluid_properties(self.physics.property_containers[0], self.physics_type)
         return
 
     def set_wells(self):
-        #return
         centroids_3d = np.array([np.array([c.values[0], c.values[1], c.values[2]]) for
                               c in self.reservoir.discr_mesh.centroids])[:self.reservoir.n_matrix]
-
-        if self.wells_type == 'none':
-            well_names = []
-            well_coords = []
-        elif self.wells_type == 'prod':  # one well (prod)
-            well_names = ['PRD1']
-            well_coords = np.array([self.idata.other.prod_well_coords])
-        elif self.wells_type == 'inj': # one well (inj)
-            well_names = ['INJ1']
-            well_coords = np.array([self.idata.other.inj_well_coords])
-        elif self.wells_type == 'doublet':# two wells (doublet)
-            well_names = ['PRD1', 'INJ1']
-            well_coords = np.array([self.idata.other.prod_well_coords, self.idata.other.inj_well_coords])
-
-        print('well_coords:', well_coords)
-        print('centroids_mean depth:', centroids_3d[:, 2].mean())
-
-        self.well_cell_ids = []
-
         nodes = np.array(self.reservoir.discr_mesh.nodes)
         elems = np.array(self.reservoir.discr_mesh.elems)
 
@@ -202,112 +379,20 @@ class Model(THMCModel):
                 cell.pts_offset:cell.pts_offset + cell.n_pts]
             return np.array([nodes[i].values for i in pt_ids])
 
-        step_z_perf = 1 # [m] should be smaller that cell dz
+        def perm_diag(cell_id):
+            perm = np.array(self.reservoir.discr.perms[cell_id].values)
+            return perm[0], perm[4], perm[8]
 
-        # Which cells a perforation may land in. Cases that tag their reservoir
-        # (damage_zone, no_*) say so through well_perforation_tags; the
-        # struct-like cases have one tag everywhere and define the reservoir by
-        # coordinates instead - the same box that gives those cells their
-        # reservoir properties in set_heterogeneous_props_by_interpolation. Either
-        # way a tiny centroid-distance difference cannot put a perforation into the
-        # over- or underburden.
-        o = self.idata.other
-        perforation_tags = getattr(o, 'well_perforation_tags', None)
-        if perforation_tags is not None:
-            matrix_tags = np.asarray(self.reservoir.tags[:self.reservoir.n_matrix])
-            candidate_ids = np.flatnonzero(np.isin(matrix_tags, perforation_tags))
-            if candidate_ids.size == 0:
-                raise ValueError(
-                    f'No matrix cells found with well perforation tags {perforation_tags}'
-                )
-        else:
-            in_reservoir = (
-                (centroids_3d[:, 0] >= o.rsv_x1) & (centroids_3d[:, 0] <= o.rsv_x2)
-                & (centroids_3d[:, 1] >= o.rsv_y1) & (centroids_3d[:, 1] <= o.rsv_y2)
-                & (centroids_3d[:, 2] >= o.rsv_top) & (centroids_3d[:, 2] <= o.rsv_bottom)
-            )
-            candidate_ids = np.flatnonzero(in_reservoir)
-            if candidate_ids.size == 0:
-                raise ValueError('No matrix cells found inside the reservoir bounds')
-
-        for i, coord in enumerate(well_coords): # process each well
-            # Depth range to perforate, taken from the mesh: the cells around this
-            # well's location, not a constant from the case. For a flat layer that
-            # reproduces rsv_top..rsv_bottom; where a fault juxtaposes the layer
-            # (homog, heter, ...) each well gets its own interval, ~200 m apart.
-            # lateral size of the cell nearest the well, so the column is selected in
-            # units of the local mesh rather than a hardcoded radius
-            lateral = np.hypot(centroids_3d[candidate_ids, 0] - coord[0],
-                               centroids_3d[candidate_ids, 1] - coord[1])
-            pts_near = cell_nodes(int(candidate_ids[lateral.argmin()]))
-            extent = pts_near.max(axis=0) - pts_near.min(axis=0)
-            z1, z2 = perforation_interval(centroids_3d, candidate_ids, coord[0], coord[1],
-                                          cell_lateral_size=0.5 * float(np.hypot(extent[0], extent[1])))
-            # The derived interval should be the reservoir at this well. Where the
-            # reservoir is one flat layer, that is rsv_top..rsv_bottom up to half a
-            # cell at each end (the interval runs between cell centres). A larger
-            # disagreement means the mesh and the case describe different things -
-            # wrong perforation tags, a stale mesh, or a well outside the reservoir -
-            # so say so rather than perforating silently in the wrong place.
-            # Faulted cases juxtapose the layer, so there the check does not apply.
-            if perforation_tags is None:
-                half_cell = 0.5 * float(extent[2])
-                for label, derived, expected in (('top', z1, o.rsv_top),
-                                                 ('bottom', z2, o.rsv_bottom)):
-                    if abs(derived - expected) > half_cell + step_z_perf:
-                        print(f'[WARN] well {well_names[i]}: perforation interval {label} '
-                              f'{derived:.1f} m is {derived - expected:.1f} m off the '
-                              f'reservoir {label} {expected:.1f} m (cell {extent[2]:.1f} m); '
-                              f'check the mesh, the reservoir bounds and the well location')
-            if coord[2] is not None and coord[3] is not None:
-                # a case may ask for less than the whole interval it crosses
-                z1, z2 = max(z1, coord[2]), min(z2, coord[3] + step_z_perf)
-            print(f'well {well_names[i]} perforation interval from the mesh: '
-                  f'{z1:.1f} .. {z2:.1f} m')
-            z_points = np.arange(z1, z2, step_z_perf)
-            ids = set()
-            for z in z_points: # find a cell with the closest center
-                distances_sq = (
-                    (centroids_3d[candidate_ids, 0] - coord[0]) ** 2
-                    + (centroids_3d[candidate_ids, 1] - coord[1]) ** 2
-                    + (centroids_3d[candidate_ids, 2] - z) ** 2
-                )
-                cell = candidate_ids[distances_sq.argmin()]
-                ids.add(int(cell))
-            ids_1 = list(ids)
-
-            # sort perforations by depth
-            perf_depths = centroids_3d[ids_1, 2]
-            perf_sorted_indices = np.argsort(perf_depths)
-            ids_1 = np.array(ids_1)[perf_sorted_indices]
-
-            self.well_cell_ids.append(ids_1)
-            # adding a well
-            self.reservoir.add_well(well_names[i])
-            # adding perforations
-            for cell_id in ids_1:
-                pts = cell_nodes(cell_id)
-                # Calculate well_index (very primitive way....):
-                rw = 0.0762 # m
-                # onstruct a right hexahedron around cell nodes
-                dx = np.max(pts, axis=0)[0] - np.min(pts, axis=0)[0]
-                dy = np.max(pts, axis=0)[1] - np.min(pts, axis=0)[1]
-                dz = np.max(pts, axis=0)[2] - np.min(pts, axis=0)[2]
-                perm = np.array(self.reservoir.discr.perms[cell_id].values)
-                mean_perm_xx = perm[0]
-                mean_perm_yy = perm[4]
-                mean_perm_zz = perm[8]
-                rp_z = 0.28 * np.sqrt((mean_perm_yy / mean_perm_xx) ** 0.5 * dx ** 2 +
-                                      (mean_perm_xx / mean_perm_yy) ** 0.5 * dy ** 2) / \
-                       ((mean_perm_xx / mean_perm_yy) ** 0.25 + (mean_perm_yy / mean_perm_xx) ** 0.25)
-                wi_x = 0.0
-                wi_y = 0.0
-                wi_z = 2 * np.pi * np.sqrt(mean_perm_xx * mean_perm_yy) * dz / np.log(rp_z / rw)
-                well_index = np.sqrt(wi_x ** 2 + wi_y ** 2 + wi_z ** 2)
-                # add perforation
+        matrix_tags = np.asarray(self.reservoir.tags[:self.reservoir.n_matrix])
+        self.well_cell_ids = []
+        for name, ids, wis in select_well_perforations(self.idata, centroids_3d, matrix_tags,
+                                                       cell_nodes, perm_diag):
+            self.well_cell_ids.append(ids)
+            self.reservoir.add_well(name)
+            for cell_id, well_index in zip(ids, wis):
                 self.reservoir.add_perforation(self.reservoir.wells[-1].name, res_cell_idx=cell_id,
                                                well_index=well_index, well_indexD=0., ms_epm=True, verbose=True)
-                print('well perf added to the cell', cell_id, 'with a center=', centroids_3d[cell_id], 'for the requested point=', centroids_3d[cell_id,:])
+                print('well perf added to the cell', cell_id, 'with a center=', centroids_3d[cell_id])
 
     def set_boundary_conditions(self): # for initial mechanical equilibrium initialization, wells are switched off
         for i, w in enumerate(self.reservoir.wells):
@@ -324,36 +409,8 @@ class Model(THMCModel):
         """
         # Takes care of well controls, argument of the function is (in case of bhp) the bhp pressure and (in case of
         # rate) water/oil rate:
-
-        for i, w in enumerate(self.reservoir.wells):
-            p_cell = self.initial_pressure[self.well_cell_ids[i][0]] # from the first perforation of the current well
-            t_cell = self.initial_temperature[self.well_cell_ids[i][0]]
-
-            delta_temp_inj = self.idata.other.delta_temp_inj
-            delta_p = self.idata.other.delta_p
-            well_rate = self.idata.other.well_rate
-            wctrl_type = self.idata.other.wctrl_type
-
-            if 'PRD' in w.name:
-                target = p_cell - delta_p if wctrl_type == well_control_iface.BHP else well_rate
-                print('prod well', w.name, 'control', wctrl_type, 'target', fmt(target))
-                self.physics.set_well_controls(wctrl=w.control,
-                                               control_type=wctrl_type,
-                                               is_inj=False,
-                                               target=target)
-            elif 'INJ' in w.name:
-                inj = []
-                inj_temp = None
-                if self.physics_type == 'single_phase_thermal':
-                    inj_temp = t_cell - delta_temp_inj
-                target = p_cell + delta_p if wctrl_type == well_control_iface.BHP else well_rate
-                print('inj well', w.name, 'control', wctrl_type, 'target ' + fmt(target), 'inj_temp = ' + fmt(inj_temp))
-                self.physics.set_well_controls(wctrl=w.control,
-                                               control_type=wctrl_type,
-                                               is_inj=True,
-                                               target=target,
-                                               inj_composition=inj,
-                                               inj_temp=inj_temp)
+        set_case_well_controls(self.physics, self.reservoir.wells, self.well_cell_ids,
+                               self.initial_pressure, self.initial_temperature, self.idata)
         return 0
 
     def shut_in_wells(self):
@@ -367,26 +424,10 @@ class Model(THMCModel):
 
         if True: # compute fluid equilibrium from given p,T at the surface
             # pressure gradient might vary as the density depends on the temperature
-            boundary_state = {}
-            if self.thermal:
-                boundary_state['temperature'] = self.idata.initial.temperature_at_ref_depth
-            boundary_state['pressure'] = self.idata.initial.pressure_at_ref_depth
-            init = Initialize(physics=self.physics, algorithm='multilinear',
-                              is_barycentric=False)
-
-            nb = 100
-            nc = self.physics.nc
-            z = np.zeros((nb, nc))
-            z[:, 0] = 1 - self.idata.obl.zero  # liquid is below GOC
-            primary_specs = {var: z[:, i] for i, var in enumerate(self.physics.components[:-1])}
-            # run initialization
-            min_depth = self.reservoir.depths.min()
-            max_depth = self.reservoir.depths.max()
-            X = init.solve_up_and_downwards(depth_bottom=max_depth, depth_top=min_depth, depth_known=min_depth,
-                           nb=nb, primary_specs=primary_specs, boundary_state=boundary_state,
-                           dTdh=self.idata.initial.temperature_gradient).reshape((nb, self.physics.n_vars))
-            input_distribution = {var: X[:, i] for i, var in enumerate(self.physics.vars)}
-            set_initial_conditions_from_depth_table(self=self.physics, mesh=self.reservoir.mesh, input_depth=init.depths,
+            input_depth, input_distribution = initial_state_depth_table(
+                self.physics, self.idata, min_depth=self.reservoir.depths.min(),
+                max_depth=self.reservoir.depths.max(), thermal=self.thermal)
+            set_initial_conditions_from_depth_table(self=self.physics, mesh=self.reservoir.mesh, input_depth=input_depth,
                                                                  input_distribution=input_distribution,
                                                                  input_displacement=self.reservoir.u_init,
                                                             depths=self.reservoir.depths[:self.reservoir.mesh.n_blocks])

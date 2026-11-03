@@ -145,6 +145,10 @@ def input_data_base(thermal=True):
     idata.other.points_xy = [[250., 250., '(250,250)']]
     idata.other.use_mesh_bounds_in_plot = False  # True: plot axes span the mesh; False: manual window around the reservoir
     idata.other.plot_slice_origin = None  # [x, y, z] the 2D slice plots pass through; None: the mesh center
+    # (min, max) windows of the THM slice plots that override the ones above: X of the XZ slice,
+    # depth of the XZ and YZ slices; None: as set by use_mesh_bounds_in_plot / the whole mesh depth
+    idata.other.plot_x_range = None
+    idata.other.plot_z_range = None
     # if False, plot_vtk skips the rsv_top/rsv_bottom reference lines: they assume a flat
     # reservoir, which is wrong to draw where a fault offsets it (see homog)
     idata.other.plot_rsv_lines = True
@@ -157,6 +161,11 @@ def input_data_base(thermal=True):
     # if True, run() post-processes the fault vtu files (FSP, Coulomb) and writes the
     # fault_plots; cases without a fault in the mesh have nothing to post-process
     idata.other.plot_fault = True
+    # pore pressure (and temperature) of a fault face in the fault output: 'permeable_side', the cell
+    # with the larger permeability (the reservoir where the fault juxtaposes it against a seal, whose
+    # mean with the seal would halve the depletion; the mean where both sides have the same
+    # permeability), or 'mean' of the cells on its two sides
+    idata.other.fault_pressure = 'permeable_side'
 
     # if True, the mechanics does not feed back into the flow: the porosity update is
     # switched off (reservoir.decouple_geomech), so pressure is unaffected by deformation.
@@ -185,6 +194,23 @@ def input_data_base(thermal=True):
     # [m] depth the equilibrium stress state is reported at (run(), see check_equil):
     # inside the reservoir interval, so it follows a case that moves the reservoir
     idata.other.check_stress_depth = 2200.0
+
+    # initial stress the fault output and the *_geo vtk fields start from (notes/initial_stresses_heter.md):
+    # 'equilibrium', the stress of the equilibration step under gravity, or 'k0', a laterally uniform
+    # state prescribed from the overburden weight (check_equil.geostatic_stress) to which the
+    # THM-induced change since step 0 is added. In 'k0' the mechanics runs without gravity and in
+    # equilibrium at u = 0 (main.set_k0_initial_force), so the engine solves for the change from that
+    # state. The equilibration step runs in both modes.
+    idata.other.initial_stress = 'equilibrium'
+    # parameters of 'k0': horizontal-to-vertical effective stress ratios kx, ky and the
+    # biot coefficient they are applied with, one value each for the whole domain. None: K0 =
+    # nu/(1-nu) and the biot of the first matrix tag (the reservoir). Sv is integrated down the
+    # column at equil_column_xy.
+    # k_tags: {matrix tag: K} for both horizontal directions, a K0 per lithology in place of
+    # kx, ky in the cells of those tags. The jump of sigma_h where tags with different K face each
+    # other across the fault is out of balance; the equilibration step solves for it elastically
+    # (main.set_k0_initial_force) and the output keeps that correction.
+    idata.other.geostatic = dict(kx=None, ky=None, biot=None, k_tags=None)
 
     _set_obl(idata)
     return idata
@@ -248,6 +274,9 @@ def set_single_y_layer(idata):
     y_mid = idata.other.domain_h / 2.
     idata.other.inj_well_coords[1] = y_mid
     idata.other.prod_well_coords[1] = y_mid
+    for wells in ('inj_wells_coords', 'prod_wells_coords'):  # a case listing several wells of a kind
+        for coords in getattr(idata.other, wells, None) or []:
+            coords[1] = y_mid
     if idata.other.plot_slice_origin is not None:
         idata.other.plot_slice_origin[1] = y_mid
     if idata.other.equil_column_xy is not None:
@@ -629,5 +658,9 @@ def input_data_struct_like(model_folder, thermal):
     idata.other.nx, idata.other.ny, idata.other.nz = parse_structured_dims(model_folder)
     # [m] node coordinates of the generated box mesh along x, y, z (sizes nx+1, ny+1, nz+1)
     idata.other.Xc, idata.other.Yc, idata.other.Zc = get_structured_mesh_coordinates(idata)
+    # [m] vertical fault in the YZ plane for the fault output (mesh_fault.msh, fault<N>.vtu); it is
+    # made of existing faces, so it lies on the node plane of Xc nearest to this x on its -x side
+    # (Xc has no plane at 0: the wells there sit in the middle of a cell); None: no fault
+    idata.other.fault_x = 0.0
 
     return idata

@@ -1,5 +1,6 @@
 import numpy as np
 from cases.base import (
+    base_HM,
     base_THM,
     set_zero_rate,
     set_depth_shift,
@@ -18,7 +19,11 @@ def homog():
     # Homogeneous geomechanical properties (E, nu, Biot, thermal expansion) only: porosity,
     # permeability and the thermal properties differ between the reservoir and the over- and
     # underburden (per mesh tag, below). heter adds heterogeneous geomechanical properties.
-    idata = base_THM()
+    return _homog(base_THM())
+
+
+def _homog(idata):
+    # the homog geometry, wells and rock on top of a base: base_THM (homog) or base_HM
 
     # override permeability (default is 10 mD)
     #idata.rock.permx = idata.rock.permy = idata.rock.permz = 1000.0  # [mD]
@@ -56,21 +61,22 @@ def homog():
     _set_wells(idata)
     _set_mesh_tags(idata)
 
-    # wells on different sides of the fault (the fault crosses z = 2500 m at x = domain_w / 2, dipping 60 deg):
-    # injector well_offset west and producer well_offset east of it, both at the middle of the domain in y.
+    # both wells on the west side of the fault (the fault crosses z = 2500 m at x = domain_w / 2), at the
+    # same x and 1 km apart along y: producer well_dy south and injector well_dy north of the domain middle.
     # The fault offsets the reservoir layer (tag 99991): it spans z ~ 2450..2750 m west of the fault and
     # z ~ 2250..2550 m east of it. Both wells request the depth range 2000..3000 m; since perforations are
-    # restricted to the reservoir tag, each well is perforated over the whole local reservoir layer.
+    # restricted to the reservoir tag, each well is perforated over the whole west reservoir layer.
     x_fault, y_mid = idata.other.domain_w / 2., idata.other.domain_h / 2.
-    well_offset = 500.  # [m] horizontal distance of each well from the fault at mid-depth (wells 1 km apart)
-    idata.other.inj_well_coords = [x_fault - well_offset, y_mid, 2000., 3000.]  # [X, Y, Z1, Z2]
-    idata.other.prod_well_coords = [x_fault + well_offset, y_mid, 2000., 3000.]  # [X, Y, Z1, Z2]
+    well_offset = 500.  # [m] horizontal distance of the wells from the fault at mid-depth
+    well_dy = 500.      # [m] y distance of each well from the domain middle
+    idata.other.inj_well_coords = [x_fault - well_offset, y_mid + well_dy, 2000., 3000.]  # [X, Y, Z1, Z2]
+    idata.other.prod_well_coords = [x_fault - well_offset, y_mid - well_dy, 2000., 3000.]  # [X, Y, Z1, Z2]
     idata.other.well_perforation_tags = (99991,)  # perforate the reservoir tag only
 
     idata.other.points_xy = []  # no black reference line
     idata.other.use_mesh_bounds_in_plot = True  # plot axes span the whole mesh
-    # 2D slices through the well row at the injector depth: the XZ slice shows both wells and the fault.
-    # y_mid lies on a boundary of the layer_dy-long mesh layers; the perforations take the layer below it.
+    # 2D slices through the well column at the injector depth: the YZ slice shows both wells, the XZ slice
+    # the fault between them. y_mid lies on a boundary of the layer_dy-long mesh layers.
     idata.other.plot_slice_origin = [x_fault - well_offset, y_mid - idata.other.layer_dy / 2., 2575.]
 
     idata.other.set_props_by_tags = True  # rock props below are per matrix tag, in matrix_tags order
@@ -104,13 +110,46 @@ def homog():
 
     idata.other.check_equil = True  # K0 check of the stress state after the equilibration step
     # column for the K0 equil-vs-analytic check: 10% in from the west boundary, clear
-    # of the fault trace (at x = domain_w / 2) and the wells (at x_fault +- well_offset)
+    # of the fault trace (at x = domain_w / 2) and the wells (at x_fault - well_offset)
     idata.other.equil_column_xy = (0.1 * idata.other.domain_w, 0.5 * idata.other.domain_h)
 
     # the fault offsets the reservoir layer, so a flat rsv_top/rsv_bottom line is wrong here
     idata.other.plot_rsv_lines = False
 
     return idata
+
+
+def homog_k0():
+    # homog with the mechanics started from the prescribed K0 stress, without gravity in the
+    # momentum balance (main.set_k0_initial_force), instead of the equilibration under gravity
+    idata = homog()
+    idata.other.initial_stress = 'k0'
+    # the equilibrium check compares the engine stress with the K0 solution, and here the engine
+    # stress is the change from the prescribed state (tot_stress_geo is the full one)
+    idata.other.check_equil = False
+    return idata
+
+
+def homog_wells_west_x():
+    # homog with both wells west of the fault on one line along x at the middle of the domain in y:
+    # producer farthest west, then the injector well_offset from the fault, then the fault (where homog has it).
+    # Both are perforated over the west reservoir block (z ~ 2450..2750 m).
+    idata = homog()
+    x_fault, y_mid = idata.other.domain_w / 2., idata.other.domain_h / 2.
+    well_offset = 500.    # [m] horizontal distance of the injector from the fault at mid-depth
+    well_spacing = 1000.  # [m] producer - injector distance along x
+    idata.other.inj_well_coords = [x_fault - well_offset, y_mid, 2000., 3000.]  # [X, Y, Z1, Z2]
+    idata.other.prod_well_coords = [x_fault - well_offset - well_spacing, y_mid, 2000., 3000.]  # [X, Y, Z1, Z2]
+    # y_mid lies on a boundary of the layer_dy-long mesh layers; the XZ slice through the middle of the
+    # layer the wells perforate shows both wells and the fault
+    idata.other.plot_slice_origin = [x_fault - well_offset, y_mid - idata.other.layer_dy / 2., 2575.]
+    return idata
+
+
+def homog_wells_west_x_2D():
+    # homog_wells_west_x on a single y layer (quasi plane strain); the wells stay at their x
+    return set_single_y_layer(homog_wells_west_x())
+
 
 def homog_zero_rate():
     # homog with the wells shut in (rate 0): checks the initial state, nothing should change
@@ -141,17 +180,17 @@ def homog_offset0():
     idata.other.fault_offset = 0.0
     return idata
 
-def homog_offset0_1layer():
+def homog_offset0_2D():
     # homog_offset0 on a single y layer, at the usual lc. ~4.4 k cells
     # against 88 k, so it runs in minutes - the coarse reference for the lc50 case below.
     return set_single_y_layer(homog_offset0())
 
 
-def homog_offset0_1layer_lc50():
-    # as _1layer but with the cross-section refined, lc 400 -> 50 m. Cells cost ~lc^-2, so
+def homog_offset0_2D_lc50():
+    # as _2D but with the cross-section refined, lc 400 -> 50 m. Cells cost ~lc^-2, so
     # this is 5 M on the full 10 km domain (more memory than a workstation has) and ~250 k
     # on the single layer, which is what makes the refinement affordable.
-    idata = homog_offset0_1layer()
+    idata = homog_offset0_2D()
     idata.other.mesh_lc = 50.0
     return idata
 
@@ -165,6 +204,152 @@ def homog_offset0_dip80_biot07():
     idata = homog_offset0_dip80()
     idata.rock.biot = 0.7
     recompute_rock_derived(idata)
+    return idata
+
+def homog_vertical_hex():
+    # homog with a vertical fault on a hexahedral mesh (gen_fault_msh_vertical_hex, see
+    # main.generate_unstructured_mesh); the reservoir, the offset and the wells are those of homog
+    idata = homog()
+    idata.other.mesh_generator = 'vertical_hex'
+    idata.other.fault_dip = 90.0
+    return idata
+
+def homog_vertical_hex_check_analytical():
+    # isothermal homog_vertical_hex for the poroelastic uniaxial-strain formula: two producers, 500 m
+    # east (PRD1, the homog producer) and 500 m west (PRD2) of the fault, one in each offset reservoir
+    # block, under BHP control (initial pressure - delta_p) for 10 years (base_HM). The reservoir covers the whole domain, which with the roller sides is a
+    # laterally infinite layer; with 1000 mD in it and an impermeable surrounding its pressure change
+    # becomes nearly uniform on both sides of the fault (they connect where the offset layers overlap).
+    idata = _check_analytical(_homog(base_HM()))
+    idata.other.mesh_generator = 'vertical_hex'
+    idata.other.fault_dip = 90.0
+    return idata
+
+def _check_analytical(idata):
+    # the wells and the rock of the check_analytical cases on top of _homog(base_HM()): two producers
+    # mirrored across the fault under BHP control, 1000 mD in the reservoir, impermeable around it
+    idata.other.wells_type = 'prod'
+    x_fault = idata.other.domain_w / 2.
+    east, west = list(idata.other.prod_well_coords), list(idata.other.prod_well_coords)
+    west[0] = 2 * x_fault - east[0]  # mirrored across the fault
+    idata.other.prod_wells_coords = [east, west]
+    # [bar] the BHP target is taken from the pressure of the shallowest perforation, ~225 bar here
+    # (2270 m), so a drawdown above that would ask for a negative BHP
+    idata.other.bhp_delta_p = idata.other.delta_p = 200.0
+    perm = np.array([1000.0, 1e-6, 1e-6])  # [mD] reservoir, overburden, underburden; isotropic
+    idata.rock.permx = idata.rock.permy = idata.rock.permz = perm
+    idata.rock.perm_non_rsv = 1e-6  # [mD]
+    return idata
+
+def homog_vertical_hex_check_analytical_2D():
+    # homog_vertical_hex_check_analytical on a single y layer (layer_dy, roller y faces: plane
+    # strain), the wells at the middle of the layer. A single layer is cheap, so the section is refined:
+    # 5x finer x cells at the fault (gen_fault_msh_vertical_hex: x_refine) and 5x finer z cells everywhere
+    idata = set_single_y_layer(homog_vertical_hex_check_analytical())
+    idata.other.mesh_x_refine = 5.0
+    idata.other.mesh_z_refine = 5.0
+    idata.other.bhp_delta_p = idata.other.delta_p = 200.0
+    idata.rock.nu = 0.15
+    # the stiffness, compressibility and K0 the elastic constants give
+    recompute_rock_derived(idata)
+    return idata
+
+def homog_vertical_hex_check_analytical_limited_2D():
+    # homog_vertical_hex_check_analytical_2D with a laterally limited reservoir: the reservoir layer is
+    # reservoir (1000 mD) only for 4000 < x < 6000 m, around the fault at 5000 m, and seal outside
+    # (gen_fault_msh_vertical_hex: rsv_x_range); the producers at x = 4500 / 5500 m stay inside
+    idata = homog_vertical_hex_check_analytical_2D()
+    idata.other.rsv_x_range = (4000., 6000.)  # [m]
+    idata.other.rsv_x1, idata.other.rsv_x2 = idata.other.rsv_x_range  # the reservoir sides drawn in the plots
+    return idata
+
+def homog_vertical_hex_check_analytical_limited():
+    # 3D counterpart of homog_vertical_hex_check_analytical_limited_2D: the whole homog domain (10 x 10 km),
+    # the reservoir (1000 mD) only in the 2 x 2 km block 4000 < x, y < 6000 m around the fault and the
+    # producers, seal around it (gen_fault_msh_vertical_hex: rsv_x_range, rsv_y_range). nu as in the 2D case;
+    # z cells as in the 2D case; mesh_y_refine = 5 would refine the y layers to 100 m across the block,
+    # graded to 500 m towards the y sides (805 k cells together with the z refinement)
+    idata = homog_vertical_hex_check_analytical()
+    idata.rock.nu = 0.15
+    recompute_rock_derived(idata)
+    idata.other.rsv_x_range = idata.other.rsv_y_range = (4000., 6000.)  # [m]
+    #idata.other.mesh_y_refine = 5.0
+    idata.other.mesh_z_refine = 5.0  # z cells as in the 2D case (~8 m over the fault depth range)
+    idata.other.mesh_x_fault_cells = (2, 5.0)  # two 5 m columns on each side of the fault, the fault traction from them
+    idata.other.mesh_x_rsv_cells = (2, 5.0)  # and on each side of the reservoir x boundaries (rsv_x_range)
+    idata.other.plot_wells = False  # no well lines in the 2D slices
+    # the THM slices zoomed around the reservoir block and the fault
+    idata.other.plot_x_range, idata.other.plot_z_range = (3000., 7000.), (1500., 3500.)
+    # the nucleus-of-strain slices cover the whole mesh as the THM ones, on a grid fine enough for the 300 m reservoir
+    idata.other.proxy_plot_use_mesh_bounds = True
+    idata.other.proxy_plot_nx, idata.other.proxy_plot_nz = 201, 101
+    # the reservoir sides drawn in the plots
+    idata.other.rsv_x1, idata.other.rsv_x2 = idata.other.rsv_x_range
+    idata.other.rsv_y1, idata.other.rsv_y2 = idata.other.rsv_y_range
+    return idata
+
+def homog_vertical_hex_check_analytical_limited_nu025():
+    # homog_vertical_hex_check_analytical_limited with nu = 0.25 (the base.py value) instead of 0.15
+    idata = homog_vertical_hex_check_analytical_limited()
+    idata.rock.nu = 0.25
+    recompute_rock_derived(idata)
+    return idata
+
+def homog_vertical_hex_check_analytical_limited_offset0():
+    # homog_vertical_hex_check_analytical_limited without the fault offset: the reservoir faces reservoir
+    # along its whole thickness, no juxtaposition against the seal
+    idata = homog_vertical_hex_check_analytical_limited()
+    idata.other.fault_offset = 0.0
+    return idata
+
+def homog_vertical_hex_check_analytical_limited_offset0_6km():
+    # homog_vertical_hex_check_analytical_limited_offset0 with the reservoir block 6 x 6 km (2000 < x, y < 8000 m)
+    # instead of 2 x 2 km, 2 km from the roller sides
+    idata = homog_vertical_hex_check_analytical_limited_offset0()
+    idata.other.rsv_x_range = idata.other.rsv_y_range = (2000., 8000.)  # [m]
+    idata.other.rsv_x1, idata.other.rsv_x2 = idata.other.rsv_x_range
+    idata.other.rsv_y1, idata.other.rsv_y2 = idata.other.rsv_y_range
+    return idata
+
+def homog_vertical_hex_check_analytical_offset0_full():
+    # homog_vertical_hex_check_analytical_limited_offset0 with the reservoir over the whole 10 x 10 km domain: with the
+    # roller sides a laterally infinite layer, the setting of the uniaxial-strain formula
+    idata = homog_vertical_hex_check_analytical_limited_offset0()
+    idata.other.rsv_x_range = idata.other.rsv_y_range = None
+    w = idata.other.domain_w
+    idata.other.rsv_x1, idata.other.rsv_x2 = idata.other.rsv_y1, idata.other.rsv_y2 = -w, w  # as _set_reservoir_bounds
+    idata.other.mesh_x_rsv_cells = None
+    return idata
+
+def homog_check_analytical_limited():
+    # homog_vertical_hex_check_analytical_limited on the homog mesh (gen_fault_msh_no_damage_zone): the
+    # fault dips (fault_dip of base.py) instead of being vertical. Isothermal, two producers mirrored across
+    # the fault, the reservoir (1000 mD) only in the 2 x 2 km block 4000 < x, y < 6000 m, seal around it.
+    # The fault x moves by (reservoir depth - 2500 m) / tan(dip) from x = 5000 m, < 50 m at 80 degrees
+    idata = _check_analytical(_homog(base_HM()))
+    idata.rock.nu = 0.15
+    recompute_rock_derived(idata)
+    idata.other.rsv_x_range = idata.other.rsv_y_range = (4000., 6000.)  # [m]
+    # the reservoir sides drawn in the plots
+    idata.other.rsv_x1, idata.other.rsv_x2 = idata.other.rsv_x_range
+    idata.other.rsv_y1, idata.other.rsv_y2 = idata.other.rsv_y_range
+    return idata
+
+def homog_vertical_hex_check_analytical_inj_2D():
+    # homog_vertical_hex_check_analytical_2D with injectors (INJ1, INJ2) instead of the producers,
+    # at the same places: BHP initial pressure + delta_p, so dp = +15 MPa
+    idata = homog_vertical_hex_check_analytical_2D()
+    idata.other.wells_type = 'inj'
+    idata.other.inj_wells_coords = [list(coords) for coords in idata.other.prod_wells_coords]
+    idata.other.inj_well_coords = list(idata.other.inj_wells_coords[0])
+    # [bar] the normal stress on the fault grows by ~0.6 dp only, so the effective normal stress drops by
+    # ~0.4 dp; with 200 bar it became negative (an opened fault) along the reservoir contact
+    idata.other.bhp_delta_p = idata.other.delta_p = 150.0
+    return idata
+
+def homog_vertical_hex_offset0():
+    idata = homog_vertical_hex()
+    idata.other.fault_offset = 0.0
     return idata
 
 def homog_offset0_dip89():

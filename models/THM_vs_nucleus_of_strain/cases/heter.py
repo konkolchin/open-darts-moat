@@ -1,6 +1,6 @@
 import numpy as np
 from cases.homog import *
-from cases.base import recompute_rock_derived
+from cases.base import recompute_rock_derived, set_single_y_layer, set_zero_rate
 
 
 def heter():
@@ -32,6 +32,56 @@ def heter():
     # the geometry is the homog one, but the mesh folder follows the case name so a later
     # geometry change here cannot silently reuse the homog mesh
 
+    # the equilibration under gravity shears the fault where the sand and shale columns face each
+    # other, since each wants its own uniaxial-strain state (notes/initial_stresses_heter.md); start
+    # from the prescribed K0 state instead, one K and biot from the reservoir, with the mechanics
+    # gravity off (main.set_k0_initial_force)
+    idata.other.initial_stress = 'k0'
+    # the engine stress is the change from the prescribed state, see homog_k0
+    idata.other.check_equil = False
+
+    return idata
+
+
+def heter_equilibrium():
+    # heter with the initial stress of the equilibration step under gravity, to compare against the
+    # prescribed K0 one
+    idata = heter()
+    idata.other.initial_stress = 'equilibrium'
+    idata.other.check_equil = True  # the engine stress is the full one here
+    return idata
+
+
+def heter_k0():
+    # heter itself, the prescribed K0 stress with one K for the whole domain, under the name the
+    # initial-stress comparison uses next to heter_equilibrium, homog_k0 and heter_k0_layers
+    return heter()
+
+
+def heter_k0_layers():
+    # heter_k0 with a K0 per lithology, nu/(1-nu) of each: sand 0.25, shale 1/3. The sigma_h jump
+    # across the fault where the reservoir faces the shale is balanced by the equilibration step.
+    idata = heter_k0()
+    idata.other.geostatic = dict(idata.other.geostatic,
+                                 k_tags={tag: float(nu / (1. - nu)) for tag, nu in zip(idata.other.matrix_tags, idata.rock.nu)})
+    return idata
+
+
+def heter_k0_layers_04_05():
+    # heter_k0_layers with K0 = 0.4 in the sand and 0.5 in the shale
+    idata = heter_k0()
+    sand, over, under = idata.other.matrix_tags
+    idata.other.geostatic = dict(idata.other.geostatic, k_tags={sand: 0.4, over: 0.5, under: 0.5})
+    return idata
+
+
+def heter_zero_rate_2D():
+    # heter (prescribed K0 state) on a single y layer with the wells shut in, for 1000 years: checks that the
+    # initial state stays put. With no wells, any displacement or stress change since step 0 comes
+    # from the pressure and temperature fields relaxing on their own.
+    idata = set_single_y_layer(set_zero_rate(heter()))
+    idata.other.runtime_years = 1000.
+    idata.other.report_step = 50. * 365.25  # [days]
     return idata
 
 

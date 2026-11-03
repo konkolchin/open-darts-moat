@@ -48,7 +48,7 @@ target_link_libraries(engines_global
     linear_solvers
 )
 
-if (CUDA)
+if (OPENDARTS_CUDA)
   target_link_libraries(engines_global
     PUBLIC
       CUDA::cudart
@@ -343,7 +343,7 @@ set(OD_ENGINES_ENGINES_PUBLIC_HEADER_FILES
 # This is always a static library since we wish to use it internally only
 add_library(engines_engines OBJECT "")
 
-if (CUDA)
+if (OPENDARTS_CUDA)
   set_source_files_properties(
     ${CMAKE_CURRENT_SOURCE_DIR}/engine_base_gpu.cpp
 

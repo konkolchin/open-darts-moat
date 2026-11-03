@@ -465,16 +465,22 @@ def plot_vtk_pyvista(output_dir, idata, contour=False, tstep_to_plot=-1, use_mes
     # it (e.g. homog), which idata.other.plot_rsv_lines = False signals
     rsv_lines_z = [rsv_top, rsv_bottom] if getattr(idata.other, 'plot_rsv_lines', True) else []
     rsv_xy = idata.other.rsv_xy
-    prod_well = list(getattr(idata.other, 'prod_well_coords', []))  # [x, y, z1, z2]
-    inj_well = list(getattr(idata.other, 'inj_well_coords', []))
+    # only the wells of wells_type: a case may keep the coordinates of a well it does not have
+    # (the doublet of input_data_base stays in idata when base_HM switches to one injector)
+    wells_type = getattr(idata.other, 'wells_type', 'doublet')
+    prod_well = list(getattr(idata.other, 'prod_well_coords', []) if wells_type in ('prod', 'doublet') else [])  # [x, y, z1, z2]
+    inj_well = list(getattr(idata.other, 'inj_well_coords', []) if wells_type in ('inj', 'doublet') else [])
 
-    # X positions / colors of well marker lines (only the wells that exist)
+    # X positions / colors of well marker lines (only the wells that exist); a case may list
+    # several wells of a kind (prod_wells_coords / inj_wells_coords), prod_well / inj_well are the first
     well_markers = []  # (x_well, color)
     if getattr(idata.other, 'plot_wells', True):
         if prod_well:
-            well_markers.append((prod_well[0], 'red'))
+            for well in getattr(idata.other, 'prod_wells_coords', None) or [prod_well]:
+                well_markers.append((well[0], 'red'))
         if inj_well:
-            well_markers.append((inj_well[0], 'cyan'))
+            for well in getattr(idata.other, 'inj_wells_coords', None) or [inj_well]:
+                well_markers.append((well[0], 'cyan'))
     # domain center = midpoint between wells (used for the central reference line and 1D 'center' profile)
     well_xs = [w[0] for w in (prod_well, inj_well) if w]
     center_x = float(np.mean(well_xs)) if well_xs else 0.0
@@ -491,10 +497,13 @@ def plot_vtk_pyvista(output_dir, idata, contour=False, tstep_to_plot=-1, use_mes
         x_plot_min, x_plot_max = block.bounds[0] - x_margin, block.bounds[1] + x_margin
     else:
         x_plot_min, x_plot_max = -rsv_xy_plot_bnd, rsv_xy_plot_bnd
+    if getattr(idata.other, 'plot_x_range', None) is not None:
+        x_plot_min, x_plot_max = idata.other.plot_x_range
+    z_plot_min, z_plot_max = getattr(idata.other, 'plot_z_range', None) or block.bounds[4:6]
 
     print('mesh bounds:', [round(b, 1) for b in block.bounds])  # [xmin,xmax,ymin,ymax,zmin,zmax]
     print('plot bounds: X', round(x_plot_min, 1), round(x_plot_max, 1),
-          'Z', round(block.bounds[4], 1), round(block.bounds[5], 1))
+          'Z', round(z_plot_min, 1), round(z_plot_max, 1))
     origin = list(block.center) if slice_origin is None else [float(v) for v in slice_origin]
     print('slice origin:', [round(v, 1) for v in origin])
 
@@ -524,12 +533,12 @@ def plot_vtk_pyvista(output_dir, idata, contour=False, tstep_to_plot=-1, use_mes
             y_bnd = max(abs(block.bounds[2]), abs(block.bounds[3]))
             slice_plane = slice_plane.clip_box(
                 bounds=[x_plot_min, x_plot_max, -y_bnd, y_bnd,
-                        block.bounds[4], block.bounds[5]], invert=False)
+                        z_plot_min, z_plot_max], invert=False)
 
             xmin_blk = x_plot_min
             xmax_blk = x_plot_max
-            zmin_blk = block.bounds[4]
-            zmax_blk = block.bounds[5]
+            zmin_blk = z_plot_min
+            zmax_blk = z_plot_max
             y_slice = origin[1]
             out_png = os.path.join(output_dir_plots, arr_name_plot + "_slice_xz.png")
 
@@ -667,6 +676,10 @@ def plot_vtk_pyvista(output_dir, idata, contour=False, tstep_to_plot=-1, use_mes
             if plane_name not in slices:
                 continue
             other_slice = block.slice(normal=normal, origin=origin)
+            if depth_axis:  # the depth window of the XZ slice
+                b = block.bounds
+                other_slice = other_slice.clip_box(bounds=[b[0], b[1], b[2], b[3], z_plot_min, z_plot_max],
+                                                   invert=False)
             if tensor:
                 other_slice[arr_name_plot] = other_slice[arr_name][:, component_index] * scale
             else:
@@ -836,6 +849,10 @@ def plot_vtk_pyvista(output_dir, idata, contour=False, tstep_to_plot=-1, use_mes
                     reader.set_active_time_value(reader.time_values[t_idx])
                     mesh_t = reader.read()
                     block_t = mesh_t[0] if isinstance(mesh_t, pv.MultiBlock) else mesh_t
+                    # the arrays are cell data: probing them directly returns the value of whichever cell the
+                    # locator finds, which flips between the two neighbours when the line runs along a cell face;
+                    # point data interpolates between them instead
+                    block_t = block_t.cell_data_to_point_data()
                     sampled = block_t.sample_over_line(pointa=p0, pointb=p1, resolution=sample_resolution)
                     z = sampled.points[:, 2]
                     values = sampled.point_data[arr_name] * scale

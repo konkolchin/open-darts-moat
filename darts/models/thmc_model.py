@@ -64,10 +64,10 @@ class THMCModel(DartsModel):
                 contact_algorithm=self.physics.engine.contact_solver
             )
 
-    def set_reservoir(self, timer):
+    def set_reservoir(self):
         self.reservoir = UnstructReservoirMech(
-            timer=timer,
-            thermoporoelasticity=self.idata.type_mech == 'thermal',
+            timer=self.timer,
+            thermoporoelasticity=self.idata.type_mech == 'thermoporoelasticity',
             fluid_vars=self.physics.vars,
         )
 

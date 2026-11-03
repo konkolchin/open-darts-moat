@@ -87,12 +87,12 @@ compute_geomech(
     Parameters
     ----------
     coordinates : 2d - array
-    2d numpy array containing ``y``, ``x`` and ``z`` Cartesian cordinates
+    2d numpy array containing ``x``, ``y`` and ``z`` Cartesian cordinates
     of the computation points.All coordinates should be in meters.
     prisms : 2d - array
     2d array containing the Cartesian coordinates of the prism(s).Each
-    line contains the coordinates of a prism in following order : y1, y2,
-    x1, x2, z2 and z1.All coordinates should be in meters.
+    line contains the coordinates of a prism in following order : x1, x2,
+    y1, y2, z2 and z1.All coordinates should be in meters.
     pressure : 1d array
     1d array containing the pressure of each prism in MPa.
     poisson : float
@@ -181,12 +181,12 @@ compute_point(std::array<double, 3>& coordinates, std::vector<double>& prisms, s
     Parameters
     ----------
     coordinates : 1d array
-    1d array containing ``y``, ``x`` and ``z`` Cartesian coordinates of the
+    1d array containing ``x``, ``y`` and ``z`` Cartesian coordinates of the
     computation points(in meters).
     prisms : 2d - array
     2d array containing the Cartesian coordinates of the prism(s).Each
-    line contains the coordinates of a prism in following order : y1, y2,
-    x1, x2, z2 and z1.All coordinates should be in meters.
+    line contains the coordinates of a prism in following order : x1, x2,
+    y1, y2, z2 and z1.All coordinates should be in meters.
     pressure : 1d array
     1d array containing the pressure of each prism in MPa.
     kernel : func
@@ -224,12 +224,12 @@ compute_point(std::array<double, 3>& coordinates, std::vector<double>& prisms, s
         for (int i = 0; i < 2; i++) {
             for (int j = 0; j < 2; j++) {
                 for (int k = 0; k < 2; k++) {
-                    auto y_prism = prism[1 - i];
-                    auto x_prism = prism[3 - j];
+                    auto x_prism = prism[1 - i];
+                    auto y_prism = prism[3 - j];
                     auto z_prism = prism[5 - k];
 
                     // compute kernels
-                    auto krnls = kernel_displs(y_prism, x_prism, z_prism, c_z,
+                    auto krnls = kernel_displs(x_prism, y_prism, z_prism, c_z,
                         coordinates[0], coordinates[1], coordinates[2]);
 
                     // d_x1 + (3 - 4 * poisson) * d_x2 + d_xz2;
@@ -271,7 +271,7 @@ compute_point(std::array<double, 3>& coordinates, std::vector<double>& prisms, s
 
 // Kernels for x - component of displacement in the infinite space domain
 std::array<double, 9>
-kernel_displs(double y, double x, double z, double zc, double yp, double xp, double zp)
+kernel_displs(double x, double y, double z, double zc, double xp, double yp, double zp)
 {
     double Y  = yp - y;
     double X  = xp - x;

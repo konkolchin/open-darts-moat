@@ -142,6 +142,51 @@ def analytic(col, rho_rock, rho_fluid, biot):
             'K0': k0, 'rho_bulk': rho_bulk}
 
 
+def overburden_profile(z, poro, rho_rock, rho_fluid):
+    """
+    Sv at depths z [m] from the bulk density of a column sampled at the same depths: the
+    integral of rho_bulk * g from the shallowest point, as in analytic(). z must be
+    increasing and start at the free surface, where Sv = 0.
+    """
+    dz = np.diff(z, prepend=z[0])
+    rho_bulk = (1.0 - poro) * rho_rock + poro * rho_fluid
+    weight = rho_bulk * G_BAR
+    # trapezoidal rule: the density jumps at layer boundaries are resolved to the sampling step
+    return np.cumsum(0.5 * (weight + np.roll(weight, 1)) * dz)
+
+
+def geostatic_stress(sv, p, kx, ky, biot):
+    """
+    Laterally uniform geostatic total stress, compression positive, components ordered
+    xx, yy, zz, xy, xz, yz as tot_stress in write_to_vtk:
+
+        Sh_x = kx (Sv - biot p) + biot p,   Sh_y = ky (Sv - biot p) + biot p,   zero shear
+
+    One kx, ky and biot for the whole domain is what keeps it in equilibrium: sigma_xx
+    then does not vary laterally, and the traction across any fault is continuous. A
+    per-layer ratio would reintroduce the lateral jumps of sigma_xx that the elastic
+    equilibration turns into shear at juxtaposed contrasts.
+
+    :param sv: (n,) total vertical stress [bar], see overburden_profile.
+    :param p: (n,) pore pressure [bar].
+    :return: (n, 6) total stress [bar].
+    """
+    sv, p = np.broadcast_arrays(np.asarray(sv, float), np.asarray(p, float))
+    sigma = np.zeros(sv.shape + (6,))
+    sv_eff = sv - biot * p
+    sigma[..., 0] = kx * sv_eff + biot * p
+    sigma[..., 1] = ky * sv_eff + biot * p
+    sigma[..., 2] = sv
+    return sigma
+
+
+def stress_traction(sigma, normal):
+    """sigma . n for (n, 6) stresses in the tot_stress component order and (n, 3) normals."""
+    s = np.asarray(sigma)
+    tensor = np.stack([s[:, [0, 3, 4]], s[:, [3, 1, 5]], s[:, [4, 5, 2]]], axis=1)
+    return np.einsum('nij,nj->ni', tensor, normal)
+
+
 def plot_vs_analytic(col, ana, png_filename, title):
     import matplotlib
     matplotlib.use('Agg')

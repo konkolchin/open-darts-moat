@@ -20,7 +20,7 @@ POISSON, YOUNG, THERMAL_EXPANSION = 0.25, 3300.0, 1.3e-5
 def _make_case(nx=8, ny=6, nz=3):
     """Prisms of a regular nx*ny*nz grid at 1000 m depth, surface points at half-cell spacing.
 
-    Returns flat (y, x, z) evaluation points, flat prisms (y1, y2, x1, x2, z2, z1),
+    Returns flat (x, y, z) evaluation points, flat prisms (x1, x2, y1, y2, z2, z1),
     and per-prism pressure and temperature changes.
     """
     dx, dy, dz, z0 = 75.0, 75.0, 20.0, 1000.0
@@ -29,17 +29,17 @@ def _make_case(nx=8, ny=6, nz=3):
         for j in range(ny):
             for i in range(nx):
                 prisms += [
-                    dy * j,
-                    dy * (j + 1),
                     dx * i,
                     dx * (i + 1),
+                    dy * j,
+                    dy * (j + 1),
                     z0 + dz * (k + 1),
                     z0 + dz * k,
                 ]
     points = []
     for j in range(2 * ny):
         for i in range(2 * nx):
-            points += [dy * j * 0.5 + 1e-3, dx * i * 0.5 + 1e-3, 0.0]
+            points += [dx * i * 0.5 + 1e-3, dy * j * 0.5 + 1e-3, 0.0]
     n = nx * ny * nz
     rng = np.random.default_rng(0)
     return (

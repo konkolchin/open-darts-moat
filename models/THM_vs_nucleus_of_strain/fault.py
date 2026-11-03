@@ -9,8 +9,9 @@ Workflow
    idata.mesh.fault_tag, see gen_fault_msh_no_damage_zone.py) with the cell data
      traction  (3)  total-stress traction on the fault [bar], compression positive
      normal    (3)  unit fault normal the traction refers to
-     pressure       pore pressure at the fault, mean of both sides [bar]
-     temperature    temperature at the fault, mean of both sides [K] (thermal runs only)
+     pressure       pore pressure at the fault [bar]: mean of both sides, or the more
+                    permeable side with idata.other.fault_pressure = 'permeable_side'
+     temperature    temperature at the fault, from the same side(s) [K] (thermal runs only)
    and the time series `results/<case>/fault.pvd`.
 
 2. This script reads those files, evaluates the Mohr-Coulomb criterion and the
@@ -61,7 +62,10 @@ def read_fault_mesh(mesh_filename, frac_tag):
       centers (n, 3), areas (n,), normals (n, 3)  per face, in block order.
     Face normals are oriented to one side of the fault: along the normal of the
     best-fit plane through the face centers, taken with a non-negative z (depth)
-    component.
+    component; for a vertical fault, whose normal has no z component, towards +x
+    (then +y). The traction is that on the faces with this normal, so the orientation
+    sets the sign of the signed shear (shear_components): with the normal +x, the
+    down-dip shear of a vertical fault is sigma_xz of the cells, compression positive.
     """
     base, ext = os.path.splitext(mesh_filename)
     if not base.endswith('_fault'):
@@ -87,10 +91,54 @@ def read_fault_mesh(mesh_filename, frac_tag):
     areas, normals = map(np.concatenate, zip(*[polygon_areas_normals(points[faces]) for _, faces in cells]))
 
     ref = np.linalg.svd(centers - centers.mean(axis=0), full_matrices=False)[2][-1]
-    if ref[2] < 0:
+    # the SVD returns either sign; the first component that is not ~0, of z, x, y, is made positive
+    k = next(i for i in (2, 0, 1) if abs(ref[i]) > 1e-8)
+    if ref[k] < 0:
         ref = -ref
     normals *= np.where(normals @ ref < 0, -1.0, 1.0)[:, None]
     return {'points': points, 'cells': cells, 'centers': centers, 'areas': areas, 'normals': normals}
+
+
+HEX_FACES = np.array([[0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]])
+
+
+def write_fault_plane_mesh(mesh_filename, fault_tag, x_fault=0.):
+    """
+    Write the `*_fault.msh` companion of a hexahedral box mesh (generate_box_3d): the same
+    mesh plus a vertical fault in the YZ plane, a block of quad faces tagged `fault_tag`.
+    The fault is made of existing faces, so the simulation mesh is unchanged: it lies on
+    the node plane x = const nearest to `x_fault` on its -x side, inside the box.
+
+    :return: (companion mesh file name, x of the fault plane)
+    """
+    msh = meshio.read(mesh_filename)
+    x = msh.points[:, 0]
+    tol = 1e-6 * (x.max() - x.min())
+    planes = np.unique(np.round(x / tol) * tol)
+    planes = planes[(planes <= x_fault + tol) & (planes > x.min() + tol)]  # not the model side x = min
+    if planes.size == 0:
+        raise ValueError(f'no interior node plane at x <= {x_fault} in {mesh_filename}')
+    x_plane = planes.max()
+
+    faces = {}
+    for block in msh.cells:
+        if block.type != 'hexahedron':
+            continue
+        quads = block.data[:, HEX_FACES].reshape(-1, 4)
+        for quad in quads[np.all(np.abs(x[quads] - x_plane) < tol, axis=1)]:
+            # a face inside the box belongs to two cells: keep it once
+            faces.setdefault(tuple(sorted(quad)), quad)
+    quads = np.array(list(faces.values()), dtype=msh.cells[0].data.dtype)
+
+    cells = [(block.type, block.data) for block in msh.cells] + [('quad', quads)]
+    cell_data = {name: list(arrays) + [np.full(len(quads), fault_tag, dtype=arrays[0].dtype)]
+                 for name, arrays in msh.cell_data.items() if name in ('gmsh:physical', 'gmsh:geometrical')}
+    base, ext = os.path.splitext(mesh_filename)
+    fault_filename = base + '_fault' + ext
+    meshio.write(fault_filename, meshio.Mesh(msh.points, cells, cell_data=cell_data),
+                 file_format='gmsh22', binary=False)
+    print('fault plane x = %g m: %d faces tagged %d in %s' % (x_plane, len(quads), fault_tag, fault_filename))
+    return fault_filename, x_plane
 
 
 def split_by_blocks(values, cells):
@@ -205,6 +253,8 @@ def fault_series(case_dir, friction=0.6, cohesion=0., append=True):
                               friction=friction, cohesion=cohesion)
         fsp0 = res['FSP'] if fsp0 is None else fsp0
         res['delta_FSP'] = res['FSP'] - fsp0
+        res['mcc_signed'] = signed_coulomb(res['mcc'], data['traction'], data['normal'])
+        res['mcc_signed_up'] = signed_coulomb(res['mcc'], data['traction'], data['normal'], direction=-1.)
         cells = [(block.type, block.data) for block in m.cells]
         if append:
             for name, values in res.items():
@@ -280,7 +330,7 @@ def postprocess_case(case_dir, friction=0.6, cohesion=0., verbose=True):
     percent = ax2.secondary_yaxis('right', functions=(lambda a: 1e8 * a / series['fault_area_m2'],
                                                       lambda q: 1e-8 * q * series['fault_area_m2']))
     percent.set_ylabel('[% of fault area]')
-    ax1.set_title('friction %g, cohesion %g bar' % (friction, cohesion))
+    ax1.set_title('friction %g, cohesion %g MPa' % (friction, cohesion * BAR_TO_MPA))
     fig.tight_layout()
     fig.savefig(os.path.join(case_dir, 'fault_slip_vs_time.png'), dpi=150)
     plt.close(fig)
@@ -313,7 +363,7 @@ def compare_cases(case_dirs, labels=None, frictions=(0.6,), cohesion=0.,
             axes[0].plot(x, series['slip_area_m2'] * 1e-6, label='%s, friction %g' % (label, friction), **style)
         axes[1].plot(x, series['fsp_max'], color='C%d' % i, label=label)
         axes[2].plot(x, series['fsp_mean'], color='C%d' % i, label=label)
-    fig.suptitle('cohesion %g bar' % cohesion)
+    fig.suptitle('cohesion %g MPa' % (cohesion * BAR_TO_MPA))
     axes[0].set_ylabel('slipping area [km$^2$]')
     axes[1].set_ylabel('FSP max [-]')
     axes[2].set_ylabel('FSP area-weighted mean [-]')
@@ -345,9 +395,17 @@ def compare_cases(case_dirs, labels=None, frictions=(0.6,), cohesion=0.,
 # ---------------------------------------------------------------------------
 # 2D maps of fault fields
 # ---------------------------------------------------------------------------
-FIELD_UNITS = {'FSP': '-', 'delta_FSP': '-', 'slip': '-', 'mcc': 'bar', 'sigma_n': 'bar', 'sigma_n_eff': 'bar',
-               'tau': 'bar', 'pressure': 'bar'}
-SIGNED_FIELDS = ['delta_FSP']  # drawn with a diverging colormap symmetric around 0
+# the fault files and the series hold bar; the plots show the stresses and the pressure in MPa
+BAR_TO_MPA = 0.1
+FIELD_UNITS = {'FSP': '-', 'delta_FSP': '-', 'slip': '-', 'mcc': 'MPa', 'mcc_signed': 'MPa', 'mcc_signed_up': 'MPa',
+               'sigma_n': 'MPa', 'sigma_n_eff': 'MPa', 'tau': 'MPa', 'tau_dip': 'MPa', 'tau_strike': 'MPa',
+               'pressure': 'MPa'}
+
+
+def plot_scale(field):
+    """Factor from the units of the fault files (bar) to the units the plots show (FIELD_UNITS)."""
+    return BAR_TO_MPA if FIELD_UNITS.get(field) == 'MPa' else 1.
+SIGNED_FIELDS = ['delta_FSP', 'mcc_signed', 'mcc_signed_up']  # drawn with a diverging colormap symmetric around 0
 
 
 def fault_plane_axes(normal):
@@ -368,6 +426,7 @@ def plot_fault_field(vtu_filename, field='FSP', png_filename=None, vmin=None, vm
     unfolded onto the fault plane (along strike vs down dip). Faces with NaN
     (e.g. FSP of opened faces) are grey.
 
+    :param vmin, vmax: color range in the units of the file (bar for the stresses), None: the range of the field
     :param png_filename: output file, default <vtu without extension>_<field>.png
     :return: png_filename
     """
@@ -379,7 +438,9 @@ def plot_fault_field(vtu_filename, field='FSP', png_filename=None, vmin=None, vm
     m = meshio.read(vtu_filename)
     if field not in m.cell_data:
         raise KeyError('%s is not in %s (run postprocess_case first?)' % (field, vtu_filename))
-    values = np.concatenate(m.cell_data[field]).astype(float)
+    scale = plot_scale(field)
+    values = np.concatenate(m.cell_data[field]).astype(float) * scale
+    vmin, vmax = (None if v is None else v * scale for v in (vmin, vmax))  # given in the units of the file
     strike, dip = fault_plane_axes(np.concatenate(m.cell_data['normal']).mean(axis=0))
     uv = np.column_stack([m.points @ strike, m.points @ dip])
     uv -= uv.min(axis=0)
@@ -450,7 +511,60 @@ def plot_fault_case(case_dir, fields=('FSP',), same_scale=True, out_dir=None, ve
 # ---------------------------------------------------------------------------
 # 1D profiles along the fault dip
 # ---------------------------------------------------------------------------
-DIP_PROFILE_FIELDS = ['pressure', 'temperature', 'sigma_n', 'sigma_n_eff', 'tau', 'mcc', 'FSP']
+DIP_PROFILE_FIELDS = ['pressure', 'temperature', 'sigma_n', 'sigma_n_eff', 'tau', 'tau_dip', 'tau_strike', 'mcc',
+                      'mcc_signed', 'mcc_signed_up', 'FSP']
+
+
+def shear_components(traction, normal):
+    """
+    Signed components of the shear traction tau = t - sigma_n n of every face [same units as t]:
+    along the down-dip direction and along strike of the face (fault_plane_axes of its normal).
+    tau (fault_stability) is the magnitude of the same vector, which loses its sign.
+
+    :return: (tau_dip, tau_strike), each (n,)
+    """
+    shear = traction - np.einsum('ij,ij->i', traction, normal)[:, None] * normal
+    axes = [fault_plane_axes(n) for n in normal]
+    return (np.einsum('ij,ij->i', shear, np.array([dip for _, dip in axes])),
+            np.einsum('ij,ij->i', shear, np.array([strike for strike, _ in axes])))
+
+
+def signed_coulomb(mcc, traction, normal, direction=1.):
+    """
+    Coulomb stress with the signed down-dip shear (shear_components) in place of |tau|:
+    direction * tau_dip - (cohesion + friction * sigma_n_eff), the strength term being |tau| - mcc.
+    It is > 0 for slip in one sense only: the shear acting down dip (direction = 1, mcc_signed) or
+    up dip (direction = -1, mcc_signed_up); the larger of the two is mcc, with |tau|, the slip
+    criterion for either sense. For a frictionless fault without cohesion and initial shear the
+    down-dip one is the signed shear along dip, the pre-slip Coulomb stress of e.g. Jansen et al.
+    """
+    shear = traction - np.einsum('ij,ij->i', traction, normal)[:, None] * normal
+    return direction * shear_components(traction, normal)[0] - (np.linalg.norm(shear, axis=1) - mcc)
+
+# background of the dip profiles by the reservoir_sides of the fault faces, as in
+# models/displaced_fault_reactivation: reservoir on one side, on both sides (the juxtaposition window)
+RESERVOIR_SIDE_BANDS = {1: ('olive', 'reservoir on one side'), 2: ('palegoldenrod', 'reservoir on both sides')}
+
+
+def shade_reservoir_sides(axes, z_top, z_bottom, sides, alpha=0.3):
+    """
+    Shade the depths of a column of fault faces (sorted by depth) on every axis of a dip
+    profile by how many sides of the fault are reservoir (RESERVOIR_SIDE_BANDS; no shading
+    where neither is), with dashed lines where that number changes.
+
+    :param z_top, z_bottom: depth range of every face [m]
+    :param sides: reservoir_sides of every face (0, 1, 2)
+    :return: legend handles of the bands drawn
+    """
+    from matplotlib.patches import Patch
+    for ax in axes:
+        for top, bottom, n in zip(z_top, z_bottom, sides):
+            if n in RESERVOIR_SIDE_BANDS:
+                ax.axhspan(top, bottom, color=RESERVOIR_SIDE_BANDS[n][0], alpha=alpha, lw=0, zorder=0)
+        for k in np.flatnonzero(np.diff(sides)) + 1:
+            ax.axhline(0.5 * (z_bottom[k - 1] + z_top[k]), color='k', ls='--', lw=1, zorder=1)
+    return [Patch(color=color, alpha=alpha, label=label)
+            for n, (color, label) in RESERVOIR_SIDE_BANDS.items() if n in set(np.asarray(sides).tolist())]
 
 
 def plot_fault_dip_profiles(case_dir, strike=None, steps=None, friction=0.6, cohesion=0.,
@@ -492,6 +606,9 @@ def plot_fault_dip_profiles(case_dir, strike=None, steps=None, friction=0.6, coh
         res = fault_stability(data['traction'], data['normal'], data['pressure'],
                               friction=friction, cohesion=cohesion)
         res['pressure'] = data['pressure']
+        res['tau_dip'], res['tau_strike'] = shear_components(data['traction'], data['normal'])
+        res['mcc_signed'] = signed_coulomb(res['mcc'], data['traction'], data['normal'])
+        res['mcc_signed_up'] = signed_coulomb(res['mcc'], data['traction'], data['normal'], direction=-1.)
         if 'temperature' in data:
             res['temperature'] = data['temperature']
         return m, data, res
@@ -520,39 +637,57 @@ def plot_fault_dip_profiles(case_dir, strike=None, steps=None, friction=0.6, coh
     column = column[np.argsort(depth[column])]
     z = depth[column]
 
-    panels = [(['pressure'], 'pore pressure [bar]'),
+    panels = [(['pressure'], 'pore pressure [MPa]'),
               (['temperature'], 'temperature [K]'),
-              (['sigma_n'], 'total normal stress $\\sigma_n$ [bar]'),
-              (['sigma_n_eff'], "effective normal stress $\\sigma'_n$ [bar]"),
-              (['tau'], 'shear stress $\\tau$ [bar]'),
-              (['mcc'], 'Coulomb stress [bar]'),
+              (['sigma_n'], 'total normal stress $\\sigma_n$ [MPa]'),
+              (['sigma_n_eff'], "effective normal stress $\\sigma'_n$ [MPa]"),
+              (['tau_dip', 'tau_strike'], 'shear stress [MPa]:\ndown dip (solid), along strike (dashed)'),
+              (['mcc'], 'Coulomb stress [MPa]'),
+              (['mcc_signed'], 'Coulomb stress with the signed\ndown-dip shear [MPa]'),
+              (['mcc_signed_up'], 'Coulomb stress with the signed\nup-dip shear [MPa]'),
               (['FSP'], 'FSP [-]')]
     panels = [panel for panel in panels if panel[0][0] in res_last]  # no temperature in isothermal runs
     fields = [name for name in DIP_PROFILE_FIELDS if name in res_last]
     panel_of = {names[0]: k for k, (names, _) in enumerate(panels)}
     fig, axes = plt.subplots(1, len(panels), sharey=True, figsize=(3.4 * len(panels), 6.5))
-    colors = matplotlib.colormaps['viridis'](np.linspace(0., 0.9, len(steps)))
+    # dark first step, then blue and red: they stay visible on the reservoir bands, which a colormap's light end
+    # does not; the line width shrinks with the step so a later line drawn over an earlier one leaves it showing
+    palette = ['#15233B', '#1F5FD6', '#D62828', '#E8871E', '#7B3FA0', '#2A9D8F']
+    colors = [palette[k % len(palette)] for k in range(len(steps))]
+    widths = np.linspace(3.5, 2.0, len(steps)) if len(steps) > 1 else [2.5]
     table = []
-    for step, color in zip(steps, colors):
+    for step, color, lw in zip(steps, colors, widths):
         res = res_last if step == all_steps[-1] else evaluate(step)[2]
         label = 'step %d' % step + (', t = %.2f y' % (times[step] / 365.25) if step in times else '')
         for ax, (names, _) in zip(axes, panels):
             for name, ls in zip(names, ['-', '--']):
-                ax.plot(res[name][column], z, ls, marker='o' if ls == '-' else None, ms=3, color=color,
+                ax.plot(res[name][column] * plot_scale(name), z, ls, lw=lw, color=color,
                         label=label if ls == '-' else None)
         table.append(np.column_stack([np.full(z.size, step), z] + [res[name][column] for name in fields]))
 
     axes[panel_of['mcc']].axvline(0., color='k', lw=1, ls=':')
+    axes[panel_of['mcc_signed']].axvline(0., color='k', lw=1, ls=':')
+    axes[panel_of['mcc_signed_up']].axvline(0., color='k', lw=1, ls=':')
+    axes[panel_of['tau_dip']].axvline(0., color='k', lw=1, ls=':')
     axes[panel_of['FSP']].axvline(friction, color='k', lw=1, ls='--', label='friction %g' % friction)
+    band_handles = []
+    if 'reservoir_sides' in data:  # fault files written before the field existed have no bands
+        z_faces = [m.points[faces[i], 2] for i in column]
+        band_handles = shade_reservoir_sides(axes, np.array([zf.min() for zf in z_faces]),
+                                             np.array([zf.max() for zf in z_faces]), data['reservoir_sides'][column])
     axes[0].invert_yaxis()
     axes[0].set_ylabel('depth [m]')
     for ax, (_, xlabel) in zip(axes, panels):
         ax.set_xlabel(xlabel)
         ax.grid(True, alpha=0.3)
-    axes[-1].legend(fontsize=8, loc='best')
-    fig.suptitle('%s: fault dip profile at along strike %.0f m (friction %g, cohesion %g bar)'
-                 % (os.path.basename(os.path.normpath(case_dir)), strike, friction, cohesion))
-    fig.tight_layout()
+        ax.tick_params(labelleft=True)  # depth labels on every panel, not only on the first of the shared axis
+    # the legend below the panels, where it covers no profile
+    handles, labels = axes[-1].get_legend_handles_labels()
+    fig.legend(handles + band_handles, labels + [h.get_label() for h in band_handles], fontsize=8,
+               loc='lower center', ncol=len(handles + band_handles))
+    fig.suptitle('%s: fault dip profile at along strike %.0f m (friction %g, cohesion %g MPa)'
+                 % (os.path.basename(os.path.normpath(case_dir)), strike, friction, cohesion * BAR_TO_MPA))
+    fig.tight_layout(rect=(0, 0.06, 1, 1))
 
     if png_filename is None:
         os.makedirs(os.path.join(case_dir, 'fault_plots'), exist_ok=True)

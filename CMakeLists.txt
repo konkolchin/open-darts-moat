@@ -149,7 +149,7 @@ elseif(${OPENDARTS_CONFIG} STREQUAL "MT" OR GPU_CONFIG)
   # depends on the proprietary multi-threaded bos_solvers. Pass
   # -D BOS_SOLVERS_DIR=<path> to link the proprietary bos_solvers instead.
   if (GPU_CONFIG)
-    set(CUDA 1)
+    set(OPENDARTS_CUDA 1)
   endif()
   if(NOT ENABLE_BOS_SOLVERS)
     message(STATUS "  openDARTS ${OPENDARTS_CONFIG} build using the in-tree open-source solvers (no BOS_SOLVERS_DIR)")
@@ -438,7 +438,7 @@ message(CHECK_PASS "done!")
 
 
 # Configure GPU build
-if(CUDA)
+if(OPENDARTS_CUDA)
     find_package(CUDAToolkit REQUIRED)
 
     if(CUDAToolkit_FOUND)
@@ -592,7 +592,7 @@ target_link_options(opendarts_compiler_flags
 # host-compiled translation units too. Put the CUDA toolkit headers on the
 # include path of every target so those includes resolve under g++ as well
 # as nvcc. (The cudart link itself is provided where the symbols are used.)
-if(CUDA)
+if(OPENDARTS_CUDA)
   target_include_directories(opendarts_compiler_flags INTERFACE ${CUDAToolkit_INCLUDE_DIRS})
 
   # CMake obtains cudadevrt/cudart_static from nvcc's implicit link line. With

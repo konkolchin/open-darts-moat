@@ -45,7 +45,7 @@ target_precompile_headers(engines
     "${CMAKE_CURRENT_SOURCE_DIR}/py_globals.h"
 )
 
-if (CUDA)
+if (OPENDARTS_CUDA)
   set(CUDA_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/py_engine_super_gpu.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/py_gpu_tools.cpp

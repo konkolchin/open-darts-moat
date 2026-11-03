@@ -105,12 +105,18 @@ def generate_unstructured_mesh(case, idata=None, bulk_mesh_size=None, force=Fals
     os.makedirs(os.path.dirname(mesh_filename), exist_ok=True)
 
     if not is_damage_zone_case(base):
-        import gen_fault_msh_no_damage_zone as generator
+        # idata.other.mesh_generator = 'vertical_hex': hexahedra and a vertical fault
+        # (gen_fault_msh_vertical_hex); otherwise tetrahedra and a dipping fault
+        vertical_hex = getattr(idata.other, 'mesh_generator', None) == 'vertical_hex'
+        if vertical_hex:
+            import gen_fault_msh_vertical_hex as generator
+        else:
+            import gen_fault_msh_no_damage_zone as generator
         # the fault-tagged twin is what fault.py reads when post-processing
         mesh_files = [mesh_filename, os.path.join(os.path.dirname(mesh_filename), 'mesh_fault.msh')]
         # the dip, domain size and reservoir geometry are inputs, so they belong in the
         # cache key: without them a changed value would reuse the mesh of the previous one
-        dip_degrees = getattr(idata.other, 'fault_dip', generator.DIP_DEGREES)  # [degrees]
+        dip_degrees = 90.0 if vertical_hex else getattr(idata.other, 'fault_dip', generator.DIP_DEGREES)  # [degrees]
         domain_w = getattr(idata.other, 'domain_w', generator.DOMAIN_W)  # [m]
         domain_h = getattr(idata.other, 'domain_h', generator.DOMAIN_H)  # [m]
         layer_dy = getattr(idata.other, 'layer_dy', generator.LAYER_DY)  # [m]
@@ -125,19 +131,33 @@ def generate_unstructured_mesh(case, idata=None, bulk_mesh_size=None, force=Fals
                'depth_shift': float(depth_shift), 'mesh_lc': float(mesh_lc),
                'bnd_tags': dict(idata.mesh.bnd_tags), 'matrix_tags': [int(t) for t in idata.mesh.matrix_tags],
                'fault_tag': int(idata.mesh.fault_tag)}
+        # a laterally limited reservoir (both generators); for the vertical-fault hexahedral mesh
+        # (gen_fault_msh_vertical_hex) also the refinement factors and the fine x columns at the fault
+        ranges = {k: getattr(idata.other, k, None) for k in ('rsv_x_range', 'rsv_y_range')}
+        refine = {}
+        if vertical_hex:
+            ranges['x_fault_cells'] = getattr(idata.other, 'mesh_x_fault_cells', None)
+            ranges['x_rsv_cells'] = getattr(idata.other, 'mesh_x_rsv_cells', None)
+            refine = {'x_refine': float(getattr(idata.other, 'mesh_x_refine', 1.0)),
+                      'z_refine': float(getattr(idata.other, 'mesh_z_refine', 1.0)),
+                      'y_refine': float(getattr(idata.other, 'mesh_y_refine', 1.0))}
+        refine.update({k: None if v is None else [float(x) for x in v] for k, v in ranges.items()})
+        key.update(refine)
         if not force and mesh_up_to_date(mesh_files, key):
             print(f'Mesh of {mesh_dir} is up to date, not regenerated')
             return mesh_filename
         print(f'Generating mesh for {mesh_dir} (fault dip {dip_degrees:g} deg, '
               f'domain {domain_w:g}x{domain_h:g} m, fault offset {fault_offset:g} m, '
               f'depth shift {depth_shift:g} m, lc {mesh_lc:g} m)')
+        args = dict(mesh_dir=mesh_dir, mesh_root=mesh_root, domain_w=domain_w, domain_h=domain_h, layer_dy=layer_dy,
+                    reservoir_thickness=reservoir_thickness, fault_offset=fault_offset,
+                    depth_shift=depth_shift, mesh_lc=mesh_lc, bnd_tags=idata.mesh.bnd_tags,
+                    matrix_tags=idata.mesh.matrix_tags, fault_tag=idata.mesh.fault_tag)
         for fault_mesh in (False, True):
-            generator.gen_fault_msh_no_damage_zone(
-                fault=fault_mesh, mesh_dir=mesh_dir, mesh_root=mesh_root, dip_degrees=dip_degrees,
-                domain_w=domain_w, domain_h=domain_h, layer_dy=layer_dy,
-                reservoir_thickness=reservoir_thickness, fault_offset=fault_offset,
-                depth_shift=depth_shift, mesh_lc=mesh_lc, bnd_tags=idata.mesh.bnd_tags,
-                matrix_tags=idata.mesh.matrix_tags, fault_tag=idata.mesh.fault_tag)
+            if vertical_hex:
+                generator.gen_fault_msh_vertical_hex(fault=fault_mesh, **args, **refine)
+            else:
+                generator.gen_fault_msh_no_damage_zone(fault=fault_mesh, dip_degrees=dip_degrees, **args, **refine)
         store_mesh_key(mesh_files, key)
         return mesh_filename
 
@@ -446,6 +466,51 @@ def state_dependent_viscosity(m, n_ops, visc_idx):
     return out
 
 
+def set_k0_initial_force(m, dt):
+    '''
+    idata.other.initial_stress = 'k0': start the mechanics from the prescribed geostatic stress
+    instead of switching gravity on. The engine has no initial-stress term, so it solves for the
+    change from that state: the mechanical body force is off (engine.gravity; the flow keeps its
+    gravity through discr.grav_vec), and the momentum residual at u = 0 with the initial p and T
+    (their Biot and thermal forces, and the boundary loads) is cancelled by a constant force in
+    reservoir.f. The prescribed stress balances these loads together with gravity, which is
+    assumed rather than checked: where it does not (the porosity contrast across the fault offset
+    in the depth-only Sv), the imbalance is dropped instead of deforming the model.
+    A K0 per lithology (idata.other.geostatic['k_tags']) is not in balance where the lithologies
+    face each other across the fault: its force (reservoir.k0_layer_force) is left in the residual,
+    so the equilibration step deforms the model to balance it, and the output adds that change to
+    the prescribed state (reservoir.set_k0_reference).
+    Call it after the equilibration terms are set (set_equilibrium) and before the equilibration
+    step, which then leaves u = 0 unless k_tags is set.
+    '''
+    e = m.physics.engine
+    e.gravity = [0., 0., 0.]
+    n_vars, u_var = e.get_n_vars(), e.U_VAR
+    n = m.reservoir.mesh.n_res_blocks
+    volume = np.array(m.reservoir.mesh.volume, copy=False)[:n]
+    rhs = np.array(e.RHS, copy=False)
+    f = m.reservoir.f.reshape(-1, n_vars)
+    f[:, u_var:u_var + 3] = 0.
+
+    def momentum_residual():
+        e.assemble_linear_system(dt)
+        return rhs[:n * n_vars].reshape(n, n_vars)[:, u_var:u_var + 3].copy()
+
+    r0 = momentum_residual()
+    # the engine adds V * f to the momentum residual of block i < n_res_blocks
+    f[:n, u_var:u_var + 3] = -r0 / volume[:, None]
+    r1 = momentum_residual()
+    print('[INFO] k0 initial stress: mechanics without gravity, momentum residual at u = 0 cancelled '
+          '(max |R| %.3g -> %.3g)' % (np.abs(r0).max(), np.abs(r1).max()))
+    if m.reservoir.geostatic_settings()['k_tags']:
+        layer_force = m.reservoir.k0_layer_force()
+        f[:len(layer_force), u_var:u_var + 3] += layer_force
+        r2 = momentum_residual()
+        print('[INFO] k0 initial stress: K per tag %s, out-of-balance force left to the equilibration step '
+              '(max |R| %.3g)' % (m.reservoir.geostatic_settings()['k_tags'], np.abs(r2).max()))
+    m.reservoir.set_k0_reference(e)
+
+
 def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=None, sim_time=None,
         plot_vtk_timesteps=[], clear_output_dir=False, solver_type='fs_cpr', save_well_time_data=True,
         cache_discretization=None, realization=None):
@@ -528,6 +593,16 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     n_cells = m.reservoir.mesh.n_blocks
     est_mem_gb = 16 * n_vars * n_cells / 1024**2  # 16 KB per cell per variable (for THM)
     print(f"Estimated memory requirement: 16 KB * {n_vars} vars * {n_cells} cells = {est_mem_gb:.2f} GB")
+    import psutil
+    # the estimate is the whole run, and m.init() above has already allocated part of it: what is
+    # available to the run is the free memory plus what this process holds
+    used_gb = psutil.Process().memory_info().rss / 1024**3
+    free_gb = psutil.virtual_memory().available / 1024**3 + used_gb
+    if est_mem_gb > 0.8 * free_gb:
+        print(f"WARNING: estimated memory {est_mem_gb:.2f} GB exceeds 80% of the memory available to the run "
+              f"({free_gb:.2f} GB = free {free_gb - used_gb:.2f} GB + held by this process {used_gb:.2f} GB): "
+              f"case {model_folder} is not run")
+        return None, None
 
     #m.restart = False
     #m.set_output()
@@ -564,6 +639,8 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     m.physics.engine.find_equilibrium = True
     dt_init = 1.e+8 # days
     m.ts_control.dt_first = dt_init
+    if m.reservoir.k0_mode():
+        set_k0_initial_force(m, dt_init)
     run_python(m, dt_init, init_step=True)
     m.reinit(zero_conduction=True)
     m.physics.engine.find_equilibrium = False
@@ -882,7 +959,7 @@ if __name__ == '__main__':
 
     # HM: one injector in the reservoir centre, 10 years, for the poroelastic formula
     #cases += ['rect_17x17x15_check_analytical']
-    # cases += ['rect_41x41x66_check_analytical']
+    #cases += ['rect_41x41x66_check_analytical']
     # THM: doublet at (0, +-2 km), 100 years of injection then 5 years shut in (cases/check_analytical.py)
     #cases += ['thm_rect_17x17x15_check_analytical']
     #cases += ['thm_rect_41x41x66_check_analytical']
@@ -900,14 +977,33 @@ if __name__ == '__main__':
     #cases += ['homog_offset0']
     #cases += ['heter_offset0']
     #cases += ['homog']
-    # cases += ['heter']
+    #cases += ['heter']
+    # initial stress: equilibration under gravity vs the prescribed K0 state with the mechanics gravity off
+    #cases += ['heter_equilibrium', 'heter_k0', 'homog_k0']
+    cases += ['heter_k0']
     # same as homog but with the mechanics->flow coupling on
     #cases += ['homog_coupled']
+    # vertical fault, hexahedral mesh (gen_fault_msh_vertical_hex)
+    #cases += ['homog_vertical_hex']
+    # its isothermal analytical check: two producers, one each side of the fault (BHP 200 bar below the initial pressure), 1000 mD reservoir, 1e-6 mD around it, 10 years
+    #cases += ['homog_vertical_hex_check_analytical']
+    # the same on a single y layer (500 m, roller y faces: plane strain)
+    #cases += ['homog_vertical_hex_check_analytical_2D']
+    # the same with a laterally limited reservoir: permeable only for 4000 < x < 6000 m, seal outside
+    #cases += ['homog_vertical_hex_check_analytical_limited_2D']
+    # its 3D counterpart: 10 x 10 km domain, permeable only in the block 4000 < x, y < 6000 m, seal around it
+    #cases += ['homog_vertical_hex_check_analytical_limited']
+    # the same with nu = 0.25 instead of 0.15
+    #cases += ['homog_vertical_hex_check_analytical_limited_nu025']
+    # the same on the homog mesh: tetrahedral section, dipping fault
+    #cases += ['homog_check_analytical_limited']
+    # the same with injectors instead of producers (BHP 150 bar above the initial pressure)
+    #cases += ['homog_vertical_hex_check_analytical_inj_2D']
 
     # a single Y layer (2D)
-    #cases += ['homog_offset0_1layer']
+    #cases += ['homog_offset0_2D']
     # finer background mesh, lc = 50 m for the shear stress check
-    #cases += ['homog_offset0_1layer_lc50']
+    #cases += ['homog_offset0_2D_lc50']
 
     # check initialization (no production/injection)
     #cases += ['homog_zero_rate']
