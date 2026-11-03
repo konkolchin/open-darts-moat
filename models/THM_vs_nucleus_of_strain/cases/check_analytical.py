@@ -1,4 +1,4 @@
-from cases.base import input_data_struct_like, _set_reservoir_bounds
+from cases.base import input_data_struct_like, _set_reservoir_bounds, recompute_rock_derived
 
 # Cases whose stress change can be compared with the uniaxial-strain formulas of the README:
 # poroelastic (HM, injection into a closed reservoir) and thermoelastic (THM, injection, then the
@@ -64,6 +64,9 @@ def _check_poroelastic(mesh):
     # an impermeable surrounding the pressure change is nearly uniform, and no temperature change
     # is involved, so the well is not shut in.
     idata = _rect(mesh, thermal=False)
+    idata.rock.biot = 1.0
+    recompute_rock_derived(idata)
+    idata.other.bhp_delta_p = idata.other.delta_p = 50.0  # [bar] (5 MPa)
     return idata
 
 
