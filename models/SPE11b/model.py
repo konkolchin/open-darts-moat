@@ -18,7 +18,6 @@ from darts.physics.base.property_container import PropertyContainer
 from darts.physics.properties.basic import ConstFunc, CapillaryPressure, PhaseRelPerm
 from darts.physics.properties.density import Garcia2001
 from darts.physics.properties.viscosity import Fenghour1998, Islam2012
-from darts.physics.properties.eos_properties import EoSDensity, EoSEnthalpy
 from dartsflash.libflash import NegativeFlash, FlashParams
 from dartsflash.libflash import CubicEoS, AQEoS
 from dartsflash.components import CompData
@@ -421,7 +420,7 @@ class Model(DartsModel):
                                      )
 
             property_container.flash_ev = self.physics.get_flash_ev(region=i)
-            property_container.density_ev = dict([('V', EoSDensity(eos=mixture.eos["VL"])),
+            property_container.density_ev = dict([('V', self.physics.get_density_ev_from_flash(phase_idx=0)),
                                                   ('Aq', Garcia2001(self.components)), ])
             property_container.viscosity_ev = dict([('V', Fenghour1998()),
                                                     ('Aq', Islam2012(self.components)), ])

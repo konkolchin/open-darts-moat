@@ -87,7 +87,6 @@ class Model(DartsModel, OptModuleSettings):
         """Physical properties"""
         # Define fluid components, phases and Flash object
         from darts.physics.base.physics import PhysicsBase
-        from darts.physics.properties.eos_properties import EoSDensity
         from dartsflash.libflash import EoS
         from dartsflash.components import CompData
         from dartsflash.mixtures import DARTSFlash, Mixture, IAPWS
@@ -121,8 +120,6 @@ class Model(DartsModel, OptModuleSettings):
                                      eos_order=eos_order, t_min=250., t_max=575.,
                                      pxflash_switch_ttol=1e-1, pxflash_ftol=1e-10)
 
-            aq_density = EoSDensity(eos=mixture.eos["IAPWS"], root_flag=EoS.MIN)
-            steam_density = EoSDensity(eos=mixture.eos["IAPWS"], root_flag=EoS.MAX)
 
         else:
             from darts.physics.eos_physics import EoSPhysics
@@ -146,8 +143,6 @@ class Model(DartsModel, OptModuleSettings):
                                      eos_order=["Aq", "PR"], t_min=250., t_max=575.,
                                      pxflash_switch_ttol=1e-1, pxflash_ftol=1e-10)
 
-            aq_density = EoSDensity(eos=mixture.eos["Aq"])
-            steam_density = EoSDensity(eos=mixture.eos["PR"], root_flag=EoS.MAX)
 
         # Define PropertyContainer
         from darts.physics.base.property_container import PropertyContainer
@@ -158,14 +153,14 @@ class Model(DartsModel, OptModuleSettings):
         # properties implemented in python
         property_container.flash_ev = self.physics.get_flash_ev()
 
-        from darts.physics.properties.eos_properties import EoSDensity, EoSEnthalpy
         from darts.physics.properties.density import Spivey2004
         from darts.physics.properties.viscosity import MaoDuan2009
         from darts.physics.properties.basic import ConstFunc, PhaseRelPerm
         property_container.enthalpy_ev = {'water': self.physics.get_enthalpy_ev_from_flash(phase_idx=1),
                                           'steam': self.physics.get_enthalpy_ev_from_flash(phase_idx=0)}
-        property_container.density_ev = {'water': aq_density if self.iapws_physics else Spivey2004(components),
-                                         'steam': steam_density}
+        property_container.density_ev = {'water': (self.physics.get_density_ev_from_flash(phase_idx=1)
+                                                   if self.iapws_physics else Spivey2004(components)),
+                                         'steam': self.physics.get_density_ev_from_flash(phase_idx=0)}
         property_container.viscosity_ev = {'water': MaoDuan2009(components),
                                            'steam': ConstFunc(0.01)}
         property_container.conductivity_ev = {'water': ConstFunc(172.8),

@@ -19,7 +19,6 @@ from darts.physics.base.property_container import PropertyContainer
 from darts.physics.properties.basic import ConstFunc
 from darts.physics.properties.density import Garcia2001
 from darts.physics.properties.viscosity import Fenghour1998, Islam2012
-from darts.physics.properties.eos_properties import EoSDensity, EoSEnthalpy
 
 from scipy.special import erf
 
@@ -102,7 +101,7 @@ class ModelCCS(Model_CPG):
 
         # property_container.flash_ev = ConstantK(nc=2, ki=[0.001, 100])
         property_container.flash_ev = self.physics.get_flash_ev()
-        property_container.density_ev = dict([('gas', EoSDensity(eos=mixture.eos["PR"])),
+        property_container.density_ev = dict([('gas', self.physics.get_density_ev_from_flash(phase_idx=0)),
                                               ('wat', Garcia2001(self.components)), ])
         property_container.viscosity_ev = dict([('gas', Fenghour1998()),
                                                 ('wat', Islam2012(self.components)), ])

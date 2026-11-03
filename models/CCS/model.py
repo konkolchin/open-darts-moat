@@ -9,7 +9,6 @@ from darts.physics.base.property_container import PropertyContainer
 from darts.physics.properties.basic import PhaseRelPerm, ConstFunc
 from darts.physics.properties.density import Garcia2001
 from darts.physics.properties.viscosity import Fenghour1998, Islam2012
-from darts.physics.properties.eos_properties import EoSDensity, EoSEnthalpy
 from darts.nonlinear_solvers import NewtonSolver
 
 
@@ -172,8 +171,8 @@ class Model(DartsModel):
         self.physics.add_property_region(property_container)
 
         property_container.flash_ev = self.physics.get_flash_ev()
-        property_container.density_ev = dict([('V', EoSDensity(eos=mixture.eos["VL"], root_flag=EoS.MAX if vl_phases else EoS.STABLE)),
-                                              ('L', EoSDensity(eos=mixture.eos["VL"], root_flag=EoS.MIN)),
+        property_container.density_ev = dict([('V', self.physics.get_density_ev_from_flash(phase_idx=1)),
+                                              ('L', self.physics.get_density_ev_from_flash(phase_idx=2)),
                                               ('Aq', Garcia2001(components, ions=None, combined_ions=None)), ])
         property_container.viscosity_ev = dict([('V', Fenghour1998()),
                                                 ('L', Fenghour1998()),

@@ -7,7 +7,6 @@ from darts.physics.base.physics import PhysicsBase
 from darts.physics.base.property_container import PropertyContainer
 from darts.physics.iapws_physics import IAPWSPhysics
 from dartsflash.mixtures import DARTSFlash, CompData, EoS, IAPWS
-from darts.physics.properties.eos_properties import EoSDensity, EoSEnthalpy
 from darts.physics.properties.basic import ConstFunc, PhaseRelPerm, RockCompactionEvaluator
 from darts.physics.properties.viscosity import MaoDuan2009
 
@@ -91,8 +90,8 @@ class ModelGeothermal(Model_CPG):
         pc.flash_ev = self.physics.get_flash_ev()
 
         pc.density_ev = {
-            'V': EoSDensity(eos=mixture.eos["IAPWS"], root_flag=EoS.RootFlag.MAX),
-            'L': EoSDensity(eos=mixture.eos["IAPWS"], root_flag=EoS.RootFlag.MIN),
+            'V': self.physics.get_density_ev_from_flash(phase_idx=0),
+            'L': self.physics.get_density_ev_from_flash(phase_idx=1),
         }
         pc.viscosity_ev = {
             'V': ConstFunc(0.01),                # cP, steam
