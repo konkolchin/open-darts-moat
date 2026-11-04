@@ -95,6 +95,11 @@ public:
   uint8_t get_n_comps() const override { return NC; };
   uint8_t get_z_var_idx() const override { return Z_VAR; };
 
+  // IHU affects standard reservoir faces; well connections retain PPU.
+  std::string flux_scheme = "ppu";
+  value_t ihu_smoothing = 2.0;
+  value_t ihu_reference_density = 1000.0; // kg/m3; fixed normalization, not a gravity density
+
   // A gradient (chi) operator has been seen in a mass row / in the energy row of some reservoir block: the
   // diffusion / conduction block of the assembly is only skipped for rows that never had one (exact zeros).
   // Sticky: once seen, the row keeps the full assembly path and is not scanned again.

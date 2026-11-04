@@ -9,6 +9,8 @@
 #include <math.h>
 
 #include "engine_super_cpu.hpp"
+#include "ihu_flux.hpp"
+#include <stdexcept>
 #include "conn_mesh.h"
 #include "engine_super_adjoint.hpp"
 
@@ -97,6 +99,25 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
     index_t n_blocks = mesh->n_blocks;
     index_t n_res_blocks = mesh->n_res_blocks;
     index_t n_conns = mesh->n_conns;
+    const bool use_ihu = flux_scheme == "ihu";
+    if (flux_scheme != "ppu" && !use_ihu)
+        throw std::invalid_argument("flux_scheme must be 'ppu' or 'ihu'");
+    if (use_ihu && (THERMAL || NP != 2 || mesh->has_dfm_well || opt_history_matching))
+        throw std::invalid_argument("IHU supports two-phase isothermal CPU flow without DFM wells or adjoints");
+    if (use_ihu && (!std::isfinite(ihu_smoothing) || ihu_smoothing < 0
+        || !std::isfinite(ihu_reference_density) || ihu_reference_density <= 0))
+        throw std::invalid_argument("IHU requires finite nonnegative smoothing and positive reference density");
+    if (use_ihu)
+        for (index_t block = 0; block < n_res_blocks; ++block)
+            for (uint8_t phase = 0; phase < NP; ++phase)
+            {
+                const index_t index = block * N_OPS + PC_OP + phase;
+                bool capillary = op_vals_arr[index] != 0;
+                for (uint8_t var = 0; var < N_VARS; ++var)
+                    capillary |= op_ders_arr[index * N_VARS + var] != 0;
+                if (capillary)
+                    throw std::invalid_argument("This IHU prototype supports zero capillary pressure only");
+            }
     const std::vector<value_t>& tran = mesh->tran;
     const std::vector<value_t>& tranD = mesh->tranD;
     const std::vector<value_t>& hcap = mesh->heat_capacity;
@@ -342,6 +363,44 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                 connected_with_well = 1;
 
             // [2] fill offdiagonal part + contribute to diagonal, only fluid part is considered in energy equation
+            if (use_ihu && i < n_res_blocks && j < n_res_blocks)
+            {
+                // Canonical orientation gives identical fluxes and one-sided Jacobians to both rows, including ties.
+                const index_t a = std::min(i, j), b = std::max(i, j);
+                const value_t sign = i == a ? 1.0 : -1.0;
+                value_t flux[2][NC], der_a[NC][N_VARS], der_b[NC][N_VARS], volume_flux[2];
+                ihu_face_flux<engine_super_cpu<NC, NP, THERMAL>>(
+                    &op_vals_arr[a * N_OPS], &op_vals_arr[b * N_OPS],
+                    &op_ders_arr[a * N_OPS * N_VARS], &op_ders_arr[b * N_OPS * N_VARS],
+                    X[a * N_VARS], X[b * N_VARS], tran[conn_idx], sign * grav_coef[conn_idx],
+                    ihu_smoothing, ihu_reference_density, flux, der_a, der_b, volume_flux);
+                for (uint8_t p = 0; p < 2; ++p)
+                {
+                    phase_fluxes[p] = sign * trans_mult * volume_flux[p];
+                    for (uint8_t c = 0; c < NC; ++c)
+                    {
+                        const value_t component_flux = sign * trans_mult * flux[p][c];
+                        if (enabled_flux_output)
+                            cur_darcy_fluxes[p * NC + c] = component_flux;
+                        CFL_out[c] += dt * std::max(component_flux, value_t(0));
+                        CFL_in[c] -= dt * std::min(component_flux, value_t(0));
+                    }
+                }
+                for (uint8_t c = 0; c < NC; ++c)
+                {
+                    const value_t flux_sum = sign * (flux[0][c] + flux[1][c]);
+                    RHS[i * N_VARS + c] += dt * trans_mult * flux_sum;
+                    for (uint8_t v = 0; v < N_VARS; ++v)
+                    {
+                        const value_t deri = sign * (i == a ? der_a[c][v] : der_b[c][v]);
+                        const value_t derj = sign * (i == a ? der_b[c][v] : der_a[c][v]);
+                        Jac[diag_idx + c * N_VARS + v] += dt * (trans_mult * deri + trans_mult_der_i[v] * flux_sum);
+                        Jac[jac_idx + c * N_VARS + v] += dt * (trans_mult * derj + trans_mult_der_j[v] * flux_sum);
+                    }
+                }
+            }
+            else
+            {
             for (uint8_t p = 0; p < NP; p++)
             { // loop over number of phases for convective operator
 
@@ -571,6 +630,7 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                         phase_fluxes[p] *= -trans_mult * tran[conn_idx] * phase_p_diff / op_vals_arr[j * N_OPS + GRAV_OP + p];
                 }
             } // end of loop over number of phases for convective operator with gravity and capillarity
+            } // PPU reservoir or well connection
 
             // [3] Additional diffusion code here:   (phi_p * S_p) * (rho_p * D_cp * Delta_x_cp)  or (phi_p * S_p) * (kappa_p * Delta_T)
             // Only if block connection is between reservoir and reservoir cells!
