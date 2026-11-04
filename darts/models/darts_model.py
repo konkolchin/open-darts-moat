@@ -306,9 +306,7 @@ class DartsModel:
             self.params.linear_type = sim_params.gpu_gmres_cpr_amgx_ilu
         self.params.sim_eps = self.physics.sim_eps
 
-        # Initialize well objects
-        self.reservoir.init_wells()
-        self.physics.init_wells(self.reservoir.wells)
+        self.init_wells()
 
         self.set_op_list()
         self.set_boundary_conditions()
@@ -348,6 +346,31 @@ class DartsModel:
         self.linear_solver._warn_if_direct_solver_oversized()
 
         init_timer.stop()
+
+    def init_wells(self):
+        """
+        Add the wells to the mesh and create their operators in the physics.
+
+        Called by :meth:`init` after the physics (and its engine) exists and before the
+        operator list, boundary and initial conditions are set. A model that has to
+        prepare the reservoir with engine data before the wells are added to the mesh
+        (e.g. the variable indices of a mechanics engine) overrides this and calls
+        ``super().init_wells()``.
+        """
+        self.reservoir.init_wells()
+        self.physics.init_wells(self.reservoir.wells)
+
+    def engine_state_layout(self) -> tuple[int, int]:
+        """
+        Where the primary variables of :attr:`physics` sit in the engine state ``X``.
+
+        :return: ``(stride, offset)``: ``X`` holds ``stride`` values per block and the
+            ``physics.n_vars`` primary variables are the contiguous columns starting
+            at ``offset``. Flow engines store exactly the primary variables, so this
+            is ``(physics.n_vars, 0)``; engines with additional unknowns per block
+            (e.g. displacements) override it.
+        """
+        return self.physics.n_vars, 0
 
     def reset(self):
         """
@@ -893,6 +916,7 @@ class DartsModel:
 
         nc = self.physics.n_vars
         nb = self.reservoir.mesh.n_res_blocks
+        stride, offset = self.engine_state_layout()
         max_dx = np.zeros(nc)
 
         if np.fabs(ts_control.dt_mult - 1) < 1e-10:
@@ -910,7 +934,7 @@ class DartsModel:
         while t < stop_time:
             # need to copy since Xn will be updated Xn = X
             overhead.start()
-            xn = np.array(self.physics.engine.Xn, copy=True)[: nb * nc]
+            xn = np.array(self.physics.engine.Xn, copy=True)[: nb * stride]
             overhead.stop()
             converged = self.run_timestep(dt, t, verbose)
             ts_control.notify_result(dt, converged, clipped=clipped)
@@ -923,15 +947,17 @@ class DartsModel:
                 ts_counter += 1
                 self.after_converged_timestep()
 
-                x = np.asarray(self.physics.engine.X)[: nb * nc]
+                x = np.asarray(self.physics.engine.X)[: nb * stride]
                 dt_mult_new = ts_control.dt_mult
                 for i in range(nc):
-                    max_dx[i] = np.max(abs(xn[i::nc] - x[i::nc]))
+                    j = offset + i
+                    max_dx[i] = np.max(abs(xn[j::stride] - x[j::stride]))
                     mult = ((1 + omega) * ts_control.eta[i]) / (
                         max_dx[i] + omega * ts_control.eta[i]
                     )
                     if mult < dt_mult_new:
                         dt_mult_new = mult
+                dt_mult_new = self.limit_timestep_growth(dt_mult_new)
 
                 if verbose:
                     max_dx_str = '[' + ', '.join(f'{v:.1e}' for v in max_dx) + ']'
@@ -964,14 +990,14 @@ class DartsModel:
                     X = np.asarray(self.physics.engine.X)
 
                     self.output.well_data.append(
-                        X.reshape(self.reservoir.mesh.n_blocks, self.physics.n_vars)[
-                            self.output.id_well_data
+                        X.reshape(self.reservoir.mesh.n_blocks, stride)[
+                            self.output.id_well_data, offset : offset + nc
                         ]
                     )
                     self.output.well_cfl.append(self.physics.engine.CFL_max)
 
             else:
-                dt /= ts_control.dt_mult
+                dt = self.on_timestep_cut(dt / ts_control.dt_mult)
                 clipped = False
                 if verbose:
                     print(f"Cut timestep to {dt:2.10f}")
@@ -1059,6 +1085,32 @@ class DartsModel:
         :type verbose: int
         """
         return self.nonlinear_solver.solve_timestep(dt, t, verbose)
+
+    def limit_timestep_growth(self, dt_mult: float) -> float:
+        """
+        Hook to change the growth factor of the next timestep after a converged one.
+
+        :meth:`run` multiplies ``dt`` by the returned value and then caps it by
+        ``ts_control.effective_dt_max()``. The default keeps ``dt_mult`` unchanged.
+
+        :param dt_mult: growth factor chosen by :meth:`run` from ``ts_control.dt_mult``
+            and the per-variable ``ts_control.eta`` limits
+        :return: growth factor to apply
+        """
+        return dt_mult
+
+    def on_timestep_cut(self, dt: float) -> float:
+        """
+        Hook called by :meth:`run` after a timestep failed to converge.
+
+        It may raise to stop the run, or change the model (e.g. switch to another
+        solver or formulation) before the retry. :meth:`run` stops with an error if the
+        returned ``dt`` is not larger than ``ts_control.dt_min``.
+
+        :param dt: the reduced timestep, ``dt / ts_control.dt_mult`` [days]
+        :return: timestep to retry with [days]
+        """
+        return dt
 
     def do_after_step(self):
         """

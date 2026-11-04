@@ -129,70 +129,14 @@ class UnstructReservoirCustom(UnstructReservoirMech):
                 self.discr.heat_conductions.append(disc_matrix33(idata.rock.thermal_conductivity))
                 self.discr.thermal_expansions.append(disc_matrix33(idata.rock.th_expn[cell_id]))
 
-    def write_to_vtk(self, output_directory, ith_step, engine):
+    def add_initial_properties(self, cell_data, cell_ids):
         """
-        Class method which writes output of unstructured grid to VTK format
-        :param output_directory: directory of output files
-        :param property_array: np.array containing all cell properties (N_cells x N_prop)
-        :param cell_property: list with property names (visible in ParaView (format strings)
-        :param ith_step: integer containing the output step
-        :return:
+        Write the rock properties to solution0: permeability tensor, Young's modulus
+        and porosity, for the comparison with GEOS in compare.py.
         """
-        # First check if output directory already exists:
-        if not os.path.exists(output_directory):
-            os.makedirs(output_directory)
-
-        # Allocate empty new cell_data dictionary:
-        property_array = np.array(engine.X, copy=False)
-        props_num = self.n_vars
-        available_matrix_geometries_cpp = [elem_type.HEX, elem_type.PRISM, elem_type.TETRA, elem_type.PYRAMID]
-        available_fracture_geometries_cpp = [elem_type.QUAD, elem_type.TRI]
-        available_matrix_geometries = {'hexahedron': elem_type.HEX,
-                                       'wedge': elem_type.PRISM,
-                                       'tetra': elem_type.TETRA,
-                                       'pyramid': elem_type.PYRAMID}
-        available_fracture_geometries = ['quad', 'triangle']
-
-        # Stresses and velocities
-        engine.eval_stresses_and_velocities()
-        total_stresses = np.array(engine.total_stresses, copy=False)
-
-        # Matrix
-        cells = []
-        cell_data = {}
-        for cell_block in self.mesh_data.cells:
-            if cell_block.type in available_matrix_geometries:
-                cells.append(cell_block)
-                cell_ids = np.array(self.discr_mesh.elem_type_map[available_matrix_geometries[cell_block.type]], dtype=np.int64)
-                for i in range(props_num):
-                    if self.cell_property[i] not in cell_data: cell_data[self.cell_property[i]] = []
-                    cell_data[self.cell_property[i]].append(property_array[props_num * cell_ids + i])
-
-                if 'tot_stress' not in cell_data: cell_data['tot_stress'] = []
-                cell_data['tot_stress'].append(np.zeros((self.n_matrix, 6), dtype=np.float64))
-                for i in range(6):
-                    cell_data['tot_stress'][-1][:, i] = total_stresses[i::6]
-
-                if ith_step == 0:
-                    if 'perm' not in cell_data: cell_data['perm'] = []
-                    if 'E' not in cell_data: cell_data['E'] = []
-                    if 'poro' not in cell_data: cell_data['poro'] = []
-                    cell_data['perm'].append(np.zeros((len(cell_ids), 9), dtype=np.float64))
-                    cell_data['E'].append(np.zeros(len(cell_ids), dtype=np.float64))
-                    cell_data['poro'].append(np.array(self.mesh.poro, copy=False)[:self.n_matrix])
-                    for i, cell_id in enumerate(cell_ids):
-                        cell_data['perm'][-1][i] = np.array(self.discr.perms[cell_id].values)
-                        stf = np.array(self.discr.stfs[cell_id].values)
-                        la = stf[1]
-                        mu = (stf[0] - la) / 2
-                        E = mu * (3 * la + 2 * mu) / (la + mu)
-                        cell_data['E'][-1][i] = E
-
-        # Store solution for each time-step:
-        mesh = meshio.Mesh(
-            self.mesh_data.points,
-            cells,
-            cell_data=cell_data)
-        meshio.write("{:s}/solution{:d}.vtk".format(output_directory, ith_step), mesh)
-
-        return 0
+        cell_data.setdefault('perm', []).append(np.array([self.discr.perms[i].values for i in cell_ids]))
+        stf = np.array([self.discr.stfs[i].values for i in cell_ids])
+        la = stf[:, 1]
+        mu = (stf[:, 0] - la) / 2
+        cell_data.setdefault('E', []).append(mu * (3 * la + 2 * mu) / (la + mu))
+        cell_data.setdefault('poro', []).append(np.array(self.mesh.poro, copy=False)[cell_ids])

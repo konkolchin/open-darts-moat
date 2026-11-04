@@ -38,26 +38,192 @@ class THMCModel(DartsModel):
             exit()
 
         super().__init__()
+        # boundary updates before every timestep, see update_transient_conditions()
+        self.timer.node["update"] = timer_node()
         self.timer.node["initialization"].start()
         self.set_input_data()
+        # the physics is only declared here; init() creates its engine
         self.set_physics()
 
         self.timer.node["initialization"].node["set_reservoir"] = timer_node()
         self.timer.node["initialization"].node["set_reservoir"].start()
         self.set_reservoir()
         self.timer.node["initialization"].node["set_reservoir"].stop()
-        self.reservoir.P_VAR = self.physics.engine.P_VAR
-        self.reservoir.U_VAR = self.physics.engine.U_VAR
-        if hasattr(self, 'idata'):
-            if self.idata.type_mech == 'thermoporoelasticity':
-                self.reservoir.T_VAR = self.physics.engine.T_VAR
-        # Solver/Newton config is set by set_solver(), called from the base
-        # DartsModel.reset() (at the top, before engine.init).
         self.timer.node["initialization"].stop()
+
+    def init(
+        self,
+        discr_type: str | None = None,
+        platform: str = "cpu",
+        restart: bool = False,
+        verbose: int | None = None,
+        **kwargs,
+    ):
+        """
+        Initialize the model through :meth:`DartsModel.init`, then link the engine
+        with the mechanics discretizer or the fault contacts.
+
+        :param discr_type: must be ``None`` or :attr:`discretizer_name`; the discretizer
+            is chosen by the model, which builds the reservoir in its constructor
+        :param platform: 'cpu' only, the mechanics engines have no GPU version
+        :param restart: see :meth:`DartsModel.init`
+        :param verbose: see :meth:`DartsModel.init`
+        :param kwargs: other arguments of :meth:`DartsModel.init`
+        """
+        assert discr_type in (None, self.discretizer_name), (
+            f"discr_type={discr_type!r} differs from the model's discretizer_name={self.discretizer_name!r}"
+        )
+        super().init(
+            discr_type=self.discretizer_name,
+            platform=platform,
+            restart=restart,
+            verbose=verbose,
+            **kwargs,
+        )
+
+        # The engine reads the discretization and the contacts at run time, after
+        # engine.init() in reset() has allocated its arrays.
+        engine = self.physics.engine
+        engine_n_vars = engine.get_n_vars()
+        if self.discretizer_name == 'mech_discretizer':
+            engine.set_discretizer(self.reservoir.discr)
+            engine.gravity = self.reservoir.discr.grav_vec.values
+        elif self.discretizer_name == 'pm_discretizer' and hasattr(
+            self.reservoir, 'contacts'
+        ):
+            for contact in self.reservoir.contacts:
+                contact.N_VARS = engine_n_vars
+                contact.U_VAR = engine.U_VAR
+                contact.P_VAR = engine.P_VAR
+                contact.NT = engine_n_vars
+                contact.U_VAR_T = engine.U_VAR
+                contact.P_VAR_T = engine.P_VAR
+                contact.init_friction(self.reservoir.pm, self.reservoir.mesh)
+                contact.init_fault()
+            engine.contacts = self.reservoir.contacts
+
+    def init_wells(self):
+        """
+        Pass the variable layout of the engine to the reservoir, which needs it to add
+        the wells to the mesh, then add the wells.
+
+        For pm_discretizer, the mechanics operators (porosity and stress evaluation for
+        the output) are set up here as well: they are sized by the mesh before the
+        well blocks are added to it.
+        """
+        engine = self.physics.engine
+        self.reservoir.P_VAR = engine.P_VAR
+        self.reservoir.U_VAR = engine.U_VAR
+        if getattr(self, 'idata', None) is not None:
+            if self.idata.type_mech == 'thermoporoelasticity':
+                self.reservoir.T_VAR = engine.T_VAR
+
+        if self.discretizer_name == 'pm_discretizer':
+            self.reservoir.mech_operators = mech_operators()
+            self.reservoir.mech_operators.init(
+                self.reservoir.mesh,
+                self.reservoir.pm,
+                engine.P_VAR,
+                engine.Z_VAR,
+                engine.U_VAR,
+                engine.get_n_vars(),
+                engine.N_OPS,
+                engine.NC,
+                engine.ACC_OP,
+                engine.FLUX_OP,
+                engine.GRAV_OP,
+            )
+            self.reservoir.mech_operators.prepare()
+
+        super().init_wells()
+
+    def engine_state_layout(self) -> tuple[int, int]:
+        """
+        The mechanics engines store the displacements next to the flow variables of
+        every block, so ``X`` has ``engine.get_n_vars()`` values per block and the
+        flow variables start at ``engine.P_VAR``.
+        """
+        engine = self.physics.engine
+        return engine.get_n_vars(), engine.P_VAR
+
+    def update_transient_conditions(self, dt: float, time: float):
+        """
+        Update the boundary conditions and sources before the timestep that ends at
+        ``time``: keep the current boundary values as the previous ones, then apply
+        the new values to the mesh. Models with time-dependent boundaries or sources
+        override this, set the new values between the two steps, and call
+        :meth:`UnstructReservoirMech.update` / ``update_trans`` the same way.
+
+        :param dt: timestep [days]
+        :param time: time at the end of the timestep [days]
+        """
+        self.reservoir.update(dt=dt, time=time)
+        self.reservoir.update_trans(dt, self.physics.engine.X)
+
+    def run_timestep(self, dt: float, t: float, verbose: int | None = None):
+        """
+        Update the transient boundary conditions (except while searching the
+        equilibrium, which is a static problem), then solve the timestep.
+        """
+        engine = self.physics.engine
+        if not engine.find_equilibrium:
+            self.timer.node["update"].start()
+            self.update_transient_conditions(dt, t + dt)
+            self.timer.node["update"].stop()
+        converged = super().run_timestep(dt, t, verbose)
+
+        if not converged and engine.find_equilibrium:
+            self._equilibrium_failures += 1
+            max_attempts = self._equilibrium_max_attempts
+            if max_attempts is not None and self._equilibrium_failures >= max_attempts:
+                raise RuntimeError(
+                    f'Geomechanical equilibrium did not converge after {self._equilibrium_failures} '
+                    'attempt(s); cutting dt does not change this static problem. Check the linear '
+                    'solver output above (e.g. "displacement stage diverged" from FS-CPR).'
+                )
+        return converged
+
+    def run_equilibrium(
+        self,
+        dt: float = 1.0e8,
+        zero_conduction: bool = True,
+        max_attempts: int | None = None,
+    ):
+        """
+        Find the initial mechanical equilibrium and make it the reference state.
+
+        The equilibrium is found with one long timestep in which the flow does not
+        change the stresses (see :meth:`UnstructReservoirMech.set_equilibrium`).
+        Afterwards :meth:`reinit` restores the coupling, stores the volumetric strain
+        as the reference one and resets the time to 0, so the displacements of the
+        following timesteps are relative to the equilibrium.
+        ``ts_control.dt_first`` is restored on return.
+
+        :param dt: length of the equilibrium timestep [days]
+        :param zero_conduction: switch off the flow (and heat) conduction during the
+            equilibrium step; mech_discretizer only
+        :param max_attempts: stop with an error after this many failed attempts;
+            ``None`` lets :meth:`run` cut the timestep as usual
+        """
+        engine = self.physics.engine
+        self.reservoir.set_equilibrium(zero_conduction=zero_conduction)
+        engine.find_equilibrium = True
+        self._equilibrium_failures = 0
+        self._equilibrium_max_attempts = max_attempts
+        dt_first = self.ts_control.dt_first
+        self.ts_control.dt_first = dt
+        self.run(
+            dt,
+            save_well_data=False,
+            save_well_data_after_run=False,
+            save_reservoir_data=False,
+        )
+        self.ts_control.dt_first = dt_first
+        self.reinit(zero_conduction=zero_conduction)
+        engine.find_equilibrium = False
 
     def reinit(self, zero_conduction):
         self.reservoir.turn_off_equilibrium(zero_conduction)
-        self.reservoir.write_to_vtk(self.output_directory, 0, self.physics.engine)
         self.reservoir.eps_vol_ref = np.array(
             self.reservoir.mesh.ref_eps_vol, copy=False
         )
@@ -84,8 +250,8 @@ class THMCModel(DartsModel):
         )
 
     def set_solver(self):
-        # Unified per-model solver hook (!280): called from the base reset(),
-        # before engine.init. Mechanics models drive the LINEAR solver through
+        # Unified per-model solver hook (!280): called from DartsModel.init() and
+        # reset(), before engine.init. Mechanics models drive the LINEAR solver through
         # params.linear_type / engine.ls_params (a direct cpu_superlu by
         # default), NOT through a self.linear_solver spec -- so they do NOT call
         # super().set_solver() (which would select the flow CPR/AMG default) and
@@ -239,65 +405,7 @@ class THMCModel(DartsModel):
                 extrapolation_flag=True,
             )
         self.physics.add_property_region(property_container)
-
-        self.physics.init_physics(discr_type=self.discretizer_name, platform='cpu')
         return
-
-    def init(self):
-        engine_n_vars = self.physics.engine.get_n_vars()
-        if self.discretizer_name == 'pm_discretizer':
-            self.reservoir.mech_operators = mech_operators()
-            self.reservoir.mech_operators.init(
-                self.reservoir.mesh,
-                self.reservoir.pm,
-                self.physics.engine.P_VAR,
-                self.physics.engine.Z_VAR,
-                self.physics.engine.U_VAR,
-                engine_n_vars,
-                self.physics.engine.N_OPS,
-                self.physics.engine.NC,
-                self.physics.engine.ACC_OP,
-                self.physics.engine.FLUX_OP,
-                self.physics.engine.GRAV_OP,
-            )
-            self.reservoir.mech_operators.prepare()
-
-        self.set_wells()
-
-        # TODO: move init_physics here for consistence with DartsModel
-        # assert self.physics is not None, "Physics object has not been defined"
-        # self.physics.init_physics(discr_type=discr_type, platform=platform, verbose=verbose)
-
-        self.reservoir.init_wells()
-        self.physics.init_wells(self.reservoir.wells)
-
-        self.set_op_list()
-        self.set_boundary_conditions()
-        self.set_initial_conditions()
-        self.set_well_controls()
-        self.reset()  # engine is created here
-        # TODO replace the lines above with this;
-        # remove self.physics.engine arg from self.physics.init_wells as engine is located is in self.physics in the current dev branch
-        # self.reservoir.init_wells()  keep this?
-        # super().init()  # init base model and engine
-
-        # link engine with discretizer
-        if self.discretizer_name == 'mech_discretizer':
-            self.physics.engine.set_discretizer(self.reservoir.discr)
-            self.physics.engine.gravity = self.reservoir.discr.grav_vec.values
-        elif self.discretizer_name == 'pm_discretizer' and hasattr(
-            self.reservoir, 'contacts'
-        ):
-            for contact in self.reservoir.contacts:
-                contact.N_VARS = engine_n_vars
-                contact.U_VAR = self.physics.engine.U_VAR
-                contact.P_VAR = self.physics.engine.P_VAR
-                contact.NT = engine_n_vars
-                contact.U_VAR_T = self.physics.engine.U_VAR
-                contact.P_VAR_T = self.physics.engine.P_VAR
-                contact.init_friction(self.reservoir.pm, self.reservoir.mesh)
-                contact.init_fault()
-            self.physics.engine.contacts = self.reservoir.contacts
 
     def set_wells(self):
         pass

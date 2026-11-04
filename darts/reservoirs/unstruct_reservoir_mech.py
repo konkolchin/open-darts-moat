@@ -10,6 +10,7 @@ from darts.discretizer import (
     Mesh,
     THMBoundaryCondition,
     elem_loc,
+    elem_type,
     poro_mech_discretizer,
     stf_vector,
     thermoporo_mech_discretizer,
@@ -275,6 +276,27 @@ class UnstructReservoirMech:
         self.n_state = ne
         self.n_vars = self.n_state + self.n_dim
         self.n_bc_vars = 1 + thermoporoelasticity + self.n_dim
+
+    def init_reservoir(self, verbose: bool = False):
+        """
+        Called by :meth:`DartsModel.init`. The mesh of a mechanics reservoir is built
+        and discretized by the constructor of the derived class, so there is nothing
+        left to do here.
+        """
+        return
+
+    @property
+    def output_cell_centers(self) -> np.ndarray | None:
+        """
+        Centroids of the reservoir blocks (matrix cells, then fracture cells) for
+        :class:`darts.models.output.Output`, shape ``(n_res_blocks, 3)``. Only defined
+        for pm_discretizer; for mech_discretizer Output takes ``self.centroids``.
+        """
+        if self.discretizer_name != 'pm_discretizer':
+            return None
+        cells = dict(self.unstr_discr.mat_cell_info_dict)
+        cells.update(getattr(self.unstr_discr, 'frac_cell_info_dict', {}))
+        return np.array([cells[i].centroid for i in sorted(cells)], dtype=np.float64)
 
     def set_equilibrium(self, zero_conduction: bool = False):
         if self.discretizer_name == 'pm_discretizer':
@@ -1453,7 +1475,16 @@ class UnstructReservoirMech:
 
             return frac_data
 
-    def add_initial_properties(self, cell_data):
+    def add_initial_properties(self, cell_data: dict, cell_ids: np.ndarray):
+        """
+        Hook to add properties to the first output (``solution0``) of mech_discretizer,
+        e.g. static rock properties. Called once per cell block of the mesh.
+
+        :param cell_data: cell data of the output; append one array per cell block
+            to the list of every property
+        :param cell_ids: ids of the cells of the current block in the discretizer
+            ordering, the order of the arrays to append
+        """
         pass
 
     def write_to_vtk(self, output_directory, ith_step, engine, dt=0.0):
@@ -1464,78 +1495,97 @@ class UnstructReservoirMech:
         time = engine.t if ith_step > 0 else 0.0
         self.write_pvd_file(ith_step, time, output_directory)
 
+    def get_porosity_mech_discretizer(self, engine) -> np.ndarray:
+        """
+        Current porosity of the matrix cells, as in the mass accumulation of the
+        mech_discretizer engine:
+        ``poro + eps_vol + cs * (p - p_ref) - eps_vol_ref - th_poro * (T - T_ref)``,
+        where ``eps_vol`` is the Biot-weighted volumetric strain of the last assembly.
+        Cells in geomechanics mode (flow decoupled from mechanics) have no pressure
+        and temperature terms, as in the engine.
+
+        :param engine: mech_discretizer engine after a converged timestep
+        :return: porosity, size ``n_matrix``
+        """
+        nm = self.n_matrix
+        n_vars = self.n_vars
+        X = np.array(engine.X, copy=False)[: n_vars * nm].reshape(nm, n_vars)
+        Xref = np.array(engine.Xref, copy=False)[: n_vars * nm].reshape(nm, n_vars)
+        poro = np.array(self.mesh.poro, copy=False)[:nm].copy()
+        coupled = np.array(engine.geomechanics_mode, copy=False)[:nm] == 0
+
+        cs = np.array(self.mesh.rock_compressibility, copy=False)[:nm]
+        eps_vol_ref = np.array(self.mesh.ref_eps_vol, copy=False)[:nm]
+        dphi = cs * (X[:, self.p_var] - Xref[:, self.p_var]) - eps_vol_ref
+        if self.thermoporoelasticity:
+            th_poro = np.array(self.mesh.th_poro, copy=False)[:nm]
+            dphi -= th_poro * (X[:, self.t_var] - Xref[:, self.t_var])
+        poro[coupled] += dphi[coupled]
+
+        return poro + np.array(engine.eps_vol, copy=False)[:nm]
+
     def write_to_vtk_mech_discretizer(self, output_directory, ith_step, engine, dt):
-        '''
-        Class method which writes output of unstructured grid to VTK format
+        """
+        Write the solution of mech_discretizer to ``solution<ith_step>.vtu``: the unknowns,
+        Darcy velocity, effective and total stress and porosity (see
+        :meth:`get_porosity_mech_discretizer`) of every matrix cell, plus the properties
+        of :meth:`add_initial_properties` at ``ith_step == 0``.
+
         :param output_directory: directory of output files
-        :param property_array: np.array containing all cell properties (N_cells x N_prop)
-        :param cell_property: list with property names (visible in ParaView (format strings)
-        :param ith_step: integer containing the output step
-        :return:
-        '''
+        :param ith_step: index of the output step
+        :param engine: engine with the current solution
+        :param dt: last timestep [days] (not used by mech_discretizer)
+        """
         assert self.discretizer_name == 'mech_discretizer'
+        os.makedirs(output_directory, exist_ok=True)
 
-        # First check if output directory already exists:
-        if not os.path.exists(output_directory):
-            os.makedirs(output_directory)
-
-        # Temporarily store mesh_data in copy:
-        Mesh = meshio.read(self.mesh_filename)
-
-        # Allocate empty new cell_data dictionary:
         property_array = np.array(engine.X, copy=False)
-        available_matrix_geometries = ['hexahedron', 'wedge', 'tetra']
+        n_vars = self.n_vars
+        # mesh cell types and their discretizer element types
+        available_matrix_geometries = {
+            'hexahedron': elem_type.HEX,
+            'wedge': elem_type.PRISM,
+            'tetra': elem_type.TETRA,
+            'pyramid': elem_type.PYRAMID,
+        }
 
         # Stresses and velocities
         engine.eval_stresses_and_velocities()
-        total_stresses = np.array(engine.total_stresses, copy=False)
-        effective_stresses = np.array(engine.effective_stresses, copy=False)
-        darcy_velocities = np.array(engine.darcy_velocities, copy=False)
+        total_stresses = np.array(engine.total_stresses, copy=False).reshape(-1, 6)
+        effective_stresses = np.array(engine.effective_stresses, copy=False).reshape(
+            -1, 6
+        )
+        darcy_velocities = np.array(engine.darcy_velocities, copy=False).reshape(-1, 3)
+        porosity = self.get_porosity_mech_discretizer(engine)
 
-        # Matrix
-        geom_id = 0
-        Mesh.cells = []
+        # Matrix: the cell blocks of the mesh, each with the ids of its cells in the
+        # discretizer ordering
+        cells = []
         cell_data = {}
-        for ith_geometry in self.mesh_data.cells_dict.keys():
-            if ith_geometry in available_matrix_geometries:
-                Mesh.cells.append(self.mesh_data.cells[geom_id])
-                # Add unknowns to dictionary:
-                for i in range(self.n_vars):
-                    if self.cell_property[i] not in cell_data:
-                        cell_data[self.cell_property[i]] = []
-                    cell_data[self.cell_property[i]].append(
-                        property_array[i : self.n_vars * self.n_matrix : self.n_vars]
-                    )
 
-                # Add post-processed data to dictionary
-                if 'velocity' not in cell_data:
-                    cell_data['velocity'] = []
-                cell_data['velocity'].append(
-                    np.zeros((self.n_matrix, 3), dtype=np.float64)
-                )
-                for i in range(3):
-                    cell_data['velocity'][-1][:, i] = darcy_velocities[i::3]
-                if 'stress' not in cell_data:
-                    cell_data['stress'] = []
-                cell_data['stress'].append(
-                    np.zeros((self.n_matrix, 6), dtype=np.float64)
-                )
-                if 'tot_stress' not in cell_data:
-                    cell_data['tot_stress'] = []
-                cell_data['tot_stress'].append(
-                    np.zeros((self.n_matrix, 6), dtype=np.float64)
-                )
-                for i in range(6):
-                    cell_data['stress'][-1][:, i] = effective_stresses[i::6]
-                    cell_data['tot_stress'][-1][:, i] = total_stresses[i::6]
+        def append(name, values):
+            cell_data.setdefault(name, []).append(values)
 
-            geom_id += 1
+        for cell_block in self.mesh_data.cells:
+            if cell_block.type not in available_matrix_geometries:
+                continue
+            cells.append(cell_block)
+            cell_ids = np.array(
+                self.discr_mesh.elem_type_map[
+                    available_matrix_geometries[cell_block.type]
+                ],
+                dtype=np.int64,
+            )
+            for i in range(n_vars):
+                append(self.cell_property[i], property_array[n_vars * cell_ids + i])
+            append('velocity', darcy_velocities[cell_ids])
+            append('stress', effective_stresses[cell_ids])
+            append('tot_stress', total_stresses[cell_ids])
+            append('porosity', porosity[cell_ids])
+            if ith_step == 0:
+                self.add_initial_properties(cell_data, cell_ids)
 
-        if ith_step == 0:
-            self.add_initial_properties(cell_data)
-
-        # Store solution for each time-step:
-        mesh = meshio.Mesh(Mesh.points, Mesh.cells, cell_data=cell_data)
+        mesh = meshio.Mesh(self.mesh_data.points, cells, cell_data=cell_data)
         meshio.write(f"{output_directory:s}/solution{ith_step:d}.vtu", mesh)
 
         print(f'Writing data to VTK file for {ith_step:d}-th reporting step')

@@ -303,90 +303,6 @@ def plot_results(model, time_data_dict, out_dir):
     return saved_plots
 
 
-def run_python(m, days=0, restart_dt=0, init_step = False,
-               save_well_data_after_run=True, max_init_cuts=1):
-    if days:
-        runtime = days
-    else:
-        runtime = m.ts_control.runtime
-
-    mult_dt = m.ts_control.dt_mult
-    max_dt = m.ts_control.dt_max
-    m.e = m.physics.engine
-
-    # get current engine time
-    t = m.e.t
-
-    # same logic as in engine.run
-    if np.fabs(t) < 1e-15:
-        dt = m.ts_control.dt_first
-    elif restart_dt > 0:
-        dt = restart_dt
-    else:
-        dt = m.ts_control.dt_max
-
-    # evaluate end time
-    runtime += t
-    ts = 0
-    n_init_cuts = 0
-
-    while t < runtime:
-        if init_step:   new_time = t
-        else:           new_time = t + dt
-
-        if not init_step:
-            m.timer.node["update"].start()
-            # store boundaries taken at previous time step
-            m.reservoir.update(dt=dt, time=new_time)
-            # evaluate and assign transient boundaries or sources / sinks
-            # m.reservoir.update_boundary(time=new_time, idata=m.idata)
-            # update transient boundaries or sources / sinks
-            m.reservoir.update_trans(dt, m.physics.engine.X)
-            m.timer.node["update"].stop()
-
-        converged = m.nonlinear_solver.run_timestep(dt, t)
-        if converged:
-            t += dt
-            ts = ts + 1
-            print("# %d \tT = %f (days), %f (years)\tDT = %f\tNI = %d\tLI=%d"
-                  % (ts, t, t / 365.25, dt, m.nonlinear_solver.status.n_newton, m.nonlinear_solver.status.n_linear))
-
-            # Use the configured multiplier for successful growth as well as
-            # failed-step reduction instead of a separate hard-coded factor.
-            dt *= mult_dt
-            if dt > max_dt:
-                dt = max_dt
-
-            if t + dt > runtime:
-                dt = runtime - t
-        else:
-            if init_step:
-                # The equilibrium step is static (find_equilibrium): a smaller dt leaves the
-                # mechanical system and the state unchanged, so a retry repeats the same failed
-                # solve.
-                n_init_cuts += 1
-                if n_init_cuts >= max_init_cuts:
-                    raise RuntimeError(
-                        'Geomechanical equilibrium did not converge after %d attempt(s); cutting dt does '
-                        'not change this static problem. Check the linear solver output above (e.g. '
-                        '"displacement stage diverged" from FS-CPR).' % n_init_cuts)
-            new_time -= dt
-            dt /= mult_dt
-            print("Cut timestep to %.5e" % dt)
-            if dt <= m.ts_control.dt_min:
-                raise RuntimeError('Stop simulation. Reason: reached min. timestep '
-                                   + str(m.ts_control.dt_min) + ' dt=' + str(dt))
-
-    # update current engine time
-    m.e.t = runtime
-    if save_well_data_after_run:
-        # save well data at every converged time step
-        m.output.save_data_to_h5(kind="well")
-
-    stats = m.nonlinear_solver.stats
-    print("TS = %d(%d), NI = %d(%d), LI = %d(%d)" % (stats.n_timesteps_total, stats.n_timesteps_wasted,
-                                                     stats.n_newton_total, stats.n_newton_wasted,
-                                                     stats.n_linear_total, stats.n_linear_wasted))
 def postprocess_fault(m, friction=None, cohesion=None):
     """
     Fault stability post-processing at the end of a run (see fault.py): FSP and the
@@ -528,7 +444,6 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     #m.set_output()
 
     #redirect_darts_output('log.txt')
-    m.timer.node["update"] = timer_node()
     # Properties for writing to vtk format: named after the case (resolved and cleared
     # above, before the mesh was written into it)
     m.output_directory = output_directory
@@ -537,34 +452,21 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     # Set up darts output to evaluate secondary properties (e.g. viscosity) from the
     # primary variables via the property interpolator. all_phase_props=True registers the
     # phase properties (incl. 'mu_<phase>') in output.properties and builds property_itor.
-    # THMCModel.init() does not set some attributes that DartsModel.init() sets but which
-    # set_output() reads (self.restart, self.has_dfm_well), so set them explicitly here.
-    m.restart = False
-    from darts.engines import ms_well
-    m.has_dfm_well = any(well.ms_type == ms_well.MS_Type.DFM for well in m.reservoir.wells)
     m.set_output(output_folder=m.output_directory, all_phase_props=True, save_initial=False)
-
-    # Preserve the transient first timestep while equilibrium initialization
-    # temporarily replaces it with its intentionally very large timestep.
-    transient_first_ts = m.ts_control.dt_first
 
     # For geomechanics equilibrium intialization, we initially run the simulation for a long time
     # to get the equilibrium, then store that initial displacements internally.
     # Further-timestep displacements will be relative to the initial ones.
+    # The equilibrium step is static (find_equilibrium): a smaller dt leaves the mechanical
+    # system and the state unchanged, so a retry would repeat the same failed solve.
     print(str_splitter + 'compute initialization ...\n' + str_splitter)
-    m.reservoir.set_equilibrium(zero_conduction=True)
-    m.physics.engine.find_equilibrium = True
-    dt_init = 1.e+8 # days
-    m.ts_control.dt_first = dt_init
-    run_python(m, dt_init, init_step=True)
-    m.reinit(zero_conduction=True)
-    m.physics.engine.find_equilibrium = False
+    m.run_equilibrium(dt=1.e+8, zero_conduction=True, max_attempts=1)
+    m.reservoir.write_to_vtk(m.output_directory, 0, m.physics.engine)
     print(str_splitter + 'initialization completed\n' + str_splitter)
 
     if getattr(m.idata.other, 'check_equil', False):
-        # right after equilibration: write solution0.vtu and plot the equilibrium
-        # stress state, then fall through into the transient timesteps below as usual
-        m.reservoir.write_to_vtk(m.output_directory, 0, m.physics.engine)
+        # right after equilibration: plot the equilibrium stress state (solution0.vtu),
+        # then fall through into the transient timesteps below as usual
         solution0 = os.path.join(m.output_directory, 'solution0.vtu')
         print('equilibrium state written to', solution0)
         import check_equil
@@ -628,12 +530,8 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
                       f"sigma_n_eff={fdata['sigma_n_eff'][j]:.3f}  tau={fdata['tau'][j]:.3f}  "
                       f"mcc={fdata['mcc'][j]:.3f} bars FSP={fdata['FSP'][j]:.4f}")
 
-    max_dt = report_step
-    m.max_dt = max_dt
-    m.ts_control.dt_max = max_dt
-
-    first_ts = min(transient_first_ts, report_step)
-    m.ts_control.dt_first = first_ts
+    m.ts_control.dt_max = report_step
+    m.ts_control.dt_first = min(m.ts_control.dt_first, report_step)
     m.set_boundary_conditions_after_initialization()
 
     if m.decouple_geomech:
@@ -647,8 +545,8 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     visc_idx = list(next(iter(m.physics.property_containers.values()))
                     .output_props.keys()).index(visc_key)
 
-    m.timer.node["run_python"] = timer_node()
-    m.timer.node["run_python"].start()
+    m.timer.node["run"] = timer_node()
+    m.timer.node["run"].start()
 
     m.time_steps = []
     data = []
@@ -662,7 +560,7 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
         days = report_step
         if shut_in_time is not None and m.physics.engine.t < shut_in_time:
             days = min(days, shut_in_time - m.physics.engine.t)
-        run_python(m=m, days=days)
+        m.run(days)
         if shut_in_time is not None and abs(m.physics.engine.t - shut_in_time) < 1e-6:
             print('t = %g days: wells shut in (rate 0)' % m.physics.engine.t)
             m.shut_in_wells()
@@ -688,7 +586,7 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
         remaining = estimated - elapsed
         print(f"Wall time: elapsed={elapsed:.1f}s, estimated={estimated:.1f}s, remaining={remaining:.1f}s")
 
-    m.timer.node["run_python"].stop()
+    m.timer.node["run"].stop()
 
     total_elapsed = time.time() - t_wall_start
     print(f"Total elapsed: {total_elapsed:.1f}s")

@@ -87,6 +87,18 @@ class Model(THMCModel):
                 sim_params.cpu_superlu if self.linear_solver.open_source_solvers_available()
                 else sim_params.cpu_gmres_fs_cpr)
 
+    def update_transient_conditions(self, dt, time):
+        self.reservoir.update(dt=dt, time=time)
+        # boundary values and sources of the manufactured solution at the end of the timestep
+        if self.discretizer_name == 'pm_discretizer':
+            self.reservoir.update_pm_discretizer(time=time)
+        elif self.discretizer_name == 'mech_discretizer':
+            if self.reservoir.thermoporoelasticity:
+                self.reservoir.update_mech_discretizer_thermoporoelasticity(time=time)
+            else:
+                self.reservoir.update_mech_discretizer_poroelasticity(time=time)
+        self.reservoir.update_trans(dt, self.physics.engine.X)
+
     def set_reservoir(self):
         self.reservoir = UnstructReservoirCustom(timer=self.timer, idata=self.idata, discretizer=self.discretizer_name,
                                                  fluid_vars=self.physics.vars, mode=self.mode, mesh_filename=self.mesh_filename)

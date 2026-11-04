@@ -2,7 +2,7 @@ from model import Model
 import numpy as np
 import os
 import sys
-from darts.engines import redirect_darts_output, timer_node
+from darts.engines import redirect_darts_output
 
 
 def _pkl_suffix():
@@ -34,97 +34,22 @@ try:
 except:
     pass
 
-def run_python(m, days=0, restart_dt=0, init_step = False):
-    if days:
-        runtime = days
-    else:
-        runtime = m.ts_control.runtime
-
-    mult_dt = m.ts_control.dt_mult
-    max_dt = m.ts_control.dt_max
-    m.e = m.physics.engine
-
-    # get current engine time
-    t = m.e.t
-
-    # same logic as in engine.run
-    if np.fabs(t) < 1e-15:
-        dt = m.ts_control.dt_first
-    elif restart_dt > 0:
-        dt = restart_dt
-    else:
-        dt = m.ts_control.dt_max
-
-    # evaluate end time
-    runtime += t
-    ts = 0
-
-    while t < runtime:
-        if init_step:   new_time = t
-        else:           new_time = t + dt
-
-        if not init_step:
-            m.timer.node["update"].start()
-            # store boundaries taken at previous time step
-            m.reservoir.update(dt=dt, time=new_time)
-            # evaluate and assign transient boundaries or sources / sinks
-            # m.reservoir.update_boundary(time=new_time, idata=m.idata)
-            # update transient boundaries or sources / sinks
-            m.reservoir.update_trans(dt, m.physics.engine.X)
-            m.timer.node["update"].stop()
-
-        converged = m.nonlinear_solver.run_timestep(dt, t)
-        if converged:
-            t += dt
-            ts = ts + 1
-            print("# %d \tT = %f\tDT = %f\tNI = %d\tLI=%d"
-                  % (ts, t, dt, m.nonlinear_solver.status.n_newton, m.nonlinear_solver.status.n_linear))
-
-            dt *= 1.5
-            if dt > max_dt:
-                dt = max_dt
-
-            if t + dt > runtime:
-                dt = runtime - t
-        else:
-            new_time -= dt
-            dt /= mult_dt
-            print("Cut timestep to %.5e" % dt)
-            if dt <= m.ts_control.dt_min:
-                raise RuntimeError('Stop simulation. Reason: reached min. timestep '
-                                   + str(m.ts_control.dt_min) + ' dt=' + str(dt))
-
-    # update current engine time
-    m.e.t = runtime
-
-    stats = m.nonlinear_solver.stats
-    print("TS = %d(%d), NI = %d(%d), LI = %d(%d)" % (stats.n_timesteps_total, stats.n_timesteps_wasted,
-                                                     stats.n_newton_total, stats.n_newton_wasted,
-                                                     stats.n_linear_total, stats.n_linear_wasted))
 def run(model_folder, physics_type, is_finalize=True):
     m = Model(model_folder=model_folder, physics_type=physics_type, uniform_props=False)
     m.params.finalize_mpi = is_finalize
     m.init()
     #redirect_darts_output('log.txt')
-    m.timer.node["update"] = timer_node()
     # Properties for writing to vtk format:
     m.output_directory = 'sol_cpp_' + physics_type + model_folder.split('data')[-1]
+    m.set_output(output_folder=m.output_directory)
 
-    # intialization:
-    m.reservoir.set_equilibrium(zero_conduction=True)
-    m.physics.engine.find_equilibrium = True
-    dt_init = 1.e+8
-    m.ts_control.dt_first = dt_init
-    run_python(m, dt_init, init_step=True)
-    m.reinit(zero_conduction=True)
-    m.physics.engine.find_equilibrium = False
+    # intialization: the equilibrium state is the reference for the displacements
+    m.run_equilibrium(dt=1.e+8, zero_conduction=True)
+    m.reservoir.write_to_vtk(m.output_directory, 0, m.physics.engine)
 
     size_report_step = 1
-    max_dt = size_report_step
-    m.max_dt = max_dt
-    m.ts_control.dt_max = max_dt
-    first_ts = size_report_step
-    m.ts_control.dt_first = first_ts
+    m.ts_control.dt_max = size_report_step
+    m.ts_control.dt_first = size_report_step
     m.set_boundary_conditions_after_initialization()
 
     sim_time = 20 # days
@@ -133,7 +58,7 @@ def run(model_folder, physics_type, is_finalize=True):
     # Run over all reporting time-steps:
     ith_step = 0
     while m.physics.engine.t < sim_time:
-        run_python(m=m, days=size_report_step)
+        m.run(size_report_step)
         m.reservoir.write_to_vtk(m.output_directory, ith_step + 1, m.physics.engine)
         ith_step += 1
         m.time_steps.append(m.physics.engine.t)

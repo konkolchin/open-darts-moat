@@ -103,13 +103,61 @@ class Model(THMCModel):
                                       axes_step=[2.0], axes_origin=[-10.],
                                       epsilon_z=self.zero/10, discretizer=self.discretizer_name)
         self.physics.add_property_region(property_container)
-        self.physics.init_physics(discr_type=self.discretizer_name, platform='cpu')
 
         return
     def set_reservoir(self):
         self.reservoir = UnstructReservoir(timer=self.timer, fluid_density=self.fluid_density0,
                                            rock_density=self.rock_density0, mesh_file=self.mesh_file,
                                            cache_discretizer=self.cache_discretizer)
+    def update_transient_conditions(self, dt, time):
+        self.reservoir.update(dt=dt, time=time)
+        if self.depletion_mode == 'uniform':
+            self.update_pressure(dt=dt, time=time)
+        self.reservoir.update_trans(dt, self.physics.engine.X)
+
+    def run_timestep(self, dt, t, verbose=None):
+        self.last_dt = dt  # the vtk output of a converged timestep needs its length
+        return super().run_timestep(dt, t, verbose)
+
+    def after_converged_timestep(self):
+        super().after_converged_timestep()
+        if self.physics.engine.find_equilibrium:
+            return
+        # every converged timestep is written: the rupture is resolved in time by the timesteps
+        self.reservoir.write_to_vtk(self.output_directory, self.ith_step + 1, self.physics.engine, self.last_dt)
+        self.ith_step += 1
+        if self.ith_step > 1000:
+            exit(0)
+
+    def limit_timestep_growth(self, dt_mult):
+        # grow slowly and only after an easy timestep: a fast growth lets the slip area
+        # jump by more than finalize_convergence accepts, which costs a failed timestep
+        return 1.5 if self.nonlinear_solver.status.n_newton < 4 else 1.0
+
+    def on_timestep_cut(self, dt):
+        if not self.enable_dynamic_mode:
+            raise RuntimeError('No converged solution found!')
+        engine = self.physics.engine
+        # a timestep this short in the quasi-static stage means a rupture:
+        # go to fully dynamic (implicit) stepping
+        if dt < 1.e-2 / 86400.0 and engine.momentum_inertia == 0.0:
+            engine.momentum_inertia = 2406.0
+            dt = 5.e-4 / 86400  # 500 microseconds
+            self.ts_control.dt_max = dt
+            self.solver_phase = 'dynamic'
+            if self.linear_solver.open_source_solvers_available():
+                # Dynamic (inertial) stage: tighten the live GMRES+FS-CPR
+                # stack in place -- the open-source equivalent of the
+                # proprietary ls_params[1] switch (cpu_gmres_ilu0,
+                # tol 1e-12, 500 iters). update_solver() reconfigures the
+                # injected solver without touching the Jacobian.
+                self.linear_solver.update_solver(tolerance=1.e-12, max_iterations=500)
+            else:
+                # Proprietary build: legacy engine-side solver bank switch.
+                engine.active_linear_solver_id = 1
+            print("Fully dynamic mode enabled!!!")
+        return dt
+
     def update_pressure(self, dt, time):
         if self.enable_dynamic_mode or self.friction_law == 'rsf':
             dp_rate = self.depletion_value
@@ -187,6 +235,8 @@ class Model(THMCModel):
         # flow CPR/AMG default is not applied; the NONLINEAR solver is configured
         # on its spec below. Called from the base reset(), before engine.init.
         super().set_solver()
+        # the dynamic stage resolves the rupture down to 10 ns timesteps
+        self.ts_control.dt_min = 1.e-8 / 86400
         self.nonlinear_solver.spec.tolerance = 1e-6 # Tolerance of newton residual norm ||residual||<tol_newt
         self.nonlinear_solver.spec.chop.mode = 'local'  # Type of newton method (related to chopping strategy?)
         self.nonlinear_solver.spec.chop.factor = 0.2  # Probably chop-criteria(?)

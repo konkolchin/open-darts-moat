@@ -67,7 +67,7 @@ def write_to_vtk(orig_filename, filename, data):
 def compare_initial_state(darts_folder, geos_folder):
     # Darts
     darts_props = ['E', 'perm', 'poro', 'pressure', 'tot_stress', 'ux', 'uy', 'uz']
-    darts_centers, darts_data, __, __ = read_vtk(darts_folder + '/solution0.vtk', darts_props)
+    darts_centers, darts_data, __, __ = read_vtk(darts_folder + '/solution0.vtu', darts_props)
     # Geos
     geos_props = ['totalDisplacement', 'pressure',
                   'rockPerm_permeability', 'rockPorosity_referencePorosity',
@@ -101,7 +101,7 @@ def compare_initial_state(darts_folder, geos_folder):
                    'pressure_geosx': geos_cell_data['pressure'][0] / 1.e+6,
                    'pressure_darts': darts_data['pressure'][0] / 10,
                    'pressure_difference': geos_cell_data['pressure'][0] / 1.e+6 - darts_data['pressure'][0] / 10 }
-    write_to_vtk(orig_filename=darts_folder + '/solution0.vtk',
+    write_to_vtk(orig_filename=darts_folder + '/solution0.vtu',
                  filename=darts_folder + '/comparison.vtk',
                  data=output_data)
 

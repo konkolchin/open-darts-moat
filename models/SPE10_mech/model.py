@@ -245,8 +245,6 @@ class Model(THMCModel):
                                       discretizer=self.discretizer_name)
         self.physics.add_property_region(property_container)
 
-        self.physics.init_physics(discr_type=self.discretizer_name, platform='cpu')
-
         return
 
     def set_wells(self):

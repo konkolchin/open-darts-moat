@@ -2,7 +2,6 @@ from model import Model
 from darts.engines import *
 import numpy as np
 import meshio
-from math import fabs
 
 from matplotlib import pyplot as plt
 from matplotlib import rcParams
@@ -19,78 +18,6 @@ try:
 except:
     pass
 
-def run_python(m, days=0, restart_dt=0, log_3d_body_path=0, init_step = False):
-    if days:
-        runtime = days
-    else:
-        runtime = m.ts_control.runtime
-
-    mult_dt = m.ts_control.dt_mult
-    max_dt = m.ts_control.dt_max
-    m.e = m.physics.engine
-
-    # get current engine time
-    t = m.e.t
-
-    # same logic as in engine.run
-    if fabs(t) < 1e-15:
-        dt = m.ts_control.dt_first
-    elif restart_dt > 0:
-        dt = restart_dt
-    else:
-        dt = m.ts_control.dt_max
-
-    # evaluate end time
-    runtime += t
-    ts = 0
-
-    while t < runtime:
-        if init_step:   new_time = t
-        else:           new_time = t + dt
-
-        if not init_step:
-            m.timer.node["update"].start()
-            # store boundaries taken at previous time step
-            m.reservoir.update(dt=dt, time=new_time)
-            # evaluate and assign transient boundaries or sources / sinks
-            if m.discretizer_name == 'pm_discretizer':
-                m.reservoir.update_pm_discretizer(time=new_time)
-            elif m.discretizer_name == 'mech_discretizer':
-                if m.reservoir.thermoporoelasticity:
-                    m.reservoir.update_mech_discretizer_thermoporoelasticity(time=new_time)
-                else:
-                    m.reservoir.update_mech_discretizer_poroelasticity(time=new_time)
-            # update transient boundaries or sources / sinks
-            m.reservoir.update_trans(dt, m.physics.engine.X)
-            m.timer.node["update"].stop()
-
-        converged = m.nonlinear_solver.run_timestep(dt, t)
-        if converged:
-            t += dt
-            ts = ts + 1
-            print("# %d \tT = %3g\tDT = %2g\tNI = %d\tLI=%d"
-                   % (ts, t, dt, m.nonlinear_solver.status.n_newton, m.nonlinear_solver.status.n_linear))
-
-            dt *= 1.5
-            if dt > max_dt:
-               dt = max_dt
-
-            if t + dt > runtime:
-               dt = runtime - t
-        else:
-            new_time -= dt
-            dt /= mult_dt
-            print("Cut timestep to %.5e" % dt)
-            if dt <= m.ts_control.dt_min:
-                raise RuntimeError('Stop simulation. Reason: reached min. timestep '
-                                   + str(m.ts_control.dt_min) + ' dt=' + str(dt))
-    # update current engine time
-    m.e.t = runtime
-
-    stats = m.nonlinear_solver.stats
-    print("TS = %d(%d), NI = %d(%d), LI = %d(%d)" % (stats.n_timesteps_total, stats.n_timesteps_wasted,
-                                                        stats.n_newton_total, stats.n_newton_wasted,
-                                                        stats.n_linear_total, stats.n_linear_wasted))
 def run_single_resolution(timestep, n_steps, mesh_file, discretizer='pm_discretizer', mode='poroelastic',
                         heat_cond_mult=1., is_last_model=False):
     t = timestep * np.ones(n_steps)
@@ -99,7 +26,7 @@ def run_single_resolution(timestep, n_steps, mesh_file, discretizer='pm_discreti
     m.init()
     redirect_darts_output('log.txt')
     m.output_directory = 'sol_{:s}'.format(m.physics_type)
-    m.timer.node["update"] = timer_node()
+    m.set_output(output_folder=m.output_directory)
 
     ith_step = 0
     m.physics.engine.t = 0.0
@@ -108,7 +35,7 @@ def run_single_resolution(timestep, n_steps, mesh_file, discretizer='pm_discreti
         time += dt
         m.ts_control.dt_first = dt
         m.ts_control.dt_max = dt
-        run_python(m, dt)
+        m.run(dt)
 
         # m.reservoir.write_to_vtk(m.output_directory, ith_step + 1, m.physics.engine)
         # m.reservoir.write_diff_to_vtk(output_directory, property_array, m.cell_property, ith_step + 1, time)

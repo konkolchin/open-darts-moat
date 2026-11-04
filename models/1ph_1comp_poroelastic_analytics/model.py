@@ -81,6 +81,13 @@ class Model(THMCModel):
         # so cutting the timestep would only drive dt down without advancing.
         self.nonlinear_solver.spec.on_linear_nonconvergence = 'accept'
 
+    def update_transient_conditions(self, dt, time):
+        self.reservoir.update(dt=dt, time=time)
+        # Mandel's problem has a time-dependent displacement at the top boundary
+        if self.case == 'mandel':
+            self.reservoir.update_mandel_boundary(time=time, idata=self.idata)
+        self.reservoir.update_trans(dt, self.physics.engine.X)
+
     def set_reservoir(self):
         self.reservoir = UnstructReservoirCustom(timer=self.timer, idata=self.idata, case=self.case,
                                                  discretizer=self.discretizer_name, fluid_vars=self.physics.vars)

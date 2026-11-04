@@ -18,119 +18,6 @@ try:
 except:
     pass
 
-def run_python(m, days=0, restart_dt=0, log_3d_body_path=0, init_step = False):
-    if days:
-        runtime = days
-    else:
-        runtime = m.ts_control.runtime
-
-    mult_dt = m.ts_control.dt_mult
-    max_dt = m.ts_control.dt_max
-    m.e = m.physics.engine
-
-    # get current engine time
-    t = m.e.t
-
-    # same logic as in engine.run
-    if init_step:
-        dt = days
-    else:
-        dt = min(max_dt, days)
-
-    # evaluate end time
-    runtime += t
-    ts = 0
-    m.ith_step_ready_for_reinjection = 0
-
-    while t < runtime:
-        if init_step:   new_time = t
-        else:           new_time = t + dt
-
-        if not init_step:
-            m.timer.node["update"].start()
-            # store boundaries taken at previous time step
-            m.reservoir.update(dt=dt, time=new_time)
-            if m.depletion_mode == 'uniform':
-                m.update_pressure(dt=dt, time=new_time)
-            m.reservoir.update_trans(dt, m.physics.engine.X)
-            m.timer.node["update"].stop()
-
-        converged = m.nonlinear_solver.run_timestep(dt, t)
-
-        if converged:
-            t += dt
-            ts = ts + 1
-            print("# %d \tT = %3g\tDT = %2g\tNI = %d\tLI=%d"
-                   % (ts, t, dt, m.nonlinear_solver.status.n_newton, m.nonlinear_solver.status.n_linear))
-            if not init_step:
-                m.reservoir.write_to_vtk(m.output_directory, m.ith_step + 1, m.physics.engine, dt)
-                m.ith_step += 1
-                if m.ith_step > 1000:
-                    exit(0)
-
-            if m.nonlinear_solver.status.n_newton < 4:
-                dt *= 1.5
-            if dt > max_dt:
-               dt = max_dt
-
-            if t + dt > runtime:
-               dt = runtime - t
-        elif not m.enable_dynamic_mode:
-            print("No converged solution found!")
-            exit(-1)
-        else:
-            new_time -= dt
-            if dt / mult_dt > 1.e-8 / 86400:
-                dt /= mult_dt
-            elif m.physics.engine.momentum_inertia != 0.0:
-                # the dynamic stage stops at its 10 ns floor; the quasi-static stage switches to it below
-                raise RuntimeError('Stop simulation. Reason: reached min. timestep '
-                                   + str(1.e-8 / 86400) + ' dt=' + str(dt / mult_dt))
-
-            if dt < 1.e-2 / 86400.0 and m.physics.engine.momentum_inertia == 0.0 and m.enable_dynamic_mode: # less than smth -> go to fully dynamic (implicit) stepping
-                m.physics.engine.momentum_inertia = 2406.0
-                dt = 5.e-4 / 86400 # 500 microseconds
-                max_dt = 5.e-4 / 86400 # 500 microseconds
-                m.solver_phase = 'dynamic'
-                if m.linear_solver.open_source_solvers_available():
-                    # Dynamic (inertial) stage: tighten the live GMRES+FS-CPR
-                    # stack in place -- the open-source equivalent of the
-                    # proprietary ls_params[1] switch (cpu_gmres_ilu0,
-                    # tol 1e-12, 500 iters). update_solver() reconfigures the
-                    # injected solver without touching the Jacobian.
-                    m.linear_solver.update_solver(tolerance=1.e-12, max_iterations=500)
-                else:
-                    # Proprietary build: legacy engine-side solver bank switch.
-                    m.physics.engine.active_linear_solver_id = 1
-                print("Fully dynamic mode enabled!!!")
-
-            print("Cut timestep to %.5e" % dt)
-
-        max_slip_area = np.max(np.array(m.slip_area))
-        if m.ith_step + 1 > m.max_newt_it_dynamic_mode and m.slip_area[-1] < 0.005 * max_slip_area and m.enable_dynamic_mode and \
-                m.ith_step_ready_for_reinjection == 0:
-            m.ith_step_ready_for_reinjection = m.ith_step
-
-        # if m.ith_step + 1 > 500 and m.slip_area[-1] < 0.005 * max_slip_area and m.enable_dynamic_mode and \
-        #         m.ith_step - m.ith_step_ready_for_reinjection > 500:
-        #     m.physics.engine.momentum_inertia = 0.0
-        #     dt = 0.001
-        #     m.ts_control.dt_max = max_dt = 0.005
-        #     m.enable_dynamic_mode = False
-        #     m.reservoir.wells[0].control = m.physics.new_rate_prod(0.0)
-        #     #X = np.array(m.physics.engine.X, copy = False)
-        #     m.reservoir.wells[1].control = m.physics.new_bhp_inj(m.reservoir.p_init[m.id_inj])
-            # m.physics.engine.active_linear_solver_id = 0
-        #     print("Fully dynamic mode disabled!!!")
-
-
-    # update current engine time
-    m.e.t = runtime
-
-    stats = m.nonlinear_solver.stats
-    print("TS = %d(%d), NI = %d(%d), LI = %d(%d)" % (stats.n_timesteps_total, stats.n_timesteps_wasted,
-                                                        stats.n_newton_total, stats.n_newton_wasted,
-                                                        stats.n_linear_total, stats.n_linear_wasted))
 def get_output_folder(config={'mode': 'quasi_static', 'depletion': {'mode': 'uniform'}, 'friction_law': 'static'}):
     return 'sol_' + config['mode'] + '_' + config['depletion']['mode'] + '_' + config['friction_law']
 def run_and_plot(config: dict, plot_analytics: bool=False, compare_with_ref=False):
@@ -140,8 +27,8 @@ def run_and_plot(config: dict, plot_analytics: bool=False, compare_with_ref=Fals
     m = Model(config=config)
     m.init()
     m.output_directory = get_output_folder(config)
+    m.set_output(output_folder=m.output_directory)
     redirect_darts_output(os.path.join(m.output_directory, 'log.txt'))
-    m.timer.node["update"] = timer_node()
     m.ith_step = 0  # Store initial conditions as ../solution0.vtk
 
     # calculate fault cell size, for controlling timesteps during dynamic rupture propagation by limiting slip area increase
@@ -161,8 +48,6 @@ def run_and_plot(config: dict, plot_analytics: bool=False, compare_with_ref=Fals
 
     ## initialization
     # find equilibrium
-    m.reservoir.set_equilibrium()
-    m.physics.engine.find_equilibrium = True
     m.physics.engine.print_linear_system = False
     m.physics.engine.scale_rows = True
     m.physics.engine.scale_dimless = False
@@ -172,11 +57,9 @@ def run_and_plot(config: dict, plot_analytics: bool=False, compare_with_ref=Fals
     # m.physics.engine.t_dim = 1.0
     # m.physics.engine.m_dim = 1.0
 
-    m.ts_control.dt_first = 1.0
-    run_python(m, 1.0, init_step=True)
-    m.reinit(zero_conduction=True)
+    m.run_equilibrium(dt=1.0, zero_conduction=True)
+    m.reservoir.write_to_vtk(m.output_directory, 0, m.physics.engine)
     m.physics.engine.dt1 = 0.0
-    m.physics.engine.find_equilibrium = False
 
     if m.depletion_mode == 'uniform':
         # no fluid flow
@@ -192,10 +75,10 @@ def run_and_plot(config: dict, plot_analytics: bool=False, compare_with_ref=Fals
     time = 0
     for ith_step, dt in enumerate(t):
         time += dt
+        m.ts_control.dt_first = dt
         m.ts_control.dt_max = dt
         m.ts_control.dt_mult = 10.0
-        run_python(m, dt)
-        ith_step += 1
+        m.run(dt)
 
     m.print_timers()
     m.print_stat()
