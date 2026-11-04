@@ -36,6 +36,7 @@ from darts.engines import (
 from darts.engines import Stiffness as engine_stiffness
 from darts.engines import matrix33 as engine_matrix33
 from darts.input.input_data import InputData
+from darts.reservoirs.reservoir_base import ReservoirBase
 
 
 class bound_cond:
@@ -227,8 +228,7 @@ def get_isotropic_stiffness(E, nu):
         return matrices
 
 
-class UnstructReservoirMech:
-    # TODO: inherit from UnstructReservoirBase to have add_well functions from there
+class UnstructReservoirMech(ReservoirBase):
     # TODO: create a py wrapper reservoir class UnstructReservoirCPP for C++ discretizer (flow only, MPFA)
     # TODO: create an abstract  class UnstructReservoirBase for existing Python class and UnstructReservoirCPP
     # TODO: add cache of discretizer, recompute if something changed (done locally in displaced_fault model)
@@ -245,6 +245,9 @@ class UnstructReservoirMech:
     ):
         if fluid_vars is None:
             fluid_vars = ['p']
+        super().__init__(timer)
+        # the derived classes time their steps under the root timer of the model
+        # (e.g. self.timer.node["discretization"]), not under its initialization node
         self.timer = timer
         self.discretizer_name = discretizer
         self.thermoporoelasticity = thermoporoelasticity
@@ -1503,6 +1506,58 @@ class UnstructReservoirMech:
             self.write_to_vtk_pm_discretizer(output_directory, ith_step, engine, dt)
         time = engine.t if ith_step > 0 else 0.0
         self.write_pvd_file(ith_step, time, output_directory)
+
+    def init_vtk(self, output_directory: str, export_grid_data: bool = True):
+        """
+        Nothing to prepare: :meth:`write_to_vtk` takes the geometry from the mesh.
+        """
+        return
+
+    def output_to_vtk(
+        self,
+        ith_step: int,
+        t: float,
+        output_directory: str,
+        prop_names: dict,
+        data,
+    ):
+        """
+        Write the properties evaluated by :meth:`darts.models.output.Output.output_to_vtk`
+        together with the solution of the engine (see :meth:`get_vtk_cell_data`) to
+        ``solution<ith_step>.vtu``. mech_discretizer only.
+
+        The displacements and stresses exist only in the engine, the HDF5 output holds the
+        flow variables, so ``t`` must be the current time of the engine: call
+        ``Output.output_to_vtk(..., engine=True)`` or pass ``output_data`` of the
+        current state.
+
+        :param ith_step: index of the output step
+        :param t: time of the data [days]
+        :param output_directory: directory of output files
+        :param prop_names: property name to its label in the file (with units)
+        :param data: one array per property of ``prop_names``, over the reservoir blocks,
+            with the block as the first axis
+        """
+        if self.discretizer_name != 'mech_discretizer':
+            raise NotImplementedError(
+                'Output.output_to_vtk supports mech_discretizer only, use write_to_vtk'
+            )
+        engine = self.engine
+        if not np.isclose(t, engine.t):
+            raise ValueError(
+                f'data at t={t} days, but the engine is at t={engine.t} days: the '
+                f'mechanical state of other times is not stored'
+            )
+        # the unknowns are written from the engine by get_vtk_cell_data
+        cell_data = {
+            label: data[i]
+            for i, (name, label) in enumerate(prop_names.items())
+            if name not in self.cell_property
+        }
+        self.write_to_vtk_mech_discretizer(
+            output_directory, ith_step, engine, 0.0, cell_data
+        )
+        self.write_pvd_file(ith_step, t, output_directory)
 
     def get_rock_cell_data(self) -> dict:
         """

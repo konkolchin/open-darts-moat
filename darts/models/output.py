@@ -1003,6 +1003,23 @@ class Output:
         else:
             self.output_configured = [kind]
 
+    def engine_flow_state(self, n_vars: int = None) -> np.ndarray:
+        """
+        Flow variables of every block from ``engine.X``. Mechanics engines store more
+        unknowns per block than the flow physics (the displacements), with the flow
+        variables from ``engine.P_VAR`` on.
+
+        :param n_vars: number of variables per block to take, ``physics.n_vars`` by default
+        :return: array of shape ``(mesh.n_blocks, n_vars)``
+        """
+        n_vars = self.physics.n_vars if n_vars is None else n_vars
+        X = np.asarray(self.physics.engine.X)
+        n_blocks = self.reservoir.mesh.n_blocks
+        assert X.size % n_blocks == 0, 'engine.X does not hold a state per mesh block'
+        width = X.size // n_blocks
+        start = getattr(self.physics.engine, "P_VAR", 0) if width != n_vars else 0
+        return X.reshape((n_blocks, width))[:, start : start + n_vars]
+
     def save_specific_data(self, sol_filepath, X_data=None):
         """
         Save simulation data to an HDF5 file.
@@ -1044,15 +1061,7 @@ class Output:
                         (self.reservoir.mesh.n_blocks, dataset_width)
                     )[cell_id]
                 else:
-                    engine_state = np.asarray(self.physics.engine.X)
-                    engine_width = engine_state.size // self.reservoir.mesh.n_blocks
-                    reshaped = engine_state.reshape(
-                        (self.reservoir.mesh.n_blocks, engine_width)
-                    )
-                    if engine_width != dataset_width:
-                        flow_start = getattr(self.physics.engine, "P_VAR", 0)
-                        reshaped = reshaped[:, flow_start : flow_start + dataset_width]
-                    reshaped = reshaped[cell_id]
+                    reshaped = self.engine_flow_state(n_vars=dataset_width)[cell_id]
                 data_array = np.expand_dims(
                     reshaped, axis=0
                 )  # shape (1, n_cells, n_state)
@@ -1301,12 +1310,9 @@ class Output:
                 )
                 var_names = self.physics.get_interpolator_state_labels()
             else:
-                X = np.array(
-                    self.physics.engine.X[
-                        : self.physics.n_vars * self.reservoir.mesh.n_res_blocks
-                    ],
-                    copy=True,
-                )
+                X = self.engine_flow_state()[
+                    : self.reservoir.mesh.n_res_blocks
+                ].flatten()
                 var_names = self.physics.vars
 
         n_vars = len(var_names)  # number of primary variables
@@ -1409,6 +1415,8 @@ class Output:
         * If no function inputs are specified .vtk files are created from all the available data in ``reservoir_solution.h5``.
         * The input ``ith_step`` indexes ``dynamic/time`` in the ``reservoir_solution.h5`` file.
         * If output_data = [timesteps, property_array] is passed directly as input, ``ith_step`` merely functions as a label in the created .vtk filename.
+        * Custom arrays can be added to ``property_array`` of ``output_data``, shape (number_of_timesteps, number_of_gridblocks) or, for reservoirs that support it (mechanics), (number_of_timesteps, number_of_gridblocks, number_of_components).
+        * Mechanics reservoirs (:class:`UnstructReservoirMech`) write the current engine state (displacements, stresses) too, so they accept the current time only (``engine=True``).
         """
 
         self.timer.start()
@@ -1429,10 +1437,11 @@ class Output:
         else:
             timesteps, property_array = output_data[0], output_data[1]
 
+        # mechanics reservoirs have no discretizer attribute
+        discretizer = getattr(self.reservoir, "discretizer", None)
         non_conform = (
             1
-            if hasattr(self.reservoir.discretizer, "frac_cells_tot")
-            and self.reservoir.discretizer.frac_cells_tot > 0
+            if hasattr(discretizer, "frac_cells_tot") and discretizer.frac_cells_tot > 0
             else 0
         )
 
@@ -1475,7 +1484,11 @@ class Output:
                 prop_names[name] = name
 
         for t, time in enumerate(timesteps):
-            data = np.array([property_array[name][t] for name in property_array])
+            data = [np.asarray(property_array[name][t]) for name in property_array]
+            # a 2D array (property, block) when every property has one value per block;
+            # multi-component properties (e.g. a stress tensor per block) stay a list
+            if len({d.shape for d in data}) <= 1:
+                data = np.array(data)
 
             self.reservoir.frac_property_array = (
                 frac_property_array  # fracture-property-array
@@ -1981,10 +1994,7 @@ class Output:
         time = self.physics.engine.t
         # Get well solution at current time
         n_vars = self.physics.n_vars
-        X = np.array(
-            self.physics.engine.X[n_vars * self.reservoir.mesh.n_res_blocks :],
-            copy=True,
-        )
+        X = self.engine_flow_state()[self.reservoir.mesh.n_res_blocks :].flatten()
         # number of well blocks
         nb = self.reservoir.mesh.n_blocks - self.reservoir.mesh.n_res_blocks
         output_properties = (

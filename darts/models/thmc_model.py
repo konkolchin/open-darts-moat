@@ -85,6 +85,8 @@ class THMCModel(DartsModel):
         # engine.init() in reset() has allocated its arrays.
         engine = self.physics.engine
         engine_n_vars = engine.get_n_vars()
+        # for the mechanical state in Output.output_to_vtk
+        self.reservoir.engine = engine
         if self.discretizer_name == 'mech_discretizer':
             engine.set_discretizer(self.reservoir.discr)
             engine.gravity = self.reservoir.discr.grav_vec.values

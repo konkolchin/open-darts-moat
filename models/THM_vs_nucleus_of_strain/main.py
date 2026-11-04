@@ -329,40 +329,6 @@ def postprocess_fault(m, friction=None, cohesion=None):
         fault.plot_fault_dip_profiles(m.output_directory, point=point, friction=friction, cohesion=cohesion)
 
 
-def state_dependent_viscosity(m, n_ops, visc_idx):
-    """Viscosity [cP] per reservoir block, evaluated at the live engine state.
-
-    Does what output.output_properties(engine=True) does, but reads engine.X with the
-    engine's own variable count instead of physics.n_vars: the poromechanics engine keeps
-    the displacements in X alongside pressure and temperature, so the two differ (5 vs 2)
-    and the generic path pairs pressure with a displacement.
-
-    :return: array of length n_res_blocks, in the block order write_to_vtk indexes with.
-    """
-    from darts.engines import value_vector, index_vector
-
-    nb = m.reservoir.mesh.n_res_blocks
-    n_engine_vars = m.physics.engine.get_n_vars()
-    x = np.array(m.physics.engine.X, copy=False)[:n_engine_vars * nb]
-    # cell_property gives the order: pressure, temperature, then the displacements
-    state = value_vector(np.stack([x[0::n_engine_vars],
-                                   x[1::n_engine_vars]]).T.flatten())
-
-    values = value_vector(np.zeros(n_ops * nb))
-    values_numpy = np.array(values, copy=False)
-    dvalues = value_vector(np.zeros(n_ops * nb * m.physics.n_vars))
-    itors = (getattr(m.physics, 'output_property_itor', None)
-             or m.physics.property_itor)
-    op_num = np.array(m.reservoir.mesh.op_num, copy=False)[:nb]
-
-    out = np.zeros(nb)
-    for region, itor in itors.items():
-        blocks = np.where(op_num == region)[0].astype(np.int32)
-        itor.evaluate_with_derivatives(state, index_vector(blocks), values, dvalues)
-        out[blocks] = values_numpy[visc_idx::n_ops][blocks]
-    return out
-
-
 def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=None, sim_time=None,
         plot_vtk_timesteps=[], clear_output_dir=False, solver_type='fs_cpr', save_well_time_data=True,
         cache_discretization=None):
@@ -541,9 +507,6 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
 
 
     visc_key = f'mu_{m.physics.phases[0]}'  # state-dependent viscosity property key, e.g. 'mu_wat'
-    n_ops = m.output.n_ops
-    visc_idx = list(next(iter(m.physics.property_containers.values()))
-                    .output_props.keys()).index(visc_key)
 
     m.timer.node["run"] = timer_node()
     m.timer.node["run"].start()
@@ -564,15 +527,9 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
         if shut_in_time is not None and abs(m.physics.engine.t - shut_in_time) < 1e-6:
             print('t = %g days: wells shut in (rate 0)' % m.physics.engine.t)
             m.shut_in_wells()
-        # state-dependent viscosity [cP] per reservoir block, from the live engine state.
-        #
-        # output.output_properties(engine=True) cannot be used here. It slices engine.X with
-        # physics.n_vars, which is 2 (pressure, temperature), while this poromechanics engine
-        # stores 5 values per block (pressure, temperature, ux, uy, uz). It therefore reads
-        # only the first 2/5 of the array and then strides through it by 2, pairing pressure
-        # with a displacement - the property comes back evaluated at meaningless states,
-        # outside any physical range and uncorrelated with p and T.
-        viscosity = state_dependent_viscosity(m, n_ops, visc_idx)
+        # state-dependent viscosity [cP] per reservoir block, from the live engine state
+        _, props = m.output.output_properties(output_properties=[visc_key], engine=True)
+        viscosity = props[visc_key][0]
         m.reservoir.write_to_vtk(m.output_directory, ith_step + 1, m.physics.engine,
                                  cell_data={'viscosity': viscosity})
         ith_step += 1
