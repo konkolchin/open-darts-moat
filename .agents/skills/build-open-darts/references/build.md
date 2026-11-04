@@ -158,6 +158,8 @@ helper_scripts\install_darts.bat
 
 Windows uses MSVC compiler with `/MP` and `/std:c++20` flags.
 
+A Windows Debug build (`-d Debug`) opens modal CRT assertion and crash dialogs that block non-interactive runs; put `helper_scripts\no_crash_dialogs` on `PYTHONPATH` when running tests or models with it (see the debug-profile-open-darts skill).
+
 ---
 
 ## Build Outputs

@@ -23,6 +23,7 @@ Use the session conda environment. If the prompt defines one, use it. Otherwise,
 - CUDA-GDB launch: `cuda-gdb --args darts <script_path_name>`
 - Valgrind run set: `python helper_scripts/valgrind_check.py`
 - VTune run set: `python helper_scripts/vtune_profiling.py`
+- Windows Debug builds: put `helper_scripts\no_crash_dialogs` on `PYTHONPATH` for every non-interactive run (tests, models, pytest), so a failed CRT assertion or a crash prints to stderr and exits instead of opening a modal "Abort / Retry / Ignore" or "debug" dialog that blocks the run: `$env:PYTHONPATH = "<repo>\helper_scripts\no_crash_dialogs"` (PowerShell). Exit code 3 or `-1073740791` (0xC0000409) with an `Assertion failed` line on stderr is such a failure.
 
 ## Reference
 

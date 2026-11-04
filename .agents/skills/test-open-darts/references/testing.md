@@ -154,3 +154,4 @@ GPU tests run separately (`.cicd/jobs/test-linux-gpu.yml`) and require the
 | `gmsh` import error | Install system deps: `apt install libglu1-mesa-dev libxcursor1 libxinerama1` |
 | GPU test skipped | Set `TEST_GPU=1` environment variable |
 | Chemistry test fails | Ensure IPhreeqc is built (`-p` flag) and Phreeqc databases are present |
+| Windows Debug build: a test hangs on an "Abort / Retry / Ignore" or "debug" dialog, or ends with exit code 3 / `-1073740791` | Put `helper_scripts\no_crash_dialogs` on `PYTHONPATH` so CRT assertions and crashes print to stderr and exit; run pytest with `-v -s` to see which test crashed. See the debug-profile-open-darts skill |

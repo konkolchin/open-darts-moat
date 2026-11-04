@@ -67,6 +67,50 @@ gdb -p <pid>
 
 For pybind11 modules, break on C++ function names directly.
 
+### Windows Debug builds: no modal crash dialogs
+
+A Windows Debug build (`helper_scripts\build_darts_cmake.bat -d Debug`) links the
+Debug CRT (/MDd), which checks container bounds and `_ASSERT`s. A failure opens a
+modal "Abort / Retry / Ignore" dialog (Retry attaches a debugger), and a crash
+opens the Windows Error Reporting "debug" dialog; either way the process waits for
+a click, so a non-interactive run (pytest, the model suite, an agent) hangs.
+
+`helper_scripts\no_crash_dialogs\sitecustomize.py` turns both off. Python imports
+it at start-up when its folder is on `PYTHONPATH`, so no script changes:
+
+```powershell
+$env:PYTHONPATH = "<repo>\helper_scripts\no_crash_dialogs"
+$env:OMP_NUM_THREADS = "1"   # the mechanics models need one thread
+python -m pytest tests/test_mech_discretizer_consistency.py -v -s
+```
+
+```cmd
+set PYTHONPATH=<repo>\helper_scripts\no_crash_dialogs
+```
+
+With it, CRT reports go to stderr and the process ends; `faulthandler` prints the
+Python stack of a crash. Read the failure from the log, e.g.
+
+```text
+...\include\valarray(416) : Assertion failed: valarray subscript out of range
+exit -1073740791
+```
+
+| Exit code | Meaning |
+|---|---|
+| 3 | `abort()` after a CRT report |
+| `-1073740791` (0xC0000409) | fail-fast after a CRT report (checked iterators, `valarray`) |
+| `-1073741819` (0xC0000005) | access violation; see the faulthandler stack |
+
+Run pytest with `-v` (and `-s` for the stderr of the crashing test) so the log names
+the test that was running: a crash ends the whole pytest process. To step into the
+failure instead, leave the folder off `PYTHONPATH`, rerun the single test and press
+Retry, or run it under the Visual Studio debugger. The helper does nothing in a
+Release build or on Linux/macOS.
+
+On Windows run Debug builds from PowerShell or cmd: a run started from Git Bash may
+end with exit code 127 and no message.
+
 ---
 
 ## Valgrind Memory Checking
@@ -252,3 +296,4 @@ ln -sf build/compile_commands.json .
 | No debug symbols in pybind11 | Use `CMAKE_BUILD_TYPE=Debug` (not RelWithDebInfo) |
 | Timer data not available | Ensure `model.run()` completed; check engine type |
 | GDB can't find sources | Set `directory` to the repo root in GDB |
+| Windows Debug run hangs on an "Abort / Retry / Ignore" or "debug" dialog | Put `helper_scripts\no_crash_dialogs` on `PYTHONPATH` (see *Windows Debug builds: no modal crash dialogs*) |

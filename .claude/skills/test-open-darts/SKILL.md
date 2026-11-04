@@ -20,6 +20,7 @@ Use the session conda environment. If the prompt defines one, use it. Otherwise,
 - Model suite: `cd models && darts run_test_suite2.py LOG`
 - Interpolator tests: `cd tests/engines/src/interpolation && darts test_interpolation.py`
 - Discretizer tests: `cd discretizer/tests/compare_discretizers && darts main.py`
+- Windows Debug builds: put `helper_scripts\no_crash_dialogs` on `PYTHONPATH` for every non-interactive run (tests, models, pytest), so a failed CRT assertion or a crash prints to stderr and exits instead of opening a modal "Abort / Retry / Ignore" or "debug" dialog that blocks the run: `$env:PYTHONPATH = "<repo>\helper_scripts\no_crash_dialogs"` (PowerShell). Exit code 3 or `-1073740791` (0xC0000409) with an `Assertion failed` line on stderr is such a failure.
 
 ## Reference
 
