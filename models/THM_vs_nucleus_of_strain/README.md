@@ -28,6 +28,7 @@ The `print_at_point` mode in `main_nucleus_of_strain.py` prints both the THM and
 |------|------|--------------|
 | 1 | `main.py` | Runs the full THM simulation; writes VTK output |
 | 2 | `main_nucleus_of_strain.py` | Reads THM VTK output, runs the proxy, plots comparison |
+| optional | `main_TH.py` | TH run (flow only, no mechanics) of a thermal case; its p, T changes can feed the proxy instead of the THM ones (see *3. TH + proxy*) |
 
 **Physics and wells are set by the case.** Each case builds on one of two layers in `cases/base.py`, which also sets the duration and the vtk output interval; a case can override any of them:
 
@@ -48,6 +49,10 @@ Only source files tracked in git are listed below. Generated artefacts (`results
 THM_vs_nucleus_of_strain/
 ├── main.py                      # Entry point: run THM simulation (+ fault post-processing, reference checks)
 ├── main_nucleus_of_strain.py                # Entry point: run proxy & compare vs THM
+├── main_TH.py                   # Entry point: TH run (no mechanics) of a thermal case, sources for the proxy
+├── model_TH.py                  # DartsModel of the TH run: the THM physics, wells and IC without mechanics
+├── reservoir_TH.py              # Flow-only reservoir on the THM mesh of the case
+├── compare_TH_THM.py            # TH vs THM: cell p, T, well BHP/BHT, and the delta_pressure/delta_temperature sources
 ├── model.py                     # THMCModel subclass (physics, wells, IC/BC)
 ├── reservoir.py                 # UnstructReservoirMech subclass (mesh, VTK output, fault traction)
 ├── set_case.py                  # Discovers the cases in cases/*.py and builds their input data
@@ -210,6 +215,7 @@ Key parameters:
 | `n_threads` | CPU thread count for proxy evaluation |
 | `use_gpu` | `True` to use the CUDA path (needs a GPU build of open-darts) |
 | `read_from_cache` | `True` to reload proxy results from `.pkl` without recomputing |
+| `flow_solution` | `'THM'` (default): the proxy sources are the p, T changes of the THM run; `'TH'`: those of the TH run (see below) |
 
 **`modes` options**
 
@@ -222,6 +228,19 @@ Key parameters:
 | `check_initial` | Validate initial pressure and vertical stress against density-based gradients |
 
 HTML and PDF summary reports (`proxy_vs_thm_2d.html`, `proxy_vs_thm_report.pdf`) are saved automatically in the timestep output folder.
+
+### 3. TH + proxy
+
+The cheap route: a flow-only (TH) run gives the pressure and temperature changes, and the proxy turns them into displacements and stresses, without solving the mechanics. Thermal cases only. With `idata.other.decouple_geomech = True` (the default) the THM flow does not see the deformation, so both runs solve the same flow equations; a coupled case (`decouple_geomech = False`) has mechanics feedback on flow that the TH run lacks.
+
+```bash
+python main_TH.py thm_rect_17x17x15 --threads 8   # TH run, written to results/TH_<THM output folder>
+python compare_TH_THM.py thm_rect_17x17x15        # optional: TH vs THM p, T, wells and sources
+```
+
+Then set `flow_solution = 'TH'` in `main_nucleus_of_strain.py` and run it. The THM run of the same case is still needed, for the comparison; the cells of the two runs are matched by their centres, and a TH report step at a time other than the THM step is an error. The plots go to `thm_vs_nucleus_from_TH_plots_timestep_*`, next to those from the THM sources.
+
+`main_TH.py` prints the initialization and time-step wall times and a `PEAKMEM` line in the same format as the THM run, so the TH + proxy cost can be compared with THM.
 
 ---
 
