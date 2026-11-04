@@ -5,7 +5,7 @@
 - Solvers:
   - DFM wells: the phase-velocity derivatives use the operators of the current Newton iterate, evaluated after the injector wellhead update, so DFM models need fewer Newton iterations ([!380](https://gitlab.com/open-darts/open-darts/-/merge_requests/380)).
 - Output:
-  - Well-rate postprocessing uses bounded time batches to avoid large operator/derivative allocations in long runs with many perforations. In-place restarts retain existing reservoir and well histories without duplicate restart times. ([fix](https://gitlab.com/open-darts/open-darts/-/commit/6377b1a7eba9053d56c86fba861fd1d20cd5cc56))
+  - Well-rate postprocessing uses bounded time batches to avoid large operator/derivative allocations in long runs with many perforations. Single-precision saved states are promoted to double precision for native rate evaluation. Saved timestamps retain double precision for exact property matching and restart ordering. In-place restarts retain existing reservoir and well histories without duplicate restart times. ([fix](https://gitlab.com/open-darts/open-darts/-/commit/6377b1a7eba9053d56c86fba861fd1d20cd5cc56))
   - Reservoir inventories can be evaluated at any saved timestep and include regional pressure-dependent rock compaction.
   - `Output.store_well_time_data(production_accounting=True)` saves the inputs for `calculate_production_accounting()`, which produces field totals, injected PV, recovery factors, and applicable GOR from a dictionary, DataFrame, or CSV without model objects.
   - Component mass recovery accepts a user-selected component list; `components=None` selects the heaviest fluid component using property container zero.

@@ -905,7 +905,8 @@ class Output:
                 "time",
                 shape=(0,),
                 maxshape=(None,),
-                dtype=self.precision_map[self.precision],
+                # Keep exact engine times for property matching and restart ordering.
+                dtype=np.float64,
             )
 
             # add CFL_max dataset, maximum taken over all cells
@@ -2767,7 +2768,10 @@ class Output:
             values = value_vector(np.zeros(n_points * n_ops))
             dvalues = value_vector(np.zeros((n_points * n_ops) * n_state))
             evaluator.evaluate_with_derivatives(
-                value_vector(states_2d.ravel()), block_idx, values, dvalues
+                value_vector(np.asarray(states_2d, dtype=np.float64).ravel()),
+                block_idx,
+                values,
+                dvalues,
             )
             return np.asarray(values).reshape(n_points, n_ops)
 

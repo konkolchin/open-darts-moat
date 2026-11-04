@@ -763,6 +763,7 @@ def test_saved_conversion_metadata_is_required_and_constant():
         calculate_production_accounting(data)
 
 
+@pytest.mark.parametrize('storage_dtype', [np.float32, np.float64])
 @pytest.mark.parametrize('mechanics_layout', [False, True])
 @pytest.mark.parametrize(
     'rate_type',
@@ -777,7 +778,7 @@ def test_saved_conversion_metadata_is_required_and_constant():
     ],
 )
 def test_well_rate_time_batches_preserve_gravity_upwinding_and_units(
-    rate_type, mechanics_layout
+    rate_type, mechanics_layout, storage_dtype
 ):
     """
     Check bounded batches against analytic rates with phase-dependent upwinding.
@@ -786,7 +787,7 @@ def test_well_rate_time_batches_preserve_gravity_upwinding_and_units(
 
     thermal = rate_type.startswith('energy_rate')
     n_vars = 3 if thermal else 2
-    n_state = n_vars + 1
+    n_state = n_vars + (storage_dtype == np.float64)
     n_ts, n_conns = 3001, 3
     pc = SimpleNamespace(nph=2, nc_fl=2, Mw=np.array([16.0, 100.0]))
     ne = 3 if thermal else 2
@@ -813,7 +814,8 @@ def test_well_rate_time_batches_preserve_gravity_upwinding_and_units(
         calls.append(count)
         assert count <= 4096
         np.testing.assert_array_equal(np.asarray(indices), np.arange(count))
-        np.testing.assert_allclose(a[:, -1], 0.7)
+        if n_state > n_vars:
+            np.testing.assert_allclose(a[:, -1], 0.7)
         mobility, density, composition = properties(a)
         out = np.asarray(values).reshape(count, -1)
         out[:] = 0
@@ -853,7 +855,9 @@ def test_well_rate_time_batches_preserve_gravity_upwinding_and_units(
         n_vars=n_vars,
         n_state=n_state,
         engine=engine,
-        history=SimpleNamespace(fields=[SimpleNamespace(default=0.7)]),
+        history=SimpleNamespace(
+            fields=[SimpleNamespace(default=0.7)] if n_state > n_vars else []
+        ),
         acc_flux_itor={
             0: SimpleNamespace(
                 evaluate_with_derivatives=lambda *args: evaluate(*args, reservoir=True)
@@ -878,8 +882,9 @@ def test_well_rate_time_batches_preserve_gravity_upwinding_and_units(
     primary[:, :, 1] = 0.4 + 0.15 * np.sin(t[:, None] / 33 + np.array([0.0, 1.0, 2.0]))
     if thermal:
         primary[:, :, 2] = 300 + np.cos(t[:, None] / 37 + np.array([0.0, 1.0, 2.0]))
-    stored = np.zeros((n_ts, 3, width))
+    stored = np.zeros((n_ts, 3, width), dtype=storage_dtype)
     stored[:, :, offset:] = primary
+    primary = stored[:, :, offset:].astype(np.float64)
     names = (
         ['ux', 'uy', 'uz'][:offset]
         + ['pressure', 'z']
