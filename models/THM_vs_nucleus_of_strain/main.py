@@ -573,7 +573,8 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
         # with a displacement - the property comes back evaluated at meaningless states,
         # outside any physical range and uncorrelated with p and T.
         viscosity = state_dependent_viscosity(m, n_ops, visc_idx)
-        m.reservoir.write_to_vtk(m.output_directory, ith_step + 1, m.physics.engine, viscosity=viscosity)
+        m.reservoir.write_to_vtk(m.output_directory, ith_step + 1, m.physics.engine,
+                                 cell_data={'viscosity': viscosity})
         ith_step += 1
         m.time_steps.append(m.physics.engine.t)
         data.append(m.get_performance_data(is_last_ts=(m.physics.engine.t >= sim_time)))

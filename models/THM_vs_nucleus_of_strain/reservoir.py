@@ -442,165 +442,80 @@ class UnstructReservoirCustom(UnstructReservoirMech):
                 self.discr.heat_conductions.append(disc_matrix33(cond if np.isscalar(cond) else cond[cell_id]))
                 self.discr.thermal_expansions.append(disc_matrix33(idata.rock.th_expn))#[cell_id]))
 
-    def write_to_vtk(self, output_directory, ith_step, engine, viscosity=None):
+    def get_vtk_cell_data(self, engine, ith_step):
         """
-        Class method which writes output of unstructured grid to VTK format
-        :param output_directory: directory of output files
-        :param property_array: np.array containing all cell properties (N_cells x N_prop)
-        :param cell_property: list with property names (visible in ParaView (format strings)
-        :param ith_step: integer containing the output step
-        :param viscosity: optional per-(reservoir-block) viscosity array [cP] computed from the
-                          current state via darts output property interpolator. If None, the
-                          constant idata.fluid.viscosity is written instead.
-        :return:
+        Properties of the solution<ith_step>.vtu files. On top of the base properties:
+          tag                                  region tag of the cell
+          ux, uy, uz                           displacement since the first written step
+                                               (the equilibrium state)
+          tot_stress, eff_stress               total and effective (Terzaghi/Biot) stress,
+                                               compression positive; they replace the
+                                               engine-convention tot_stress and stress
+          delta_tot_stress, delta_eff_stress,  change since the first written step
+          delta_pressure, delta_temperature
+          perm, E, poisson, poro               rock properties
+          viscosity                            constant fluid viscosity, replaced by the
+                                               state-dependent one passed by main.py
+          strain                               strain change from delta_eff_stress (Hooke)
+        Components of the stresses and the strain are ordered xx, yy, zz, xy, xz, yz.
         """
-        # First check if output directory already exists:
-        if not os.path.exists(output_directory):
-            os.makedirs(output_directory)
+        data = super().get_vtk_cell_data(engine, ith_step)
+        nm = self.n_matrix
+        data['tag'] = self.tags[:nm]
+        del data['stress']
+        data['tot_stress'] = -data['tot_stress']
+        pressure = data['pressure']
 
-        # Allocate empty new cell_data dictionary:
-        property_array = np.array(engine.X, copy=False)
-        props_num = self.n_vars
-        available_matrix_geometries_cpp = [elem_type.HEX, elem_type.PRISM, elem_type.TETRA, elem_type.PYRAMID]
-        available_fracture_geometries_cpp = [elem_type.QUAD, elem_type.TRI]
-        available_matrix_geometries = {'hexahedron': elem_type.HEX,
-                                       'wedge': elem_type.PRISM,
-                                       'tetra': elem_type.TETRA,
-                                       'pyramid': elem_type.PYRAMID}
-        available_fracture_geometries = ['quad', 'triangle']
+        # the first written step is the reference of the changes
+        if not hasattr(self, 'pressure_initial'):
+            self.displs_initial = {u: data[u].copy() for u in ['ux', 'uy', 'uz']}
+            self.pressure_initial = pressure.copy()
+            self.tot_stress_initial = data['tot_stress'].copy()
+            if 'temperature' in data:
+                self.temperature_initial = data['temperature'].copy()
 
-        # Stresses and velocities
-        engine.eval_stresses_and_velocities()
-        total_stresses = -np.array(engine.total_stresses, copy=False)# make positive for compressive stresses
+        for u in ['ux', 'uy', 'uz']:
+            data[u] -= self.displs_initial[u]
 
-        if not hasattr(self, 'displs_initial'):
-            self.displs_initial = dict()
-        if not hasattr(self, 'tot_stress_initial'):
-            self.tot_stress_initial = total_stresses.copy()
+        # Terzaghi/Biot: sigma'_ij = sigma_ij - biot * p * delta_ij, so the pore pressure
+        # comes off the normal components (the first three) only
+        def effective(stress, p):
+            eff = stress.copy()
+            eff[:, :3] -= (self.biot_cell * p)[:, None]
+            return eff
 
-        # Matrix
-        cells = []
-        cell_data = {}
-        for cell_block in self.mesh_data.cells:
-            if cell_block.type in available_matrix_geometries:
-                cells.append(cell_block)
-                cell_ids = np.array(self.discr_mesh.elem_type_map[available_matrix_geometries[cell_block.type]], dtype=np.int64)
-                if 'tag' not in cell_data: cell_data['tag'] = []
-                cell_data['tag'].append(self.tags[cell_ids])
-                for i in range(props_num):
-                    if self.cell_property[i] in ['ux', 'uy', 'uz']:
-                        if self.cell_property[i] not in self.displs_initial:
-                            self.displs_initial[self.cell_property[i]] = property_array[props_num * cell_ids + i]
-                    if self.cell_property[i] == 'pressure':
-                        pressure = property_array[props_num * cell_ids + i]
-                        if not hasattr(self, 'pressure_initial') :
-                            self.pressure_initial = property_array[props_num * cell_ids + i].copy()
-                    if self.cell_property[i] == 'temperature':
-                        temperature = property_array[props_num * cell_ids + i]
-                        if not hasattr(self, 'temperature_initial'):
-                            self.temperature_initial = property_array[props_num * cell_ids + i].copy()
+        delta_pressure = pressure - self.pressure_initial
+        data['eff_stress'] = effective(data['tot_stress'], pressure)
+        data['delta_tot_stress'] = data['tot_stress'] - self.tot_stress_initial
+        data['delta_pressure'] = delta_pressure
+        data['delta_eff_stress'] = effective(data['delta_tot_stress'], delta_pressure)
+        if 'temperature' in data:
+            data['delta_temperature'] = data['temperature'] - self.temperature_initial
 
-                    if self.cell_property[i] not in cell_data: cell_data[self.cell_property[i]] = []
-                    if self.cell_property[i] in ['ux', 'uy', 'uz']:  # eliminate displacements got after the initialization stage (equilibration)
-                        cell_data[self.cell_property[i]].append(property_array[props_num * cell_ids + i] - self.displs_initial[self.cell_property[i]])
-                    else:
-                        cell_data[self.cell_property[i]].append(property_array[props_num * cell_ids + i])
+        data.update(self.get_rock_cell_data())
+        data['viscosity'] = np.full(nm, self.idata.fluid.viscosity)
 
-                if 'tot_stress' not in cell_data: cell_data['tot_stress'] = []
-                cell_data['tot_stress'].append(np.zeros((self.n_matrix, 6), dtype=np.float64))
-                for j in range(6):
-                    cell_data['tot_stress'][-1][:, j] = total_stresses[j::6]
+        # strain from the stress change, Hooke's law for isotropic materials
+        stress = data['delta_eff_stress']
+        E = data['E']
+        poisson = data['poisson']
+        strain = np.zeros((nm, 6))
+        strain[:, 0] = -(stress[:, 0] - poisson * (stress[:, 1] + stress[:, 2])) / E
+        strain[:, 1] = -(stress[:, 1] - poisson * (stress[:, 0] + stress[:, 2])) / E
+        strain[:, 2] = -(stress[:, 2] - poisson * (stress[:, 0] + stress[:, 1])) / E
+        for k in range(3, 6):  # shear part
+            strain[:, k] = -(2 + 2 * poisson) * stress[:, k] / E
+        data['strain'] = strain
+        return data
 
-                # Terzaghi/Biot: sigma'_ij = sigma_ij - biot * p * delta_ij, so the pore
-                # pressure comes off the NORMAL components only - shear stress is
-                # unaffected by pore pressure. Components are ordered
-                # xx, yy, zz, xy, xz, yz, so the first three are the normal ones.
-                # This used to subtract biot * p from all six and wrap every component
-                # in np.fabs(), which discarded the sign of the whole tensor and left
-                # the shear slots holding -biot * p instead of a shear stress.
-                if 'eff_stress' not in cell_data: cell_data['eff_stress'] = []
-                cell_data['eff_stress'].append(cell_data['tot_stress'][-1].copy())
-                biot_pressure = self.biot_cell * pressure
-                for j in range(3):
-                    cell_data['eff_stress'][-1][:, j] -= biot_pressure
-
-                if 'delta_tot_stress' not in cell_data: cell_data['delta_tot_stress'] = []
-                cell_data['delta_tot_stress'].append(np.zeros((self.n_matrix, 6), dtype=np.float64))
-                for j in range(6):
-                    cell_data['delta_tot_stress'][-1][:, j] = total_stresses[j::6] - self.tot_stress_initial[j::6]
-
-                delta_pressure = pressure - self.pressure_initial
-                if 'delta_pressure' not in cell_data: cell_data['delta_pressure'] = []
-                cell_data['delta_pressure'].append(np.zeros(self.n_matrix, dtype=np.float64))
-                cell_data['delta_pressure'][-1][:] = delta_pressure
-
-                # same rule as eff_stress above: the normal components only
-                if 'delta_eff_stress' not in cell_data: cell_data['delta_eff_stress'] = []
-                cell_data['delta_eff_stress'].append(cell_data['delta_tot_stress'][-1].copy())
-                biot_delta_pressure = self.biot_cell * delta_pressure
-                for j in range(3):
-                    cell_data['delta_eff_stress'][-1][:, j] -= biot_delta_pressure
-
-                if hasattr(self, 'temperature_initial'): # if thermal simulation
-                    if 'delta_temperature' not in cell_data: cell_data['delta_temperature'] = []
-                    cell_data['delta_temperature'].append(np.zeros(self.n_matrix, dtype=np.float64))
-                    cell_data['delta_temperature'][-1][:] = temperature - self.temperature_initial
-
-                if True:#ith_step == 0:
-                    if 'perm' not in cell_data: cell_data['perm'] = []
-                    if 'E' not in cell_data: cell_data['E'] = []
-                    if 'poisson' not in cell_data: cell_data['poisson'] = []
-                    if 'poro' not in cell_data: cell_data['poro'] = []
-                    cell_data['perm'].append(np.zeros((len(cell_ids), 9), dtype=np.float64))
-                    cell_data['E'].append(np.zeros(len(cell_ids), dtype=np.float64))
-                    cell_data['poisson'].append(np.zeros(len(cell_ids), dtype=np.float64))
-                    cell_data['poro'].append(np.array(self.mesh.poro, copy=False)[:self.n_matrix])
-                    if 'viscosity' not in cell_data: cell_data['viscosity'] = []
-                    if viscosity is not None:
-                        # state-dependent viscosity computed via darts output property interpolator;
-                        # 'viscosity' is per reservoir block, so index it by cell_ids to align with
-                        # this geometry group's cells (same indexing as pressure/temperature above).
-                        cell_data['viscosity'].append(np.asarray(viscosity)[cell_ids])
-                    else:
-                        # fallback for the initial frame (written by THMCModel.reinit before the
-                        # output property interpolator exists): constant fluid viscosity.
-                        cell_data['viscosity'].append(np.full(len(cell_ids), self.idata.fluid.viscosity))
-                    for i, cell_id in enumerate(cell_ids):
-                        cell_data['perm'][-1][i] = np.array(self.discr.perms[cell_id].values)
-                        stf = np.array(self.discr.stfs[cell_id].values)
-                        la = stf[1]
-                        mu = (stf[0] - la) / 2
-                        E = mu * (3 * la + 2 * mu) / (la + mu)
-                        poisson = la / (2 * (la + mu))
-                        cell_data['E'][-1][i] = E
-                        cell_data['poisson'][-1][i] = poisson
-
-                # compute strain from stress and geomech props
-                # https://en.wikipedia.org/wiki/Hooke%27s_law, In matrix form, Hooke's law for isotropic materials can be written as
-                if 'strain' not in cell_data: cell_data['strain'] = []
-                cell_data['strain'].append(np.zeros((self.n_matrix, 6), dtype=np.float64))
-                stress = cell_data['delta_eff_stress'][-1]
-                E = cell_data['E'][-1]
-                poisson = cell_data['poisson'][-1]
-                cell_data['strain'][-1][:, 0] = -(stress[:, 0] - poisson * (stress[:, 1] + stress[:, 2])) / E
-                cell_data['strain'][-1][:, 1] = -(stress[:, 1] - poisson * (stress[:, 0] + stress[:, 2])) / E
-                cell_data['strain'][-1][:, 2] = -(stress[:, 2] - poisson * (stress[:, 0] + stress[:, 1])) / E
-                for k in range(3,6):  # shear part
-                    cell_data['strain'][-1][:, k] = -(2 + 2 * poisson) * stress[:, k]/E
-
-        # Store solution for each time-step:
-        mesh = meshio.Mesh(
-            self.mesh_data.points,
-            cells,
-            cell_data=cell_data)
-        meshio.write("{:s}/solution{:d}.vtu".format(output_directory, ith_step), mesh)
-
+    def write_to_vtk(self, output_directory, ith_step, engine, dt=0.0, cell_data=None):
+        """
+        Write solution<ith_step>.vtu (see get_vtk_cell_data) and fault<ith_step>.vtu with
+        the fault tractions (see save_fault_traction).
+        """
+        super().write_to_vtk(output_directory, ith_step, engine, dt, cell_data)
         time = engine.t if ith_step > 0 else 0.0
-        self.write_pvd_file(ith_step, time, output_directory)
-
-        # fault surface with tractions for the FSP post-processing (see fault.py)
         self.save_fault_traction(output_directory, ith_step, engine, time)
-
         return 0
 
     # ------------------------------------------------------------------

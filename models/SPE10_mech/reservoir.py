@@ -129,14 +129,11 @@ class UnstructReservoirCustom(UnstructReservoirMech):
                 self.discr.heat_conductions.append(disc_matrix33(idata.rock.thermal_conductivity))
                 self.discr.thermal_expansions.append(disc_matrix33(idata.rock.th_expn[cell_id]))
 
-    def add_initial_properties(self, cell_data, cell_ids):
+    def get_vtk_cell_data(self, engine, ith_step):
         """
-        Write the rock properties to solution0: permeability tensor, Young's modulus
-        and porosity, for the comparison with GEOS in compare.py.
+        Add the rock properties to solution0 for the comparison with GEOS in compare.py.
         """
-        cell_data.setdefault('perm', []).append(np.array([self.discr.perms[i].values for i in cell_ids]))
-        stf = np.array([self.discr.stfs[i].values for i in cell_ids])
-        la = stf[:, 1]
-        mu = (stf[:, 0] - la) / 2
-        cell_data.setdefault('E', []).append(mu * (3 * la + 2 * mu) / (la + mu))
-        cell_data.setdefault('poro', []).append(np.array(self.mesh.poro, copy=False)[cell_ids])
+        data = super().get_vtk_cell_data(engine, ith_step)
+        if ith_step == 0:
+            data.update(self.get_rock_cell_data())
+        return data

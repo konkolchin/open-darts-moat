@@ -1475,25 +1475,83 @@ class UnstructReservoirMech:
 
             return frac_data
 
-    def add_initial_properties(self, cell_data: dict, cell_ids: np.ndarray):
+    def write_to_vtk(
+        self,
+        output_directory: str,
+        ith_step: int,
+        engine,
+        dt: float = 0.0,
+        cell_data: dict = None,
+    ):
         """
-        Hook to add properties to the first output (``solution0``) of mech_discretizer,
-        e.g. static rock properties. Called once per cell block of the mesh.
+        Write the solution to ``solution<ith_step>.vtu`` and add it to ``solution.pvd``.
 
-        :param cell_data: cell data of the output; append one array per cell block
-            to the list of every property
-        :param cell_ids: ids of the cells of the current block in the discretizer
-            ordering, the order of the arrays to append
+        :param output_directory: directory of output files
+        :param ith_step: index of the output step, 0 for the initial state
+        :param engine: engine with the current solution
+        :param dt: last timestep [days], used by pm_discretizer
+        :param cell_data: mech_discretizer only: extra properties to write, name to an
+            array over the matrix cells in the discretizer ordering; they replace the
+            properties of :meth:`get_vtk_cell_data` with the same name
         """
-        pass
-
-    def write_to_vtk(self, output_directory, ith_step, engine, dt=0.0):
         if self.discretizer_name == 'mech_discretizer':
-            self.write_to_vtk_mech_discretizer(output_directory, ith_step, engine, dt)
+            self.write_to_vtk_mech_discretizer(
+                output_directory, ith_step, engine, dt, cell_data
+            )
         elif self.discretizer_name == 'pm_discretizer':
+            assert cell_data is None, 'cell_data is supported for mech_discretizer only'
             self.write_to_vtk_pm_discretizer(output_directory, ith_step, engine, dt)
         time = engine.t if ith_step > 0 else 0.0
         self.write_pvd_file(ith_step, time, output_directory)
+
+    def get_rock_cell_data(self) -> dict:
+        """
+        Rock properties of the matrix cells of mech_discretizer: permeability tensor
+        ``perm`` (9 components), Young's modulus ``E`` and Poisson ratio ``poisson``
+        from the isotropic stiffness, and the input porosity ``poro``.
+
+        :return: property name to an array over the matrix cells
+        """
+        nm = self.n_matrix
+        stf = np.array([self.discr.stfs[i].values for i in range(nm)])
+        la = stf[:, 1]
+        mu = (stf[:, 0] - la) / 2
+        return {
+            'perm': np.array([self.discr.perms[i].values for i in range(nm)]),
+            'E': mu * (3 * la + 2 * mu) / (la + mu),
+            'poisson': la / (2 * (la + mu)),
+            'poro': np.array(self.mesh.poro, copy=False)[:nm].copy(),
+        }
+
+    def get_vtk_cell_data(self, engine, ith_step: int) -> dict:
+        """
+        Properties written by :meth:`write_to_vtk_mech_discretizer`: the unknowns, Darcy
+        velocity, effective and total stress (engine sign convention, tension positive)
+        and porosity (see :meth:`get_porosity_mech_discretizer`). Override to add,
+        replace or drop properties; call the base method first.
+
+        :param engine: mech_discretizer engine with the current solution
+        :param ith_step: index of the output step, 0 for the initial state
+        :return: property name to an array over the matrix cells in the discretizer
+            ordering, with the cell as the first axis
+        """
+        nm = self.n_matrix
+        n_vars = self.n_vars
+        X = np.array(engine.X, copy=False)[: n_vars * nm].reshape(nm, n_vars)
+        data = {self.cell_property[i]: X[:, i].copy() for i in range(n_vars)}
+
+        engine.eval_stresses_and_velocities()
+        data['velocity'] = np.array(engine.darcy_velocities, copy=False).reshape(-1, 3)[
+            :nm
+        ]
+        data['stress'] = np.array(engine.effective_stresses, copy=False).reshape(-1, 6)[
+            :nm
+        ]
+        data['tot_stress'] = np.array(engine.total_stresses, copy=False).reshape(-1, 6)[
+            :nm
+        ]
+        data['porosity'] = self.get_porosity_mech_discretizer(engine)
+        return data
 
     def get_porosity_mech_discretizer(self, engine) -> np.ndarray:
         """
@@ -1524,23 +1582,27 @@ class UnstructReservoirMech:
 
         return poro + np.array(engine.eps_vol, copy=False)[:nm]
 
-    def write_to_vtk_mech_discretizer(self, output_directory, ith_step, engine, dt):
+    def write_to_vtk_mech_discretizer(
+        self, output_directory, ith_step, engine, dt, cell_data: dict = None
+    ):
         """
-        Write the solution of mech_discretizer to ``solution<ith_step>.vtu``: the unknowns,
-        Darcy velocity, effective and total stress and porosity (see
-        :meth:`get_porosity_mech_discretizer`) of every matrix cell, plus the properties
-        of :meth:`add_initial_properties` at ``ith_step == 0``.
+        Write the properties of :meth:`get_vtk_cell_data` and ``cell_data`` of the matrix
+        cells of mech_discretizer to ``solution<ith_step>.vtu``.
 
         :param output_directory: directory of output files
         :param ith_step: index of the output step
         :param engine: engine with the current solution
         :param dt: last timestep [days] (not used by mech_discretizer)
+        :param cell_data: extra properties, name to an array over the matrix cells in
+            the discretizer ordering
         """
         assert self.discretizer_name == 'mech_discretizer'
         os.makedirs(output_directory, exist_ok=True)
 
-        property_array = np.array(engine.X, copy=False)
-        n_vars = self.n_vars
+        data = self.get_vtk_cell_data(engine, ith_step)
+        if cell_data is not None:
+            data.update(cell_data)
+
         # mesh cell types and their discretizer element types
         available_matrix_geometries = {
             'hexahedron': elem_type.HEX,
@@ -1549,23 +1611,10 @@ class UnstructReservoirMech:
             'pyramid': elem_type.PYRAMID,
         }
 
-        # Stresses and velocities
-        engine.eval_stresses_and_velocities()
-        total_stresses = np.array(engine.total_stresses, copy=False).reshape(-1, 6)
-        effective_stresses = np.array(engine.effective_stresses, copy=False).reshape(
-            -1, 6
-        )
-        darcy_velocities = np.array(engine.darcy_velocities, copy=False).reshape(-1, 3)
-        porosity = self.get_porosity_mech_discretizer(engine)
-
-        # Matrix: the cell blocks of the mesh, each with the ids of its cells in the
-        # discretizer ordering
+        # meshio wants the cells grouped in blocks of one type, and the data of every
+        # block in the order of its cells, which differs from the discretizer ordering
         cells = []
-        cell_data = {}
-
-        def append(name, values):
-            cell_data.setdefault(name, []).append(values)
-
+        block_data = {name: [] for name in data}
         for cell_block in self.mesh_data.cells:
             if cell_block.type not in available_matrix_geometries:
                 continue
@@ -1576,16 +1625,10 @@ class UnstructReservoirMech:
                 ],
                 dtype=np.int64,
             )
-            for i in range(n_vars):
-                append(self.cell_property[i], property_array[n_vars * cell_ids + i])
-            append('velocity', darcy_velocities[cell_ids])
-            append('stress', effective_stresses[cell_ids])
-            append('tot_stress', total_stresses[cell_ids])
-            append('porosity', porosity[cell_ids])
-            if ith_step == 0:
-                self.add_initial_properties(cell_data, cell_ids)
+            for name, values in data.items():
+                block_data[name].append(np.asarray(values)[cell_ids])
 
-        mesh = meshio.Mesh(self.mesh_data.points, cells, cell_data=cell_data)
+        mesh = meshio.Mesh(self.mesh_data.points, cells, cell_data=block_data)
         meshio.write(f"{output_directory:s}/solution{ith_step:d}.vtu", mesh)
 
         print(f'Writing data to VTK file for {ith_step:d}-th reporting step')
