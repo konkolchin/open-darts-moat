@@ -794,35 +794,6 @@ class fault:
         self.actnum = np.zeros(cell_centers.shape[1])  # TODO use n_total_cells here
         self.actnum[self.cell_correspondence] = 1
 
-    def init_YZ_plane(self, centers):
-        '''
-        define fault geometry (vertical plane x=middle_x)
-        '''
-        eps = 1e-2  # center of cell has instability of analytic solution, so add the epsilon
-
-        self.dims = (nz, ny)  # noqa: F821 - nz, ny are not defined: this method has no caller
-        self.fault_axis_labels = ['Y', 'Z']
-
-        x_min = centers[0, :].min()
-        x_max = centers[0, :].max()
-        y_min = centers[1, :].min()
-        y_max = centers[1, :].max()
-        z_min = centers[2, :].min()
-        z_max = centers[2, :].max()
-
-        fault_z = np.linspace(z_min, z_max, self.dims[0])  # TODO avoid center of cell
-        fault_y = np.linspace(y_min, y_max, self.dims[1])  # TODO avoid center of cell
-        fault_x = 0.5 * (x_max + x_min) + eps  # middle point
-
-        # fault_z[:] = centers[0,2] # for testing distance
-
-        fault_y2, fault_z2 = np.meshgrid(fault_y, fault_z)
-
-        fault_z1 = fault_z2.ravel()
-        fault_y1 = fault_y2.ravel()
-        fault_x1 = np.zeros(fault_y1.shape) + fault_x
-        self.surface = np.vstack([fault_x1, fault_y1, fault_z1])
-
 
 def calc_geomech(
     m, mode='surface', compute_stress=False, compute_displs=True, thermal=True
