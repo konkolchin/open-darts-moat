@@ -1,3 +1,4 @@
+from darts.discretization import FLUX, TRANSPORT
 from darts.models.darts_model import DartsModel
 from darts.engines import value_vector, ms_well, sim_params
 from darts.nonlinear_solvers import NewtonSolver
@@ -21,12 +22,13 @@ class Model(DartsModel):
         # measure time spend on reading/initialization
         self.timer.node["initialization"].start()
 
-        self.discr_type = discr_type
+        self.discr_type = discr_type  # the reservoir builds the connection list from it
+        self.discretization.flux = FLUX[discr_type]()
+        self.discretization.transport = TRANSPORT[transport_scheme]()
         self.physics_type = 'dead_oil'
 
         self.set_physics()
         self.set_reservoir(mesh_file, layers, heat_cond)
-        self.params.transport_scheme = {'spu': sim_params.spu, 'weno2': sim_params.weno2}[transport_scheme]
 
         # solver/time-stepping config moved to set_solver() (called at top of reset())
         self.timer.node["initialization"].stop()
@@ -40,9 +42,6 @@ class Model(DartsModel):
         super().set_solver()  # platform default nonlinear + linear solvers
         self.nonlinear_solver = NewtonSolver(tolerance=1e-3)
         self.linear_solver.spec.tolerance = 1e-6
-
-    def init(self, platform='cpu'):
-        DartsModel.init(self, discr_type=self.discr_type, platform=platform)
 
     def set_reservoir(self, mesh_file, layers=True, heat_cond=0.2 * 86400.0):
         self.reservoir = UnstructReservoir(self.discr_type, mesh_file, n_vars=self.physics.n_vars, layers=layers,

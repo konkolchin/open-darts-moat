@@ -88,7 +88,7 @@ class Model(DartsModel):
     def set_reservoir(self, grid_1D: bool, res: int, solid_init):
         """Reservoir"""
         self.permporo = PermPoroRelationship()
-        self.params.enable_permporo = True
+        self.discretization.terms.permporo = True
         if self.grid_1D:
             self.dx = 1
             self.dy = 1

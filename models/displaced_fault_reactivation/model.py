@@ -342,7 +342,3 @@ class Model(THMCModel):
                 # Damping term
                 for i in range(len(contact.eta)):
                     contact.eta[i] *= 0.0#1.0e10
-
-                # init local solver in the case of local iterations
-                if contact_algorithm == contact_solver.LOCAL_ITERATIONS:
-                    contact.init_local_iterations()

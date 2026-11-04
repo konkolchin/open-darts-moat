@@ -95,9 +95,10 @@ timestep has been cut below about 1e-2 s, it sets `momentum_inertia = 2406.0`, f
 
 Both discretizers are cell-centred finite-volume schemes with multi-point flux and stress
 approximations (MPFA for flow, MPSA for mechanics) that couple pressure and displacement in one
-local problem per face. The model chooses one through `discretizer_name` (passed to
-`Poroelasticity(discretizer=...)` and `UnstructReservoirMech(discretizer=...)`); each comes with
-its own engine.
+local problem per face. The model chooses one through `discretization.mechanics`
+(`MechDiscretizer(...)` or `PMDiscretizer(...)`, or the short form `discretizer_name`) before
+`super().__init__()`; each comes with its own engine. Its options are listed in
+[Discretization and approximations](discretization.md).
 
 | | `mech_discretizer` (default) | `pm_discretizer` |
 |---|---|---|
@@ -107,7 +108,7 @@ its own engine.
 | Thermoporoelasticity | yes | no |
 | Faults with contact mechanics | no | yes (friction, slip, see `displaced_fault_reactivation`) |
 | Inertia (dynamic mode) | no | yes (`momentum_inertia`) |
-| Stabilization | -- | optional: `set_scheme_pm_discretizer('stabilized')` (eigen-splitting) |
+| Stabilization | -- | optional: `PMDiscretizer(scheme='apply_eigen_splitting_new', min_alpha_stabilization=0.5)` |
 | Default linear solver (open-source build) | SuperLU, through `params.linear_type` | SuperLU, through `engine.ls_params` |
 | Examples | `SPE10_mech`, `THM_vs_nucleus_of_strain`, `1ph_1comp_poroelastic_*` | `displaced_fault_reactivation`, `1ph_1comp_poroelastic_*` |
 

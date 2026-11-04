@@ -7,6 +7,20 @@ Engines
      operator_set_evaluator_iface, operator_set_gradient_evaluator_iface, property_evaluator_iface
    :show-inheritance:
 
+Discretization and approximations
+#################################
+
+``model.discretization`` selects and parametrizes the discretizations and approximations of
+a model; see :doc:`technical_reference/discretization`.
+
+.. automodule:: darts.discretization.specs
+   :members:
+   :show-inheritance:
+
+.. autofunction:: darts.discretization.binding.effective
+
+.. autofunction:: darts.discretization.binding.support_table
+
 Linear Solvers
 ##############
 

@@ -21,7 +21,8 @@ The transported diagnostic is the CO2 overall composition z_CO2 = X[1::nc].
 """
 
 import numpy as np
-from darts.engines import sim_params, well_control_iface
+from darts.discretization import TRANSPORT
+from darts.engines import well_control_iface
 
 from darts.models.darts_model import DartsModel
 from darts.nonlinear_solvers import ChopSpec, NewtonSolver
@@ -64,13 +65,9 @@ class ConvModel(DartsModel):
         # uniform max timestep = runtime / n_steps and disable growth so every
         # step is the same size (clean temporal error control).
         self.dt = runtime / n_steps
-        schemes = {"spu": sim_params.spu, "weno2": sim_params.weno2}
-        try:
-            normalized_scheme = transport_scheme.lower()
-            self.params.transport_scheme = schemes[normalized_scheme]
-        except KeyError as error:
-            raise ValueError("transport_scheme must be 'spu' or 'weno2'") from error
-        self.transport_scheme = normalized_scheme
+        self.transport_scheme = transport_scheme.lower()
+        # ValueError for an unknown name
+        self.discretization.transport = TRANSPORT[self.transport_scheme]()
 
         self.timer.node["initialization"].stop()
 

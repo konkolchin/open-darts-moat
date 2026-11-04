@@ -1,8 +1,10 @@
+import copy
 import os
 from math import fabs
 
 import numpy as np
 
+from darts.discretization import DiscretizationSpec, binding
 from darts.discretizer import print_build_info as discretizer_pbi
 from darts.engines import (
     ms_well,
@@ -86,6 +88,11 @@ class DartsModel:
         instance = super().__new__(cls)
         instance._init_args = args
         instance._init_kwargs = kwargs
+        # before any constructor body: subclasses set it before super().__init__();
+        # a class-level declaration is the default of every instance
+        spec = getattr(cls, 'discretization', None)
+        instance.discretization = copy.deepcopy(spec) if spec else DiscretizationSpec()
+        instance._discretization_bound = {}
         return instance
 
     def __init__(self):
@@ -208,7 +215,7 @@ class DartsModel:
 
     def init(
         self,
-        discr_type: str = "tpfa",
+        discr_type: str | None = None,
         platform: str = "cpu",
         restart: bool = False,
         verbose: int | None = None,
@@ -227,8 +234,9 @@ class DartsModel:
         - define list of operator interpolators for accumulation-flux regions and wells
         - initialize engine
 
-        :param discr_type: 'tpfa' for using Python implementation of TPFA, 'mpfa' activates C++ implementation of MPFA
-        :type discr_type: str
+        :param discr_type: 'tpfa' or 'mpfa', the other spelling of
+            ``discretization.flux``; None keeps the spec
+        :type discr_type: str | None
         :param platform: 'cpu' for CPU, 'gpu' for using GPU for matrix assembly/solvers/interpolators
         :type platform: str
         :param restart: Boolean to check if existing file should be overwritten or appended
@@ -251,6 +259,7 @@ class DartsModel:
         :type n_workers: int
         """
         verbose = self.verbose if verbose is None else verbose
+        discr_type = binding.resolve(self, discr_type, platform)
 
         # Time the (previously untimed) initialization phases. init() runs the big up-front
         # costs -- mesh build, physics/Engine construction and OBL interpolator setup / cache
@@ -306,13 +315,8 @@ class DartsModel:
             self.params.linear_type = sim_params.gpu_gmres_cpr_amgx_ilu
         self.params.sim_eps = self.physics.sim_eps
 
+        binding.setup(self)  # writes and checks model.discretization; consumed below
         if self.params.transport_scheme == sim_params.weno2:
-            if not type(self.physics.engine).__name__.startswith(
-                ("engine_super_cpu", "engine_super_mp_cpu")
-            ):
-                raise ValueError(
-                    "WENO2 is implemented only by the Super CPU engines (TPFA and MPFA)"
-                )
             init_timer.node["WENO geometry"] = timer_node()
             init_timer.node["WENO geometry"].start()
             self.reservoir.prepare_weno(self.params)
@@ -389,6 +393,7 @@ class DartsModel:
         self.set_solver()
         self.nonlinear_solver.bind(self)
         self.linear_solver._apply_solver()
+        binding.sync(self, at_init=True)
         self.physics.engine.init(
             self.reservoir.mesh,
             ms_well_vector(self.reservoir.wells),
@@ -397,6 +402,15 @@ class DartsModel:
             self.params,
             self.timer.node["simulation"],
         )
+
+    def update_discretization(self):
+        """Apply edits of ``self.discretization`` made after init(): live fields act
+        from the next assembly, a setup field raises. run() calls it; a model with its
+        own run loop calls it."""
+        if self._discretization_bound.get('engine_init'):
+            binding.sync(self)
+        else:
+            self.discretization.validate()
 
     def set_solver(self):
         """Configure the model's solvers and time-stepping (override hook).
@@ -810,6 +824,9 @@ class DartsModel:
             print("Linear solver (linear_solver.spec):")
             for k, v in ls_spec.to_dict().items():
                 print(f"\t{k} = {v}")
+        print("Discretization (discretization):")
+        for k, v in binding.describe(self):
+            print(f"\t{k} = {v}")
 
     def run_simple(self, physics, ts_control, days, restart_dt=0.0):
         """Removed. Use :meth:`run` after configuring the model normally.
@@ -863,6 +880,7 @@ class DartsModel:
         :type save_reservoir_data: bool
         """
         verbose = self.verbose if verbose is None else verbose
+        self.update_discretization()
 
         assert hasattr(self, 'output'), (
             "self.output does not exist, please call m.set_output() after m.init()"

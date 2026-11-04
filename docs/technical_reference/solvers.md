@@ -2,7 +2,9 @@
 
 Every model configures its solvers in one place: the `set_solver()` hook of
 `DartsModel`. This page lists what can be prescribed there, the defaults, and the
-solvers available on CPU and GPU with their most important parameters.
+solvers available on CPU and GPU with their most important parameters. Discretizations
+and approximations are set in `model.discretization`, see
+[Discretization and approximations](discretization.md).
 
 ## Where solvers are prescribed
 
