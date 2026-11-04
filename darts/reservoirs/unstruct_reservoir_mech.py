@@ -1,10 +1,12 @@
 import os
+import warnings
 import xml.dom.minidom
 
 import meshio
 import numpy as np
 from scipy.linalg import null_space
 
+from darts.discretization.binding import apply_mechanics
 from darts.discretizer import (
     BoundaryCondition,
     Mesh,
@@ -29,6 +31,7 @@ from darts.engines import (
     matrix,
     ms_well,
     ms_well_vector,
+    scheme_type,
     value_vector,
     vector_matrix,
 )
@@ -469,6 +472,8 @@ class UnstructReservoirMech:
         self.tags = np.array(self.discr_mesh.tags, copy=False)
         self.discr.set_mesh(self.discr_mesh)
         self.discr.init()
+        spec = getattr(idata, '_discretization', None)  # set by THMCModel (M1)
+        apply_mechanics(spec, self.discr, 'mech_discretizer')  # before any stencil
 
         self.n_matrix = (
             self.discr_mesh.region_ranges[elem_loc.MATRIX][1]
@@ -1059,6 +1064,8 @@ class UnstructReservoirMech:
             if self.thermoporoelasticity:
                 print('thermoporoelasticity is not supported in', self.discretizer_name)
                 raise AssertionError()
+            spec = getattr(idata, '_discretization', None)  # set by THMCModel (M1)
+            apply_mechanics(spec, self.pm, 'pm_discretizer')
             self.init_pm_discretizer()
         self.init_arrays(idata)
         self.wells = []
@@ -1172,15 +1179,17 @@ class UnstructReservoirMech:
     def set_scheme_pm_discretizer(self, scheme='non_stabilized'):
         assert self.discretizer_name == 'pm_discretizer'
         if scheme == 'stabilized':
-            from darts.discretizer.Discretizer import scheme_type
-
+            warnings.warn(
+                "set_scheme_pm_discretizer('stabilized') is deprecated; set "
+                "discretization.mechanics = PMDiscretizer("
+                "scheme='apply_eigen_splitting_new', min_alpha_stabilization=0.5)",
+                DeprecationWarning,
+                stacklevel=2,
+            )
             self.pm.scheme = scheme_type.apply_eigen_splitting_new
             self.pm.min_alpha_stabilization = 0.5
-        elif scheme == 'non_stabilized':
-            pass
-        else:
-            print('Error: unsupported scheme', scheme)
-            exit(1)
+        elif scheme != 'non_stabilized':
+            raise ValueError(f"unsupported pm_discretizer scheme {scheme!r}")
 
     def write_pm_conn_to_file(self, t_step, path='pm_conn.dat'):
         assert self.discretizer_name == 'pm_discretizer'

@@ -17,7 +17,6 @@ void pybind_contact(py::module &m)
 	py::class_<contact>(m, "contact") \
 		.def(py::init<>()) \
 		.def("init_fault", (int(contact::*)())& contact::init_fault) \
-		.def("init_local_iterations", (int(contact::*)())& contact::init_local_iterations) \
 		.def("init_friction", (int(contact::*)(pm_discretizer*, conn_mesh*))& contact::init_friction) \
 		.def("set_state", &contact::set_state) \
 		.def_readwrite("cell_ids", &contact::cell_ids) \
@@ -198,7 +197,6 @@ void pybind_contact(py::module &m)
 	py::enum_<ContactSolver>(m, "contact_solver")
 		.value("FLUX_FROM_PREVIOUS_ITERATION", ContactSolver::FLUX_FROM_PREVIOUS_ITERATION) \
 		.value("RETURN_MAPPING", ContactSolver::RETURN_MAPPING) \
-		.value("LOCAL_ITERATIONS", ContactSolver::LOCAL_ITERATIONS) \
 		.export_values();
 
 	py::enum_<NormalCondition>(m, "normal_condition")

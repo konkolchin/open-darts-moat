@@ -465,7 +465,7 @@ class Model(DartsModel):
         self.domain = domain
 
         # permporo relationship
-        self.params.enable_permporo = True
+        self.discretization.terms.permporo = True
         true_initial_mean_poro = 0.3
         type, exp = self.perm_poro.split('_')
         self.perm_init = 1.25e4 * true_initial_mean_poro ** 4

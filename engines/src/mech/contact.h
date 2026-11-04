@@ -20,7 +20,7 @@ namespace pm
 	enum ContactState { TRUE_STUCK, PEN_STUCK, SLIP, FREE };
 	enum FrictionModel { FRICTIONLESS, STATIC, SLIP_DEPENDENT, RSF, RSF_STAB, CNS };
 	enum StateLaw { AGEING_LAW, SLIP_LAW, MIXED };
-	enum ContactSolver { FLUX_FROM_PREVIOUS_ITERATION, RETURN_MAPPING, LOCAL_ITERATIONS };
+	enum ContactSolver { FLUX_FROM_PREVIOUS_ITERATION, RETURN_MAPPING };
 	enum CriticalStress { TERZAGHI, BIOT };
 	enum NormalCondition { PENALIZED, ZERO_GAP_CHANGE };
 
@@ -45,7 +45,6 @@ namespace pm
 	{
 	protected:
 		static const uint8_t ND = 3;
-		static const uint8_t MAX_LOCAL_ITER_NUM = 10;
 		value_t dgt_norm, dgt_iter_norm, Ft_trial_norm;
 		Matrix Fcoef, Fpres_coef, Frhs, flux, flux_n, dg, dg_iter, I3, F_trial;
 		std::vector<index_t> st, ind;
@@ -77,16 +76,6 @@ namespace pm
 			const std::vector<value_t>& fluxes_ref_n, const std::vector<value_t>& fluxes_biot_ref_n, const std::vector<value_t>& Xn_ref);
 		int add_to_jacobian_slip(index_t id, value_t dt, std::vector<value_t>& RHS);
 		int add_to_jacobian_stuck(index_t id, value_t dt, std::vector<value_t>& RHS);
-
-		// for local iterations
-		value_t calc_gap_L2_residual(const std::vector<value_t>& RHS) const;
-		int init_local_jacobian_structure();
-		//value_t update_fluxes();
-		std::vector<value_t> dg_local, rhs_local;
-		linsolv_iface* local_solver;
-		csr_matrix_base *local_jacobian;
-		timer_node* timer;
-		index_t output_counter;
 
 		std::vector<value_t> getFrictionCoef(const index_t i, const value_t dt, Matrix slip_vel, const Matrix& slip);
 		std::vector<value_t> getStabilizedFrictionCoef(const index_t i, const value_t dt, Matrix slip_vel, const Matrix& slip);
@@ -138,10 +127,8 @@ namespace pm
 		std::vector<Matrix33> jacobian_explicit_scheme;
 
 		contact();
-		~contact();
 		int init_friction(pm_discretizer* _discr, conn_mesh* _mesh);
 		int init_fault();
-		int init_local_iterations();
 
 		// returm-mapping algorithm for penalized contact constraints
 		int add_to_jacobian_return_mapping(value_t dt, csr_matrix_base* jacobian, std::vector<value_t>& RHS, const std::vector<value_t>& X, const std::vector<value_t>& fluxes, const std::vector<value_t>& fluxes_biot,
@@ -153,11 +140,6 @@ namespace pm
 																								const std::vector<value_t>& Xn, const std::vector<value_t>& fluxes_n, const std::vector<value_t>& fluxes_biot_n,
 																									std::vector<value_t>& Xref, std::vector<value_t>& fluxes_ref, std::vector<value_t>& fluxes_biot_ref,
 																										const std::vector<value_t>& Xn_ref, const std::vector<value_t>& fluxes_ref_n, const std::vector<value_t>& fluxes_biot_ref_n);
-		// return-mapping with local iterations for gap vector
-		int add_to_jacobian_local_iters(value_t dt, csr_matrix_base* jacobian, std::vector<value_t>& RHS, std::vector<value_t>& X, std::vector<value_t>& fluxes, std::vector<value_t>& fluxes_biot,
-																											const std::vector<value_t>& Xn, const std::vector<value_t>& fluxes_n, const std::vector<value_t>& fluxes_biot_n,
-																												std::vector<value_t>& Xref, std::vector<value_t>& fluxes_ref, std::vector<value_t>& fluxes_biot_ref,
-																													const std::vector<value_t>& Xn_ref, const std::vector<value_t>& fluxes_ref_n, const std::vector<value_t>& fluxes_biot_ref_n);
 		int solve_explicit_scheme(std::vector<value_t>& RHS, std::vector<value_t>& dX);
 
 

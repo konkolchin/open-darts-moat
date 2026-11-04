@@ -9,10 +9,8 @@
 
 #ifdef OPENDARTS_LINEAR_SOLVERS
 #include "csr_matrix.hpp"
-#include "linsolv_superlu.hpp"
 #else
 #include "csr_matrix.h"
-#include "linsolv_superlu.h"
 #endif // OPENDARTS_LINEAR_SOLVERS
 
 #ifdef OPENDARTS_LINEAR_SOLVERS
@@ -33,21 +31,8 @@ contact::contact()
 	friction_model = STATIC;
 	friction_criterion = TERZAGHI;
 	file_id = 0;
-	local_jacobian = nullptr;
-	local_solver = nullptr;
-	timer = nullptr;
-	output_counter = 0;
 	normal_condition = ZERO_GAP_CHANGE;
 	implicit_scheme_multiplier = 1.0;
-}
-contact::~contact()
-{
-	if (local_solver != nullptr) delete local_solver;
-	if (timer != nullptr)
-	{
-		timer->stop();
-		delete timer;
-	}
 }
 int contact::init_friction(pm_discretizer* _discr, conn_mesh* _mesh)
 {
@@ -193,41 +178,6 @@ int contact::init_fault()
 	phi.resize(cell_ids.size());
 	fault_stress.resize(ND * cell_ids.size());
 	jacobian_explicit_scheme.resize(cell_ids.size());
-
-	return 0;
-}
-
-int contact::init_local_iterations()
-{
-	// allocate memory
-	dg_local.resize(ND * cell_ids.size());
-	rhs_local.resize(ND * cell_ids.size());
-	// create jacobian matrix
-	if (!local_jacobian)
-	{
-		local_jacobian = new csr_matrix<ND>;
-		local_jacobian->type = MATRIX_TYPE_CSR_FIXED_STRUCTURE;
-	}
-	// allocate memory
-	const uint8_t MAX_FAULT_CELL_NEBRS_NUM = 4;
-	(static_cast<csr_matrix<ND>*>(local_jacobian))->init(cell_ids.size(), cell_ids.size(), ND, (MAX_FAULT_CELL_NEBRS_NUM + 1) * cell_ids.size());
-	// create linear solver
-	if (!local_solver)
-		local_solver = new linsolv_superlu<ND>;
-	// init matrix pattern
-	if (cell_ids.size())
-		init_local_jacobian_structure();
-	// init linear solver
-	const uint8_t MAX_LOCAL_ITERS = 10;
-	const value_t LINEAR_TOLERANCE = 1.E-6;
-
-	if (!timer) timer = new timer_node();
-	timer->start();
-	timer->node["linear solver setup"] = timer_node();
-	timer->node["linear solver solve"] = timer_node();
-
-	local_solver->init_timer_nodes(&timer->node["linear solver setup"], &timer->node["linear solver solve"]);
-	local_solver->init(local_jacobian, MAX_LOCAL_ITERS, LINEAR_TOLERANCE);
 
 	return 0;
 }
@@ -882,124 +832,6 @@ int contact::add_to_jacobian_linear(value_t dt, csr_matrix_base* jacobian, vecto
 
 	return 0;
 }
-int contact::add_to_jacobian_local_iters(value_t dt, csr_matrix_base* jacobian, vector<value_t>& RHS, vector<value_t>& X, vector<value_t>& fluxes, vector<value_t>& fluxes_biot,
-																									const vector<value_t>& Xn, const vector<value_t>& fluxes_n, const vector<value_t>& fluxes_biot_n,
-																										vector<value_t>& Xref, vector<value_t>& fluxes_ref, vector<value_t>& fluxes_biot_ref,
-																											const vector<value_t>& Xn_ref, const vector<value_t>& fluxes_ref_n, const vector<value_t>& fluxes_biot_ref_n)
-{
-	// update jacobian
-	add_to_jacobian_return_mapping(dt, jacobian, RHS, X, fluxes, fluxes_biot, Xn, fluxes_n, fluxes_biot_n, Xref, fluxes_ref, fluxes_biot_ref, Xn_ref, fluxes_ref_n, fluxes_biot_ref_n);
-
-	index_t is_not_true_stuck = 0;
-	for (const auto& state : states)
-		if (state != TRUE_STUCK) { is_not_true_stuck++; break; }
-
-	// calculate residual
-	const value_t init_res = calc_gap_L2_residual(RHS);
-	value_t res = init_res;
-
-	if (is_not_true_stuck && res > 10000 * EQUALITY_TOLERANCE)
-	{
-		// local iterations
-		uint8_t v, d;
-		const uint8_t ND_SQ = ND * ND;
-		const uint8_t MAX_LOCAL_ITER_NUM = 5;
-		const index_t *rows_loc = local_jacobian->get_rows_ptr();
-		const index_t *cols_loc = local_jacobian->get_cols_ind();
-		value_t *Jac_loc = local_jacobian->get_values();
-		index_t cell_id, st_id_loc, st_cell_id, id, r_code, iter = 0, conn_st_id, csr_idx_start, csr_idx_end;
-
-		printf("contact iter #%d:\t res = %.10e\n", iter, res);
-		while (res > 0.0000001 * init_res && iter < MAX_LOCAL_ITER_NUM)
-		{
-			// copy
-			for (index_t i = 0; i < cell_ids.size(); i++)
-			{
-				cell_id = cell_ids[i];
-				csr_idx_start = rows[cell_id];
-				csr_idx_end = rows[cell_id + 1];
-				st_id_loc = rows_loc[i];
-
-				for (index_t st_id = csr_idx_start; st_id < csr_idx_end; st_id++)
-				{
-					st_cell_id = cell_ids[cols_loc[st_id_loc]];
-					if (cols[st_id] == st_cell_id)
-					{
-						for (uint8_t d = 0; d < ND; d++)
-							for (uint8_t v = 0; v < ND; v++)
-								Jac_loc[st_id_loc * ND_SQ + d * ND + v] = Jac[st_id * N_VARS_SQ + (U_VAR + d) * N_VARS + U_VAR + v];
-
-						st_id_loc++;
-					}
-				}
-				assert(st_id_loc == rows_loc[i + 1]);
-				std::copy_n(RHS.begin() + N_VARS * cell_id + U_VAR, ND, rhs_local.begin() + ND * i);
-			}
-			// solve
-			fill_n(dg_local.begin(), dg_local.size(), 0.0);
-			r_code = local_solver->setup(local_jacobian);
-			if (r_code) { printf("ERROR: Local linear solver setup returned %d \n", r_code); }
-			r_code = local_solver->solve(&rhs_local[0], &dg_local[0]);
-			if (r_code) { printf("ERROR: Local linear solver solve returned %d \n", r_code); }
-
-			/*if (1) //changed this to write jacobian to file!
-			{
-				//static_cast<csr_matrix<4>*>(Jacobian)->write_matrix_to_file_mm(("jac_nc_dar_" + std::to_string(output_counter) + ".csr").c_str());
-				local_jacobian->write_matrix_to_file(("loc_jac_nc_dar_" + std::to_string(output_counter) + ".csr").c_str());
-				write_vector_to_file("loc_jac_nc_dar_" + std::to_string(output_counter) + ".rhs", rhs_local);
-				write_vector_to_file("loc_jac_nc_dar_" + std::to_string(output_counter) + ".sol", dg_local);
-				//apply_newton_update(deltat);
-				//write_vector_to_file("X_nc_dar", X);
-				//write_vector_to_file("Xn_nc_dar", Xn);
-				vector<value_t> buf(rhs_local.size(), 0.0);
-				local_jacobian->matrix_vector_product(dg_local.data(), buf.data());
-				std::transform(buf.begin(), buf.end(), rhs_local.begin(), buf.begin(), std::minus<double>());
-				write_vector_to_file("diff_" + std::to_string(output_counter) + ".txt", buf);
-				//exit(0);
-				//return 0;
-				output_counter++;
-			}*/
-
-			// update dX
-			for (index_t i = 0; i < cell_ids.size(); i++)
-			{
-				cell_id = cell_ids[i];
-				for (uint8_t d = 0; d < ND; d++)
-					X[N_VARS * cell_id + U_VAR + d] -= dg_local[ND * i + d];
-
-				// update fluxes
-				const auto& conn_ids = mesh->fault_conn_id[i];
-				for (uint8_t k = 0; k < conn_ids.size(); k++)
-				{
-					const auto& conn_id = conn_ids[k];
-					for (conn_st_id = offset[conn_id]; conn_st_id < offset[conn_id + 1]; conn_st_id++)
-					{
-						auto it = std::find(cell_ids.begin(), cell_ids.end(), stencil[conn_st_id]);
-						if (it != cell_ids.end())
-						{
-							id = std::distance(cell_ids.begin(), it);
-							for (d = 0; d < ND; d++)
-							{
-								for (v = 0; v < ND; v++)
-								{
-									fluxes[N_VARS * conn_id + U_VAR + d] -= tran[conn_st_id * N_VARS_SQ + (U_VAR + d) * N_VARS + (U_VAR + v)] * dg_local[ND * id + v];
-									fluxes_biot[N_VARS * conn_id + U_VAR + d] -= tran_biot[conn_st_id * N_VARS_SQ + (U_VAR + d) * N_VARS + (U_VAR + v)] * dg_local[ND * id + v];
-								}
-							}
-						}
-					}
-				}
-			}
-			// update jacobian
-			add_to_jacobian_return_mapping(dt, jacobian, RHS, X, fluxes, fluxes_biot, Xn, fluxes_n, fluxes_biot_n, Xref, fluxes_ref, fluxes_biot_ref, Xn_ref, fluxes_ref_n, fluxes_biot_ref_n);
-			// calculate residual
-			res = calc_gap_L2_residual(RHS);
-			iter++;
-			printf("contact iter #%d:\t res = %.10e\n", iter, res);
-		}
-	}
-	return 0;
-}
 int contact::solve_explicit_scheme(std::vector<value_t>& RHS, std::vector<value_t>& dX)
 {
 	bool res;
@@ -1340,52 +1172,4 @@ vector<value_t> contact::getStabilizedFrictionCoef(const index_t i, const value_
 	}
 
 	return { mu_cur, 0.0, dmu.values[1], dmu.values[2] };
-}
-
-// for local iterations
-value_t contact::calc_gap_L2_residual(const vector<value_t>& RHS) const
-{
-	value_t res = 0.0, gap_vol = 0.0;
-	index_t cell_id;
-	for (index_t i = 0; i < cell_ids.size(); i++)
-	{
-		cell_id = cell_ids[i];
-		for (uint8_t d = 0; d < ND; d++)
-			res += RHS[N_VARS * cell_id + U_VAR + d] * RHS[N_VARS * cell_id + U_VAR + d];
-		gap_vol += 1.0;// mesh->volume[cell_id] * mesh->volume[cell_id];
-	}
-	return sqrt(res / gap_vol);
-}
-int contact::init_local_jacobian_structure()
-{
-	// init Jacobian structure
-	index_t *rows_ptr = local_jacobian->get_rows_ptr();
-	index_t *diag_ind = local_jacobian->get_diag_ind();
-	index_t *cols_ind = local_jacobian->get_cols_ind();
-	index_t *row_thread_starts = local_jacobian->get_row_thread_starts();
-
-	index_t cell_id, id;
-	vector<index_t> &block_m = mesh->block_m;
-	vector<index_t> &block_p = mesh->block_p;
-
-	rows_ptr[0] = 0;
-	memset(diag_ind, -1, cell_ids.size() * sizeof(index_t)); // t_long <-----> index_t
-	for (index_t i = 0; i < cell_ids.size(); i++)
-	{
-		cell_id = cell_ids[i];
-		const auto &cur = mesh->cell_stencil[cell_id];
-		rows_ptr[i + 1] = rows_ptr[i];
-		for (const auto& st : cur)
-		{
-			auto it = std::find(cell_ids.begin(), cell_ids.end(), st);
-			if (it != cell_ids.end())
-			{
-				id = std::distance(cell_ids.begin(), it);
-				cols_ind[rows_ptr[i + 1]++] = id;
-			}
-		}
-		diag_ind[i] = index_t(intptr_t(std::find(cols_ind + rows_ptr[i], cols_ind + rows_ptr[i + 1], cell_id) - cols_ind - rows_ptr[i]));
-	}
-
-	return 0;
 }

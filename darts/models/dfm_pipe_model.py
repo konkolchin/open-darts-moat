@@ -40,7 +40,9 @@ class DFMPipeModel(DartsModel):
         super().__init__()
         self.wells = {}
 
-    def init(self, discr_type: str = "tpfa", platform: str = "cpu", *args, **kwargs):
+    def init(
+        self, discr_type: str | None = None, platform: str = "cpu", *args, **kwargs
+    ):
         """
         Initialize the model as :meth:`DartsModel.init` does, which takes the same
         arguments.

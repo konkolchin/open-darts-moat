@@ -1,3 +1,4 @@
+from darts.discretization import TRANSPORT
 from darts.engines import sim_params, well_control_iface
 
 from darts.linear_solvers import (
@@ -44,13 +45,9 @@ class Model(DartsModel):
         self.runtime = runtime
         self.set_reservoir(nx)
         self.set_physics()
-        schemes = {"spu": sim_params.spu, "weno2": sim_params.weno2}
-        try:
-            normalized_scheme = transport_scheme.lower()
-            self.params.transport_scheme = schemes[normalized_scheme]
-        except KeyError as error:
-            raise ValueError("transport_scheme must be 'spu' or 'weno2'") from error
-        self.transport_scheme = normalized_scheme
+        self.transport_scheme = transport_scheme.lower()
+        # ValueError for an unknown name
+        self.discretization.transport = TRANSPORT[self.transport_scheme]()
 
         self.timer.node["initialization"].stop()
 

@@ -2,6 +2,7 @@ import os
 
 import numpy as np
 
+from darts.discretization import MECHANICS, binding
 from darts.engines import (
     contact_solver,
     linear_solver_params,
@@ -24,6 +25,28 @@ class THMCModel(DartsModel):
     # engine.ls_params (see set_solver below), not through a LinearSolverSpec.
     linear_solver_from_engine_factory = True
 
+    @property
+    def discretizer_name(self) -> str:
+        """Name of ``discretization.mechanics``, the spelling that models assign
+        before ``super().__init__()``."""
+        if self.discretization.mechanics is None:
+            raise AttributeError(
+                "discretization.mechanics is not set: set discretizer_name or "
+                "discretization.mechanics before THMCModel.__init__() (assigning a "
+                "new model.discretization drops an earlier discretizer_name)"
+            )
+        return self.discretization.mechanics.NAME
+
+    @discretizer_name.setter
+    def discretizer_name(self, name: str):
+        m = self.discretization.mechanics
+        if name not in MECHANICS:
+            raise ValueError(f"discretizer_name must be one of {tuple(MECHANICS)}")
+        if m is not None and m.NAME != name and m != type(m)():
+            raise ValueError(f"discretizer_name = {name!r} conflicts with {m}")
+        if m is None or m.NAME != name:
+            self.discretization.mechanics = MECHANICS[name]()
+
     def __init__(self):
         try:
             from darts.engines import get_num_threads
@@ -40,12 +63,14 @@ class THMCModel(DartsModel):
         super().__init__()
         self.timer.node["initialization"].start()
         self.set_input_data()
+        binding.bind_construct(self)
         self.set_physics()
 
         self.timer.node["initialization"].node["set_reservoir"] = timer_node()
         self.timer.node["initialization"].node["set_reservoir"].start()
         self.set_reservoir()
         self.timer.node["initialization"].node["set_reservoir"].stop()
+        binding.bind_mechanics(self)
         self.reservoir.P_VAR = self.physics.engine.P_VAR
         self.reservoir.U_VAR = self.physics.engine.U_VAR
         if hasattr(self, 'idata'):
@@ -69,12 +94,11 @@ class THMCModel(DartsModel):
         if self.discretizer_name == 'pm_discretizer' and getattr(
             self.reservoir, 'contacts', None
         ):
-            self.physics.engine.contact_solver = (
-                contact_solver.RETURN_MAPPING
-            )  # local_iterations # flux_from_previous_iteration # return_mapping
+            self.physics.engine.contact_solver = binding.contact_solver(self)
             self.setup_contact_friction(
                 contact_algorithm=self.physics.engine.contact_solver
             )
+            binding.bind_contacts(self)
 
     def set_reservoir(self, timer):
         self.reservoir = UnstructReservoirMech(
@@ -357,8 +381,9 @@ class THMCModel(DartsModel):
     def set_op_list(self):
         self.op_list = [self.physics.acc_flux_itor[0], self.physics.acc_flux_w_itor]
 
-    def set_contact_friction(self, contact_algorithm: contact_solver):
-        pass
+    def setup_contact_friction(self, contact_algorithm: contact_solver):
+        """Model hook in reinit(), after the equilibrium stage: friction laws and their
+        parameters on physics.engine.contacts."""
 
     def get_performance_data(self, is_last_ts: bool = False):
         """

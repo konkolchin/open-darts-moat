@@ -3701,58 +3701,6 @@ class UnstructDiscretizer:
         return (cell_id, 0), conn[1], np.array(np.hsplit(Ftan, conn[1].size))
         # return (cell_id, 0), np.array([cell_id]), np.array([np.identity(self.n_dim)])
 
-    def local_iterations(self, cell_id, Fn, x_new):
-        Ft_prev = self.Ft_prev[cell_id]
-
-        x = self.x_prev[cell_id]
-        # local unknowns - tangential traction and lagrange multiplier
-        x_loc = np.zeros(4)
-        x_loc[:3] = Ft_prev + self.eps_t * (x_new - x)
-        norm = np.linalg.norm(x_loc[:3])
-        # RHS
-        rhs = np.zeros(4)
-        rhs[:3] = (
-            x_new - x - x_loc[3] * x_loc[:3] / norm - (x_loc[:3] - Ft_prev) / self.eps_t
-        )
-        rhs[3] = norm + self.mu * Fn
-        # local jacobian
-        jac = np.zeros((4, 4))
-        jac[:3, :3] = (
-            x_loc[3]
-            / norm
-            * (np.outer(x_loc[:3] / norm, x_loc[:3] / norm) - np.identity(3))
-            - np.identity(3) / self.eps_t
-        )
-        jac[:3, 3] = -x_loc[:3] / norm
-        jac[3, :3] = x_loc[:3] / norm
-
-        for _i in range(50):
-            jac_pinv = np.linalg.inv(jac)
-            x_loc -= jac_pinv.dot(rhs)
-            norm = np.linalg.norm(x_loc[:3])
-            diff = np.linalg.norm(jac_pinv.dot(rhs))
-            # RHS
-            rhs[:3] = (
-                x_new
-                - x
-                - x_loc[3] * x_loc[:3] / norm
-                - (x_loc[:3] - Ft_prev) / self.eps_t
-            )
-            rhs[3] = norm + self.mu * Fn
-            jac[:3, :3] = (
-                x_loc[3]
-                / norm
-                * (np.outer(x_loc[:3] / norm, x_loc[:3] / norm) - np.identity(3))
-                - np.identity(3) / self.eps_t
-            )
-            jac[:3, 3] = -x_loc[:3] / norm
-            jac[3, :3] = x_loc[:3] / norm
-
-            if diff < 1.0e-12:
-                break
-
-        return x_loc, jac
-
     def get_variables(self, ids, type):
         size = self.bcm_num
         if type == "new":
@@ -3823,7 +3771,6 @@ class UnstructDiscretizer:
 
         pos = np.argwhere(conn[1] == cell_id)[0][0]
         # adv_gap = np.array([0.001,0.0,0.0])
-        # x_loc1, jac1 = self.local_iterations(cell_id, Fn, x_new + adv_gap)
         # tmp = np.tile((x_loc1 - x_loc)[np.newaxis, :].T, (1, 3)) / adv_gap
         # Ft_trial = self.Ft_prev[cell_id] + eps_t * P.dot(self.x_new[cell_id] - self.x_prev[cell_id])
         # norm_trial = np.linalg.norm(Ft_trial)
