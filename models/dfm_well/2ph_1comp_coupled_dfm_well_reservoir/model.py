@@ -1,6 +1,6 @@
 import numpy as np
 
-from darts.models.dfm_model import DFMWellModel
+from darts.models.dfm_pipe_model import DFMPipeModel
 from darts.pipes.viz.plot_live import DartsModelWithLivePlots
 from darts.engines import ms_well, value_vector, well_control_iface
 from darts.nonlinear_solvers import NewtonSolver, ChopSpec
@@ -21,8 +21,8 @@ from darts.pipes.ramp_up_rate import RampUpRate
 from darts.pipes.pipe import Pipe
 from darts.pipes.interfacial_tension import IFT_multicomponent_MCM
 
-# class Model(DartsModelWithLivePlots, DFMWellModel):
-class Model(DFMWellModel):
+# class Model(DartsModelWithLivePlots, DFMPipeModel):
+class Model(DFMPipeModel):
     def __init__(self):
         # Call base class constructor
         super().__init__()

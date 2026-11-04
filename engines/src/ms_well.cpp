@@ -1,4 +1,6 @@
 #include <iostream>
+#include <algorithm>
+#include <stdexcept>
 
 #include "ms_well.h"
 
@@ -66,6 +68,9 @@ void ms_well::init_mech_physics(uint8_t N_VARS_, uint8_t P_VAR_, int n_vars_, in
 
 int ms_well::initialize_control_epm(std::vector<value_t>& X)
 {
+    // Clear the cached stream so the next assembly applies the prescribed composition
+    // to X and Xn, including when this well is reinitialized after an earlier run.
+    last_applied_injection_composition.reset();
     if (control.get_well_control_type() == well_control_iface::WellControlType::NONE)
     {
         std::cout << "Well " << name << " has uninitialized well control\n";
@@ -104,6 +109,9 @@ int ms_well::initialize_control_epm(std::vector<value_t>& X)
 
 int ms_well::initialize_control_dfm(std::vector<value_t>& X)
 {
+    // Clear the cached stream so the next assembly applies the prescribed composition
+    // to X and Xn, including when this well is reinitialized after an earlier run.
+    last_applied_injection_composition.reset();
     if (control.get_well_control_type() == well_control_iface::WellControlType::NONE)
     {
         std::cout << "Well " << name << " has uninitialized well control\n";
@@ -143,6 +151,47 @@ int ms_well::check_constraints(double dt, std::vector<value_t>& X)
     }
 
     return 0;
+}
+
+bool ms_well::update_injector_wellhead_composition(std::vector<value_t>& X, std::vector<value_t>& Xn)
+{
+    if (!control.is_injector())
+    {
+        last_applied_injection_composition.reset();
+        return false;
+    }
+
+    const auto& prescribed_composition = control.get_injection_composition();
+    const index_t n_independent_fractions = n_vars - thermal - 1;
+    if (last_applied_injection_composition &&
+        std::equal(prescribed_composition.begin(), prescribed_composition.begin() + n_independent_fractions, last_applied_injection_composition->begin()))
+        return false;
+    if (n_independent_fractions == 0)
+        return false;
+
+    // Initialize pressure, composition, and the thermal variable together. For PH formulations,
+    // the initialized enthalpy corresponds to the initialized pressure and prescribed stream.
+    const index_t wellhead_index = well_head_idx * n_block_size + P_VAR;
+    const auto wellbody_iter = X.begin() + well_body_idx * n_block_size + P_VAR;
+    std::vector<value_t> wellhead_state(X.begin() + wellhead_index, X.begin() + wellhead_index + n_vars), wellbody_state(wellbody_iter, wellbody_iter + n_vars);
+    control.initialize_well_block(wellhead_state, wellbody_state, ms_type == MS_Type::DFM);
+
+    // Retain the complete initialized boundary state during timestep retries.
+    // Physical well segments and reservoir cells retain their states.
+    std::copy(wellhead_state.begin(), wellhead_state.end(), X.begin() + wellhead_index);
+    std::copy(wellhead_state.begin(), wellhead_state.end(), Xn.begin() + wellhead_index);
+    last_applied_injection_composition.emplace(prescribed_composition.begin(), prescribed_composition.begin() + n_independent_fractions);
+    return true;
+}
+
+bool ms_well::check_constraints_and_update_wellhead_state(double dt, std::vector<value_t>& X, std::vector<value_t>& Xn)
+{
+    // Evaluate constraints using the prescribed injection stream at the wellhead.
+    bool wellhead_updated = update_injector_wellhead_composition(X, Xn);
+    check_constraints(dt, X);
+    // Apply the newly active stream if checking constraints switched the control.
+    wellhead_updated |= update_injector_wellhead_composition(X, Xn);
+    return wellhead_updated;
 }
 
 int ms_well::add_to_jacobian(double dt, std::vector<value_t>& X, value_t* jac_well_head, std::vector<value_t>& RHS)

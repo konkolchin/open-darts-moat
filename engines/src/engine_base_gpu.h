@@ -189,6 +189,13 @@ public:
 
   /// @brief report for one newton iteration
   virtual int assemble_linear_system(value_t deltat) override;
+  /// The split assembly serves DFM wells, which run only on the CPU.
+  int prepare_assembly(value_t) override { throw std::runtime_error("prepare_assembly is not available on GPU engines"); }
+  int finish_assembly(value_t) override { throw std::runtime_error("finish_assembly is not available on GPU engines"); }
+protected:
+  /// @brief Copy this wellhead's pressure, composition, and thermal variable from X/Xn to X_d/Xn_d.
+  void copy_wellhead_state_to_device(ms_well& well) override;
+public:
   virtual int solve_linear_equation() override;
   virtual int post_newtonloop(value_t deltat, value_t time, index_t converged) override;
 

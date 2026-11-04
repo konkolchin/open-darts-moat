@@ -167,6 +167,8 @@ def compare_well_time_series_frames(
     """
     Compare current and reference well time-series data columns independently.
 
+    A NaN or inf in the current or the reference data fails the comparison.
+
     :param current: Generated well time-series data.
     :param reference: Reference well time-series data.
     :param time_series_file: Generated well time-series file path, used for diagnostic messages.
@@ -210,7 +212,9 @@ def compare_well_time_series_frames(
             )
             continue
 
-        close = np.isclose(cur, ref, rtol=rtol, atol=atol, equal_nan=True)
+        # isclose is false for any NaN but true for inf == inf, so non-finite current
+        # values are rejected explicitly: a NaN or inf in either array fails
+        close = np.isfinite(cur) & np.isclose(cur, ref, rtol=rtol, atol=atol)
         if np.all(close):
             continue
 

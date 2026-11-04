@@ -3,6 +3,7 @@ import os
 import numpy as np
 import pandas as pd
 
+from darts.engines import index_vector, value_vector
 from darts.models.darts_model import DartsModel
 from darts.tools.hdf5_tools import load_hdf5_to_dict
 
@@ -177,6 +178,78 @@ def _get_phase_rates(pipe, states, phase_velocities, pc):
     }
 
 
+def _evaluate_obl_properties(
+    states: np.ndarray, physics, property_names: list[str], chunk_size: int = 4096
+) -> dict[str, np.ndarray]:
+    """
+    Evaluate scalar output properties in bounded batches with the physics interpolator.
+
+    :param states: Well states with shape (time, segment, interpolation variable).
+    :param physics: Initialized physics with region-zero property operators.
+    :param property_names: Names from the physics-managed property operator set.
+    :param chunk_size: Maximum number of states in an interpolation batch.
+                       The default of 4096 is a practical choice to reduce
+                       Python-to-C++ call overhead while bounding memory use
+                       for property values and derivatives; it is not a
+                       benchmarked optimum or an accuracy parameter.
+    :return: Property arrays with shape (time, segment).
+    """
+    if states.shape[-1] != physics.n_state:
+        raise ValueError(
+            "OBL export requires full interpolation states, including history variables."
+        )
+    if chunk_size < 1:
+        raise ValueError("chunk_size must be positive.")
+    prop_indices = physics.property_operators[0].props_idx
+    missing = set(property_names) - prop_indices.keys()
+    if missing:
+        raise ValueError(
+            f"Properties absent from the initialized OBL output operators: {sorted(missing)}"
+        )
+    flat_states = states.reshape(-1, states.shape[-1])
+    n_ops = int(getattr(physics, 'n_property_itor_ops', 0) or physics.n_ops)
+    result = {name: np.empty(len(flat_states)) for name in property_names}
+    for start in range(0, len(flat_states), chunk_size):
+        chunk = flat_states[start : start + chunk_size]
+        values = value_vector(np.zeros(len(chunk) * n_ops))
+        derivatives = value_vector(np.zeros(len(chunk) * n_ops * physics.n_state))
+        physics.property_itor[0].evaluate_with_derivatives(
+            value_vector(np.ascontiguousarray(chunk).ravel()),
+            index_vector(np.arange(len(chunk), dtype=np.int32)),
+            values,
+            derivatives,
+        )
+        interpolated = np.asarray(values).reshape(len(chunk), n_ops)
+        for name in property_names:
+            result[name][start : start + len(chunk)] = interpolated[
+                :, prop_indices[name]
+            ]
+    return {name: values.reshape(states.shape[:2]) for name, values in result.items()}
+
+
+def _get_recorded_timesteps(coupled_model, saved_times):
+    starts = np.asarray(coupled_model.ts_control.time, dtype=float)
+    sizes = np.asarray(coupled_model.ts_control.time_step_size, dtype=float)
+    saved_times = np.asarray(saved_times, dtype=float)
+    if starts.shape != saved_times.shape or sizes.shape != saved_times.shape:
+        raise ValueError(
+            "Velocity reconstruction requires one recorded accepted timestep per saved well state."
+        )
+    if (
+        not np.all(np.isfinite(starts))
+        or not np.all(np.isfinite(sizes))
+        or np.any(sizes <= 0)
+        or not np.allclose(starts + sizes, saved_times, rtol=1e-12, atol=1e-14)
+        or (len(starts) and not np.isclose(starts[0], 0.0, rtol=0, atol=1e-14))
+        or not np.allclose(starts[1:], saved_times[:-1], rtol=1e-12, atol=1e-14)
+    ):
+        raise ValueError(
+            "Recorded timesteps must form a complete history from initialization "
+            "and align with the saved well states."
+        )
+    return starts, sizes
+
+
 def save_dfm_well_props(
     well_name: str,
     coupled_model: DartsModel,
@@ -185,6 +258,7 @@ def save_dfm_well_props(
     include_overall_composition: bool = False,
     include_phase_velocities: bool = False,
     include_phase_rates: bool = False,
+    prop_eval_method: str = "OBL",
 ):
     """
     Store selected primary variables and phase properties of the well segments of the specified DFM well in a pickle
@@ -203,8 +277,16 @@ def save_dfm_well_props(
     :param include_phase_rates: If True, evaluate and save phase molar rates
                                 [kmol/day], phase mass rates [kg/day], and phase
                                 volumetric rates [m3/day].
+    :param prop_eval_method: ``"direct"`` evaluates properties directly from property evaluators.
+                             Use this mode if the pipe uses ``prop_eval_method="direct"``.
+                             ``"OBL"`` evaluates properties using the initialized physics property
+                             interpolator. Use this mode if the pipe uses ``prop_eval_method="OBL"``.
+    :raises ValueError: If velocity or rate reconstruction is requested without
+                        a complete accepted timestep history aligned with the saved states.
 
     """
+    if prop_eval_method not in ("direct", "OBL"):
+        raise ValueError("prop_eval_method must be 'direct' or 'OBL'.")
     # Find the index of the well in the cpp well list
     iw = None
     for idx, w in enumerate(coupled_model.reservoir.wells):
@@ -261,7 +343,14 @@ def save_dfm_well_props(
         ]
 
     should_evaluate_secondary_props = bool(output_prop_names)
-    if should_evaluate_secondary_props:
+    if should_evaluate_secondary_props and prop_eval_method == "OBL":
+        output_prop_data = _evaluate_obl_properties(
+            X_well_segments, coupled_model.physics, output_prop_names
+        )
+        data.update(
+            {name: values.reshape(-1) for name, values in output_prop_data.items()}
+        )
+    elif should_evaluate_secondary_props:
         output_prop_data = {
             prop_name: np.empty((num_timesteps, num_segments), dtype=object)
             for prop_name in output_prop_names
@@ -284,12 +373,11 @@ def save_dfm_well_props(
             data[prop_name] = _flatten_property_values(prop_values)
 
     if include_phase_velocities or include_phase_rates:
+        time_starts, time_step_sizes = _get_recorded_timesteps(coupled_model, time)
         pipe = coupled_model.wells[well_name]
         pipe.reset_pipe_state()
         iter_counter = 0
         flag = 1
-        time_from_zero = np.insert(time, 0, 0.0)
-        time_step_sizes = np.diff(time_from_zero)
         if include_phase_velocities:
             vG_data = np.empty((num_timesteps, num_segments), dtype=float)
             vL_data = np.empty((num_timesteps, num_segments), dtype=float)
@@ -309,7 +397,7 @@ def save_dfm_well_props(
             X_ms_well = X_well_segments[i, :, :].flatten()
 
             phase_velocities = pipe.eval_phase_vels(
-                Xn_ms_well, X_ms_well, dt, time_from_zero[i], iter_counter, flag
+                Xn_ms_well, X_ms_well, dt, time_starts[i], iter_counter, flag
             )
             num_interfaces = pipe.geometry.num_interfaces
             if include_phase_velocities:

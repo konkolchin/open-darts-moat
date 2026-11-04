@@ -118,6 +118,41 @@ def test_cache_write_reload_roundtrip(tmp_path):
     assert _pd(itor2) == expected
 
 
+def test_cache_load_reads_ahead_an_arena_that_fits_in_memory(tmp_path, monkeypatch):
+    import builtins
+
+    import darts.tools.obl_cache as codec
+
+    if not hasattr(os, "sysconf"):
+        pytest.skip("no os.sysconf on this platform")
+    cls = _itor_cls()
+    ev = _make_evaluator()
+    itor = _new_itor(cls, ev)
+    _materialize(itor, np.random.default_rng(3), 200)
+    path = tmp_path / "obl_point_data_test.pkl"
+    p = _new_physics(itor, path)
+    p.write_cache()
+    expected = _pd(itor)
+    read_ahead = []  # paths opened unbuffered: the sequential read before the mmap
+
+    def spy(file, mode="r", buffering=-1, *args, **kwargs):
+        if buffering == 0:
+            read_ahead.append(str(file))
+        return builtins.open(file, mode, buffering, *args, **kwargs)
+
+    monkeypatch.setattr(codec, "open", spy, raising=False)
+    itor2 = _new_itor(cls, ev)
+    assert p._load_cache(itor2, str(path)) == len(expected)
+    assert read_ahead == [str(path)] and _pd(itor2) == expected
+
+    # an arena larger than a quarter of the RAM stays demand-paged
+    read_ahead.clear()
+    monkeypatch.setattr(os, "sysconf", lambda name: 1)
+    itor3 = _new_itor(cls, ev)
+    assert p._load_cache(itor3, str(path)) == len(expected)
+    assert read_ahead == [] and _pd(itor3) == expected
+
+
 def test_cache_duplicate_delta_shadow_keeps_exact_size(tmp_path):
     cls = _itor_cls()
     ev = _make_evaluator()

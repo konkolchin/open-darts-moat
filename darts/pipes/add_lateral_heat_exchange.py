@@ -264,6 +264,19 @@ class SemiAnalyticalWellLateralHeatTransfer:
         )  # Multiplying the heat rate by 24 * 60 * 60 / 1000 converts the unit from Joule/second to kJ/day
 
 
+def _validate_well_segments_idx(well_segments_idx, num_segments: int) -> np.ndarray:
+    if well_segments_idx is None:
+        return np.arange(num_segments)
+    indices = np.asarray(well_segments_idx)
+    if indices.ndim != 1 or not np.issubdtype(indices.dtype, np.integer):
+        raise ValueError("well_segments_idx must be a one-dimensional integer array")
+    if len(np.unique(indices)) != len(indices):
+        raise ValueError("well_segments_idx must not contain duplicate indices")
+    if np.any((indices < 0) | (indices >= num_segments)):
+        raise ValueError("well_segments_idx contains an invalid well-segment index")
+    return indices
+
+
 class SemiAnalyticalWellLateralHeatTransferAssembler:
     """
     Assemble a SemiAnalyticalWellLateralHeatTransfer contribution to the RHS and Jacobian.
@@ -286,10 +299,25 @@ class SemiAnalyticalWellLateralHeatTransferAssembler:
             self.lateral_heat.apply(dt=dt, t=t)
     """
 
-    def __init__(self, model, well, lateral_heat_ev):
+    def __init__(
+        self,
+        model,
+        well,
+        lateral_heat_ev,
+        well_segments_idx: np.ndarray | None = None,
+    ):
+        """
+        :param well_segments_idx: Optional well-segment indices on which lateral heat is evaluated and applied.
+                                  By default, all segments are selected. The controlled wellhead segment is
+                                  automatically excluded.
+        """
         self.model = model
         self.well = well
         self.lateral_heat_ev = lateral_heat_ev
+
+        self.well_segments_idx = _validate_well_segments_idx(
+            well_segments_idx, well.num_segments
+        )
 
     def apply(self, dt: float, t: float):
         physics = self.model.physics
@@ -301,11 +329,18 @@ class SemiAnalyticalWellLateralHeatTransferAssembler:
             * n_vars
         ].reshape(well.num_segments, n_vars)
 
+        # If the well is controlled by a cpp well control function, the energy
+        # row of the wellhead segment is a control equation, so it should have no lateral heat.
+        first = int(well.control.get_well_control_type() != well_control_iface.NONE)
+        active_segments = self.well_segments_idx[self.well_segments_idx >= first]
+
+        # Excluded segments retain T_earth and therefore evaluate to zero lateral heat;
+        # selected segments are replaced below.
+        T_segments = np.asarray(self.lateral_heat_ev.T_earth, dtype=float).copy()
         if physics.state_spec == physics.StateSpecification.PT:
-            T_segments = X_well[:, -1]
+            T_segments[active_segments] = X_well[active_segments, -1]
         elif physics.state_spec == physics.StateSpecification.PH:
-            T_segments = np.zeros(well.num_segments)
-            for i in range(well.num_segments):
+            for i in active_segments:
                 physics.property_containers[0].evaluate(X_well[i])
                 T_segments[i] = physics.property_containers[0].temperature
         else:
@@ -324,10 +359,7 @@ class SemiAnalyticalWellLateralHeatTransferAssembler:
             well.well_head_idx * n_vars : (well.well_head_idx + well.num_segments)
             * n_vars
         ].reshape(well.num_segments, n_vars)
-        # Segment 0 is the wellhead block: with an active well control, its energy
-        # row is a control equation, so it receives no lateral heat.
-        first = int(well.control.get_well_control_type() != well_control_iface.NONE)
-        rhs_well[first:, -1] -= lateral_heat_rate[first:] * dt
+        rhs_well[active_segments, -1] -= lateral_heat_rate[active_segments] * dt
 
         # d(-q dt)/dx = C dt dT/dx in the energy row, with dT/dx from the temperature
         # operator assembled for the current state.
@@ -336,7 +368,7 @@ class SemiAnalyticalWellLateralHeatTransferAssembler:
         )[:, physics.well_operators.TEMP_OP]
         jac_vals = np.asarray(physics.engine.jac_vals)
         jac_diags = np.asarray(physics.engine.jac_diags)
-        for i in range(first, well.num_segments):
+        for i in active_segments:
             block = well.well_head_idx + i
             row = (jac_diags[block] * n_vars + n_vars - 1) * n_vars
             jac_vals[row : row + n_vars] += conductance[i] * dt * temp_op_ders[block]
@@ -349,6 +381,7 @@ def add_numerical_well_lateral_heat_transfer(
     well_wall_cells_idx: np.ndarray,
     well_wall_thickness: float,
     geometry_approximation: str = "linear",
+    well_segments_idx: np.ndarray | None = None,
     verbose: bool = False,
 ):
     """
@@ -370,6 +403,15 @@ def add_numerical_well_lateral_heat_transfer(
                                    "radial" uses the cylindrical logarithmic shape factor
                                    2*pi*segment_length / ln((r_w + wall_thickness / 2) / r_w).
     :type geometry_approximation: str
+    :param well_segments_idx: Optional zero-based well-segment indices to connect.
+                             By default, all segments are connected; the engine does not
+                             automatically exclude any listed segment. Select a subset to exclude
+                             lateral conductive heat exchange where needed.
+                             Exclude segment 0 when a C++ wellhead control replaces its energy
+                             conservation equation with a control equation.
+                             For open-hole wells, exclude open-hole segments if heat
+                             exchange is already accounted for elsewhere or is intentionally
+                             neglected in favor of heat carried by fluid flow.
     :param verbose: Whether to display extra info about the function
     :type verbose: boolean
     """
@@ -396,6 +438,10 @@ def add_numerical_well_lateral_heat_transfer(
         "geometry_approximation must be either 'linear' or 'radial'!"
     )
 
+    well_segments_idx = _validate_well_segments_idx(
+        well_segments_idx, well_geometry.num_segments
+    )
+
     if geometry_approximation == "linear":
         # Thermal transmissibility simply equals geom_coef = A / L
         well_perimeter = 2 * np.pi * well_geometry.pipe_IR
@@ -417,15 +463,14 @@ def add_numerical_well_lateral_heat_transfer(
 
     cpp_well.with_lateral_heat_transfer = True
 
-    well_segments_idx = np.arange(0, cpp_well.num_segments)
-
-    lateral_heat_connections = []
-    for idx, segment_idx in enumerate(well_segments_idx):
-        lateral_heat_connections = lateral_heat_connections + [
-            (segment_idx, well_wall_cells_idx[idx], well_indexD[idx])
-        ]
-
-    cpp_well.connections_for_lateral_heat_transfer = lateral_heat_connections
+    cpp_well.connections_for_lateral_heat_transfer = [
+        (
+            int(segment_idx),
+            int(well_wall_cells_idx[segment_idx]),
+            float(well_indexD[segment_idx]),
+        )
+        for segment_idx in well_segments_idx
+    ]
 
     if verbose:
         print(

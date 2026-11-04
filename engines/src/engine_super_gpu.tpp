@@ -584,6 +584,8 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
         }
         jac_diag -= (phase_volumetric_rate * trans_mult * op_ders_arr[(i * N_OPS + FLUX_OP + p * NE + c) * N_VARS + v] * dt +
                      phase_volumetric_rate * trans_mult_der_i * op_vals_arr[i * N_OPS + FLUX_OP + p * NE + c] * dt);
+        // the harmonic trans_mult depends on the downstream cell j as well
+        jac_offd -= phase_volumetric_rate * trans_mult_der_j * op_vals_arr[i * N_OPS + FLUX_OP + p * NE + c] * dt;
         jac_diag -= phase_vol_rate_der_i * trans_mult * op_vals_arr[i * N_OPS + FLUX_OP + p * NE + c] * dt;
         jac_offd -= phase_vol_rate_der_j * trans_mult * op_vals_arr[i * N_OPS + FLUX_OP + p * NE + c] * dt;
 
@@ -625,6 +627,8 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
         }
         jac_offd -= (phase_volumetric_rate * trans_mult * op_ders_arr[(j * N_OPS + FLUX_OP + p * NE + c) * N_VARS + v] * dt +
                      phase_volumetric_rate * trans_mult_der_j * op_vals_arr[j * N_OPS + FLUX_OP + p * NE + c] * dt);
+        // the harmonic trans_mult depends on the downstream cell i as well
+        jac_diag -= phase_volumetric_rate * trans_mult_der_i * op_vals_arr[j * N_OPS + FLUX_OP + p * NE + c] * dt;
         jac_diag -= phase_vol_rate_der_i * trans_mult * op_vals_arr[j * N_OPS + FLUX_OP + p * NE + c] * dt;
         jac_offd -= phase_vol_rate_der_j * trans_mult * op_vals_arr[j * N_OPS + FLUX_OP + p * NE + c] * dt;
 
