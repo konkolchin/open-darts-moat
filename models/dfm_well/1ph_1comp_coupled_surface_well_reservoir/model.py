@@ -31,7 +31,7 @@ SECONDS_PER_DAY = 86400.0
 
 class Model(DFMPipeModel):
     """
-    Closed aquifer doublet with a 30 kg/s injector and pressure-controlled outlet.
+    Aquifer doublet with a 30 kg/s injector and pressure-controlled outlet.
     """
 
     def __init__(self):
@@ -114,6 +114,9 @@ class Model(DFMPipeModel):
     def set_reservoir(self):
         aquifer = StructReservoir(self.timer, nx=61, ny=41, nz=1, dx=50.0, dy=50.0, dz=50.0, start_z=1975.0, permx=100.0, permy=100.0,
             permz=100.0, poro=0.21, rcond=3.0 * 86.4, hcap=5250.0)
+        # Enlarge lateral boundary cells to a pore volume of 1e20 m3 each.
+        for boundary in ('yz_minus', 'yz_plus', 'xz_minus', 'xz_plus'):
+            aquifer.boundary_volumes[boundary] = 1e20 / 0.21
         envelopes = {}
         self.surrounding_grids = {}
         for name, geometry in self.geometries.items():

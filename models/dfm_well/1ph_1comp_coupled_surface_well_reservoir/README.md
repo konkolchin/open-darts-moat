@@ -59,11 +59,14 @@ There is no pump-speed controller, cavitation/NPSH model or check-valve model.
 
 ## Aquifer and thermal completion
 
-The homogeneous closed aquifer is 3050 × 2050 × 50 m, discretized into
+The homogeneous aquifer is 3050 × 2050 × 50 m, discretized into
 61 × 41 × 1 cells (50 × 50 × 50 m). It extends from 1975 to 2025 m, with
 cell centroids at 2000 m matching both perforated well cells. Porosity is 0.21,
 isotropic permeability 100 mD, rock conductivity 3 W/(m K), and rock heat
-capacity 5250 kJ/(m3 K). There are no fixed-pressure aquifer boundary cells.
+capacity 5250 kJ/(m3 K). The 200 cells along the four lateral boundaries each
+have pore volume 1e20 m3 (bulk volume 1e20 / 0.21 m3), approximating far-field
+pressure and temperature storage. Interior cells retain their geometric volumes.
+The single vertical layer has no enlarged top or bottom boundary.
 The inlet is rate-controlled and the producer outlet is pressure-controlled,
 so the aquifer pressure and production rate evolve together.
 
