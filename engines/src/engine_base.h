@@ -573,7 +573,22 @@ public:
 	csr_matrix_base *Jacobian;
 	std::vector<value_t> X0, RHS, dX;
 
-	value_t dt, prev_usual_dt, stop_time;
+	value_t dt, prev_usual_dt, stop_time;  // prev_usual_dt: the last accepted step
+
+	// Variable-step BDF2 of the accumulation terms, on engines with supports_bdf2(). With
+	// w = dt/prev_usual_dt it is backward Euler with the flux and source multiplier
+	// flux_dt = dt (1+w)/(1+2w) and the residual term -w^2/(1+2w) (A^n - A^{n-1});
+	// acc_increment holds A^n - A^{n-1}. Without that history, and for w above
+	// bdf2_max_step_ratio, the step is backward Euler (time_order 1).
+	bool use_bdf2 = false;
+	value_t bdf2_max_step_ratio = 1.5;
+	bool time_history_valid = false;
+	value_t flux_dt = 0.0;
+	index_t time_order = 1;
+	std::vector<value_t> acc_increment;
+	virtual bool supports_bdf2() const { return false; }
+	virtual void compute_accumulation_increment() {}
+	value_t bdf2_step(value_t step, value_t& beta);
 
 	index_t output_counter;
 	bool print_linear_system;
@@ -1210,6 +1225,7 @@ int engine_base::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_list_,
 	Xn = X = X_init;
 	dt = 0.0; // timestep sizing is owned by the Python driver
 	prev_usual_dt = dt;
+	time_history_valid = false; // BDF2 starts, and restarts, with a backward Euler step
 
 	// initialize arrays for every operator set
 	block_idxs.resize(acc_flux_op_set_list.size());

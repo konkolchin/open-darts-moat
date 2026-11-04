@@ -3311,6 +3311,21 @@ int engine_base::solve_linear_equation()
 	return 0;
 }
 
+value_t engine_base::bdf2_step(value_t step, value_t& beta)
+{
+	beta = 0.0;
+	time_order = 1;
+	flux_dt = step;
+	if (!use_bdf2 || !time_history_valid || !(prev_usual_dt > 0.0))
+		return step;
+	const value_t w = step / prev_usual_dt;
+	if (w > bdf2_max_step_ratio)
+		return step;
+	beta = w * w / (1.0 + 2.0 * w);
+	time_order = 2;
+	return flux_dt = step * (1.0 + w) / (1.0 + 2.0 * w);
+}
+
 int engine_base::post_newtonloop(value_t deltat, value_t time, index_t converged)
 {
 	if (!converged)
@@ -3348,6 +3363,13 @@ int engine_base::post_newtonloop(value_t deltat, value_t time, index_t converged
 		{
 			time_data["FIPS c " + std::to_string(c) + " (kmol)"].push_back(FIPS[c]);
 		}
+
+		if (use_bdf2)
+		{
+			compute_accumulation_increment(); // A^{n+1} - A^n: the history of the next step
+			time_history_valid = true;
+		}
+		prev_usual_dt = deltat;
 
 		Xn = X;
 		if (keep_host_op_vals_n_mirror)

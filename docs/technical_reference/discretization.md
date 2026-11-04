@@ -40,7 +40,7 @@ model.discretization : DiscretizationSpec
 ├─ contact: ContactSpec
 │    solver ['return_mapping'] | 'flux_from_previous_iteration'
 └─ time: TimeSpec
-     flow: BackwardEuler() | BDF2()
+     flow: BackwardEuler() | BDF2(max_step_ratio [1.5])
 ```
 
 The registries `FLUX`, `TRANSPORT`, `MECHANICS` and `FLOW_TIME` map names to classes, for
@@ -56,6 +56,8 @@ type or an out-of-range value raises `TypeError` or `ValueError` naming the fiel
 | WENO2 `epsilon`, `power`, `bound_fallback`, `face_bound`; `terms.permporo`, `phase_existence_tolerance`, `fickian_energy_transport` | at every assembly | any time; an edit applies from the next `run()` or `update_discretization()` |
 | `mechanics` and its options | when the reservoir computes its stencils, in the constructor | in a `THMCModel` subclass before `super().__init__()`; `self.discretizer_name = 'pm_discretizer'` is the short form |
 | `contact.solver` | `THMCModel.reinit()`, after the equilibrium stage | before `reinit()` |
+| `time.flow` | `engine.init()` | before `init()` |
+| `BDF2.max_step_ratio` | at every assembly | any time |
 
 A field changed after its consumer ran raises at the next sync (`reset()`, the start of
 `run()`, or `update_discretization()`). A model with its own Newton loop calls
@@ -89,7 +91,7 @@ expensive setup, listing every problem at once; defaults pass on every engine.
 | `DFM wells` | yes |  |  |  |  |
 | `mechanics` |  |  |  | yes | yes |
 | `contact.solver` |  |  |  |  | yes |
-| `time.flow=bdf2` |  |  |  |  |  |
+| `time.flow=bdf2` | yes |  |  |  |  |
 
 Besides the table, `init()` checks that the reservoir's connection list matches the flux
 family, `THMCModel` checks that the physics, the reservoir and the spec name the same
@@ -97,6 +99,27 @@ mechanics discretizer and that the options reached the discretizer before its st
 were computed, and `reinit()` checks the contact solver against what the contacts hold
 (`flux_from_previous_iteration` needs the `PENALIZED` normal condition, no rate-and-state
 friction and no radiation damping).
+
+## Time integration of the flow equations
+
+`time.flow = BDF2()` integrates the mass and energy balances with the variable-step,
+second-order backward differentiation formula on the TPFA CPU engine. With
+`w = dt_n/dt_{n-1}` it is backward Euler with fluxes and sources multiplied by
+`dt (1+w)/(1+2w)` plus a residual term `-w^2/(1+2w) (A^n - A^{n-1})` of the accumulations
+of the two previous levels, so the Jacobian keeps its structure.
+
+- The first step after `init()`, a restart or `reset()` is backward Euler, and so is a step
+  longer than `max_step_ratio` times the previous one. `run()` caps the step growth
+  (`dt_mult`) at `max_step_ratio`; a cut keeps the history. The default 1.5 lies well below
+  the zero-stability bound 1 + sqrt(2).
+- After a discontinuity such as a change of well controls, a driver can set
+  `engine.time_history_valid = False` to take one backward Euler step.
+- Not available with MPFA, the GPU and the mechanics engines, with the adjoint, or with DFM
+  wells. An `apply_rhs_flux()` override that multiplies by `dt` must multiply by
+  `engine.flux_dt` instead and set `rhs_flux_dt_is_multiplier = True`.
+- BDF2 is not monotone: a sharp front can overshoot. The well volumes in `time_data` are
+  rates times step length and do not balance the accumulation exactly under BDF2. A custom
+  Newton loop must end on an assembly at the accepted state, as `NewtonSolver` does.
 
 ## Legacy spellings
 

@@ -37,6 +37,8 @@ NATIVE = {
     'mechanics.scheme': 'default',
     'mechanics.min_alpha_stabilization': 1e-2,
     'contact.solver': 'return_mapping',
+    'time.flow': 'backward_euler',
+    'time.flow.max_step_ratio': 1.5,
 }
 
 
@@ -326,9 +328,24 @@ class BackwardEuler(_Spec):
 
 @dataclass(slots=True)
 class BDF2(_Spec):
-    """Variable-step BDF2 of the mass and energy balances (no engine yet)."""
+    """Variable-step BDF2 of the mass and energy balances (engine_super_cpu). The first
+    step, the first after a restart and a step longer than max_step_ratio times the
+    previous one are backward Euler; DartsModel.run() caps the step growth at the ratio.
+
+    :ivar max_step_ratio: largest dt_n/dt_(n-1) of a second-order step, below the
+        zero-stability bound 1 + sqrt(2) (native 1.5)
+    """
 
     NAME: ClassVar[str] = 'bdf2'
+    max_step_ratio: float | None = None
+
+    def validate(self):
+        _check(
+            'time.flow.max_step_ratio',
+            self.max_step_ratio,
+            lambda v: 1 <= v < 1 + math.sqrt(2),
+            'in [1, 1 + sqrt(2)) (zero stability)',
+        )
 
 
 class _Registry(dict):

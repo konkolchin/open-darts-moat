@@ -969,6 +969,9 @@ class DartsModel:
                         f"#{ts_counter:d}\tT={t:3g}\tDT={dt:2g}\tNI={self.nonlinear_solver.status.n_newton:d}\tLI={self.nonlinear_solver.status.n_linear:d}\tDT_MULT={dt_mult_new:3.3g}\tdX={max_dx_str}"
                     )
 
+                bdf2_ratio = self.physics.engine.bdf2_max_step_ratio
+                if self.physics.engine.use_bdf2:  # a longer step is backward Euler
+                    dt_mult_new = min(dt_mult_new, bdf2_ratio)
                 dt = min(dt * dt_mult_new, ts_control.effective_dt_max())
 
                 if np.fabs(t + dt - stop_time) < ts_control.dt_min:
@@ -1151,8 +1154,9 @@ class DartsModel:
         """
         if type(self).set_rhs_flux is DartsModel.set_rhs_flux:
             return
-        rhs = np.asarray(self.physics.engine.RHS)
-        rhs += self.set_rhs_flux(t) * dt
+        engine = self.physics.engine
+        rhs = np.asarray(engine.RHS)
+        rhs += self.set_rhs_flux(t) * (engine.flux_dt if engine.use_bdf2 else dt)
         return
 
     def print_timers(self, to_log: bool = False):

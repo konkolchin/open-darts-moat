@@ -140,6 +140,8 @@ public:
            sim_params *params_, timer_node *timer_);
 
   int assemble_jacobian_array(value_t dt, std::vector<value_t> &X, csr_matrix_base *jacobian, std::vector<value_t> &RHS);
+  bool supports_bdf2() const override { return true; }
+  void compute_accumulation_increment() override;
 
   bool reconstruct_weno_scalar(index_t target_cell, uint8_t phase, uint8_t field,
                                const value_t *candidate_face_coefficient,

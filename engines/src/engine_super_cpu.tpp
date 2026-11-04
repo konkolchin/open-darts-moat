@@ -36,6 +36,8 @@ int engine_super_cpu<NC, NP, THERMAL>::init(conn_mesh *mesh_, std::vector<ms_wel
                                             sim_params *params_, timer_node *timer_)
 {
   weno_check_setup(mesh_, params_, opt_history_matching);
+  if (use_bdf2 && opt_history_matching)
+    throw std::invalid_argument("variable-step BDF2 has no adjoint: use backward Euler for history matching");
 
   // prepare dg_dx_n_temp for adjoint method
   if (opt_history_matching)
@@ -98,6 +100,10 @@ void engine_super_cpu<NC, NP, THERMAL>::enable_flux_output()
 template <uint8_t NC, uint8_t NP, bool THERMAL>
 int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::vector<value_t>& X, csr_matrix_base* jacobian, std::vector<value_t>& RHS)
 {
+    // under BDF2 dt becomes the flux and source multiplier; the history term enters the accumulation
+    const value_t step = dt;
+    value_t bdf2_beta;
+    dt = bdf2_step(step, bdf2_beta);
     index_t n_blocks = mesh->n_blocks;
     index_t n_res_blocks = mesh->n_res_blocks;
     index_t n_conns = mesh->n_conns;
@@ -257,6 +263,8 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                 }
                 RHS[i * N_VARS + c] += PV[i] * cell_spe[i] * sat_dens_sum;
             }
+            if (time_order == 2)
+                RHS[i * N_VARS + c] -= bdf2_beta * acc_increment[i * N_VARS + c];
 
             for (uint8_t v = 0; v < N_VARS; v++)
             {
@@ -922,6 +930,8 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
     weno_geometry_fallback_count += weno_geometry_fallback_local;
     weno_bound_fallback_count += weno_bound_fallback_local;
 #endif
+    if (time_order == 2)
+        CFL_max *= step / dt;  // CFL of the step length, not of the flux multiplier
 
     // dispersion
     if (!velocity_appr.empty() && !dispersivity.empty())
@@ -1032,6 +1042,29 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
 
   return 0;
 };
+
+template <uint8_t NC, uint8_t NP, bool THERMAL>
+void engine_super_cpu<NC, NP, THERMAL>::compute_accumulation_increment()
+{
+  // A^{n+1} - A^n of the accepted step, term by term as assemble_jacobian_array assembles the accumulation
+  const std::vector<value_t>& hcap = mesh->heat_capacity;
+  const std::vector<value_t>& cell_spe = mesh->cell_spe;
+  acc_increment.resize(mesh->n_blocks * N_VARS);
+  for (index_t i = 0; i < mesh->n_blocks; i++)
+  {
+    const value_t* op = &op_vals_arr[i * N_OPS];
+    const value_t* op_n = &op_vals_arr_n[i * N_OPS];
+    for (uint8_t c = 0; c < NE; c++)
+      acc_increment[i * N_VARS + c] = PV[i] * (op[ACC_OP + c] - op_n[ACC_OP + c]);
+    if (THERMAL)
+    {
+      value_t sat_dens_sum = 0.;
+      for (uint8_t p = 0; p < NP; p++)
+        sat_dens_sum += op[SAT_OP + p] * op[GRAV_OP + p] - op_n[SAT_OP + p] * op_n[GRAV_OP + p];
+      acc_increment[i * N_VARS + NC] += PV[i] * cell_spe[i] * sat_dens_sum + RV[i] * (op[TEMP_OP] - op_n[TEMP_OP]) * hcap[i];
+    }
+  }
+}
 
 template <uint8_t NC, uint8_t NP, bool THERMAL>
 int engine_super_cpu<NC, NP, THERMAL>::adjoint_gradient_assembly(value_t dt, std::vector<value_t>& X, csr_matrix_base* jacobian, std::vector<value_t>& RHS)

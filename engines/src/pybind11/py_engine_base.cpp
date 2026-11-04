@@ -142,6 +142,14 @@ void pybind_engine_base (py::module &m)
 	   .def_readwrite("phase_index", &engine_base::phase_index) \
 	   .def_readwrite("prod_phase_name", &engine_base::prod_phase_name) \
 	   .def_readwrite("prev_usual_dt", &engine_base::prev_usual_dt)\
+	   .def_property("use_bdf2", [](const engine_base& e) { return e.use_bdf2; }, [](engine_base& e, bool on) {
+			if (on && !e.supports_bdf2())
+				throw std::invalid_argument("variable-step BDF2 is not implemented by this engine");
+			e.use_bdf2 = on; }, "Variable-step BDF2 of the accumulation terms; set through model.discretization.time.flow") \
+	   .def_readwrite("bdf2_max_step_ratio", &engine_base::bdf2_max_step_ratio) \
+	   .def_readwrite("time_history_valid", &engine_base::time_history_valid, "False: the next step is backward Euler") \
+	   .def_readonly("flux_dt", &engine_base::flux_dt) \
+	   .def_readonly("time_order", &engine_base::time_order) \
 	   .def_readwrite("inj_phase_name", &engine_base::inj_phase_name) \
 	   .def_readwrite("unit", &engine_base::unit) \
 	   .def_readwrite("Temp_dj_dx", &engine_base::Temp_dj_dx) \

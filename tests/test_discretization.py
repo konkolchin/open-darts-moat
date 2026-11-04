@@ -20,6 +20,7 @@ from darts.discretization import (  # noqa: E402
     SUPPORT,
     TPFA,
     WENO2,
+    BackwardEuler,
     ContactSpec,
     DiscretizationSpec,
     MechDiscretizer,
@@ -38,7 +39,15 @@ class Model(NS):
 def engine(name, **attrs):
     """Engine stand-in whose class name family() resolves like the pybind class name."""
     return type(
-        name, (), dict(is_fickian_energy_transport_on=True, dispersivity=[], **attrs)
+        name,
+        (),
+        dict(
+            is_fickian_energy_transport_on=True,
+            dispersivity=[],
+            use_bdf2=False,
+            bdf2_max_step_ratio=1.5,
+            **attrs,
+        ),
     )()
 
 
@@ -85,10 +94,10 @@ def test_native_values_match_fresh_objects():
             assert (
                 from_cpp(to_cpp(NATIVE[path])) == NATIVE[path]
             )  # the conversions round-trip
-    assert (
-        E.engine_super_cpu2_2().is_fickian_energy_transport_on
-        is NATIVE['terms.fickian_energy_transport']
-    )
+    e = E.engine_super_cpu2_2()
+    assert e.is_fickian_energy_transport_on is NATIVE['terms.fickian_energy_transport']
+    assert B.TIME[3](e.use_bdf2) == NATIVE['time.flow']
+    assert e.bdf2_max_step_ratio == NATIVE['time.flow.max_step_ratio']
     assert (
         inspect.signature(PhysicsBase.init_physics).parameters['discr_type'].default
         == NATIVE['flux']
@@ -128,6 +137,9 @@ def test_native_values_match_fresh_objects():
         lambda: PMDiscretizer(min_alpha_stabilization=-1.0),
         lambda: MechDiscretizer(gradients_extended_stencil=1),
         lambda: ContactSpec('newton'),
+        lambda: BDF2(max_step_ratio=0.5),
+        lambda: BDF2(max_step_ratio=2.5),
+        lambda: BDF2(max_step_ratio=math.nan),
     ],
 )
 def test_validation_raises_value_error_naming_the_field(make):
@@ -159,7 +171,7 @@ def test_kinds_slots_dict_and_copies():
     assert (
         d['flux'] == {'name': 'mpfa'}
         and d['transport']['name'] == 'weno2'
-        and d['time']['flow'] == {'name': 'bdf2'}
+        and d['time']['flow'] == {'name': 'bdf2', 'max_step_ratio': None}
     )
     assert copy.deepcopy(spec) == spec and pickle.loads(pickle.dumps(spec)) == spec
 
@@ -308,7 +320,7 @@ GOLDEN = {
     'DFM wells': 'YNNNNN',
     'mechanics': 'NNNYYN',
     'contact.solver': 'NNNNYN',
-    'time.flow=bdf2': 'NNNNNN',
+    'time.flow=bdf2': 'YNNNNN',
 }
 
 
@@ -335,14 +347,13 @@ def test_check_follows_the_golden_matrix(fam, request_key):
         assert len(err) == 1 and request_key.split('=')[0] in err[0]
 
 
-def test_isothermal_potential_energy_only_warns_and_bdf2_opt_in(monkeypatch):
+def test_isothermal_potential_energy_only_warns_and_bdf2_on_tpfa_cpu():
     m = model('engine_super_cpu2_2', thermal=False)
     m.discretization.terms.potential_energy_gravity = 9.80665
     B.resolve(m, None, 'cpu')
     with pytest.warns(UserWarning, match='no effect without an energy equation'):
         B.setup(m)
     assert m.reservoir.grav_acceleration_for_spe == 9.80665
-    monkeypatch.setitem(SUPPORT, 'time.flow=bdf2', ('tpfa_cpu',))  # phase 2
     for name, ok in (('engine_super_cpu2_2', True), ('engine_super_mp_cpu2_2', False)):
         m = model(name)
         m.discretization.time.flow = BDF2()
@@ -710,3 +721,46 @@ def test_effective_is_the_cache_key_of_what_runs():
     from darts.discretization import effective
 
     assert effective(m).to_dict()['transport']['name'] == 'weno2'
+
+
+# ---------------------------------------------------------------------------------- BDF2 binding
+def test_bdf2_binding_freezes_the_scheme_and_follows_the_ratio():
+    m = model('engine_super_cpu2_2')
+    m.discretization.time.flow = BDF2(max_step_ratio=1.25)
+    e = init(m).physics.engine
+    assert e.use_bdf2 is True and e.bdf2_max_step_ratio == 1.25
+    assert dict(B.describe(m))['time.flow'] == 'bdf2'
+    m.discretization.time.flow = BDF2(max_step_ratio=2.0)  # live
+    B.sync(m)
+    assert e.bdf2_max_step_ratio == 2.0
+    m.discretization.time.flow = BackwardEuler()
+    with pytest.raises(ValueError, match=r'which engine.init\(\) used'):
+        B.sync(m)
+    m = model('engine_super_mp_cpu2_2')  # unsupported: reported, nothing written
+    m.discretization.time.flow = BDF2()
+    with pytest.raises(UnsupportedApproximationError, match='time.flow=bdf2'):
+        init(m)
+    assert m.physics.engine.use_bdf2 is False
+
+
+@pytest.mark.parametrize(
+    'tweak, why',
+    [
+        (lambda m: setattr(m.physics.engine, 'opt_history_matching', True), 'adjoint'),
+        (lambda m: setattr(m, 'has_dfm_well', True), 'DFM wells'),
+        (
+            lambda m: setattr(
+                m, '__class__', type('Own', (Model,), {'apply_rhs_flux': print})
+            ),
+            'rhs_flux_dt_is_multiplier',
+        ),
+    ],
+)
+def test_bdf2_cross_rules(tweak, why):
+    m = model('engine_super_cpu2_2')
+    m.discretization.time.flow = BDF2()
+    tweak(m)
+    assert any(why in e for e in B.check(m, B.effective(m)))
+    if why == 'rhs_flux_dt_is_multiplier':
+        m.rhs_flux_dt_is_multiplier = True  # an override that uses engine.flux_dt
+        assert B.check(m, B.effective(m)) == []

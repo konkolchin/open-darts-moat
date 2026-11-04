@@ -19,7 +19,7 @@ import warnings
 
 import numpy as np
 
-from darts.discretization.specs import FLUX, NATIVE, TRANSPORT
+from darts.discretization.specs import FLOW_TIME, FLUX, NATIVE, TRANSPORT
 from darts.discretization.specs import UnsupportedApproximationError as Unsupported
 
 #: engine class-name prefix -> family; an engine matching none is 'other', which
@@ -32,9 +32,16 @@ FAMILIES = (
     ('engine_pm', 'pm'),
 )
 FLOW = ('tpfa_cpu', 'tpfa_gpu', 'mpfa_cpu')
-CHOICES = {'flux': FLUX, 'transport': TRANSPORT}
+CHOICES = {'flux': FLUX, 'transport': TRANSPORT, 'time.flow': FLOW_TIME}
 G_PAIR = ('grav_acceleration_for_spe', 'terms.potential_energy_gravity', float, float)
 FICK = ('is_fickian_energy_transport_on', 'terms.fickian_energy_transport', bool, bool)
+TIME = (
+    'use_bdf2',
+    'time.flow',
+    lambda v: v == 'bdf2',
+    lambda b: 'bdf2' if b else 'backward_euler',
+)
+RATIO = ('bdf2_max_step_ratio', 'time.flow.max_step_ratio', float, float)
 FLOW_SITE = 'init() (prepare_weno, init_wells)'
 FLOW_HINT = '; init_wells() used the stored value (the model skips DartsModel.init())'
 MECH_HINT = (
@@ -167,6 +174,10 @@ def _bind_flow(model, write_setup):
     engine = getattr(model.physics, 'engine', None)
     if engine is not None:
         err += _bind(bound, spec, engine, [FICK])
+        bdf2 = _get(spec, 'time.flow') == 'bdf2'
+        if not bdf2 or family(engine) in SUPPORT['time.flow=bdf2']:  # else check()
+            err += _bind(bound, spec, engine, [TIME], not bound.get('engine_init'))
+            err += _bind(bound, spec, engine, [RATIO]) if bdf2 else []
     paths = [p for _, p, _, _ in setup] + ['terms.potential_energy_gravity']
     _freeze(bound, paths, FLOW_SITE)
     return err
@@ -178,10 +189,11 @@ def effective(model):
     values = bound.get('eff', {})
     for path in sorted(values, key=lambda p: p.count('.')):  # a choice first
         head, _, name = path.rpartition('.')
-        if path in CHOICES and getattr(eff, path) is None:
-            setattr(eff, path, CHOICES[path][values[path][0]]())
-        elif path not in CHOICES and hasattr(_obj(eff, head), name):
-            setattr(_obj(eff, head), name, values[path][0])
+        parent = _obj(eff, head) if head else eff
+        if path in CHOICES and getattr(parent, name) is None:
+            setattr(parent, name, CHOICES[path][values[path][0]]())
+        elif path not in CHOICES and hasattr(parent, name):
+            setattr(parent, name, values[path][0])
     return eff
 
 
@@ -288,6 +300,7 @@ def sync(model, at_init=False):
             "reservoir built; make discretization.flux match the reservoir"
         )
     if at_init:
+        _freeze(bound, ['time.flow'], 'engine.init()')
         bound['engine_init'] = True
     _warn_legacy(model)
     _raise(model, type(engine).__name__, err, unsup)
@@ -434,7 +447,7 @@ SUPPORT = {
     'DFM wells': ('tpfa_cpu',),
     'mechanics': ('elastic', 'pm'),
     'contact.solver': ('pm',),
-    'time.flow=bdf2': (),  # phase 2: ('tpfa_cpu',)
+    'time.flow=bdf2': ('tpfa_cpu',),
 }
 
 
@@ -500,6 +513,26 @@ def check(model, eff):
         )
     if spec.contact.solver is not None and not getattr(res, 'contacts', None):
         err.append("discretization.contact.solver: the reservoir has no fault contacts")
+    if eff.time.flow.NAME == 'bdf2' and fam in SUPPORT['time.flow=bdf2']:
+        from darts.models.darts_model import DartsModel
+
+        base = DartsModel.apply_rhs_flux
+        own_rhs = getattr(type(model), 'apply_rhs_flux', base) is not base
+        for bad, why in (
+            (getattr(engine, 'opt_history_matching', False), 'the adjoint is one-step'),
+            (
+                getattr(model, 'has_dfm_well', False),
+                'DFM wells take dt as the step length of the pipe momentum',
+            ),
+            (
+                own_rhs and not getattr(model, 'rhs_flux_dt_is_multiplier', False),
+                f"{type(model).__name__}.apply_rhs_flux() multiplies by the step "
+                "length: multiply by engine.flux_dt and set "
+                "rhs_flux_dt_is_multiplier = True",
+            ),
+        ):
+            if bad:
+                err.append(f"discretization.time.flow = BDF2(): {why}")
     return err
 
 
