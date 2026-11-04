@@ -993,15 +993,12 @@ class ReservoirOperators(OperatorsSuper):
                 * self.property.enthalpy[self.property.ph]
             )
         )  # fluid enthalpy (kJ/m3)
-        # solid enthalpy: phi_s[-] s_j [-] rho_mj [kmol/m3] H_j [kJ/kmol] (kJ/m3)
-        values[self.ACC_OP + self.nc] += (
-            self.compr
-            * self.phi_s
-            * np.sum(
-                self.property.sat[self.np_fl : self.np_fl + self.ns]
-                * self.property.dens_m[self.np_fl : self.np_fl + self.ns]
-                * self.property.enthalpy[self.np_fl : self.np_fl + self.ns]
-            )
+        # solid enthalpy: s_j [-] rho_mj [kmol/m3] H_j [kJ/kmol] (kJ/m3); the solid s_j = z_j
+        # is a fraction of the whole pore volume, as in the solid mass accumulation
+        values[self.ACC_OP + self.nc] += self.compr * np.sum(
+            self.property.sat[self.np_fl : self.np_fl + self.ns]
+            * self.property.dens_m[self.np_fl : self.np_fl + self.ns]
+            * self.property.enthalpy[self.np_fl : self.np_fl + self.ns]
         )
         # Enthalpy to internal energy conversion
         values[self.ACC_OP + self.nc] -= self.compr * 100 * pressure
@@ -1018,6 +1015,11 @@ class ReservoirOperators(OperatorsSuper):
         values[self.GRAD_OP + self.property.ph * self.ne + self.nc] = (
             self.property.temperature * self.property.cond[self.property.ph]
         )
+        if self.ns:  # energy entries GRAD_OP + j * ne + nc of the solid phases j
+            start = self.GRAD_OP + self.np_fl * self.ne + self.nc
+            values[start : self.GRAD_OP + self.nph * self.ne : self.ne] = (
+                self.property.temperature * self.property.cond[self.np_fl :]
+            )
 
         """ Delta operator for reaction """
         # energy source: Q [kJ/m3/day] (kJ/m3/day)
@@ -1208,8 +1210,9 @@ class WellOperators(OperatorsSuper):
             * self.property.dens_m[self.property.ph]
             * self.property.enthalpy[self.property.ph]
         )  # fluid enthalpy (kJ/m3)
-        # solid enthalpy: s_j [-] rho_mj [kmol/m3] H_j [kJ/kmol] (kJ/m3)
-        values[self.ACC_OP + self.nc] += self.phi_s * np.sum(
+        # solid enthalpy: s_j [-] rho_mj [kmol/m3] H_j [kJ/kmol] (kJ/m3); the solid s_j = z_j
+        # is a fraction of the whole pore volume, as in the solid mass accumulation
+        values[self.ACC_OP + self.nc] += np.sum(
             self.property.sat[self.np_fl : self.np_fl + self.ns]
             * self.property.dens_m[self.np_fl : self.np_fl + self.ns]
             * self.property.enthalpy[self.np_fl : self.np_fl + self.ns]
@@ -1230,6 +1233,11 @@ class WellOperators(OperatorsSuper):
         values[self.GRAD_OP + self.property.ph * self.ne + self.nc] = (
             self.property.temperature * self.property.cond[self.property.ph]
         )
+        if self.ns:  # energy entries GRAD_OP + j * ne + nc of the solid phases j
+            start = self.GRAD_OP + self.np_fl * self.ne + self.nc
+            values[start : self.GRAD_OP + self.nph * self.ne : self.ne] = (
+                self.property.temperature * self.property.cond[self.np_fl :]
+            )
 
         """ Delta operator for reaction """
         # energy source: V [m3] dt [day] c_r phi^T Q [kJ/m3.days] (kJ/m3)

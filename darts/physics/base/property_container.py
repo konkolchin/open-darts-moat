@@ -519,6 +519,9 @@ class PropertyContainer:
 
         for j in range(self.ns):
             idx = self.np_fl + j
+            # a solid saturation is its state z_s, the solid's fraction of the whole pore volume, while the fluid
+            # saturations are fractions of the fluid volume phi_f = 1 - sum(z_s); reaction rates and outputs read
+            # the solid saturation on this basis
             self.sat[idx] = zc[self.nc_fl + j]
             self.dens[idx] = self.density_ev[self.phases_name[idx]].evaluate(
                 self.pressure, self.temperature
