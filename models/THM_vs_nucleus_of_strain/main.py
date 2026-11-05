@@ -585,11 +585,15 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     n_cells = m.reservoir.mesh.n_blocks
     est_mem_gb = 16 * n_vars * n_cells / 1024**2  # 16 KB per cell per variable (for THM)
     print(f"Estimated memory requirement: 16 KB * {n_vars} vars * {n_cells} cells = {est_mem_gb:.2f} GB")
-    import psutil
+    try:
+        import psutil  # optional, as in darts.tools.memory: without it the memory check is skipped
+    except ImportError:
+        psutil = None
+        print('[INFO] psutil not installed: the free-memory check is skipped')
     # the estimate is the whole run, and m.init() above has already allocated part of it: what is
     # available to the run is the free memory plus what this process holds
-    used_gb = psutil.Process().memory_info().rss / 1024**3
-    free_gb = psutil.virtual_memory().available / 1024**3 + used_gb
+    used_gb = psutil.Process().memory_info().rss / 1024**3 if psutil else 0.
+    free_gb = psutil.virtual_memory().available / 1024**3 + used_gb if psutil else float('inf')
     if est_mem_gb > 0.8 * free_gb:
         print(f"WARNING: estimated memory {est_mem_gb:.2f} GB exceeds 80% of the memory available to the run "
               f"({free_gb:.2f} GB = free {free_gb - used_gb:.2f} GB + held by this process {used_gb:.2f} GB): "
