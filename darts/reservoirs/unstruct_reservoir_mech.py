@@ -1614,8 +1614,8 @@ class UnstructReservoirMech(ReservoirBase):
         mech_discretizer engine:
         ``poro + eps_vol + cs * (p - p_ref) - eps_vol_ref - th_poro * (T - T_ref)``,
         where ``eps_vol`` is the Biot-weighted volumetric strain of the last assembly.
-        Cells in geomechanics mode (flow decoupled from mechanics) have no pressure
-        and temperature terms, as in the engine.
+        Cells in geomechanics mode (flow decoupled from mechanics) have no mass
+        accumulation in the engine; they get the input porosity ``poro``.
 
         :param engine: mech_discretizer engine after a converged timestep
         :return: porosity, size ``n_matrix``
@@ -1633,9 +1633,9 @@ class UnstructReservoirMech(ReservoirBase):
         if self.thermoporoelasticity:
             th_poro = np.array(self.mesh.th_poro, copy=False)[:nm]
             dphi -= th_poro * (X[:, self.t_var] - Xref[:, self.t_var])
-        poro[coupled] += dphi[coupled]
-
-        return poro + np.array(engine.eps_vol, copy=False)[:nm]
+        eps_vol = np.array(engine.eps_vol, copy=False)[:nm]
+        poro[coupled] = (poro[coupled] + dphi[coupled]) + eps_vol[coupled]
+        return poro
 
     def write_to_vtk_mech_discretizer(
         self, output_directory, ith_step, engine, dt, cell_data: dict = None
@@ -2088,56 +2088,44 @@ class UnstructReservoirMech(ReservoirBase):
         return 0
 
     def write_pvd_file(self, ith_step, time, output_directory):
-        # write *.pvd file for matrix and *.pvd file for faults if there are some
-        if not hasattr(self, 'matpvd_doc'):  # do just once, at the first call
-            self.matpvd_doc = xml.dom.minidom.parseString("<VTKFile/>")
-            self.matpvd_root = self.matpvd_doc.documentElement
-            self.matpvd_root.setAttribute("type", "Collection")
-            self.matpvd_root.setAttribute("version", "0.1")
-            self.matpvd_collection = self.matpvd_doc.createElement("Collection")
+        """
+        Add ``solution<ith_step>.vtu`` (and ``solution_fault<ith_step>.vtu`` for
+        pm_discretizer meshes with faults or output faces) to the ``.pvd`` collections
+        of ``output_directory`` and rewrite them. Each directory has its own
+        collections, so writers with different output directories (the model scripts
+        and :meth:`Output.output_to_vtk`) list only the files of their directory.
 
-            self.faultpvd_doc = xml.dom.minidom.parseString("<VTKFile/>")
-            self.faultpvd_root = self.faultpvd_doc.documentElement
-            self.faultpvd_root.setAttribute("type", "Collection")
-            self.faultpvd_root.setAttribute("version", "0.1")
-            self.faultpvd_collection = self.faultpvd_doc.createElement("Collection")
-
-        # matrix
-        snap = self.matpvd_doc.createElement("DataSet")
-        snap.setAttribute("timestep", str(time))
-        snap.setAttribute("file", f'solution{ith_step:d}.vtu')
-        self.matpvd_collection.appendChild(snap)
-        root = self.matpvd_root
-        root.appendChild(self.matpvd_collection)
-        self.matpvd_doc.writexml(
-            open(str(output_directory) + '/solution.pvd', 'w'),
-            indent="  ",
-            addindent="  ",
-            newl='\n',
-        )
+        :param ith_step: index of the output step
+        :param time: time of the step [days]
+        :param output_directory: directory of the ``.vtu`` and ``.pvd`` files
+        """
+        self._add_pvd_entry(output_directory, 'solution', ith_step, time)
 
         # faults or boundary surfaces
-        faults = False
-        if self.discretizer_name == 'pm_discretizer':
-            if (
-                self.unstr_discr.frac_cells_tot > 0
-                or self.unstr_discr.output_faces_tot > 0
-            ):
-                faults = True
+        if self.discretizer_name == 'pm_discretizer' and (
+            self.unstr_discr.frac_cells_tot > 0 or self.unstr_discr.output_faces_tot > 0
+        ):
+            self._add_pvd_entry(output_directory, 'solution_fault', ith_step, time)
 
-        if faults:
-            snap = self.faultpvd_doc.createElement("DataSet")
-            snap.setAttribute("timestep", str(time))
-            snap.setAttribute("file", f'solution_fault{ith_step:d}.vtu')
-            self.faultpvd_collection.appendChild(snap)
-            root = self.faultpvd_root
-            root.appendChild(self.faultpvd_collection)
-            self.faultpvd_doc.writexml(
-                open(str(output_directory) + '/solution_fault.pvd', 'w'),
-                indent="  ",
-                addindent="  ",
-                newl='\n',
-            )
+    def _add_pvd_entry(self, output_directory, name, ith_step, time):
+        if not hasattr(self, '_pvd_collections'):
+            self._pvd_collections = {}
+        key = (os.path.abspath(str(output_directory)), name)
+        if key not in self._pvd_collections:
+            doc = xml.dom.minidom.parseString("<VTKFile/>")
+            doc.documentElement.setAttribute("type", "Collection")
+            doc.documentElement.setAttribute("version", "0.1")
+            collection = doc.createElement("Collection")
+            doc.documentElement.appendChild(collection)
+            self._pvd_collections[key] = (doc, collection)
+        doc, collection = self._pvd_collections[key]
+
+        snap = doc.createElement("DataSet")
+        snap.setAttribute("timestep", str(time))
+        snap.setAttribute("file", f'{name}{ith_step:d}.vtu')
+        collection.appendChild(snap)
+        with open(os.path.join(str(output_directory), name + '.pvd'), 'w') as f:
+            doc.writexml(f, indent="  ", addindent="  ", newl='\n')
 
     def get_parametrized_fault_props(self):
         ref_id = next(iter(self.unstr_discr.frac_cell_info_dict))
