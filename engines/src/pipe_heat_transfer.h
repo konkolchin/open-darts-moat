@@ -10,10 +10,10 @@
 
 namespace darts_pipe {
 
-enum class formation_time_model { ramey, chiu_thakur, zhang };
+enum class semi_analytical_lateral_heat_exchange_time_function { ramey, chiu_thakur, zhang };
 
 DARTS_HEAT_HD double formation_resistance(
-    double seconds, double diffusivity, double radius, formation_time_model model);
+    double seconds, double diffusivity, double radius, semi_analytical_lateral_heat_exchange_time_function time_function);
 
 // Constant prescribed overall U, inner radius m, conductivity W/(m K),
 // length m and dimensionless formation resistance give conductance W/K.

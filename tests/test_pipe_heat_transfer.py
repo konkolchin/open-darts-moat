@@ -8,7 +8,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from darts.engines import pipe_formation_heat, pipe_formation_time_model
+from darts.engines import (
+    pipe_formation_heat,
+    pipe_semi_analytical_lateral_heat_exchange_time_function,
+)
 
 
 @pytest.mark.parametrize(
@@ -21,9 +24,11 @@ def test_formation_heat_against_reference(name: str, time_days: float) -> None:
     conductivity = np.array([2.0, 3.0])
     diffusivity = np.array([1e-6, 1.5e-6])
     length = np.array([10.0, 20.0])
-    model = getattr(pipe_formation_time_model, name)
+    time_function = getattr(
+        pipe_semi_analytical_lateral_heat_exchange_time_function, name
+    )
     heat = pipe_formation_heat(
-        (earth, conductivity, diffusivity, length), 0.05, 0.1, 15.0, model, []
+        (earth, conductivity, diffusivity, length), 0.05, 0.1, 15.0, time_function, []
     )
     td = diffusivity * (time_days * 86400) / 0.1**2
     if name == 'RAMEY':
@@ -58,12 +63,22 @@ def test_formation_heat_against_reference(name: str, time_days: float) -> None:
 def test_exclusions_and_initial_finite_wall_resistance() -> None:
     fields = (np.full(2, 320.0), np.full(2, 2.0), np.full(2, 1e-6), np.full(2, 10.0))
     heat = pipe_formation_heat(
-        fields, 0.05, 0.1, 15.0, pipe_formation_time_model.CHIU_THAKUR, [1]
+        fields,
+        0.05,
+        0.1,
+        15.0,
+        pipe_semi_analytical_lateral_heat_exchange_time_function.CHIU_THAKUR,
+        [1],
     )
     watts, _, _ = heat.evaluate(np.full(2, 300.0), 0)
     np.testing.assert_allclose(watts, [2 * np.pi * 0.05 * 15 * 10 * 20, 0])
     invalid = pipe_formation_heat(
-        fields, 0.05, 0.1, 15.0, pipe_formation_time_model.RAMEY, []
+        fields,
+        0.05,
+        0.1,
+        15.0,
+        pipe_semi_analytical_lateral_heat_exchange_time_function.RAMEY,
+        [],
     )
     with pytest.raises(ValueError, match='domain'):
         invalid.evaluate(np.full(2, 300.0), 0)

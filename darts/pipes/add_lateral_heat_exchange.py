@@ -1,6 +1,9 @@
 import numpy as np
 
-from darts.engines import pipe_formation_heat, pipe_formation_time_model
+from darts.engines import (
+    pipe_formation_heat,
+    pipe_semi_analytical_lateral_heat_exchange_time_function,
+)
 from darts.pipes.define_pipe_geometry import PipeGeometry
 
 
@@ -201,12 +204,12 @@ class SemiAnalyticalWellLateralHeatTransfer:
             raise NotImplementedError(
                 "Specify overall Ui; a layer-based Willhite coefficient is not implemented."
             )
-        models = {
-            "Ramey": pipe_formation_time_model.RAMEY,
-            "Chiu&Thakur": pipe_formation_time_model.CHIU_THAKUR,
-            "Zhang": pipe_formation_time_model.ZHANG,
+        time_functions = {
+            "Ramey": pipe_semi_analytical_lateral_heat_exchange_time_function.RAMEY,
+            "Chiu&Thakur": pipe_semi_analytical_lateral_heat_exchange_time_function.CHIU_THAKUR,
+            "Zhang": pipe_semi_analytical_lateral_heat_exchange_time_function.ZHANG,
         }
-        if self.time_function_name not in models:
+        if self.time_function_name not in time_functions:
             raise ValueError(
                 f"Unknown formation time function {self.time_function_name!r}"
             )
@@ -216,7 +219,7 @@ class SemiAnalyticalWellLateralHeatTransfer:
             self.tubing_IR,
             self.outermost_layer_OD / 2,
             self.Ui,
-            models[self.time_function_name],
+            time_functions[self.time_function_name],
             self.perforated_segments,
         )
 

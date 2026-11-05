@@ -15,12 +15,12 @@ class formation_heat {
     std::vector<double> earth_temperature_, conductivity_, diffusivity_, length_;
     std::vector<bool> excluded_;
     double inside_radius_, outer_radius_, overall_u_;
-    darts_pipe::formation_time_model time_model_;
+    darts_pipe::semi_analytical_lateral_heat_exchange_time_function time_function_;
 
     double conductance(size_t i, double time_days) const
     {
         const double resistance = darts_pipe::formation_resistance(time_days * 86400,
-            diffusivity_[i], outer_radius_, time_model_);
+            diffusivity_[i], outer_radius_, time_function_);
         if (!std::isfinite(resistance) || resistance < 0)
             throw std::domain_error("Formation time function is outside its positive-resistance domain");
         const double value = darts_pipe::formation_conductance(conductivity_[i], length_[i],
@@ -31,9 +31,9 @@ class formation_heat {
 
 public:
     formation_heat(const std::array<heat_array, 4>& fields, double inside_radius,
-                   double outer_radius, double overall_u, darts_pipe::formation_time_model time_model,
+                   double outer_radius, double overall_u, darts_pipe::semi_analytical_lateral_heat_exchange_time_function time_function,
                    const py::iterable& excluded)
-        : inside_radius_(inside_radius), outer_radius_(outer_radius), overall_u_(overall_u), time_model_(time_model)
+        : inside_radius_(inside_radius), outer_radius_(outer_radius), overall_u_(overall_u), time_function_(time_function)
     {
         if (!std::isfinite(inside_radius) || inside_radius <= 0 || !std::isfinite(outer_radius)
             || outer_radius <= 0 || overall_u <= 0 || std::isnan(overall_u))
@@ -133,12 +133,12 @@ public:
 void pybind_pipe_heat(py::module_& m)
 {
     using namespace darts_pipe;
-    py::enum_<formation_time_model>(m, "pipe_formation_time_model")
-        .value("RAMEY", formation_time_model::ramey)
-        .value("CHIU_THAKUR", formation_time_model::chiu_thakur)
-        .value("ZHANG", formation_time_model::zhang);
+    py::enum_<semi_analytical_lateral_heat_exchange_time_function>(m, "pipe_semi_analytical_lateral_heat_exchange_time_function")
+        .value("RAMEY", semi_analytical_lateral_heat_exchange_time_function::ramey)
+        .value("CHIU_THAKUR", semi_analytical_lateral_heat_exchange_time_function::chiu_thakur)
+        .value("ZHANG", semi_analytical_lateral_heat_exchange_time_function::zhang);
     py::class_<formation_heat>(m, "pipe_formation_heat")
-        .def(py::init<const std::array<heat_array, 4>&, double, double, double, formation_time_model, const py::iterable&>())
+        .def(py::init<const std::array<heat_array, 4>&, double, double, double, semi_analytical_lateral_heat_exchange_time_function, const py::iterable&>())
         .def("evaluate", &formation_heat::evaluate)
         .def("apply", &formation_heat::apply);
 }

@@ -1,17 +1,17 @@
 // Shared host/device definitions; included by the header for CUDA compilation.
 
 DARTS_HEAT_HD double formation_resistance(
-    double seconds, double diffusivity, double radius, formation_time_model model)
+    double seconds, double diffusivity, double radius, semi_analytical_lateral_heat_exchange_time_function time_function)
 {
     const double pi = 3.14159265358979323846;
     // Ramey's long-time asymptote is unsuitable at early times (roughly the
     // first seven days in the reference use case; the domain depends on inputs).
     // The host adapter rejects negative resistance instead of reversing heat.
-    if (model == formation_time_model::ramey)
+    if (time_function == semi_analytical_lateral_heat_exchange_time_function::ramey)
         return -::log(radius / (2 * ::sqrt(diffusivity * seconds))) - 0.29;
     // Chiu-Thakur approximates transient exchange without Ramey's early-time
     // discontinuity; Zhang supplies early/late dimensionless-time branches.
-    if (model == formation_time_model::chiu_thakur)
+    if (time_function == semi_analytical_lateral_heat_exchange_time_function::chiu_thakur)
         return 0.982 * ::log(1 + 1.81 * ::sqrt(diffusivity * seconds) / radius);
     const double td = diffusivity * seconds / (radius * radius);
     if (td < 2.8) {
