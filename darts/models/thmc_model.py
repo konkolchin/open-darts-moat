@@ -38,6 +38,10 @@ class THMCModel(DartsModel):
             exit()
 
         super().__init__()
+        # failed equilibrium attempts, counted by run_timestep() while
+        # engine.find_equilibrium is set; run_equilibrium() sets the limit, None: no limit
+        self._equilibrium_failures = 0
+        self._equilibrium_max_attempts = None
         # boundary updates before every timestep, see update_transient_conditions()
         self.timer.node["update"] = timer_node()
         self.timer.node["initialization"].start()
@@ -199,7 +203,10 @@ class THMCModel(DartsModel):
         Afterwards :meth:`reinit` restores the coupling, stores the volumetric strain
         as the reference one and resets the time to 0, so the displacements of the
         following timesteps are relative to the equilibrium.
-        ``ts_control.dt_first`` is restored on return.
+        ``ts_control.dt_first`` is restored on return. If the equilibrium fails (the
+        error of :meth:`run_timestep` or :meth:`run` is raised again), the reservoir
+        and the engine are also returned to the transient setup, without a reference
+        strain.
 
         :param dt: length of the equilibrium timestep [days]
         :param zero_conduction: switch off the flow (and heat) conduction during the
@@ -214,15 +221,21 @@ class THMCModel(DartsModel):
         self._equilibrium_max_attempts = max_attempts
         dt_first = self.ts_control.dt_first
         self.ts_control.dt_first = dt
-        self.run(
-            dt,
-            save_well_data=False,
-            save_well_data_after_run=False,
-            save_reservoir_data=False,
-        )
-        self.ts_control.dt_first = dt_first
+        try:
+            self.run(
+                dt,
+                save_well_data=False,
+                save_well_data_after_run=False,
+                save_reservoir_data=False,
+            )
+        except BaseException:
+            self.reservoir.turn_off_equilibrium(zero_conduction)
+            raise
+        finally:
+            self.ts_control.dt_first = dt_first
+            engine.find_equilibrium = False
+            self._equilibrium_max_attempts = None
         self.reinit(zero_conduction=zero_conduction)
-        engine.find_equilibrium = False
 
     def reinit(self, zero_conduction):
         self.reservoir.turn_off_equilibrium(zero_conduction)

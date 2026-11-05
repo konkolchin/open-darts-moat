@@ -35,7 +35,8 @@ def run_single_resolution(timestep, n_steps, mesh_file, discretizer='pm_discreti
         time += dt
         m.ts_control.dt_first = dt
         m.ts_control.dt_max = dt
-        m.run(dt)
+        # the HDF5 output of run() is not used here
+        m.run(dt, save_well_data=False, save_well_data_after_run=False, save_reservoir_data=False)
 
         # m.reservoir.write_to_vtk(m.output_directory, ith_step + 1, m.physics.engine)
         # m.reservoir.write_diff_to_vtk(output_directory, property_array, m.cell_property, ith_step + 1, time)
