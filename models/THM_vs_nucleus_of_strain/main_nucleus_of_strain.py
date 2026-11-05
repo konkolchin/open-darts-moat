@@ -1362,20 +1362,17 @@ if __name__ == '__main__':
     #cases += ['thm_rect_41x41x66_check_analytical']
     #modes += ['print_at_point'] # compare both THM and nucleus-of-strain solution versus analytical solution
 
-    # isothermal
+    # the proxy benchmarks (cases/base.py: _set_proxy_benchmark_wells): 2000 m3/day into one
+    # mid-reservoir cell
+    # isothermal, single injector, 1 year
     #cases += ['rect_41x41x66'] # without mesh refinement
     #cases += ['rect_71x71x66'] # refined middle and tips
     #cases += ['rect_83x83x90'] # the mesh is also horizontally refined at the inj well location
-    # the thesis setup (cases/thesis.py): 200 t/day into one mid-reservoir cell, 1 year
-    #cases += ['rect_41x41x66_thesis']
-    #cases += ['rect_83x83x90_thesis']
-    cases += ['thm_rect_97x97x90_thesis']  # thermal doublet of the thesis, 30 years
-    #cases += ['thm_rect_41x41x66_thesis']  # the same on the coarse mesh, for quick checks
 
-    # thermal
+    # thermal, doublet, 30 years
     #cases += ['thm_rect_41x41x66'] # without mesh refinement
     #cases += ['thm_rect_71x71x66'] # refined middle and tips
-    #cases += ['thm_rect_97x97x90'] # the mesh is also horizontally refined at the doublet locations
+    cases += ['thm_rect_97x97x90'] # the mesh is also horizontally refined at the doublet locations
 
     #run_thm = True  # runs THM simulation first, then the nucleus-of-strain solution
     run_thm = False # don't recompute THM (use vtk files from its previous run)

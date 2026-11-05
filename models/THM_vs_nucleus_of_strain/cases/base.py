@@ -614,10 +614,43 @@ def get_structured_mesh_coordinates(idata):
     return xc, yc, zc
 
 
-def input_data_struct_like(model_folder, thermal):
-    # unstructured mesh is generated on the fly with rectangular hexahedral cells;
-    # HM: one injector, THM: a doublet (base_HM / base_THM)
+def _perforate_mid_reservoir(well_coords, idata):
+    # Z1 = Z2 makes model.set_wells perforate only the cell nearest this depth
+    perf_depth = 0.5 * (idata.other.rsv_top + idata.other.rsv_bottom)  # [m] middle of the reservoir
+    well_coords[2:4] = [perf_depth, perf_depth]
 
+
+def _set_proxy_benchmark_wells(idata):
+    """Wells and duration of the benchmarks of the geomechanical proxy (thesis chapter proxy.tex).
+
+    - HM, "Isothermal simulation with a single injection well": the injector is rate controlled
+      (well_rate_m3_day, 2000 m3/day) instead of BHP controlled, so the pressure change is set by
+      the injected mass rather than capped by a BHP offset; 1 year.
+    - THM, "Thermal simulation with a geothermal doublet": the base_THM doublet (wells at
+      X = -+500 m, 2000 m3/day, injection delta_temp_inj below the reservoir temperature); 30 years.
+    Every well is perforated in the single cell at mid reservoir depth, so the source the proxy
+    approximates is a point and the pressure change peaks there.
+    """
+    if idata.other.thermal:
+        _perforate_mid_reservoir(idata.other.prod_well_coords, idata)
+        idata.other.runtime_years = 30
+    else:
+        idata.other.wctrl_type = well_control_iface.MASS_RATE
+        idata.other.delta_p = None
+        idata.other.well_rate = idata.other.well_rate_m3_day * idata.fluid.density  # [m3/day] -> [kg/day]
+        idata.other.runtime_years = 1
+    _perforate_mid_reservoir(idata.other.inj_well_coords, idata)
+
+
+def input_data_struct_like(model_folder, thermal, proxy_benchmark_wells=True):
+    """Input data of the struct-like rect_NXxNYxNZ cases.
+
+    The unstructured mesh is generated on the fly with rectangular hexahedral cells.
+    HM: one injector, THM: a doublet (base_HM / base_THM).
+    :param proxy_benchmark_wells: if True, the wells and the duration of the proxy benchmarks
+        (_set_proxy_benchmark_wells); if False, those of base_HM / base_THM (BHP-controlled injector,
+        wells open to the whole reservoir thickness, 10 or 60 years)
+    """
     idata = input_data_base_biot_07(thermal=thermal)
     #idata = input_data_base_biot_1(thermal=thermal)
 
@@ -626,4 +659,6 @@ def input_data_struct_like(model_folder, thermal):
     # [m] node coordinates of the generated box mesh along x, y, z (sizes nx+1, ny+1, nz+1)
     idata.other.Xc, idata.other.Yc, idata.other.Zc = get_structured_mesh_coordinates(idata)
 
+    if proxy_benchmark_wells:
+        _set_proxy_benchmark_wells(idata)
     return idata

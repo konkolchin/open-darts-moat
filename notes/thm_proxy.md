@@ -2,6 +2,9 @@
 
 Runs of `models/THM_vs_nucleus_of_strain`, 2026-11-04/05, branch `development` at `cb895cad2`
 plus uncommitted edits (X/Y fix in the proxy wrappers, `cases/thesis.py`), conda env `dev311`.
+The `*_thesis` cases of these runs are now the plain `rect_*` / `thm_rect_*` cases
+(`cases/base.py::_set_proxy_benchmark_wells`); `rect_83x83x90` (BHP, old setup) below is now
+`input_data_struct_like(..., proxy_benchmark_wells=False)`.
 
 Machine: Intel Core i9-14900K (24 cores, 32 logical), 63.7 GB RAM, 95.7 GB commit limit (RAM + page file).
 

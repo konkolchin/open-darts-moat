@@ -834,19 +834,16 @@ if __name__ == '__main__':
     # (cases/base.py: base_HM, base_THM); rect_NXxNYxNZ is HM, thm_rect_NXxNYxNZ THM.
     cases = []
 
-    # nx ny nz
+    # nx ny nz; the proxy benchmarks (cases/base.py: _set_proxy_benchmark_wells): 2000 m3/day
+    # into one mid-reservoir cell, HM 1 year (single injector), THM 30 years (doublet)
     #cases += ['rect_17x17x15']  # for debugging
     #cases += ['thm_rect_17x17x15']
     #cases += ['rect_41x41x66']
     #cases += ['rect_71x71x66']
     #cases += ['rect_83x83x90']  # for isothermal (single well)
-    #cases += ['thm_rect_97x97x90'] # for thermal (doublet)
+    cases += ['thm_rect_97x97x90'] # for thermal (doublet)
+    #cases += ['thm_rect_41x41x66']  # the doublet on the coarse mesh, for quick checks
     #cases += ['rect_71x1x66']  # 1 layer by Y; it is not correct to use this as it corresponds to plane-strain solution
-    # the thesis setup (cases/thesis.py): 2000 t/day into one mid-reservoir cell, 1 year
-    #cases += ['rect_41x41x66_thesis']
-    #cases += ['rect_83x83x90_thesis']
-    cases += ['thm_rect_97x97x90_thesis']  # thermal doublet of the thesis, 30 years
-    #cases += ['thm_rect_41x41x66_thesis']  # the same on the coarse mesh, for quick checks
 
     # compare against the analytic formulas for stress changes
 

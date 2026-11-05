@@ -8,7 +8,9 @@ from cases.base import input_data_struct_like, _set_reservoir_bounds
 
 
 def _rect(mesh, thermal):
-    idata = input_data_struct_like(model_folder=mesh, thermal=thermal)
+    # the formulas assume a laterally uniform change over the whole reservoir thickness, so the wells
+    # are open to all of it and the HM injector is BHP controlled (base_HM / base_THM)
+    idata = input_data_struct_like(model_folder=mesh, thermal=thermal, proxy_benchmark_wells=False)
     idata.other.rsv_xy = 10000.0  # [m] large reservoir width to mimic a laterally infinite reservoir
     _set_reservoir_bounds(idata)
     # high perm for faster pressure stabilization in the reservoir layers

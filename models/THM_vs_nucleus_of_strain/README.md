@@ -80,6 +80,8 @@ Two mesh strategies are supported, selected by the case name passed to `run()` /
 
 Cases named as `rect_NXxNYxNZ` (HM) or `thm_rect_NXxNYxNZ` (THM) (e.g. `rect_17x17x15`, `rect_41x41x66`, `rect_71x71x66`, `rect_83x83x90`, `thm_rect_97x97x90`) use `cases/base.py::input_data_struct_like`. The mesh is built at runtime by Gmsh (`darts.tools.gen_msh`, shared with the other models) as a structured grid of regular hexahedra when `idata.other.generate_mesh` is `True` (the default); a mesh whose inputs did not change is reused.
 
+The wells and the duration are those of the benchmarks of the geomechanical proxy (`cases/base.py::_set_proxy_benchmark_wells`): every well is perforated in the single cell at mid reservoir depth and runs at 2000 m3/day. HM (`rect_*`): one rate-controlled injector, 1 year. THM (`thm_rect_*`): the doublet at X = ±500 m, injecting 40 K below the reservoir temperature, 30 years. `input_data_struct_like(..., proxy_benchmark_wells=False)` keeps the wells of `base_HM` / `base_THM` instead (BHP-controlled injector, wells open to the whole reservoir thickness, 10 or 60 years); the analytical-check cases below use it.
+
 - **Single mesh tag** (`99991`) covers the entire domain.
 - Rock properties (permeability, porosity, Young's modulus) are assigned per cell by coordinate-based interpolation: reservoir-layer values inside the bounding box `[rsv_top, rsv_bottom] × [rsv_x1, rsv_x2] × [rsv_y1, rsv_y2]`, non-reservoir values elsewhere.
 - Cell coordinates are refined near the reservoir and near well locations; the refinement pattern for each `NX` value is defined in `cases/base.py::_xc_from_nx`.
