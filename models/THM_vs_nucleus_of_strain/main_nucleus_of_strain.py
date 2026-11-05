@@ -1368,7 +1368,9 @@ if __name__ == '__main__':
     #cases += ['rect_83x83x90'] # the mesh is also horizontally refined at the inj well location
     # the thesis setup (cases/thesis.py): 200 t/day into one mid-reservoir cell, 1 year
     #cases += ['rect_41x41x66_thesis']
-    cases += ['rect_83x83x90_thesis']
+    #cases += ['rect_83x83x90_thesis']
+    cases += ['thm_rect_97x97x90_thesis']  # thermal doublet of the thesis, 30 years
+    #cases += ['thm_rect_41x41x66_thesis']  # the same on the coarse mesh, for quick checks
 
     # thermal
     #cases += ['thm_rect_41x41x66'] # without mesh refinement

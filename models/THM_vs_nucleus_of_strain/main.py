@@ -858,7 +858,9 @@ if __name__ == '__main__':
     #cases += ['rect_71x1x66']  # 1 layer by Y; it is not correct to use this as it corresponds to plane-strain solution
     # the thesis setup (cases/thesis.py): 2000 t/day into one mid-reservoir cell, 1 year
     #cases += ['rect_41x41x66_thesis']
-    cases += ['rect_83x83x90_thesis']
+    #cases += ['rect_83x83x90_thesis']
+    cases += ['thm_rect_97x97x90_thesis']  # thermal doublet of the thesis, 30 years
+    #cases += ['thm_rect_41x41x66_thesis']  # the same on the coarse mesh, for quick checks
 
     # compare against the analytic formulas for stress changes
 
