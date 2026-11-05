@@ -23,6 +23,7 @@
   - `UnstructReservoirMech.init_gravity()` without `gravity_coeff` now uses g instead of Newton's gravitational constant; an unknown direction raises `ValueError`.
   - `pm_discretizer` VTK output now writes E and nu per region.
 - `darts.physics.geomechanics.nucleus_of_strain`: the nucleus-of-strain solution takes evaluation points as rows X, Y, Z and prisms as (x1, x2, y1, y2, z2, z1), on CPU and GPU, instead of the Y, X order; results are unchanged for callers that pass the new order. ([`d31c4590e`](https://gitlab.com/open-darts/open-darts/-/commit/d31c4590e))
+- `THMCModel.set_reservoir()`: the default implementation took a `timer` argument that `THMCModel.__init__` does not pass, and enabled thermoporoelasticity for `type_mech == 'thermal'` instead of `'thermoporoelasticity'`; it now takes no argument and uses `self.timer`. ([`f6c7aae3a`](https://gitlab.com/open-darts/open-darts/-/commit/f6c7aae3a))
 - Geomechanical models ([!323](https://gitlab.com/open-darts/open-darts/-/merge_requests/323)):
   - DARTS:
     - `mech_discretizer`: boundary rows of the displacement-gradient least squares are equilibrated (no more indefinite diagonal blocks and FS-CPR divergence);
@@ -39,7 +40,7 @@
     - reworked mesh generation, externally generated meshes, mesh checker (`check_mesh.py`);
     - fault stability analysis and plotting
     - equilibrium (K0) check;
-    - geostatic initial stress (`idata.other.initial_stress = 'geostatic'`, default in `heter`): a laterally uniform K0 state plus the THM-induced change replaces the equilibrated stress on the fault and in the `*_geo` vtk fields;
+    - prescribed K0 initial stress (`idata.other.initial_stress = 'k0'`, default in `heter`): the mechanics starts from a laterally uniform K0 state with gravity off in the momentum balance, optionally with a K per lithology (`idata.other.geostatic['k_tags']`), and the fault traction and the `*_geo` vtk fields are that state plus the THM-induced change; it removes the initial shear the equilibration under gravity puts on the fault where layers with different E and nu face each other;
     - temperature-dependent water viscosity (`MaoDuan2009Shifted`) and density;
     - optional discretization cache (`idata.other.cache_discretization`, off by default);
     - checked in the pipelines (`rect_17x17x15`);
