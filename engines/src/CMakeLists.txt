@@ -432,16 +432,9 @@ set(OD_ENGINES_PIPE_HEADER_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/pipe_runtime.h
 )
 
-set(OD_ENGINES_PIPE_INLINE_FILES
-  ${CMAKE_CURRENT_SOURCE_DIR}/pipe_correlations.inl
-  ${CMAKE_CURRENT_SOURCE_DIR}/pipe_heat_transfer.inl
-  ${CMAKE_CURRENT_SOURCE_DIR}/pipe_kernels.inl
-)
-
 add_library(engines_pipes OBJECT
   ${OD_ENGINES_PIPE_SRC_FILES}
   ${OD_ENGINES_PIPE_HEADER_FILES}
-  ${OD_ENGINES_PIPE_INLINE_FILES}
 )
 set_target_properties(engines_pipes PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
@@ -455,7 +448,6 @@ target_include_directories(engines_pipes PUBLIC
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR}/.. FILES
   ${OD_ENGINES_PIPE_SRC_FILES}
   ${OD_ENGINES_PIPE_HEADER_FILES}
-  ${OD_ENGINES_PIPE_INLINE_FILES}
 )
 # ------------------------------------------------------------------------------
 

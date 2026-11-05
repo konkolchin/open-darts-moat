@@ -95,8 +95,8 @@ physically consistent mixed-model junction support.
    rather than relying on contiguous chain/well indices. Well controls and
    reservoir perforations remain adapters to the graph.
 3. Separate stateless scalar numerical kernels from configuration, accepted
-   history, and host/device storage. Use shared host/device scalar functions
-   from CPU loops and eventual CUDA kernels. Allocate history/work buffers once.
+   history, and runtime storage. Call the scalar functions from CPU loops.
+   Allocate history/work buffers once.
 4. Preserve EPM pressure-potential flux and DFM mixture momentum as distinct
    closures feeding the same conservative component/energy assembly. Do not
    replace EPM with an uncalibrated pipe friction model.
@@ -154,10 +154,10 @@ not defaults and do not represent water/CO2 field performance.
 
 ## Implemented first increment
 
-- `engines/src/pipe_kernels.h`: scalar gas/liquid velocities, local derivatives
+- `engines/src/pipe_kernels.cpp`: scalar gas/liquid velocities, local derivatives
   with fixed profile/drift coefficients, and the inverse-root Colebrook solver.
-  These functions have CUDA host/device annotations and no Python, allocation,
-  or container dependencies.
+  These CPU functions have no Python, allocation, or container dependencies;
+  their declarations are in `pipe_kernels.h`.
 - `engines/src/pybind11/py_pipe_kernels.cpp`: shape-checked batch interfaces,
   compiled phase-property averaging and GIL release during numerical loops.
 - The Python velocity shim is removed. Kernel tests import the compiled
@@ -187,11 +187,11 @@ The existing SciPy friction fallback outside the migrated kernel remains.
 
 ## Continuation: native momentum, closures and formation heat
 
-- `engines/src/pipe_correlations.h` provides Shi/T2Well, Tang (OLGAS/TUFFP),
-  Bai, Bhagwat-Ghajar and Bravo scalar closures, with CPU/CUDA annotations.
+- `engines/src/pipe_correlations.cpp` provides Shi/T2Well, Tang (OLGAS/TUFFP),
+  Bai, Bhagwat-Ghajar and Bravo scalar closures for CPU execution.
   All closures retain their accepted-state/lagged treatment. Geometry,
   parameter selection, and initial conditions remain Python configuration.
-- `pipe_kernels.h` now also contains mixture-density and adjusted-density
+- `pipe_kernels.cpp` also contains mixture-density and adjusted-density
   derivatives and transient mixture mass flux/derivatives.
 - `py_pipe_numerics.cpp` provides batch evaluation for those functions, native
   Macleod-Sugden surface tension, viscosity/friction, lagged momentum transport,
@@ -201,7 +201,7 @@ The existing SciPy friction fallback outside the migrated kernel remains.
 - `darts/pipes/pipe.py` delegates these calculations to the native functions;
   approximately 900 lines of Python correlation/transport formulas were removed.
   `ramp_up_rate.py` and `interfacial_tension.py` delegate their runtime evaluations.
-- `engines/src/pipe_heat_transfer.h` contains host/device scalar Ramey,
+- `engines/src/pipe_heat_transfer.cpp` contains CPU scalar Ramey,
   Chiu-Thakur and Zhang formation resistances and heat conductance.
   `py_pipe_heat.cpp` configures native formation properties and directly
   assembles energy residual and Jacobian contributions into engine buffers.

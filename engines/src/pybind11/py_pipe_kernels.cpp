@@ -1,7 +1,7 @@
 // Compiled pipe kernels; numerical arrays use SI units.
 //
-// The interfaces are in engines/src/pipe_kernels.h; shared host/device
-// definitions are in pipe_kernels.inl, compiled on CPU by pipe_kernels.cpp.
+// The interfaces are in engines/src/pipe_kernels.h, with implementations
+// in pipe_kernels.cpp.
 // This file exposes the Python bindings. Rebuild darts.engines after numerical
 // kernel or binding changes.
 //
