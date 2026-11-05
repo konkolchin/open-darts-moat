@@ -1526,7 +1526,7 @@ engine_pm_cpu::calc_newton_dev_L2()
 	two_dev[0] = 0.0;
 	for (int c = 0; c < NC_; c++)
 	{
-		two_dev[0] = std::max(two_dev[0], sqrt(dev[P_VAR + c] / norm[P_VAR + c]));
+		two_dev[0] = max_keep_nan(two_dev[0], sqrt(dev[P_VAR + c] / safe_denominator(norm[P_VAR + c])));
 	}
 	dev_p_prev = dev_p;
 	dev_p = two_dev[0];
@@ -1534,7 +1534,7 @@ engine_pm_cpu::calc_newton_dev_L2()
 	two_dev[1] = 0.0;
 	for (int c = 0; c < ND_; c++)
 	{
-		two_dev[1] = std::max(two_dev[1], sqrt(dev[U_VAR + c] / norm[U_VAR + c]));
+		two_dev[1] = max_keep_nan(two_dev[1], sqrt(dev[U_VAR + c] / safe_denominator(norm[U_VAR + c])));
 	}
 	dev_u_prev = dev_u;
 	dev_u = two_dev[1];
@@ -1582,7 +1582,7 @@ engine_pm_cpu::calc_well_residual_L2()
 
 	for (int v = 0; v < n_vars; v++)
 	{
-		residual = std::max(residual, sqrt(res[v] / norm[v]));
+		residual = max_keep_nan(residual, sqrt(res[v] / safe_denominator(norm[v])));
 	}
 
 	well_residual_prev_dt = well_residual_last_dt;
@@ -1733,6 +1733,7 @@ int engine_pm_cpu::solve_linear_equation()
 	timer->node["linear solver solve"].start();
 	r_code = linear_solver->solve(&RHS[0], &dX[0]);
 	timer->node["linear solver solve"].stop();
+	r_code = check_linear_solution(r_code);
 
 	if (print_linear_system) // changed this to write jacobian to file!
 	{

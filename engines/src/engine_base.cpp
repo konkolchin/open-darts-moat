@@ -22,15 +22,6 @@
 #include "linsolv_iface.h"
 #endif // OPENDARTS_LINEAR_SOLVERS
 
-// Helper to avoid division by zero without hard-coded thresholds
-namespace {
-inline value_t safe_denominator(value_t denom)
-{
-    value_t abs_denom = std::fabs(denom);
-    return abs_denom > value_t(0) ? abs_denom : std::numeric_limits<value_t>::min();
-}
-}
-
 #ifdef OPENDARTS_LINEAR_SOLVERS
 using namespace opendarts::linear_solvers;
 #endif // OPENDARTS_LINEAR_SOLVERS
@@ -1708,7 +1699,7 @@ engine_base::calc_newton_residual_L1()
 	}
 	for (int c = 0; c < n_vars; c++)
 	{
-		residual = std::max(residual, fabs(res[c]) / safe_denominator(norm[c]));
+		residual = max_keep_nan(residual, fabs(res[c]) / safe_denominator(norm[c]));
 	}
 
 	return residual;
@@ -1731,7 +1722,7 @@ engine_base::calc_newton_residual_L2()
 	}
 	for (int c = 0; c < n_vars; c++)
 	{
-		residual = std::max(residual, sqrt(res[c] / safe_denominator(norm[c])));
+		residual = max_keep_nan(residual, sqrt(res[c] / safe_denominator(norm[c])));
 	}
 
 	return residual;
@@ -1748,7 +1739,7 @@ engine_base::calc_newton_residual_Linf()
 		for (int c = 0; c < n_vars; c++)
 		{
 			norm = PV[i] * op_vals_arr[i * n_ops + c];
-			residual = std::max(residual, fabs(RHS[i * n_vars + c]) / safe_denominator(norm));
+			residual = max_keep_nan(residual, fabs(RHS[i * n_vars + c]) / safe_denominator(norm));
 		}
 	}
 
@@ -1791,7 +1782,7 @@ engine_base::calc_well_residual_L1()
 
 	for (int v = 0; v < n_vars; v++)
 	{
-		residual = std::max(residual, fabs(res[v]) / safe_denominator(norm[v]));
+		residual = max_keep_nan(residual, fabs(res[v]) / safe_denominator(norm[v]));
 	}
 
 	return residual;
@@ -1836,7 +1827,7 @@ engine_base::calc_well_residual_L2()
 
 	for (int v = 0; v < n_vars; v++)
 	{
-		residual_epm_well = std::max(residual_epm_well, sqrt(res[v] / safe_denominator(norm[v])));
+		residual_epm_well = max_keep_nan(residual_epm_well, sqrt(res[v] / safe_denominator(norm[v])));
 	}
 
 	return residual_epm_well;
@@ -1862,13 +1853,13 @@ engine_base::calc_well_residual_Linf()
 
 				value_t denom = PV[w->well_body_idx + i_w] * av_op[v];
 				res = fabs(RHS[(w->well_body_idx + i_w) * n_vars + v]) / safe_denominator(denom);
-				residual = std::max(residual, res);
+				residual = max_keep_nan(residual, res);
 			}
 
 		for (int v = 0; v < n_vars; v++)
 		{
 			res = fabs(RHS[w->well_head_idx * n_vars + v]);
-			residual = std::max(residual, res);
+			residual = max_keep_nan(residual, res);
 		}
 	}
 
@@ -1940,7 +1931,7 @@ engine_base::calc_coupled_well_reservoir_residual(int method)
 		}
 		for (int c = 0; c < n_vars; c++)
 		{
-			residual = std::max(residual, sqrt(res[c] / safe_denominator(norm[c])));
+			residual = max_keep_nan(residual, sqrt(res[c] / safe_denominator(norm[c])));
 		}
 	}
 	else if (method == 2)   // Method 2 (Infinity norm)
@@ -1954,7 +1945,7 @@ engine_base::calc_coupled_well_reservoir_residual(int method)
 			{
 				for (int c = 0; c < n_vars; c++)
 				{
-					max_res = std::max(max_res, std::abs(RHS[i * n_vars + c]));
+					max_res = max_keep_nan(max_res, std::abs(RHS[i * n_vars + c]));
 				}
 			}
 		}
@@ -1968,7 +1959,7 @@ engine_base::calc_coupled_well_reservoir_residual(int method)
 					{
 						for (int c = 0; c < n_vars; c++)
 						{
-							max_res = std::max(max_res, std::abs(RHS[i * n_vars + c]));
+							max_res = max_keep_nan(max_res, std::abs(RHS[i * n_vars + c]));
 						}
 					}
 				}
@@ -3253,6 +3244,7 @@ int engine_base::solve_linear_equation()
 	timer->node["linear solver solve"].start();
 	r_code = linear_solver->solve(&RHS[0], &dX[0]);
 	timer->node["linear solver solve"].stop();
+	r_code = check_linear_solution(r_code);
 
 	if (print_linear_system) //changed this to write jacobian to file!
 	{

@@ -297,6 +297,36 @@ def test_guard_spec_serializes():
     assert not NewtonSpec().divergence_guard_active
 
 
+# --------------------------------------------------------- stationary point
+@pytest.mark.parametrize(
+    "res_seq",
+    [
+        [0.0] * 5,  # a reservoir decoupled from its wells (CoaxWell)
+        [4e-17, 6.386e-20, 6.381e-20, 6.381e-20, 6.381e-20],  # fracture_network case 1
+    ],
+    ids=["zero", "round-off"],
+)
+def test_converged_reservoir_residual_is_not_a_stationary_point(make_newton, res_seq):
+    # the reservoir residual is converged and flat from the start; the wells converge
+    # only at the fifth iterate, and the loop goes on until they do
+    solver, model, engine, log = make_newton(
+        spec=NewtonSpec(tolerance=1e-4),
+        res_seq=res_seq,
+        well_seq=[10.9, 8.1, 2.9, 0.15, 4e-3],
+    )
+    assert solver.run_timestep(1.0, 0.0) is True
+    assert solver.status.n_newton == 4
+    assert solver.status.well_residual == 4e-3
+
+
+def test_reservoir_residual_stalled_above_the_tolerance_fails_the_step(make_newton):
+    # a reservoir residual that stays above the tolerance ends the loop at the fourth
+    # iterate, after three linear solves
+    solver, model, engine, log = make_newton(res_seq=[2e-3], well_seq=[0.0])
+    assert solver.run_timestep(1.0, 0.0) is False
+    assert log.count("solve_linear:0") == 3
+
+
 # ----------------------------------------------------------------- F3 hooks
 def test_on_iteration_called_once_per_iteration(make_newton):
     calls = []
