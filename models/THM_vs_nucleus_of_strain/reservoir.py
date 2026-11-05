@@ -896,12 +896,15 @@ class UnstructReservoirCustom(UnstructReservoirMech):
                 sigma = 0.5 * sum(self.geostatic_stress(z, pressure, tags=self.tags[self._fault_cells[:, k]])
                                   for k in range(2))
                 self._fault_traction_geo_initial = stress_traction(sigma, self._fault['normals'])
-                d = np.linalg.norm(self._fault_traction_geo_initial - traction, axis=1)
-                print('[INFO] geostatic fault traction: |geostatic - equilibrium| at step 0 is %.3g bar on '
-                      'average, %.3g bar at most' % (d.mean(), d.max()))
                 if hasattr(self, '_k0_force_ref'):
-                    # what the equilibration step changed in the engine traction (set_k0_reference)
-                    self._fault_traction_geo_initial += traction - self._fault_scale * self._k0_force_ref[self._fault_conn]
+                    # what the equilibration step changed in the engine traction (set_k0_reference); the
+                    # engine traction itself is not compared with the prescribed one: in the gravity-free
+                    # model it is not a physical stress
+                    change = traction - self._fault_scale * self._k0_force_ref[self._fault_conn]
+                    self._fault_traction_geo_initial += change
+                    d = np.linalg.norm(change, axis=1)
+                    print('[INFO] k0 fault traction: the equilibration step changed it by %.3g bar on average, '
+                          '%.3g bar at most' % (d.mean(), d.max()))
             cell_data['traction_equil'] = split_by_blocks(traction, cells)
             traction = self._fault_traction_geo_initial + (traction - self._fault_traction_initial)
         cell_data.update({'traction': split_by_blocks(traction, cells),
