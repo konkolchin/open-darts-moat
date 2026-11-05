@@ -494,8 +494,8 @@ def compare_fault_stability(g, thm_sol, folder, timestep, output_folder, use_ada
     # FSP maps, the same color range for both
     finite = np.concatenate([thm['FSP'][np.isfinite(thm['FSP'])], nos['FSP'][np.isfinite(nos['FSP'])]])
     for f, cmap, lims, title in [('FSP_thm', 'viridis', (finite.min(), finite.max()), 'FSP, THM'),
-                                 ('FSP_nos', 'viridis', (finite.min(), finite.max()), 'FSP, proxy'),
-                                 ('FSP_diff', 'coolwarm', None, 'FSP, THM - proxy')]:
+                                 ('FSP_nos', 'viridis', (finite.min(), finite.max()), 'FSP, nucleus of strain'),
+                                 ('FSP_diff', 'coolwarm', None, 'FSP, THM - nucleus of strain')]:
         vmin, vmax = lims if lims else (-np.nanmax(np.abs(cell_data[f])), np.nanmax(np.abs(cell_data[f])))
         fault_pp.plot_fault_field(vtu, f, os.path.join(output_folder, f'fault_{f}.png'), vmin=vmin, vmax=vmax,
                                   cmap=cmap, title=f'{title}, step {timestep}')
@@ -574,7 +574,7 @@ def compare_fault_stability(g, thm_sol, folder, timestep, output_folder, use_ada
         handles, labels = axes[[p[0] for p in panels].index('FSP')].get_legend_handles_labels()
         fig.legend(handles + bands, labels + [h.get_label() for h in bands], fontsize=fs - 2, loc='lower center',
                    ncol=len(handles + bands))
-        fig.suptitle(f'fault dip profile at along strike {strike:.0f} m, step {timestep}: THM vs proxy')
+        fig.suptitle(f'fault dip profile at along strike {strike:.0f} m, step {timestep}: THM vs nucleus of strain')
         fig.tight_layout(rect=(0, 0.08, 1, 1))
         png = os.path.join(output_folder, f'fault_dip_profile_strike{strike:.0f}m.png')
         fig.savefig(png, dpi=150)
