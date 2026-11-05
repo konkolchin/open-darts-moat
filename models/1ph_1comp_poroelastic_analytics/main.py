@@ -117,7 +117,8 @@ def test(case='mandel', discr_name='mech_discretizer', mesh='rect', overwrite='0
         time += dt
         m.ts_control.dt_first = dt
         m.ts_control.dt_max = dt
-        m.run(dt)
+        # the HDF5 output of run() is not used here
+        m.run(dt, save_well_data=False, save_well_data_after_run=False, save_reservoir_data=False)
 
         # write a vtk snapshot
         # m.reservoir.write_to_vtk(output_directory, ith_step + 1, m.physics)
@@ -250,7 +251,8 @@ def run_and_plot(case='mandel', discretizer='mech_discretizer', mesh='rect', con
         time += dt
         m.ts_control.dt_first = dt
         m.ts_control.dt_max = dt
-        m.run(dt)
+        # the HDF5 output of run() is not used here
+        m.run(dt, save_well_data=False, save_well_data_after_run=False, save_reservoir_data=False)
 
         X = np.array(m.physics.engine.X, copy=False)
         engine_n_vars = m.physics.engine.get_n_vars()
@@ -445,7 +447,8 @@ def run(case='mandel', discretizer='mech_discretizer', mesh='rect'):
         time += dt
         m.ts_control.dt_first = dt
         m.ts_control.dt_max = dt
-        m.run(dt)
+        # the HDF5 output of run() is not used here
+        m.run(dt, save_well_data=False, save_well_data_after_run=False, save_reservoir_data=False)
         m.reservoir.write_to_vtk(m.output_directory, ith_step + 1, m.physics.engine)
 
     m.print_timers()
