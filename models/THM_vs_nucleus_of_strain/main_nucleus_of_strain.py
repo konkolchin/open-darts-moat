@@ -1,8 +1,10 @@
 import numpy as np
 import os
+import textwrap
 import meshio
 from datetime import datetime
 from matplotlib import pyplot as plt
+from matplotlib.ticker import FormatStrFormatter, MaxNLocator
 from scipy.interpolate import griddata as gd
 from functools import reduce
 
@@ -18,7 +20,7 @@ Pa2bars = 1e-5
 g_grav = 9.81  # m/s^2
 
 # Short file names of the contour plots. The plot titles are long ('Horizontal effective stress
-# change (XX), MPa - Nucleus of strain'), and the case folder plus such a title exceeds the
+# change (XX), MPa - Proxy'), and the case folder plus such a title exceeds the
 # 260-character path limit of Windows.
 CONTOUR_FILE_NAMES = {
     'Pressure change, MPa': 'dp',
@@ -31,7 +33,16 @@ CONTOUR_FILE_NAMES = {
     'Vertical total stress change, MPa': 'dszz_tot',
     'delta_pressure, MPa': 'dp',
 }
-CONTOUR_SOURCE_NAMES = {'Nucleus of strain': 'nos', 'THM': 'thm', 'Difference': 'diff'}
+CONTOUR_SOURCE_NAMES = {'Proxy': 'nos', 'THM': 'thm', 'Difference': 'diff'}
+CONTOUR_LEGEND_FONTSIZE = 12  # legend of the contour plots (reservoir top/bottom, wells)
+CONTOUR_COLORBAR_FONTSIZE = 15  # colorbar tick labels of the contour plots
+AXIS_LABEL_FONTSIZE = 15  # axis labels of the contour and vertical-line plots
+AXIS_TICK_FONTSIZE = 15  # axis numbers of the contour and vertical-line plots
+LINE_PLOT_LEGEND_FONTSIZE = 15  # legend of the vertical-line plots
+MAJOR_TICK_STYLE = dict(which="major", width=1.6, length=6)  # major tick marks of the plot axes and colorbars, about twice the default
+# Resolution of the saved figures. Without it savefig takes the default of whatever runs the
+# script (100 dpi from the command line, 144 dpi in Spyder's inline backend).
+plt.rcParams['savefig.dpi'] = 144
 
 
 def contour_file_name(arr_name):
@@ -43,6 +54,21 @@ def contour_file_name(arr_name):
     for ch in ' ,()':
         name = name.replace(ch, '_' if ch == ' ' else '')
     return name + '_contour.png'
+
+
+def contour_colorbar(colorbar, n_ticks=5):
+    # A contourf colorbar ticks every contour level; at this label size that many labels overlap
+    # on a horizontal bar, so keep n_ticks evenly spaced ones. They run from the lowest to the
+    # highest level so the bar shows the range of the plotted values.
+    levels = colorbar.mappable.levels
+    ticks = np.linspace(levels[0], levels[-1], n_ticks)
+    # a bound that is zero up to round-off (e.g. -4e-06 for the pressure change) would print as a
+    # long '-3.88e-06' label that overlaps its neighbour
+    ticks[np.abs(ticks) < 1e-3 * (levels[-1] - levels[0])] = 0.
+    colorbar.set_ticks(ticks)
+    colorbar.ax.xaxis.set_major_formatter(FormatStrFormatter('%.3g'))
+    colorbar.ax.tick_params(labelsize=CONTOUR_COLORBAR_FONTSIZE, **MAJOR_TICK_STYLE)
+
 
 def read_vtk_darts_solution(folder, timestep : int):
     # read <folder>/solution<timestep>.vtu written by the THM run
@@ -297,7 +323,7 @@ def plot_delta_along_x(case, timesteps, field='pressure',
     plt.close(fig)
     print('Saved', out)
 
-def plot_plan_view(thm_sol, idata, wells_type, thermal, output_folder):
+def plot_plan_view(thm_sol, idata, wells_type, thermal, output_folder, add_titles=False):
     # XY maps of the pressure and temperature changes in the cell layer nearest to the reservoir
     # mid-depth, over the whole mesh: wells away from Y = 0 (e.g. the doublet at Y = +-2 km of the thermoelastic check)
     # are outside the XZ slices at Y = 0
@@ -319,11 +345,11 @@ def plot_plan_view(thm_sol, idata, wells_type, thermal, output_folder):
             levels = np.sort(np.unique(np.append(levels, 0.)))
         fig, ax = plt.subplots(figsize=(7, 7))
         cs = ax.tricontourf(x, y, v, levels=levels)
-        fig.colorbar(cs, ax=ax, orientation='horizontal', pad=0.1)
+        contour_colorbar(fig.colorbar(cs, ax=ax, orientation='horizontal', pad=0.14))
         rsv_xy = idata.other.rsv_xy
         if rsv_xy < x.max():
             ax.plot([-rsv_xy, rsv_xy, rsv_xy, -rsv_xy, -rsv_xy], [-rsv_xy, -rsv_xy, rsv_xy, rsv_xy, -rsv_xy],
-                    color='black', linewidth=0.8, linestyle='--', label='reservoir sides')
+                    color='black', linewidth=1.8, linestyle='--', label='reservoir sides')
         if wells_type in ('prod', 'doublet'):
             ax.plot(*idata.other.prod_well_coords[0:2], 'o', color='red', label='production well')
         if wells_type in ('inj', 'doublet'):
@@ -331,15 +357,20 @@ def plot_plan_view(thm_sol, idata, wells_type, thermal, output_folder):
                     label='injection well')
         ax.set_aspect('equal')
         ax.minorticks_on()
-        ax.set_xlabel('X, m.')
-        ax.set_ylabel('Y, m.')
-        ax.set_title(f'{title}\nXY slice at depth {z_layer:g} m')
-        ax.legend(fontsize=7, loc='upper center', bbox_to_anchor=(0.5, -0.25), ncol=3)
+        ax.set_xlabel('X, m.', fontsize=AXIS_LABEL_FONTSIZE)
+        ax.set_ylabel('Y, m.', fontsize=AXIS_LABEL_FONTSIZE)
+        ax.tick_params(labelsize=AXIS_TICK_FONTSIZE, **MAJOR_TICK_STYLE)
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=5))  # 7 labels of this size overlap
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=5))
+        if add_titles:
+            ax.set_title(f'{title}\nXY slice at depth {z_layer:g} m')
+        ax.legend(fontsize=CONTOUR_LEGEND_FONTSIZE, loc='upper center', bbox_to_anchor=(0.5, -0.42), ncol=3)
         fig.savefig(os.path.join(output_folder, fname), bbox_inches='tight')
         plt.close(fig)
         print(f'Saving {fname}, min={v.min():.4g}, max={v.max():.4g}')
 
-def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_gpu=False, read_from_cache=False):
+def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_gpu=False, read_from_cache=False,
+                                  add_titles=False):
     # Compute the nucleus-of-strain solution from the THM p, T changes at `timestep` and compare it with
     # the THM displacements and stresses. `modes` selects the outputs: 'plot_2d_slices', 'plot_vertic_line',
     # 'print_at_point', 'check_initial', '2d_slices_41_71', 'plot_2d_thm_41_vs_71'.
@@ -452,8 +483,9 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
         cell = find_cell_by_point(point)
         return thm_sol.delta_total_Sxx_last[cell],  thm_sol.delta_total_Syy_last[cell],  thm_sol.delta_total_Szz_last[cell]
 
-    def get_proxy_displs(eval_points):  # Y,X,Z
-        # nucleus-of-strain displacements [m] at eval_points (rows Y, X, Z), poroelastic + thermoelastic
+    def get_proxy_displs(eval_points):
+        # nucleus-of-strain displacements [m] (ux, uy, uz), poroelastic + thermoelastic.
+        # The points go in as rows Y, X, Z, but the library returns the components in X, Y, Z order.
         eps = 0  # [m], to avoid r=0 for the 1/r integral of the nucleus-of-strain solution
         eval_points_eps = eval_points + eps
         #eval_points_eps = eval_points_eps.transpose()
@@ -469,7 +501,7 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
         ux = upx1 + utx1
         uy = upy1 + uty1
         uz = upz1 + utz1
-        return uy, ux, uz # thermoporoelastic displacements [m]
+        return ux, uy, uz # thermoporoelastic displacements [m]
 
     def get_eval_points(mode, shift_x=0, shift_y=0):
         # evaluation points (rows Y, X, Z): the cell centers, or a vertical line through the domain center
@@ -489,10 +521,11 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
         return eval_points.transpose()
 
     def get_proxy_strain_stress(eval_points_):
-        # nucleus-of-strain strain and stress [MPa] at the points, one point (1D array) or several (rows Y, X, Z)
+        # nucleus-of-strain strain and stress [MPa] at the points, one point (1D array) or several (rows Y, X, Z);
+        # like the displacements, the library returns the Voigt components in X, Y, Z order
         if len(eval_points_.shape) == 1:  # just one point (1d array)
             eval_points = np.zeros((3, 1))
-            eval_points[0, :] = eval_points_[0]  # X<->Y
+            eval_points[0, :] = eval_points_[0]
             eval_points[1, :] = eval_points_[1]
             eval_points[2, :] = eval_points_[2]
         else: # multiple points, 2d array
@@ -513,8 +546,8 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
         stress_p, strain_p, stress_total_p, stress_t, strain_t, stress_total_t, stress, strain, stress_total = res
         #[Sp_xx, Sp_yy, Sp_zz, Sp_yz, Sp_xz, Sp_xy] = stress_p
         #[St_xx, St_yy, St_zz, St_yz, St_xz, St_xy] = stress_t
-        return strain[1,:], strain[0,:], strain[2,:], \
-            stress[1,:], stress[0,:], stress[2,:], stress_total[1,:], stress_total[0,:], stress_total[2,:]  # xx yy zz
+        return strain[0,:], strain[1,:], strain[2,:], \
+            stress[0,:], stress[1,:], stress[2,:], stress_total[0,:], stress_total[1,:], stress_total[2,:]  # xx yy zz
 
 
     def compare_vert_line(points, suffix='', loc='', output_folder='.', array_names={}):
@@ -582,21 +615,26 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
                     if z_range.min() <= zi <= z_range.max():
                         plt.axhline(y=zi, color='gray', linestyle='dotted')
 
-            plt.axhline(y=m.idata.other.rsv_top, color='black', linestyle='dotted')#, xmin=0.95, xmax=1.0)
-            plt.axhline(y=m.idata.other.rsv_bottom, color='black', linestyle='dotted', label=r'reservoir top/bottom')#, xmin=0.95, xmax=1.0)
+            plt.axhline(y=m.idata.other.rsv_top, color='black', linestyle='dotted', linewidth=2.5)#, xmin=0.95, xmax=1.0)
+            plt.axhline(y=m.idata.other.rsv_bottom, color='black', linestyle='dotted', linewidth=2.5, label=r'reservoir top/bottom')#, xmin=0.95, xmax=1.0)
             plt.plot(thm, z_range, label='THM', c='blue')#, marker='.')
             if prx is not None:
-                plt.plot(prx, z_range, label='Nucleus of strain', linestyle='--', c='red')#, marker='.')
+                plt.plot(prx, z_range, label='Proxy', linestyle='--', c='red')#, marker='.')
 
             # for comparizon with analytical solution laterally infinite rsv
             #if mode == 'delta_total_stress_z' and np.fabs(prx.max()) < 0.05 and np.fabs(thm_sol.max()) < 0.05: # vertical stress is almost zero
             #    plt.xlim(-0.25, 0.25)
 
             plt.gca().invert_yaxis()
-            plt.xlabel(s)
-            plt.title(s)
-            plt.ylabel('Depth, m.')
-            plt.legend()
+            # the title already names the location; the label keeps the quantity, wrapped so the
+            # larger font fits the figure width
+            quantity = s.rsplit(' at ', 1)[0]
+            plt.xlabel(textwrap.fill(quantity, 40), fontsize=AXIS_LABEL_FONTSIZE)
+            if add_titles:
+                plt.title(textwrap.fill(s, 50))
+            plt.ylabel('Depth, m.', fontsize=AXIS_LABEL_FONTSIZE)
+            plt.tick_params(labelsize=AXIS_TICK_FONTSIZE, **MAJOR_TICK_STYLE)
+            plt.legend(fontsize=LINE_PLOT_LEGEND_FONTSIZE)
             #plt.grid()
             plt.minorticks_on()
             plt.grid(which='major', linestyle='-', linewidth=0.8)
@@ -611,25 +649,28 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
                 with np.errstate(divide='ignore', invalid='ignore'):
                     rel_diff = np.where(np.abs(thm) > 0, (diff / np.abs(thm)) * 100.0, np.nan)
                 fig, ax1 = plt.subplots()
-                ax1.axhline(y=m.idata.other.rsv_top, color='black', linestyle='dotted')
-                ax1.axhline(y=m.idata.other.rsv_bottom, color='black', linestyle='dotted', label=r'reservoir top/bottom')
+                ax1.axhline(y=m.idata.other.rsv_top, color='black', linestyle='dotted', linewidth=2.5)
+                ax1.axhline(y=m.idata.other.rsv_bottom, color='black', linestyle='dotted', linewidth=2.5, label=r'reservoir top/bottom')
                 ax1.plot(diff, z_range, c='green', label='abs. diff')
                 ax1.invert_yaxis()
-                ax1.set_xlabel('Absolute diff. ' + s)
-                ax1.set_title(s)
-                ax1.set_ylabel('Depth, m.')
+                ax1.set_xlabel(textwrap.fill('Absolute diff. ' + quantity, 40), fontsize=AXIS_LABEL_FONTSIZE)
+                if add_titles:
+                    ax1.set_title(textwrap.fill(s, 50))
+                ax1.set_ylabel('Depth, m.', fontsize=AXIS_LABEL_FONTSIZE)
+                ax1.tick_params(labelsize=AXIS_TICK_FONTSIZE, **MAJOR_TICK_STYLE)
                 ax1.minorticks_on()
                 ax1.grid(which='major', linestyle='-', linewidth=0.8)
                 ax1.grid(which='minor', linestyle=':', linewidth=0.5)
                 if True:  # plot only abs. diff
-                    ax1.legend()
+                    ax1.legend(fontsize=LINE_PLOT_LEGEND_FONTSIZE)
                 else:  # plot also rel.diff
                     ax2 = ax1.twiny()
                     ax2.plot(rel_diff, z_range, c='orange', linestyle='--', label='rel. diff')
-                    ax2.set_xlabel('Relative diff., %')
+                    ax2.set_xlabel('Relative diff., %', fontsize=AXIS_LABEL_FONTSIZE)
+                    ax2.tick_params(labelsize=AXIS_TICK_FONTSIZE, **MAJOR_TICK_STYLE)
                     lines1, labels1 = ax1.get_legend_handles_labels()
                     lines2, labels2 = ax2.get_legend_handles_labels()
-                    ax1.legend(lines1 + lines2, labels1 + labels2)
+                    ax1.legend(lines1 + lines2, labels1 + labels2, fontsize=LINE_PLOT_LEGEND_FONTSIZE)
                 fig.tight_layout()
                 fig.savefig(os.path.join(output_folder, array_name + '_' + loc + '_' + suffix + '_diff'+ '.png'))
                 plt.close(fig)
@@ -656,27 +697,28 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
             if vmin < 0 < vmax:
                 levels = np.sort(np.unique(np.append(levels, 0.)))
             cs = plt.contourf(points_x, points_y, np.ma.masked_invalid(arr_layer), levels=levels, vmin=vmin, vmax=vmax)
-            plt.colorbar(cs, orientation='horizontal', pad=0.12)
+            contour_colorbar(plt.colorbar(cs, orientation='horizontal', pad=0.12))
             #plt.colorbar(cs, extend='neither').set_ticks([vmin, vmax])
             plt.gca().set_aspect(2) # 2X vertical scale
             #plt.gca().set_aspect('equal')
             plt.minorticks_on()
-            plt.xlabel('X, m.')
+            plt.xlabel('X, m.', fontsize=AXIS_LABEL_FONTSIZE)
+            plt.tick_params(labelsize=AXIS_TICK_FONTSIZE, **MAJOR_TICK_STYLE)
             if slice == 'XY':
-                plt.ylabel('Y')
+                plt.ylabel('Y', fontsize=AXIS_LABEL_FONTSIZE)
             elif slice == 'XZ':
-                plt.ylabel('Depth, m.')
+                plt.ylabel('Depth, m.', fontsize=AXIS_LABEL_FONTSIZE)
                 plt.gca().invert_yaxis()
                 if idata is not None:
-                    plt.axhline(y=idata.other.rsv_top,    color='black', linewidth=0.8, linestyle='--')
-                    plt.axhline(y=idata.other.rsv_bottom, color='black', linewidth=0.8, linestyle='--', label='reservoir top/bottom')
+                    plt.axhline(y=idata.other.rsv_top,    color='black', linewidth=1.8, linestyle='--')
+                    plt.axhline(y=idata.other.rsv_bottom, color='black', linewidth=1.8, linestyle='--', label='reservoir top/bottom')
                     reservoir_sides = [
                         x for x in (idata.other.rsv_x1, idata.other.rsv_x2)
                         if points_x.min() <= x <= points_x.max()
                     ]
                     for side_index, x in enumerate(reservoir_sides):
                         label = 'reservoir sides' if side_index == 0 else None
-                        plt.axvline(x=x, color='black', linewidth=0.5,
+                        plt.axvline(x=x, color='black', linewidth=1.5,
                                     linestyle=':', label=label)
                     z_well_top = points_y.min()
                     z_well_bot = idata.other.rsv_bottom
@@ -686,11 +728,12 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
                     if wells_type in ('inj', 'doublet'):
                         plt.plot([idata.other.inj_well_coords[0]] * 2,  [z_well_top, z_well_bot],
                                  color='cyan', linewidth=1.5, label='injection well')
-                    plt.legend(fontsize=7, loc='upper center', bbox_to_anchor=(0.5, 0.15), bbox_transform=plt.gcf().transFigure, ncol=2)
+                    plt.legend(fontsize=CONTOUR_LEGEND_FONTSIZE, loc='upper center', bbox_to_anchor=(0.5, 0.15), bbox_transform=plt.gcf().transFigure, ncol=2)
             # Annotation artists must not expand the physical slice domain.
             plt.xlim(points_x.min(), points_x.max())
             parts = arr_name.split(' - ', 1)
-            plt.title('\n'.join(parts) if len(parts) > 1 else arr_name)
+            if add_titles:
+                plt.title('\n'.join(parts) if len(parts) > 1 else arr_name)
             fig_fname = contour_file_name(arr_name)
             fig_path = os.path.join(output_folder, fig_fname)
             print(f'Saving {fig_fname}, min={arr_layer.min():.4g}, max={arr_layer.max():.4g}')
@@ -714,7 +757,8 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
             elif slice == 'XZ':
                 plt.ylabel('K')
                 plt.gca().invert_yaxis()
-            plt.title(arr_name)
+            if add_titles:
+                plt.title(arr_name)
             plt.savefig(os.path.join(output_folder, arr_name + '_imshow.png'))
             plt.close()
 
@@ -754,7 +798,7 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
         # reservoir boundary rectangle (dashed red, lines clipped to their crossing points)
         from matplotlib.patches import Rectangle
         rect = Rectangle((-rsv_xy, rsv_top), 2 * rsv_xy, rsv_bottom - rsv_top,
-                         linewidth=2., edgecolor='red', linestyle='--', facecolor='none', zorder=3,
+                         linewidth=3., edgecolor='red', linestyle='--', facecolor='none', zorder=3,
                          label='reservoir boundary')
         ax.add_patch(rect)
         # wells (vertical lines), same as in plot_contour XZ slice
@@ -767,13 +811,14 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
             ax.plot([m.idata.other.inj_well_coords[0]] * 2, [z_well_top, z_well_bot],
                     color='darkblue', linewidth=1.5, label='injection well', zorder=4)
         # legend (reservoir boundary is always drawn; wells added when present)
-        ax.legend(fontsize=8, loc='upper right')
+        ax.legend(fontsize=13, loc='upper right')
         ax.set_xlim(Xc_plot.min(), Xc_plot.max())
         ax.set_ylim(Zc_plot.min(), Zc_plot.max())
         ax.invert_yaxis()
-        ax.set_xlabel('X, m.')
-        ax.set_ylabel('Depth, m.')
-        ax.set_title('Mesh skeleton')
+        ax.set_xlabel('X, m.', fontsize=AXIS_LABEL_FONTSIZE)
+        ax.set_ylabel('Depth, m.', fontsize=AXIS_LABEL_FONTSIZE)
+        ax.tick_params(labelsize=AXIS_TICK_FONTSIZE, **MAJOR_TICK_STYLE)
+        ax.set_title('Mesh skeleton', fontsize=17)
         ax.set_aspect('auto')
         fig.tight_layout()
         fig.savefig(os.path.join(output_folder, 'mesh_skeleton.png'))
@@ -798,7 +843,7 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
         # 2D nucleus-of-strain solution vs THM table
         html_rows = []
         for b in base_names:
-            prx_file  = contour_file_name(f'{b} - Nucleus of strain')
+            prx_file  = contour_file_name(f'{b} - Proxy')
             thm_file  = contour_file_name(f'{b} - THM')
             diff_file = contour_file_name(f'{b} - Difference')
             html_rows.append(f'''
@@ -834,12 +879,12 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
 
         html = f'''<!DOCTYPE html>
         <html>
-        <head><meta charset="utf-8"><title>Nucleus of strain vs THM Report</title></head>
+        <head><meta charset="utf-8"><title>Proxy vs THM Report</title></head>
         <body>
         {contour_html}
-        <h2>Nucleus of strain vs THM 2D slices (XZ)</h2>
+        <h2>Proxy vs THM 2D slices (XZ)</h2>
         <table border="1" cellspacing="4" cellpadding="4">
-          <tr><th>Nucleus of strain</th><th>THM</th><th>Difference (THM - Nucleus of strain)</th></tr>
+          <tr><th>Proxy</th><th>THM</th><th>Difference (THM - Proxy)</th></tr>
           {''.join(html_rows)}
         </table>
         {plots_1d_html}
@@ -897,9 +942,9 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
             # 2D nucleus-of-strain solution vs THM: 3 columns per page
             for b in base_names:
                 add_ncol_page(pdf,
-                    [(contour_file_name(f'{b} - Nucleus of strain'), 'Nucleus of strain'),
+                    [(contour_file_name(f'{b} - Proxy'), 'Proxy'),
                      (contour_file_name(f'{b} - THM'), 'THM'),
-                     (contour_file_name(f'{b} - Difference'), 'Difference (THM - Nucleus of strain)')],
+                     (contour_file_name(f'{b} - Difference'), 'Difference (THM - Proxy)')],
                     row_title=b, col_fontsize=7, title_fontsize=8)
             # 1D profiles: one page per array_name, columns = locations
             if active_locs and array_names:
@@ -1004,7 +1049,7 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
                 thm_sol.delta_temperature, (points[1, :], points[0, :], points[2, :]), method='nearest', fill_value=0.).reshape((p_nx, p_ny, p_nz))
             array_dict.update({'Temperature change, K':dt[:,0,:].transpose()})
         plot_contour(array_dict, points_x, points_z, output_folder=output_folder, slice='XZ', idata=m.idata)
-        plot_plan_view(thm_sol, m.idata, wells_type, thermal, output_folder)
+        plot_plan_view(thm_sol, m.idata, wells_type, thermal, output_folder, add_titles=add_titles)
         #plot_imshow(array_dict, points_x, points_z, output_folder=output_folder, slice = 'XZ')
 
         # if caching is requested but the pkl is missing, fall back to recomputing the nucleus-of-strain solution
@@ -1038,7 +1083,7 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
             uy_prx = uy_prx.reshape((p_nx, p_ny, p_nz))
             uz_prx = uz_prx.reshape((p_nx, p_ny, p_nz))
 
-            _, _, _, sxx_prx, syy_prx, szz_prx, sxx_total_prx, syy_total_prx, szz_total_prx = get_proxy_strain_stress(points)  # need to X<->Y if non-symmetric
+            _, _, _, sxx_prx, syy_prx, szz_prx, sxx_total_prx, syy_total_prx, szz_total_prx = get_proxy_strain_stress(points)
             sxx_prx = sxx_prx.reshape((p_nx, p_ny, p_nz))
             syy_prx = syy_prx.reshape((p_nx, p_ny, p_nz))
             szz_prx = szz_prx.reshape((p_nx, p_ny, p_nz))
@@ -1075,12 +1120,12 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
             syy_total_prx = data['syy_total_prx']
             szz_total_prx = data['szz_total_prx']
 
-        array_dict = {'Horizontal displacements (X), mm. - Nucleus of strain' : ux_prx[:,0,:].transpose() * m2mm,
-                      'Vertical displacements, mm. - Nucleus of strain' : uz_prx[:,0,:].transpose() * m2mm,
-                      'Horizontal effective stress change (XX), MPa - Nucleus of strain' : sxx_prx[:,0,:].transpose(),
-                      'Vertical effective stress change, MPa - Nucleus of strain' : szz_prx[:,0,:].transpose(),
-                      'Horizontal total stress change (XX), MPa - Nucleus of strain' : sxx_total_prx[:,0,:].transpose(),
-                      'Vertical total stress change, MPa - Nucleus of strain' : szz_total_prx[:,0,:].transpose()
+        array_dict = {'Horizontal displacements (X), mm. - Proxy' : ux_prx[:,0,:].transpose() * m2mm,
+                      'Vertical displacements, mm. - Proxy' : uz_prx[:,0,:].transpose() * m2mm,
+                      'Horizontal effective stress change (XX), MPa - Proxy' : sxx_prx[:,0,:].transpose(),
+                      'Vertical effective stress change, MPa - Proxy' : szz_prx[:,0,:].transpose(),
+                      'Horizontal total stress change (XX), MPa - Proxy' : sxx_total_prx[:,0,:].transpose(),
+                      'Vertical total stress change, MPa - Proxy' : szz_total_prx[:,0,:].transpose()
                       }
         shared_cbar = True  # use same colorbar min/max for prx and thm plots of the same variable
 
@@ -1109,10 +1154,10 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
         base_names += ['Horizontal total stress change (XX), MPa']
         base_names += ['Vertical total stress change, MPa']
         if shared_cbar:
-            vlims_prx = {f'{b} - Nucleus of strain': (min(array_dict[f'{b} - Nucleus of strain'].min(),  array_dict_thm[f'{b} - THM'].min()),
-                                      max(array_dict[f'{b} - Nucleus of strain'].max(), array_dict_thm[f'{b} - THM'].max()))
+            vlims_prx = {f'{b} - Proxy': (min(array_dict[f'{b} - Proxy'].min(),  array_dict_thm[f'{b} - THM'].min()),
+                                      max(array_dict[f'{b} - Proxy'].max(), array_dict_thm[f'{b} - THM'].max()))
                          for b in base_names}
-            vlims_thm = {f'{b} - THM': vlims_prx[f'{b} - Nucleus of strain'] for b in base_names}
+            vlims_thm = {f'{b} - THM': vlims_prx[f'{b} - Proxy'] for b in base_names}
         else:
             vlims_prx = vlims_thm = None
 
@@ -1123,16 +1168,16 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
 
         print('Array ranges:')
         for b in base_names:
-            prx = array_dict[f'{b} - Nucleus of strain']
+            prx = array_dict[f'{b} - Proxy']
             thm = array_dict_thm[f'{b} - THM']
-            print(f'  {b}  Nucleus of strain [{prx.min():.4g}, {prx.max():.4g}]  THM [{thm.min():.4g}, {thm.max():.4g}]')
+            print(f'  {b}  Proxy [{prx.min():.4g}, {prx.max():.4g}]  THM [{thm.min():.4g}, {thm.max():.4g}]')
 
-        # THM - Nucleus of strain difference 2D plots
+        # THM - Proxy difference 2D plots
         diff_clip = None
         #diff_clip = 0.1  # nullify stress differences larger than this value as they affect the axis range but located in very small vicinity
         array_dict_diff = {}
         for b in base_names:
-            d = array_dict_thm[f'{b} - THM'] - array_dict[f'{b} - Nucleus of strain']
+            d = array_dict_thm[f'{b} - THM'] - array_dict[f'{b} - Proxy']
             if diff_clip is not None and 'stress' in b:
                 d = np.where(np.abs(d) <= diff_clip, d, 0.)
             #rd = np.where(np.abs(array_dict_thm[f'{b}_thm']) > 0, (d / np.abs(array_dict_thm[f'{b}_thm'])) * 100., 0.)
@@ -1141,7 +1186,7 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
         plot_contour(array_dict_diff, points_x, points_z, output_folder=output_folder, slice='XZ', idata=m.idata)
 
         if False:
-            print('Relative difference THM vs Nucleus of strain (% of |THM|):')
+            print('Relative difference THM vs Proxy (% of |THM|):')
             for b in base_names:
                 thm_arr = array_dict_thm[f'{b} - THM'].ravel()
                 diff_arr = array_dict_diff[f'{b} - Difference'].ravel()
@@ -1255,21 +1300,21 @@ def run_geomech_nucleus_of_strain(case, timestep=1, modes=[], n_threads=1, use_g
         point = np.array([0., 0., 0.5*(m.idata.other.rsv_bottom + m.idata.other.rsv_top)]) # middle rsv depth
 
         ux_thm, uy_thm, uz_thm = get_thm_displs(point)
-        ux_prx, uy_prx, uz_prx = get_proxy_displs(point)# need to X<->Y
+        ux_prx, uy_prx, uz_prx = get_proxy_displs(point)
         print('Compare at the point=', point)
         print('\tTHM   ', 'ux=', fmt(ux_thm*m2mm), 'uy=', fmt(uy_thm*m2mm), 'uz=', fmt(uz_thm*m2mm), 'mm.')
-        print('\tNucleus of strain ', 'ux=', fmt(ux_prx[0]*m2mm), 'uy=', fmt(uy_prx[0]*m2mm), 'uz=', fmt(uz_prx[0]*m2mm), 'mm.')
+        print('\tProxy ', 'ux=', fmt(ux_prx[0]*m2mm), 'uy=', fmt(uy_prx[0]*m2mm), 'uz=', fmt(uz_prx[0]*m2mm), 'mm.')
 
         dp = get_thm_dp_dt(point)[0]
         #dsxx_thm = get_thm_stress(point)[0]
         dsxx_total_thm = get_thm_total_stress(point)[0]
-        dsxx_total_prx = get_proxy_strain_stress(point)[3][0]  # need to X<->Y if non-symmetric
+        dsxx_total_prx = get_proxy_strain_stress(point)[3][0]
         dsxx_total_prx += g.biot * dp # get total from effective stress
 
         print('Compare at the point=', point)
         print('\tTHM   ', 'delta_P=', fmt(dp), 'MPa')
         print('\tTHM   ', 'delta_total_Sxx=', fmt(dsxx_total_thm), 'MPa')
-        print('\tNucleus of strain ', 'delta_total_Sxx=', fmt(dsxx_total_prx), 'MPa')
+        print('\tProxy ', 'delta_total_Sxx=', fmt(dsxx_total_prx), 'MPa')
 
         # for uniform pressure change in the reservoir with Biot=1 and poisson ratio=0.25 should be 2/3
         print('THM delta_total_Sxx_thm_max =', fmt(np.fabs(thm_sol.delta_total_Sxx_last).max()))
@@ -1314,21 +1359,24 @@ if __name__ == '__main__':
     #cases += ['rect_71x71x66_check_analytical']
     # THM: doublet at (0, +-2 km), 100 years of injection then 5 years shut in (cases/check_analytical.py)
     #cases += ['thm_rect_17x17x15_check_analytical']
-    cases += ['thm_rect_41x41x66_check_analytical']
-    modes += ['print_at_point'] # compare both THM and nucleus-of-strain solution versus analytical solution
+    #cases += ['thm_rect_41x41x66_check_analytical']
+    #modes += ['print_at_point'] # compare both THM and nucleus-of-strain solution versus analytical solution
 
     # isothermal
     #cases += ['rect_41x41x66'] # without mesh refinement
     #cases += ['rect_71x71x66'] # refined middle and tips
     #cases += ['rect_83x83x90'] # the mesh is also horizontally refined at the inj well location
+    # the thesis setup (cases/thesis.py): 200 t/day into one mid-reservoir cell, 1 year
+    #cases += ['rect_41x41x66_thesis']
+    cases += ['rect_83x83x90_thesis']
 
     # thermal
     #cases += ['thm_rect_41x41x66'] # without mesh refinement
     #cases += ['thm_rect_71x71x66'] # refined middle and tips
     #cases += ['thm_rect_97x97x90'] # the mesh is also horizontally refined at the doublet locations
 
-    run_thm = True  # runs THM simulation first, then the nucleus-of-strain solution
-    #run_thm = False # don't recompute THM (use vtk files from its previous run)
+    #run_thm = True  # runs THM simulation first, then the nucleus-of-strain solution
+    run_thm = False # don't recompute THM (use vtk files from its previous run)
 
     #modes += ['check_initial'] # check initial pressure and stress for THM
     modes += ['plot_horiz_line']
@@ -1342,6 +1390,8 @@ if __name__ == '__main__':
     use_gpu = False  # CUDA
     #read_from_cache = True # read stresses computed from the previous nucleus-of-strain run from .pkl file (useful when only ploting was changed)
     read_from_cache = False
+    # titles of the 1D and 2D slice plots; off for figures that get a caption instead (thesis, papers)
+    add_titles = False
 
     for case in cases:
         idata = set_input_data(case)
@@ -1387,7 +1437,7 @@ if __name__ == '__main__':
             t1 = datetime.now()
             run_geomech_nucleus_of_strain(case=case, modes=modes,
                               timestep=timestep, n_threads=n_threads, use_gpu=use_gpu,
-                              read_from_cache=read_from_cache)
+                              read_from_cache=read_from_cache, add_titles=add_titles)
             t2 = datetime.now()
             proxy_time = t2 - t1
 

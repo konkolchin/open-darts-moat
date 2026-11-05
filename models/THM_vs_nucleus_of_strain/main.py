@@ -856,12 +856,15 @@ if __name__ == '__main__':
     #cases += ['rect_83x83x90']  # for isothermal (single well)
     #cases += ['thm_rect_97x97x90'] # for thermal (doublet)
     #cases += ['rect_71x1x66']  # 1 layer by Y; it is not correct to use this as it corresponds to plane-strain solution
+    # the thesis setup (cases/thesis.py): 2000 t/day into one mid-reservoir cell, 1 year
+    #cases += ['rect_41x41x66_thesis']
+    cases += ['rect_83x83x90_thesis']
 
     # compare against the analytic formulas for stress changes
 
     # HM: one injector in the reservoir centre, 10 years, for the poroelastic formula
     #cases += ['rect_17x17x15_check_analytical']
-    cases += ['rect_41x41x66_check_analytical']
+    #cases += ['rect_41x41x66_check_analytical']
     # THM: doublet at (0, +-2 km), 100 years of injection then 5 years shut in (cases/check_analytical.py)
     #cases += ['thm_rect_17x17x15_check_analytical']
     #cases += ['thm_rect_41x41x66_check_analytical']
