@@ -348,7 +348,7 @@ void pybind_pipe_runtime(py::module_& m)
         .def_readwrite("exclude_control_properties", &pipe_runtime_config::exclude_control_properties)
         .def_readwrite("wang_friction", &pipe_runtime_config::wang_friction)
         .def_readwrite("numerical_derivatives", &pipe_runtime_config::numerical_derivatives)
-        .def_readwrite("drift", &pipe_runtime_config::drift);
+        .def_readwrite("drift_flux", &pipe_runtime_config::drift_flux);
     py::class_<pipe_runtime>(m, "pipe_runtime")
         .def(py::init<pipe_runtime_config, operator_set_evaluator_iface*>(), py::keep_alive<1, 3>())
         .def("set_interfacial_tension", &pipe_runtime::set_interfacial_tension, py::keep_alive<1, 2>())

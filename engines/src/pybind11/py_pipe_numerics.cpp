@@ -119,7 +119,7 @@ py::tuple friction(const std::array<numerical_array, 6>& fields, double diameter
     return py::make_tuple(viscosity, factor);
 }
 
-py::tuple evaluate_drift_coefficients(const numerical_array& fields, const darts_pipe::drift_parameters& parameters,
+py::tuple evaluate_drift_flux_coefficients(const numerical_array& fields, const darts_pipe::drift_flux_parameters& parameters,
                              bool profile_enabled, bool drift_enabled)
 {
     if (fields.ndim() != 2 || fields.shape(1) != 11)
@@ -136,11 +136,11 @@ py::tuple evaluate_drift_coefficients(const numerical_array& fields, const darts
                     if (!std::isfinite(v[k])) throw std::invalid_argument("Pipe drift inputs must be finite");
                 if (face.rg <= 0 || face.rl <= 0 || face.mul <= 0)
                     throw std::invalid_argument("Pipe drift requires positive phase densities and liquid viscosity");
-                if (parameters.model != darts_pipe::drift_model::bravo
+                if (parameters.model != darts_pipe::drift_flux_model::bravo
                     && (face.rl <= face.rg || face.sigma <= 0))
                     throw std::invalid_argument("Gas-liquid drift requires positive density contrast and surface tension");
             }
-            const auto value = darts_pipe::drift_closure(face, parameters, profile_enabled, drift_enabled);
+            const auto value = darts_pipe::drift_flux_closure(face, parameters, profile_enabled, drift_enabled);
             profile.mutable_data()[i] = value.profile;
             drift.mutable_data()[i] = value.drift;
             ku.mutable_data()[i] = value.kutateladze;
@@ -211,21 +211,21 @@ py::tuple lagged_transport(const std::array<numerical_array, 6>& phase, const nu
 void pybind_pipe_numerics(py::module_& m)
 {
     using namespace darts_pipe;
-    py::enum_<drift_model>(m, "pipe_drift_model")
-        .value("SHI", drift_model::shi).value("TANG_OLGAS", drift_model::tang_olgas)
-        .value("TANG_TUFFP", drift_model::tang_tuffp).value("BAI", drift_model::bai)
-        .value("BHAGWAT_GHAJAR", drift_model::bhagwat_ghajar).value("BRAVO", drift_model::bravo);
-    py::class_<drift_parameters>(m, "pipe_drift_parameters")
-        .def(py::init<>()).def_readwrite("model", &drift_parameters::model)
-        .def_readwrite("diameter", &drift_parameters::diameter)
-        .def_readwrite("relative_roughness", &drift_parameters::relative_roughness)
-        .def_readwrite("gravity", &drift_parameters::gravity)
-        .def_readwrite("profile_max", &drift_parameters::profile_max)
-        .def_readwrite("flooding_multiplier", &drift_parameters::flooding_multiplier);
+    py::enum_<drift_flux_model>(m, "pipe_drift_flux_model")
+        .value("SHI", drift_flux_model::shi).value("TANG_OLGAS", drift_flux_model::tang_olgas)
+        .value("TANG_TUFFP", drift_flux_model::tang_tuffp).value("BAI", drift_flux_model::bai)
+        .value("BHAGWAT_GHAJAR", drift_flux_model::bhagwat_ghajar).value("BRAVO", drift_flux_model::bravo);
+    py::class_<drift_flux_parameters>(m, "pipe_drift_flux_parameters")
+        .def(py::init<>()).def_readwrite("model", &drift_flux_parameters::model)
+        .def_readwrite("diameter", &drift_flux_parameters::diameter)
+        .def_readwrite("relative_roughness", &drift_flux_parameters::relative_roughness)
+        .def_readwrite("gravity", &drift_flux_parameters::gravity)
+        .def_readwrite("profile_max", &drift_flux_parameters::profile_max)
+        .def_readwrite("flooding_multiplier", &drift_flux_parameters::flooding_multiplier);
     m.def("pipe_mixture_properties", &mixtures);
     m.def("pipe_momentum_update", &momentum);
     m.def("pipe_friction", &friction);
-    m.def("pipe_drift_coefficients", &evaluate_drift_coefficients);
+    m.def("pipe_drift_flux_coefficients", &evaluate_drift_flux_coefficients);
     m.def("pipe_source_momentum", &source_momentum);
     m.def("pipe_lagged_transport", &lagged_transport);
     m.def("pipe_ramp_rate", [](double time, double duration, double target) {

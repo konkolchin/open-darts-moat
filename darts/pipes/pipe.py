@@ -17,8 +17,8 @@ import numpy as np
 from darts.engines import (
     index_vector,
     pipe_connection_indices,
-    pipe_drift_model,
-    pipe_drift_parameters,
+    pipe_drift_flux_model,
+    pipe_drift_flux_parameters,
     pipe_runtime,
     pipe_runtime_config,
     value_vector,
@@ -294,15 +294,15 @@ class Pipe:
             ).copy()
         )
         cfg.area, cfg.perimeter = geometry.pipe_internal_A, geometry.perimeter
-        parameters = pipe_drift_parameters()
+        parameters = pipe_drift_flux_parameters()
         parameters.model = {
-            'shi_t2well': pipe_drift_model.SHI,
-            'tang_2019': pipe_drift_model.TANG_TUFFP
+            'shi_t2well': pipe_drift_flux_model.SHI,
+            'tang_2019': pipe_drift_flux_model.TANG_TUFFP
             if self.tang_parameter_set == 'tuffp'
-            else pipe_drift_model.TANG_OLGAS,
-            'bai_2023': pipe_drift_model.BAI,
-            'bhagwat_ghajar_2014': pipe_drift_model.BHAGWAT_GHAJAR,
-            'bravo_2027': pipe_drift_model.BRAVO,
+            else pipe_drift_flux_model.TANG_OLGAS,
+            'bai_2023': pipe_drift_flux_model.BAI,
+            'bhagwat_ghajar_2014': pipe_drift_flux_model.BHAGWAT_GHAJAR,
+            'bravo_2027': pipe_drift_flux_model.BRAVO,
         }[self.drift_flux_model]
         parameters.diameter, parameters.relative_roughness = (
             geometry.pipe_ID,
@@ -313,7 +313,7 @@ class Pipe:
             self.Cmax,
             self.Fv,
         )
-        cfg.drift = parameters
+        cfg.drift_flux = parameters
         cfg.enable_profile, cfg.enable_drift = (
             self.enable_profile_parameter,
             self.enable_drift_velocity,

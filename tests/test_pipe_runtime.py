@@ -42,9 +42,9 @@ def configuration(numerical: bool = False) -> pipe_runtime_config:
     cfg.transport_distances = value_vector([10, 10, 20, 20])
     cfg.inclinations = value_vector([0, 0])
     cfg.area, cfg.perimeter = 0.01, 0.4
-    parameters = cfg.drift
+    parameters = cfg.drift_flux
     parameters.gravity = 0
-    cfg.drift = parameters
+    cfg.drift_flux = parameters
     cfg.numerical_derivatives = numerical
     cfg.perturbations = value_vector([1e-4])
     return cfg

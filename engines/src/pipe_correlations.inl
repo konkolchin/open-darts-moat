@@ -30,10 +30,10 @@ DARTS_CORRELATION_HD double gas_froude(double jg, double rg, double rl,
     return ::sqrt(rg / (rl - rg)) * ::fabs(jg) / ::sqrt(gravity * diameter * ::cos(theta));
 }
 
-DARTS_CORRELATION_HD drift_coefficients drift_closure(
-    const accepted_face& f, const drift_parameters& p, bool enable_profile, bool enable_drift)
+DARTS_CORRELATION_HD drift_flux_coefficients drift_flux_closure(
+    const accepted_face& f, const drift_flux_parameters& p, bool enable_profile, bool enable_drift)
 {
-    drift_coefficients out;
+    drift_flux_coefficients out;
     if (f.sg <= 0 || f.sl <= 0) return out;
     const double pi = 3.14159265358979323846;
     // Geometry uses inclination from downward vertical; these correlations use
@@ -45,7 +45,7 @@ DARTS_CORRELATION_HD drift_coefficients drift_closure(
     // DOI 10.1016/j.geothermics.2026.103862. The fit uses speed magnitude,
     // reference speed 1 m/s and viscosity 0.001 Pa.s, with first-power ratios.
     // It is based on water/nitrogen at 20-180 degC; hotter steam is extrapolation.
-    if (p.model == drift_model::bravo) {
+    if (p.model == drift_flux_model::bravo) {
         if (enable_profile) out.profile = 1 + 0.5 * ::exp(-0.5 * ::fabs(superficial));
         if (enable_drift) {
             const double cosine = ::cos(f.inclination);
@@ -60,8 +60,8 @@ DARTS_CORRELATION_HD drift_coefficients drift_closure(
         jg = f.sg * f.vm;
         jl = f.sl * f.vm;
     }
-    const bool bai = p.model == drift_model::bai;
-    if (bai || p.model == drift_model::bhagwat_ghajar) {
+    const bool bai = p.model == drift_flux_model::bai;
+    if (bai || p.model == drift_flux_model::bhagwat_ghajar) {
         const double rho = bai ? (f.sg * f.rg + f.sl * f.rl) / (f.sg + f.sl) : f.rl;
         const double mu = bai ? (f.sg * f.mug + f.sl * f.mul) / (f.sg + f.sl) : f.mul;
         const double re = rho * ::fabs(f.vm) * p.diameter / ::fmax(mu, DBL_EPSILON);
@@ -98,8 +98,8 @@ DARTS_CORRELATION_HD drift_coefficients drift_closure(
         }
         return out;
     }
-    const bool tang = p.model == drift_model::tang_olgas || p.model == drift_model::tang_tuffp;
-    const bool tuffp = p.model == drift_model::tang_tuffp;
+    const bool tang = p.model == drift_flux_model::tang_olgas || p.model == drift_flux_model::tang_tuffp;
+    const bool tuffp = p.model == drift_flux_model::tang_tuffp;
     const double nb = p.diameter * p.diameter * p.gravity * (f.rl - f.rg) / f.sigma;
     out.kutateladze = tang ? clamp(3.587 - 19.105 / (::sqrt(nb) + 3.333), 0, 3.2)
         : ::sqrt(142 / ::sqrt(nb) * (::sqrt(1 + nb / (142 * 142 * 0.008)) - 1));

@@ -1,5 +1,5 @@
 """
-Regression and derivative checks for native mixture momentum and drift closures.
+Regression and derivative checks for native mixture momentum and drift-flux closures.
 """
 
 import json
@@ -9,9 +9,9 @@ import numpy as np
 import pytest
 
 from darts.engines import (
-    pipe_drift_coefficients,
-    pipe_drift_model,
-    pipe_drift_parameters,
+    pipe_drift_flux_coefficients,
+    pipe_drift_flux_model,
+    pipe_drift_flux_parameters,
     pipe_friction,
     pipe_lagged_transport,
     pipe_mixture_properties,
@@ -26,21 +26,21 @@ REFERENCE = json.loads(
 
 
 @pytest.mark.parametrize('case', REFERENCE)
-def test_drift_closures_against_original_python(case: dict) -> None:
-    parameters = pipe_drift_parameters()
+def test_drift_flux_closures_against_original_python(case: dict) -> None:
+    parameters = pipe_drift_flux_parameters()
     parameters.profile_max = case['profile_max']
     parameters.model = {
-        'shi_t2well': pipe_drift_model.SHI,
+        'shi_t2well': pipe_drift_flux_model.SHI,
         'tang_2019': (
-            pipe_drift_model.TANG_TUFFP
+            pipe_drift_flux_model.TANG_TUFFP
             if case['tang_set'] == 'tuffp'
-            else pipe_drift_model.TANG_OLGAS
+            else pipe_drift_flux_model.TANG_OLGAS
         ),
-        'bai_2023': pipe_drift_model.BAI,
-        'bhagwat_ghajar_2014': pipe_drift_model.BHAGWAT_GHAJAR,
-        'bravo_2027': pipe_drift_model.BRAVO,
+        'bai_2023': pipe_drift_flux_model.BAI,
+        'bhagwat_ghajar_2014': pipe_drift_flux_model.BHAGWAT_GHAJAR,
+        'bravo_2027': pipe_drift_flux_model.BRAVO,
     }[case['model']]
-    profile, drift, _, _ = pipe_drift_coefficients(
+    profile, drift, _, _ = pipe_drift_flux_coefficients(
         np.asarray(case['fields']), parameters, case['profile_enabled'], True
     )
     np.testing.assert_allclose(profile, case['profile'], rtol=1e-11, atol=1e-13)

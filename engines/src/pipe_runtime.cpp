@@ -174,18 +174,18 @@ void pipe_runtime::prepare_attempt(const std::vector<double>& old_states, double
         if (accepted_.valid && sg > 0 && sl > 0) {
             const double sigma = surface_tension[i];
             if (rg <= 0 || rl <= 0 || mul <= 0 || !std::isfinite(sigma)
-                || (config_.drift.model != drift_model::bravo && (sigma <= 0 || rl <= rg)))
+                || (config_.drift_flux.model != drift_flux_model::bravo && (sigma <= 0 || rl <= rg)))
                 throw std::domain_error("Pipe drift is outside its gas/liquid property domain");
             const accepted_face face{sg, sl, rg, rl, mug, mul, previous_.mixture_velocity[i],
                 previous_.gas_velocity[i], previous_.liquid_velocity[i], sigma, config_.inclinations[i]};
-            const auto closure = drift_closure(face, config_.drift, config_.enable_profile, config_.enable_drift);
+            const auto closure = drift_flux_closure(face, config_.drift_flux, config_.enable_profile, config_.enable_drift);
             profile_[i] = closure.profile; drift_[i] = closure.drift;
         }
         // Saturation-weighted mobile-phase viscosity, as in Beggs and
         // Brill, equation 1.38. It is not a harmonic or mass-weighted mean.
         const double mu = (sg * mug + sl * mul) / (sg + sl);
-        const double re = previous_.density[i] * std::fabs(previous_.mixture_velocity[i]) * config_.drift.diameter / mu;
-        const double friction = fanning_friction(re, config_.drift.relative_roughness, config_.wang_friction);
+        const double re = previous_.density[i] * std::fabs(previous_.mixture_velocity[i]) * config_.drift_flux.diameter / mu;
+        const double friction = fanning_friction(re, config_.drift_flux.relative_roughness, config_.wang_friction);
         weight_[i] = 1 / (1 / seconds + config_.perimeter * friction * std::fabs(previous_.mixture_velocity[i]) / (2 * config_.area));
         interface_momentum[i + 1] = config_.area * (rg * sg * std::pow(previous_.gas_velocity[i], 2)
             + rl * sl * std::pow(previous_.liquid_velocity[i], 2));
@@ -271,7 +271,7 @@ void pipe_runtime::current(const std::vector<double>& states, bool differentiate
         const double sg = at(current_faces_, 0, i, nf), sl = at(current_faces_, 1, i, nf);
         const double rg = at(current_faces_, 2, i, nf), rl = at(current_faces_, 3, i, nf);
         const auto rho = mixture(sg, sl, rg, rl, profile_[i]);
-        const double gravity = config_.drift.gravity * std::cos(config_.inclinations[i]);
+        const double gravity = config_.drift_flux.gravity * std::cos(config_.inclinations[i]);
         double flux = mixture_mass_flux(states[i * nv + config_.pressure_variable] * 1e5,
             states[(i + 1) * nv + config_.pressure_variable] * 1e5, config_.distances[i], gravity,
             rho.density, weight_[i], previous_.density[i], previous_.mixture_velocity[i],

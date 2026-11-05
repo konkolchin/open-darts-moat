@@ -22,7 +22,7 @@ struct pipe_runtime_config {
     bool enable_profile = true, enable_drift = true;
     bool exclude_control_properties = false, wang_friction = false, numerical_derivatives = false;
     bool thermal = false;
-    drift_parameters drift;
+    drift_flux_parameters drift_flux;
 };
 
 struct pipe_history {
