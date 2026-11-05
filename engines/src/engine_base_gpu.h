@@ -189,6 +189,10 @@ public:
 
   /// @brief report for one newton iteration
   virtual int assemble_linear_system(value_t deltat) override;
+protected:
+  /// @brief Copy this wellhead's pressure, composition, and thermal variable from X/Xn to X_d/Xn_d.
+  void copy_wellhead_state_to_device(ms_well& well) override;
+public:
   virtual int solve_linear_equation() override;
   virtual int post_newtonloop(value_t deltat, value_t time, index_t converged) override;
 

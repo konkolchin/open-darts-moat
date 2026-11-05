@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -37,6 +38,54 @@ namespace opendarts
   {
     using opendarts::config::index_t;
     using opendarts::config::mat_float;
+
+    namespace
+    {
+      // Restriction / prolongation between the global system and a subsystem
+      // slice. rows[k] is the global scalar row of local entry k; rows are
+      // distinct, so every iteration writes a different output entry and the
+      // loops parallelize without races.
+
+      // dst[k] = mults[k] * b[rows[k]]
+      void gather_scaled_(const std::vector<index_t> &rows,
+                          const std::vector<mat_float> &mults,
+                          const mat_float *b, std::vector<mat_float> &dst)
+      {
+        const std::ptrdiff_t n = static_cast<std::ptrdiff_t>(rows.size());
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (std::ptrdiff_t k = 0; k < n; ++k)
+          dst[k] = mults[k] * b[rows[k]];
+      }
+
+      // dst[k] = mults[k] * (b[rows[k]] - ax[k]); dst may alias ax.
+      void gather_residual_scaled_(const std::vector<index_t> &rows,
+                                   const std::vector<mat_float> &mults,
+                                   const mat_float *b,
+                                   const std::vector<mat_float> &ax,
+                                   std::vector<mat_float> &dst)
+      {
+        const std::ptrdiff_t n = static_cast<std::ptrdiff_t>(rows.size());
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (std::ptrdiff_t k = 0; k < n; ++k)
+          dst[k] = mults[k] * (b[rows[k]] - ax[k]);
+      }
+
+      // x[rows[k]] = src[k]
+      void scatter_(const std::vector<index_t> &rows,
+                    const std::vector<mat_float> &src, mat_float *x)
+      {
+        const std::ptrdiff_t n = static_cast<std::ptrdiff_t>(rows.size());
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (std::ptrdiff_t k = 0; k < n; ++k)
+          x[rows[k]] = src[k];
+      }
+    } // namespace
 
     // ====================================================================
     // Constructor
@@ -579,8 +628,14 @@ namespace opendarts
       // x_sch_u <- A_UP * xp  (xp is the constant -1 vector)
       std::fill(x_sch_u_.begin(), x_sch_u_.end(), 0.0);
       block_vector_product(A, UP_, xp_.data(), x_sch_u_.data());
-      for (std::size_t i = 0; i < n_u_scalar; i++)
-        x_sch_u_[i] *= u_rhs_mults_[i];
+      {
+        const std::ptrdiff_t n_u = static_cast<std::ptrdiff_t>(n_u_scalar);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (std::ptrdiff_t i = 0; i < n_u; i++)
+          x_sch_u_[i] *= u_rhs_mults_[i];
+      }
       if (fs_cpr_debug_)
       {
         mat_float max_xschu = 0.0;
@@ -1059,14 +1114,9 @@ namespace opendarts
       // ----- assemble pressure (or PPSS) RHS ------
       std::fill(P_B_.begin(), P_B_.end(), 0.0);
       {
-        std::size_t i_loc = 0;
         if (NE > 1)
         {
-          for (const auto &i : PPSS_.global_to_local_rows)
-          {
-            P_B_[i_loc] = ps_rhs_mults_[i_loc] * B[i];
-            ++i_loc;
-          }
+          gather_scaled_(PPSS_.global_to_local_rows, ps_rhs_mults_, B, P_B_);
           // Match the left scaling applied to the matrix in
           // decouple_ppss_block_: b_i <- D_i^{-1} b_i, per cell.
           if (p_decouple_block_diag_ && !ps_decouple_inv_.empty())
@@ -1091,11 +1141,7 @@ namespace opendarts
         }
         else
         {
-          for (const auto &i : PP_.global_to_local_rows)
-          {
-            P_B_[i_loc] = ps_rhs_mults_[i_loc] * B[i];
-            ++i_loc;
-          }
+          gather_scaled_(PP_.global_to_local_rows, ps_rhs_mults_, B, P_B_);
         }
       }
 
@@ -1140,24 +1186,16 @@ namespace opendarts
         // stage correcting a residual that was not the true one.
         std::fill(UPS_B_.begin(), UPS_B_.end(), 0.0);
         block_vector_product(A, UPS_, P_X_.data(), UPS_B_.data());
-
-        std::size_t i_loc = 0;
-        for (const auto &i : UU_.global_to_local_rows)
-        {
-          U_B_[i_loc] = u_rhs_mults_[i_loc] * (B[i] - UPS_B_[i_loc]);
-          ++i_loc;
-        }
+        gather_residual_scaled_(UU_.global_to_local_rows, u_rhs_mults_, B,
+                                UPS_B_, U_B_);
       }
       else
       {
         std::fill(U_B_.begin(), U_B_.end(), 0.0);
         block_vector_product(A, UP_, P_X_.data(), U_B_.data());
-        std::size_t i_loc = 0;
-        for (const auto &i : UU_.global_to_local_rows)
-        {
-          U_B_[i_loc] = u_rhs_mults_[i_loc] * (B[i] - U_B_[i_loc]);
-          ++i_loc;
-        }
+        // In place: U_B_ holds A_UP * P_X on entry.
+        gather_residual_scaled_(UU_.global_to_local_rows, u_rhs_mults_, B,
+                                U_B_, U_B_);
       }
 
       if (dbg_print_this_call)
@@ -1190,24 +1228,11 @@ namespace opendarts
       }
 
       // ----- scatter X ------
-      {
-        std::size_t i_loc = 0;
-        if (NE > 1)
-        {
-          for (const auto &i : PPSS_.global_to_local_rows)
-            X[i] = P_X_[i_loc++];
-        }
-        else
-        {
-          for (const auto &i : PP_.global_to_local_rows)
-            X[i] = P_X_[i_loc++];
-        }
-      }
-      {
-        std::size_t i_loc = 0;
-        for (const auto &i : UU_.global_to_local_rows)
-          X[i] = U_X_[i_loc++];
-      }
+      if (NE > 1)
+        scatter_(PPSS_.global_to_local_rows, P_X_, X);
+      else
+        scatter_(PP_.global_to_local_rows, P_X_, X);
+      scatter_(UU_.global_to_local_rows, U_X_, X);
 
       if (dbg_print_this_call)
       {

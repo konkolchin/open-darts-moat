@@ -296,10 +296,10 @@ def plot_results(model, time_data_dict, out_dir):
         save_plot('well_water_rate')
 
     # Cumulative extracted energy is meaningful only for a thermal case with
-    # at least one production well. Advective heat rate is stored in kJ/day;
+    # at least one production well. Energy rate is stored in kJ/day;
     # integration over days and 1e-12 convert it to PJ.
     if model.thermal and production_wells:
-        heat_suffix = '_advective_heat_rate_wat_at_wh'
+        heat_suffix = '_energy_rate_relative_to_ref_state_wat_at_wh'
         heat_keys = [
             f'well_{name}{heat_suffix}' for name in production_wells
             if f'well_{name}{heat_suffix}' in time_data
@@ -531,13 +531,6 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     '''
 
     t_wall_start = time.time()
-
-    try:
-        # if compiled with OpenMP, set to run with 1 thread, as mech tests are not working in the multithread version yet
-        from darts.engines import set_num_threads
-        set_num_threads(1)
-    except:
-        pass
 
     idata = set_input_data(model_folder)
     print_idata(idata)
@@ -775,7 +768,9 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     m.print_timers()
     #m.print_stat()
     if save_well_time_data:
-        time_data_dict = m.output.store_well_time_data(save_output_files=True)
+        time_data_dict = m.output.store_well_time_data(
+            save_output_files=True, energy_rate_relative_to_ref_state=True
+        )
         plot_results(
             model=m,
             time_data_dict=time_data_dict,
@@ -784,7 +779,7 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     print('Output folder:', m.output_directory, 'Timesteps:', ith_step, 't=', m.physics.engine.t, 'days')
     print_allocated_memory()
 
-    #m.output.plot_well_time_data(phase_volumetric_rates=True)
+    #m.output.plot_well_time_data(phase_volumetric_rate=True)
 
     for tstep_to_plot in plot_vtk_timesteps:
         plot_vtk_pyvista(m.output_directory, tstep_to_plot=tstep_to_plot, idata=m.idata,
@@ -891,10 +886,10 @@ def run_ref_checks(cases=REF_CHECK_CASES):
         # only the files this case writes are compared, so snapshot before it runs
         snapshot = create_well_time_series_snapshot(BASE_DIR)
         failed, t = run_test(list(args))
-        if not failed:
-            failed_pkl, _, _ = compare_generated_well_time_series(
-                BASE_DIR, snapshot, overwrite=overwrite, pkl_suffix=get_pkl_suffix())
-            failed += failed_pkl
+        # compared even when the vtk check failed, as in the suite, so UPLOAD_PKL=1 refreshes both
+        failed_pkl, _, _ = compare_generated_well_time_series(
+            BASE_DIR, snapshot, overwrite=overwrite, pkl_suffix=get_pkl_suffix())
+        failed += failed_pkl
         results.append((args, failed, t))
 
     print('\n' + str_splitter + 'reference check summary (pkl suffix: %s)\n' % get_pkl_suffix() + str_splitter)
@@ -907,13 +902,6 @@ def run_ref_checks(cases=REF_CHECK_CASES):
 
 
 if __name__ == '__main__':
-    try:
-        # if compiled with OpenMP, set to run with 1 thread, as mech tests are not working in the multithread version yet
-        from darts.engines import set_num_threads
-        set_num_threads(1)
-    except:
-        pass
-
     # if True, ignore the case list below and instead run the CI reference check of this
     # model (run_ref_checks): the suite's cases with its own short settings, each compared
     # with ref/. Set UPLOAD_PKL=1 to regenerate the references instead of comparing them.
@@ -927,13 +915,15 @@ if __name__ == '__main__':
     # (cases/base.py: base_HM, base_THM); rect_NXxNYxNZ is HM, thm_rect_NXxNYxNZ THM.
     cases = []
 
-    # nx ny nz
+    # nx ny nz; the proxy benchmarks (cases/base.py: _set_proxy_benchmark_wells): 2000 m3/day
+    # into one mid-reservoir cell, HM 1 year (single injector), THM 30 years (doublet)
     #cases += ['rect_17x17x15']  # for debugging
     #cases += ['thm_rect_17x17x15']
     #cases += ['rect_41x41x66']
     #cases += ['rect_71x71x66']
     #cases += ['rect_83x83x90']  # for isothermal (single well)
-    #cases += ['thm_rect_97x97x90'] # for thermal (doublet)
+    cases += ['thm_rect_97x97x90'] # for thermal (doublet)
+    #cases += ['thm_rect_41x41x66']  # the doublet on the coarse mesh, for quick checks
     #cases += ['rect_71x1x66']  # 1 layer by Y; it is not correct to use this as it corresponds to plane-strain solution
 
     # compare against the analytic formulas for stress changes
@@ -955,7 +945,7 @@ if __name__ == '__main__':
     #cases += ['heter']
     # initial stress: equilibration under gravity vs the prescribed K0 state with the mechanics gravity off
     #cases += ['heter_equilibrium', 'heter_k0', 'homog_k0']
-    cases += ['heter_k0']
+    #cases += ['heter_k0']
     # same as homog but with the mechanics->flow coupling on
     #cases += ['homog_coupled']
     # vertical fault, hexahedral mesh (gen_fault_msh_vertical_hex)

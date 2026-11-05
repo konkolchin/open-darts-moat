@@ -25,18 +25,6 @@ class THMCModel(DartsModel):
     linear_solver_from_engine_factory = True
 
     def __init__(self):
-        try:
-            from darts.engines import get_num_threads
-
-            nt = get_num_threads()
-        except:
-            nt = 1
-        if nt != 1:
-            print(
-                'Geomechanical model does not support OpenMP yet. Please run with OMP_NUM_THREADS=1 or use darts.engines.set_num_threads(1).'
-            )
-            exit()
-
         super().__init__()
         self.timer.node["initialization"].start()
         self.set_input_data()
@@ -395,17 +383,8 @@ class THMCModel(DartsModel):
             perf_data['wasted linear iterations'] = (
                 self.nonlinear_solver.stats.n_linear_wasted
             )
-
-            sim = self.timer.node['simulation']
-            jac = sim.node['jacobian assembly']
-            perf_data['simulation time'] = sim.get_timer()
-            perf_data['linearization time'] = jac.get_timer()
-            perf_data['linear solver time'] = (
-                sim.node['linear solver solve'].get_timer()
-                + sim.node['linear solver setup'].get_timer()
-            )
-            interp = jac.node['interpolation']
-            perf_data['interpolation incl. generation time'] = interp.get_timer()
+            # No wall-clock timings: they vary from run to run and would make reference
+            # files differ between runs with identical results. Read them from self.timer.
 
         return perf_data
 

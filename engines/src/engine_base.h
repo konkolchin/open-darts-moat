@@ -343,6 +343,15 @@ public:
 
 	/// @brief report for one newton iteration
 	virtual int assemble_linear_system(value_t deltat);
+	/// @brief Check every well's constraints and update injector wellhead states in X and Xn.
+	/// State updates are triggered by changes in prescribed injection composition.
+	/// Copy changed boundary states to the device through the backend hook.
+	void check_constraints_and_update_wellhead_states(value_t deltat);
+protected:
+	/// @brief Backend hook for copying the changed wellhead state in X and Xn to device state.
+	/// The CPU implementation needs no device copy.
+	virtual void copy_wellhead_state_to_device(ms_well& well) {}
+public:
 	virtual int solve_linear_equation();
 	/// @brief commit (converged) or roll back (failed) the timestep state;
 	/// the convergence decision is made by the Python nonlinear solver
