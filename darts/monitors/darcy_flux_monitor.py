@@ -9,12 +9,14 @@ residual left after the update the switches cause:
   phase flux, activations and deactivations of the upstream mobility,
   appearance and disappearance of the phase in reservoir cells, and faces whose
   phase flux reversed at least twice within the timestep attempt (flip-flops);
+  with hybrid upwinding (``engine.flux_scheme == 'ihu'``) a reversal on an IHU
+  face is a change of side of the donor of its viscous, gravity or capillary
+  part, or a sign change of the phase flux;
 - the Taylor remainder of the face fluxes and of the accumulation along the
   update actually applied, scattered to the cell residuals and measured with
-  the norm of the convergence check. The face part is split into faces with a
-  reversal of a nonzero phase flux, faces with an activation or deactivation,
-  faces next to a cell where a phase appeared or disappeared, and smooth
-  faces. On CPU, the remainder of the whole residual follows from the assembled
+  the norm of the convergence check. The face part is split by phase flux:
+  fluxes of a phase that reversed, of a phase whose activity changed, fluxes
+  next to a cell where a phase appeared or disappeared, and smooth fluxes. On CPU, the remainder of the whole residual follows from the assembled
   Jacobian, which also gives the residual of the linear model (chopping and
   linear-solver tolerance) and the remainder of the terms the monitor does not
   rebuild (wells, kinetics, diffusion, conduction).
@@ -30,6 +32,9 @@ import time
 import numpy as np
 
 _MISSING = object()
+
+
+_INV_PI = 0.31830988618379067154
 
 
 class _Layout:
@@ -48,6 +53,31 @@ class _Layout:
         self.N_OPS = self.SAT + 2 * nph + 2
 
 
+def _face_weights(saturation, s_m, s_p, rho_m, rho_p):
+    """Weights ``(c_m, c_p, e_m, e_p)`` of the face density (c_m rho_m + c_p rho_p) / 2
+    of gravity_face_weights (engines/src/ihu_flux.hpp) for the saturation weights,
+    ``e`` the derivatives with respect to the saturations; None for the mean."""
+    if not saturation:
+        return None
+    w_m, w_p = np.maximum(s_m, 0.0) + 1e-10, np.maximum(s_p, 0.0) + 1e-10
+    inv_w = 1 / (w_m + w_p)
+    e_m = np.where(s_m > 0, w_p * (rho_m - rho_p) * inv_w * inv_w, 0.0)
+    e_p = np.where(s_p > 0, w_m * (rho_p - rho_m) * inv_w * inv_w, 0.0)
+    return 2 * w_m * inv_w, 2 * w_p * inv_w, e_m, e_p
+
+
+def _face_density(w, G_m, G_p):
+    """Face density (n, n_phases) for the weights of :func:`_face_weights`."""
+    return (G_m + G_p) / 2 if w is None else (w[0] * G_m + w[1] * G_p) / 2
+
+
+def _face_density_change(w, dG_m, dG_p, dS_m, dS_p):
+    """Change of :func:`_face_density` for the cell changes of density and saturation."""
+    if w is None:
+        return (dG_m + dG_p) / 2
+    return (w[0] * dG_m + w[1] * dG_p) / 2 + w[2] * dS_m + w[3] * dS_p
+
+
 class DarcyFluxMonitor:
     """Per-iteration switch counts and Taylor remainders of the Darcy face fluxes.
 
@@ -59,9 +89,12 @@ class DarcyFluxMonitor:
 
     Faces are the connections of the mesh, each taken once (``block_m <
     block_p``), reservoir faces and well connections alike; the flux of a face
-    is the PPU Darcy flux of the engine out of ``block_m``. Operator values come
-    from the engine on CPU and from the model's interpolators on GPU (the same
-    device kernel as the engine's assembly).
+    is the Darcy flux of the engine out of ``block_m``: PPU, or with
+    ``engine.flux_scheme == 'ihu'`` the WA-HU flux of engines/src/ihu_flux.hpp on
+    reservoir faces inside one property region (``fi``), with the face density
+    of ``sim_params.gravity_face_density``. Operator values come from the engine
+    on CPU and from the model's interpolators on GPU (the same device kernel as
+    the engine's assembly).
 
     Results:
 
@@ -72,7 +105,9 @@ class DarcyFluxMonitor:
       second iterate of an attempt on: per variable ``dX_<var>``, the largest
       update over the reservoir cells; per phase the counts
       ``potential_reversal_``, ``reversal_``, ``activation_``,
-      ``deactivation_``, ``appear_``, ``disappear_`` and ``flipflop_``; per
+      ``deactivation_``, ``appear_``, ``disappear_`` and ``flipflop_``; with
+      IHU the number of faces whose viscous, gravity or capillary donor changed
+      side, ``viscous_reversal``, ``gravity_reversal``, ``capillary_reversal``; per
       equation the normalized remainders ``E_face_upwind_``,
       ``E_face_mobility_``, ``E_face_state_``, ``E_face_smooth_``,
       ``E_acc_state_``, ``E_acc_smooth_``, their sums ``E_switch_`` (all but the
@@ -95,14 +130,14 @@ class DarcyFluxMonitor:
             raise NotImplementedError(
                 f"DarcyFluxMonitor supports engine_super_cpu and engine_super_gpu, not {name}"
             )
-        if getattr(engine, "flux_scheme", "ppu") != "ppu":
-            raise NotImplementedError(
-                "DarcyFluxMonitor rebuilds the PPU face fluxes (engine.flux_scheme 'ppu')"
-            )
-        if getattr(engine.params, "gravity_phase_presence", False):
-            raise NotImplementedError(
-                "DarcyFluxMonitor rebuilds the face density as the mean of the two cells"
-            )
+        self.scheme = getattr(engine, "flux_scheme", "ppu")
+        if self.scheme not in ("ppu", "ihu"):
+            raise NotImplementedError(f"unknown engine.flux_scheme {self.scheme!r}")
+        from darts.engines import sim_params
+
+        self.saturation_weights = (
+            engine.params.gravity_face_density == sim_params.grav_density_saturation
+        )
         if model.has_dfm_well:
             raise NotImplementedError("DarcyFluxMonitor does not support DFM wells")
         self.gpu = name.startswith("engine_super_gpu")
@@ -138,13 +173,26 @@ class DarcyFluxMonitor:
         spe = np.asarray(mesh.cell_spe)
         self.spe = spe[: self.nb] if physics.thermal and np.any(spe) else None
         self.permporo = bool(engine.params.enable_permporo)
+        # IHU faces: reservoir faces inside one property region (engine_super_cpu/gpu)
+        op_num = np.asarray(mesh.op_num)[: self.nb]
+        if self.scheme == "ihu":
+            if self.nph != 2:
+                raise NotImplementedError("IHU is two-phase")
+            self.fi = np.flatnonzero(self.res_face & (op_num[self.m] == op_num[self.p]))
+            self.ihu_gamma = float(engine.ihu_smoothing)
+            self.ihu_rho_ref = float(engine.ihu_reference_density)
+        else:
+            self.fi = np.zeros(0, np.intp)
+        self.is_ihu = np.zeros(self.m.size, bool)
+        self.is_ihu[self.fi] = True
+        # PPU faces: all faces, a slice (views, no copies), unless IHU takes some
+        self.pf = np.flatnonzero(~self.is_ihu) if self.fi.size else slice(None)
 
         if self.gpu:
             from darts.engines import index_vector, value_vector
 
             # per operator region: block indices, and compact state / output buffers
             # holding the blocks of the region only
-            op_num = np.asarray(mesh.op_num)[: self.nb]
             n_ops, nv = self.layout.N_OPS, self.nv
             self._regions = []
             for region, itor in enumerate(model.op_list):
@@ -179,6 +227,9 @@ class DarcyFluxMonitor:
             key: np.zeros((nf, self.nph), np.int64)
             for key in ("reversal", "activation", "deactivation")
         }
+        if self.scheme == "ihu":
+            for key in ("viscous_reversal", "gravity_reversal", "capillary_reversal"):
+                self.face_totals[key] = np.zeros(nf, np.int64)
         self.cell_totals = {
             key: np.zeros((self.nres, self.nph), np.int64)
             for key in ("appear", "disappear")
@@ -282,87 +333,265 @@ class DarcyFluxMonitor:
         return self._ov, self._od
 
     def _faces(self, X, ov):
-        """PPU Darcy fluxes out of ``block_m`` (``F``: n_faces, n_phases, n_eqs) as
-        engine_super_cpu assembles them, the upstream side (``up``, True:
-        ``block_m``) and the activity (``active``: nonzero upstream mobility) per
-        face and phase, and the factors of the flux that :meth:`_flux_change`
-        linearizes."""
-        lay, m, p, nph, ne = self.layout, self.m, self.p, self.nph, self.nv
+        """Darcy fluxes out of ``block_m`` (``F``: n_faces, n_phases, n_eqs) as
+        engine_super_cpu/gpu assembles them, the PPU upstream side (``up``, True:
+        ``block_m``, the sign of the phase potential on every face) and the
+        activity (``active``: nonzero upstream mobility, on IHU faces nonzero
+        phase flux) per face and phase, and the factors of the flux that
+        :meth:`_flux_change` linearizes: of the PPU faces (``self.pf``) and, under
+        ``ihu``, of the IHU faces (``self.fi``, :meth:`_ihu`)."""
+        lay, nph, ne = self.layout, self.nph, self.nv
         G = ov[:, lay.GRAV : lay.GRAV + nph]
         PC = ov[:, lay.PC : lay.PC + nph]
         LAM = ov[:, lay.LAMBDA : lay.LAMBDA + nph]
+        S = ov[:, lay.SAT : lay.SAT + nph]
         FL = ov[:, lay.FLUX : lay.FLUX + ne * nph].reshape(-1, nph, ne)
+        mult = np.ones(self.m.size)
+        if self.permporo:
+            r = self.res_face
+            Mm, Mp = ov[self.m[r], lay.MULT], ov[self.p[r], lay.MULT]
+            mult[r] = 2 * Mm * Mp / (Mm + Mp)
 
-        # phase potential difference seen from block_m, in the engine's order of operations
+        # PPU faces; phase potential difference seen from block_m, in the engine's order of operations
+        pf = self.pf
+        m, p, tran, grav = self.m[pf], self.p[pf], self.tran[pf], self.grav[pf]
+        w = _face_weights(self.saturation_weights, S[m], S[p], G[m], G[p])
         dphi = (
             (X[p, 0] - X[m, 0])[:, None]
-            + (G[m] + G[p]) / 2 * self.grav[:, None]
+            + _face_density(w, G[m], G[p]) * grav[:, None]
             - PC[p]
             + PC[m]
         )
         up = dphi < 0  # the phase leaves block_m
         lam = np.where(up, LAM[m], LAM[p])
-        q = self.tran[:, None] * lam * dphi
+        q = tran[:, None] * lam * dphi
         flu = np.where(up[..., None], FL[m], FL[p])
-        mult = np.ones(m.size)
-        if self.permporo:
-            r = self.res_face
-            Mm, Mp = ov[m[r], lay.MULT], ov[p[r], lay.MULT]
-            mult[r] = 2 * Mm * Mp / (Mm + Mp)
-        F = -(q * mult[:, None])[..., None] * flu
-        faces = {"F": F, "up": up, "active": lam > 0}
-        faces.update(dphi=dphi, lam=lam, q=q, flu=flu, mult=mult)
+        F = -(q * mult[pf][:, None])[..., None] * flu
+        ppu = dict(dphi=dphi, up=up, lam=lam, q=q, flu=flu, w=w)
         if self.spe is not None:
             # potential-energy flux of the energy equation (not scaled by the multiplier)
-            faces["Gu"] = np.where(up, G[m], G[p])
-            faces["su"] = np.where(up, self.spe[m][:, None], self.spe[p][:, None])
-            F[:, :, -1] -= q * faces["Gu"] * faces["su"]
+            ppu["Gu"] = np.where(up, G[m], G[p])
+            ppu["su"] = np.where(up, self.spe[m][:, None], self.spe[p][:, None])
+            F[:, :, -1] -= q * ppu["Gu"] * ppu["su"]
+        active = lam > 0
+        faces = {"ppu": ppu, "mult": mult}
+        if not self.fi.size:
+            faces.update(F=F, up=up, active=active)
+            return faces
+
+        # cell values of the IHU kernel, copied: on CPU ``ov`` is the engine's memory
+        P = {
+            "LAM": LAM.copy(),
+            "G": G.copy(),
+            "S": S.copy(),
+            "PC": PC.copy(),
+            "FL": FL.copy(),
+        }
+        if self.spe is not None:  # potential energy of the phase mass in the energy row
+            P["FL"][:, :, -1] += G * self.spe[:, None]
+        ihu = self._ihu(X, P)
+        nf = self.m.size
+        faces["F"] = np.empty((nf, nph, ne))
+        faces["up"] = np.empty((nf, nph), bool)
+        faces["active"] = np.empty((nf, nph), bool)
+        faces["F"][pf], faces["up"][pf], faces["active"][pf] = F, up, active
+        fi = self.fi
+        faces["F"][fi] = ihu["F"] * mult[fi, None, None]
+        faces["up"][fi] = ihu["pot"] > 0  # the PPU potential difference is -pot
+        faces["active"][fi] = ihu["active"]
+        faces.update(ihu=ihu, P=P)
         return faces
+
+    def _ihu(self, X, P):
+        """WA-HU TV fluxes of engines/src/ihu_flux.hpp out of ``block_m`` on the IHU
+        faces (``F``: n, 2, n_eqs, without the permeability multiplier) from the
+        cell values ``P`` of the operators, the donors and terms that decide its
+        switches, and the intermediate values :meth:`_ihu_change` linearizes.
+        Expressions follow the kernel's order of operations."""
+        f = self.fi
+        m, p = self.m[f], self.p[f]
+        T, g = self.tran[f], self.grav[f]
+        lm, lp = P["LAM"][m], P["LAM"][p]
+        w = _face_weights(
+            self.saturation_weights, P["S"][m], P["S"][p], P["G"][m], P["G"][p]
+        )
+        if w is None:
+            gp = g[:, None] * (P["G"][m] + P["G"][p]) / 2
+        else:
+            gp = g[:, None] * (w[0] * P["G"][m] + w[1] * P["G"][p]) / 2
+        cap = P["PC"][p] - P["PC"][m]
+        pot = (X[m, 0] - X[p, 0])[:, None] - gp + cap
+        scale = np.abs(g) * self.ihu_rho_ref
+        smooth = (scale > 0)[:, None]
+        sc = np.where(scale > 0, scale, 1.0)[:, None]
+        arg = self.ihu_gamma * pot / sc
+        beta = np.where(smooth, 0.5 + _INV_PI * np.arctan(arg), (pot >= 0) * 1.0)
+        lwa = beta * lm + (1 - beta) * lp
+        ut = T * lwa[:, 0] * pot[:, 0] + T * lwa[:, 1] * pot[:, 1]
+
+        # viscous part: both mobilities upstream of the total velocity
+        vm = ut >= 0
+        lv = np.where(vm[:, None], lm, lp)
+        sv = lv[:, 0] + lv[:, 1]
+        okv = sv > 0
+        svs = np.where(okv, sv, 1.0)[:, None]
+        qV = np.where(okv[:, None], lv / svs * ut[:, None], 0.0)
+
+        def exchange(fd):
+            # phase 0 from block_m and phase 1 from block_p when fd >= 0, else swapped
+            d0 = fd >= 0
+            l0 = np.where(d0, lm[:, 0], lp[:, 0])
+            l1 = np.where(d0, lp[:, 1], lm[:, 1])
+            s = l0 + l1
+            ok = s > 0
+            ex = np.where(ok, l0 * l1 / np.where(ok, s, 1.0), 0.0)
+            q0 = T * ex * fd
+            return dict(
+                d0=d0, l0=l0, l1=l1, s=s, ok=ok, ex=ex, fd=fd, q=np.stack([q0, -q0], 1)
+            )
+
+        gx = exchange(gp[:, 1] - gp[:, 0])
+        cx = exchange(cap[:, 0] - cap[:, 1])
+        FLm, FLp = P["FL"][m], P["FL"][p]
+        F = np.zeros((f.size, 2, FLm.shape[2]))
+        for q in (qV, gx["q"], cx["q"]):
+            F += q[..., None] * np.where((q >= 0)[..., None], FLm, FLp)
+        qnet = qV + gx["q"] + cx["q"]
+        return dict(
+            F=F,
+            vm=vm,
+            gm0=gx["d0"],
+            cm0=cx["d0"],
+            qV=qV,
+            exG=gx["ex"],
+            exC=cx["ex"],
+            qnet=qnet,
+            # the phase can cross the face: mobile at its viscous donor or in an exchange
+            active=(lv > 0) | (gx["ex"] > 0)[:, None] | (cx["ex"] > 0)[:, None],
+            pot=pot,
+            w=w,
+            lm=lm,
+            lp=lp,
+            smooth=smooth,
+            sc=sc,
+            arg=arg,
+            beta=beta,
+            lwa=lwa,
+            ut=ut,
+            lv=lv,
+            svs=svs,
+            okv=okv,
+            gx=gx,
+            cx=cx,
+            FLm=FLm,
+            FLp=FLp,
+        )
+
+    def _ihu_change(self, c, dX, dP):
+        """Change of the fluxes of :meth:`_ihu` (intermediates ``c``) that the
+        kernel's derivatives predict for the update ``dX`` and the cell changes
+        ``dP`` of the operators, at fixed donors."""
+        f = self.fi
+        m, p = self.m[f], self.p[f]
+        T, g = self.tran[f], self.grav[f]
+        dlm, dlp = dP["LAM"][m], dP["LAM"][p]
+        dgp = g[:, None] * _face_density_change(
+            c["w"], dP["G"][m], dP["G"][p], dP["S"][m], dP["S"][p]
+        )
+        dcap = dP["PC"][p] - dP["PC"][m]
+        dpot = (dX[m, 0] - dX[p, 0])[:, None] - dgp + dcap
+        dbeta = (
+            np.where(
+                c["smooth"],
+                _INV_PI * self.ihu_gamma / c["sc"] / (1 + c["arg"] * c["arg"]),
+                0.0,
+            )
+            * dpot
+        )
+        dlwa = c["beta"] * dlm + (1 - c["beta"]) * dlp + dbeta * (c["lm"] - c["lp"])
+        dut = (T[:, None] * (dlwa * c["pot"] + c["lwa"] * dpot)).sum(axis=1)
+        lv, svs, ut = c["lv"], c["svs"], c["ut"]
+        dlv = np.where(c["vm"][:, None], dlm, dlp)
+        dfr0 = (lv[:, 1] * dlv[:, 0] - lv[:, 0] * dlv[:, 1]) / svs[:, 0] ** 2
+        dqV = np.where(
+            c["okv"][:, None],
+            np.stack([dfr0, -dfr0], 1) * ut[:, None] + lv / svs * dut[:, None],
+            0.0,
+        )
+
+        def dexchange(x, dfd):
+            dl0 = np.where(x["d0"], dlm[:, 0], dlp[:, 0])
+            dl1 = np.where(x["d0"], dlp[:, 1], dlm[:, 1])
+            ss = np.where(x["ok"], x["s"], 1.0)
+            dex = np.where(
+                x["ok"], (x["l1"] ** 2 * dl0 + x["l0"] ** 2 * dl1) / (ss * ss), 0.0
+            )
+            dq0 = T * (dex * x["fd"] + x["ex"] * dfd)
+            return np.stack([dq0, -dq0], 1)
+
+        dqG = dexchange(c["gx"], dgp[:, 1] - dgp[:, 0])
+        dqC = dexchange(c["cx"], dcap[:, 0] - dcap[:, 1])
+        FLm, FLp = c["FLm"], c["FLp"]
+        dFLm, dFLp = dP["FL"][m], dP["FL"][p]
+        dF = np.zeros_like(FLm)
+        for q, dq in ((c["qV"], dqV), (c["gx"]["q"], dqG), (c["cx"]["q"], dqC)):
+            fm = (q >= 0)[..., None]
+            dF += dq[..., None] * np.where(fm, FLm, FLp) + q[..., None] * np.where(
+                fm, dFLm, dFLp
+            )
+        return dF
 
     def _flux_change(self, prev, dX):
         """Change of the face fluxes of :meth:`_faces` that their linearization at
         the previous iterate ``prev`` predicts for the update ``dX`` (the engine's
         flux Jacobian applied to ``dX``). The operator derivatives are contracted
         with ``dX`` per cell before they are gathered to the faces."""
-        m, p, up = self.m, self.p, prev["up"]
+        pp, pf = prev["ppu"], self.pf
+        m, p, up = self.m[pf], self.p[pf], pp["up"]
 
         def contract(name):  # (n_blocks, ..., n_vars) . (n_blocks, n_vars)
             return np.einsum("b...v,bv->b...", prev[name], dX)
 
-        dG, dPC, dLAM, dFL = (contract(k) for k in ("dG", "dPC", "dLAM", "dFL"))
+        dG, dPC, dLAM, dFL, dS = (
+            contract(k) for k in ("dG", "dPC", "dLAM", "dFL", "dS")
+        )
         ddphi = (
             (dX[p, 0] - dX[m, 0])[:, None]
-            + (dG[m] + dG[p]) / 2 * self.grav[:, None]
+            + _face_density_change(pp["w"], dG[m], dG[p], dS[m], dS[p])
+            * self.grav[pf][:, None]
             - dPC[p]
             + dPC[m]
         )
-        dq = self.tran[:, None] * (
-            prev["lam"] * ddphi + np.where(up, dLAM[m], dLAM[p]) * prev["dphi"]
+        dq = self.tran[pf][:, None] * (
+            pp["lam"] * ddphi + np.where(up, dLAM[m], dLAM[p]) * pp["dphi"]
         )
         dflu = np.where(up[..., None], dFL[m], dFL[p])
-        mult = prev["mult"][:, None]
-        dF = (
-            -(mult * dq)[..., None] * prev["flu"] - (mult * prev["q"])[..., None] * dflu
-        )
+        mult = prev["mult"][pf][:, None]
+        dFp = -(mult * dq)[..., None] * pp["flu"] - (mult * pp["q"])[..., None] * dflu
         if self.permporo:
             r, dM, M = self.res_face, contract("dM"), prev["M"]
-            Mm, Mp = M[m[r]], M[p[r]]
-            dmult = np.zeros(m.size)
-            dmult[r] = 2 * (Mp**2 * dM[m[r]] + Mm**2 * dM[p[r]]) / (Mm + Mp) ** 2
-            dF -= (prev["q"] * dmult[:, None])[..., None] * prev["flu"]
+            Mm, Mp = M[self.m[r]], M[self.p[r]]
+            dmult = np.zeros(self.m.size)
+            dmult[r] = (
+                2 * (Mp**2 * dM[self.m[r]] + Mm**2 * dM[self.p[r]]) / (Mm + Mp) ** 2
+            )
+            dFp -= (pp["q"] * dmult[pf][:, None])[..., None] * pp["flu"]
         if self.spe is not None:
             dGu = np.where(up, dG[m], dG[p])
-            dF[:, :, -1] -= (dq * prev["Gu"] + prev["q"] * dGu) * prev["su"]
+            dFp[:, :, -1] -= (dq * pp["Gu"] + pp["q"] * dGu) * pp["su"]
+        if not self.fi.size:
+            return dFp
+        dF = np.empty((self.m.size,) + dFp.shape[1:])
+        dF[pf] = dFp
+        fi = self.fi
+        dP = {"LAM": dLAM, "G": dG, "S": dS, "PC": dPC, "FL": dFL}
+        if self.spe is not None:
+            dP["FL"] = dFL.copy()
+            dP["FL"][:, :, -1] += dG * self.spe[:, None]
+        dF[fi] = prev["mult"][fi, None, None] * self._ihu_change(prev["ihu"], dX, dP)
+        if self.permporo:
+            dF[fi] += dmult[fi, None, None] * prev["ihu"]["F"]
         return dF
-
-    def _scatter(self, e):
-        """Cell residual of face values ``e`` (n_faces, n_eqs): + on ``block_m``, - on ``block_p``."""
-        out = np.empty((self.nb, e.shape[1]))
-        for c in range(e.shape[1]):
-            out[:, c] = np.bincount(self.m, e[:, c], self.nb) - np.bincount(
-                self.p, e[:, c], self.nb
-            )
-        return out
 
     def _normalizer(self, norm, pv_acc):
         """Per-equation norm of a cell residual as the engine's convergence check
@@ -409,6 +638,7 @@ class DarcyFluxMonitor:
             "dG": od[:, lay.GRAV : lay.GRAV + nph].copy(),
             "dPC": od[:, lay.PC : lay.PC + nph].copy(),
             "dLAM": od[:, lay.LAMBDA : lay.LAMBDA + nph].copy(),
+            "dS": od[:, lay.SAT : lay.SAT + nph].copy(),
             "dFL": od[:, lay.FLUX : lay.FLUX + nv * nph]
             .reshape(nb, nph, nv, nv)
             .copy(),
@@ -445,6 +675,23 @@ class DarcyFluxMonitor:
             deactivation = prev["active"] & ~active
             appear = present & ~prev["present"]
             disappear = prev["present"] & ~present
+            ihu_switches = {}
+            if self.fi.size:
+                # IHU faces switch for a phase where a donor of its viscous, gravity or
+                # capillary part changes side while that part flows, or where its flux
+                # changes sign
+                ih, ihp = faces["ihu"], prev["ihu"]
+                vis_phase = (ih["vm"] != ihp["vm"])[:, None] & (
+                    (ih["qV"] != 0) | (ihp["qV"] != 0)
+                )
+                vis = vis_phase.any(axis=1)
+                grv = (ih["gm0"] != ihp["gm0"]) & ((ih["exG"] > 0) | (ihp["exG"] > 0))
+                cap = (ih["cm0"] != ihp["cm0"]) & ((ih["exC"] > 0) | (ihp["exC"] > 0))
+                sign_change = np.sign(ih["qnet"]) * np.sign(ihp["qnet"]) < 0
+                reversal[self.fi] = sign_change | vis_phase | (grv | cap)[:, None]
+                ihu_switches = dict(
+                    viscous_reversal=vis, gravity_reversal=grv, capillary_reversal=cap
+                )
             self._flips += reversal
             self._count(
                 row,
@@ -456,29 +703,42 @@ class DarcyFluxMonitor:
                 disappear=disappear[:nres],
                 flipflop=self._flips >= 2,
             )
+            for name, flag in ihu_switches.items():
+                row[name] = int(np.count_nonzero(flag))
             if not self._probing:
                 self.face_totals["reversal"] += reversal
                 self.face_totals["activation"] += activation
                 self.face_totals["deactivation"] += deactivation
                 self.cell_totals["appear"] += appear[:nres]
                 self.cell_totals["disappear"] += disappear[:nres]
+                for name, flag in ihu_switches.items():
+                    self.face_totals[name][self.fi] += flag
 
-            # face classes, first match: reversal of a nonzero flux, activity change,
-            # phase-state change in either cell, smooth
+            # classes of the phase fluxes of every face, first match: reversal of that
+            # phase, change of its activity, phase-state change in either cell, smooth
             cell_switch = (appear | disappear).any(axis=1)
-            face_class = np.full(self.m.size, 3, np.int8)
-            face_class[cell_switch[self.m] | cell_switch[self.p]] = 2
-            face_class[(activation | deactivation).any(axis=1)] = 1
-            face_class[reversal.any(axis=1)] = 0
+            flux_class = np.full((self.m.size, nph), 3, np.int8)
+            flux_class[cell_switch[self.m] | cell_switch[self.p]] = 2
+            flux_class[activation | deactivation] = 1
+            flux_class[reversal] = 0
 
-            # Taylor remainder of the face fluxes along the applied update, as residual
-            e = dt * (faces["F"] - prev["F"] - self._flux_change(prev, dX)).sum(axis=1)
-            parts = {
-                name: self._scatter(np.where((face_class == c)[:, None], e, 0.0))
-                for c, name in enumerate(
-                    ("face_upwind", "face_mobility", "face_state", "face_smooth")
+            # Taylor remainder of the phase fluxes along the applied update, as residual,
+            # scattered per class in one pass
+            e = dt * (faces["F"] - prev["F"] - self._flux_change(prev, dX))
+            by_class = np.zeros((4 * nb, nv))
+            for j in range(nph):
+                k = flux_class[:, j].astype(np.intp) * nb
+                for c in range(nv):
+                    by_class[:, c] += np.bincount(k + self.m, e[:, j, c], 4 * nb)
+                    by_class[:, c] -= np.bincount(k + self.p, e[:, j, c], 4 * nb)
+            by_class = by_class.reshape(4, nb, nv)
+            parts = dict(
+                zip(
+                    ("face_upwind", "face_mobility", "face_state", "face_smooth"),
+                    by_class,
+                    strict=True,
                 )
-            }
+            )
             e_acc = self.pv[:, None] * (
                 acc - prev["acc"] - np.einsum("bcv,bv->bc", prev["dacc"], dX)
             )

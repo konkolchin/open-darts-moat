@@ -8,8 +8,10 @@
 #include <iostream>
 #include <iomanip>
 #include <assert.h>
+#include <stdexcept>
 
 #include "engine_super_gpu.hpp"
+#include "ihu_flux.hpp"
 #include "engine_super_adjoint.hpp"
 
 
@@ -31,6 +33,8 @@
  * @tparam PC_OP Index for capillary pressure operators.
  * @tparam MULT_OP Index for permeability multiplier due to permeability-porosity relationship.
  * @tparam LAMBDA_OP Index for phase mobility operators.
+ * @tparam SAT_OP Index for phase saturation operators.
+ * @tparam GRAV_DENS Face density of the gravity term (sim_params::gravity_face_density_t).
  *
  * @param[in] n_res_blocks Number of reservoir blocks.
  * @param[in] enable_permporo Flag to activate permeability multiplier due to permeability-porosity relationship.
@@ -48,7 +52,7 @@
  * @param[in] dt Time step size.
  */
 template <uint8_t NC, uint8_t NP, uint8_t NE, uint8_t N_VARS, uint8_t P_VAR, uint16_t N_OPS, uint16_t FLUX_OP,
-          uint16_t GRAV_OP, uint16_t PC_OP, uint16_t MULT_OP, uint16_t LAMBDA_OP>
+          uint16_t GRAV_OP, uint16_t PC_OP, uint16_t MULT_OP, uint16_t LAMBDA_OP, uint16_t SAT_OP, uint8_t GRAV_DENS>
 __global__ void
 reconstruct_velocities(const unsigned int n_res_blocks, const bool enable_permporo,
                       value_t *X, value_t *op_vals_arr, index_t *op_num, index_t *rows,
@@ -106,7 +110,11 @@ reconstruct_velocities(const unsigned int n_res_blocks, const bool enable_permpo
 
     for (uint8_t p = 0; p < NP; p++)
     {
-      avg_density = (op_vals_arr[i * N_OPS + GRAV_OP + p] + op_vals_arr[j * N_OPS + GRAV_OP + p]) * 0.5;
+      value_t c_i, c_j, e_i, e_j;
+      gravity_face_weights<GRAV_DENS>(op_vals_arr[i * N_OPS + SAT_OP + p], op_vals_arr[j * N_OPS + SAT_OP + p],
+                                      op_vals_arr[i * N_OPS + GRAV_OP + p], op_vals_arr[j * N_OPS + GRAV_OP + p],
+                                      c_i, c_j, e_i, e_j);
+      avg_density = (c_i * op_vals_arr[i * N_OPS + GRAV_OP + p] + c_j * op_vals_arr[j * N_OPS + GRAV_OP + p]) * 0.5;
       phase_p_diff = p_diff + avg_density * grav_coef[conn_idx] - op_vals_arr[j * N_OPS + PC_OP + p] + op_vals_arr[i * N_OPS + PC_OP + p];
 
       phase_flux = 0.0;
@@ -327,6 +335,8 @@ assemble_dispersion(const unsigned int n_res_blocks, value_t *X, value_t *RHS, v
  * @tparam TEMP_OP Index for temperature operators.
  * @tparam PRES_OP Index for pressure operators.
  * @tparam THERMAL Enable or disable thermal effects.
+ * @tparam GRAV_DENS Face density of the gravity term (sim_params::gravity_face_density_t).
+ * @tparam IHU Hybrid upwinding (ihu_flux.hpp) on the connections between reservoir cells of one property region.
  *
  * @param[in] n_blocks Total number of blocks.
  * @param[in] n_res_blocks Number of reservoir blocks.
@@ -351,6 +361,8 @@ assemble_dispersion(const unsigned int n_res_blocks, value_t *X, value_t *RHS, v
  * @param[in] RV Rock volume array.
  * @param[in] grav_coef Array of gravity coefficients.
  * @param[in] kin_fac Kinetic factor array.
+ * @param[in] ihu_conn_face Face of every connection in ihu_face_values, -1 for PPU (read with IHU only).
+ * @param[in] ihu_face_values Flux sums and derivatives of the IHU faces (ihu_face_kernel).
  */
 /**
  * @brief Sets flags[0] (flags[1]) when any reservoir block has a non-zero gradient (chi) operator or chi derivative
@@ -399,10 +411,43 @@ grad_operators_active_kernel(const unsigned int n_res_blocks, const value_t *op_
   }
 }
 
+/**
+ * @brief IHU flux of every IHU face (ihu_flux.hpp), one thread per face, positive from the smaller block index a to the
+ *        larger b: per face, the flux summed over the phases of every equation, then its derivatives with respect to
+ *        the variables of a and of b ([equation][variable] each).
+ */
+template <class Engine, uint8_t GRAV_DENS>
+__global__ void
+ihu_face_kernel(const index_t n_faces, const index_t *faces, const value_t *X, const value_t *op_vals_arr,
+                const value_t *op_ders_arr, const value_t *tran, const value_t *grav_coef, const value_t *cell_spe,
+                value_t gamma, value_t rho_ref, value_t *face_values)
+{
+  constexpr int NE = Engine::NE, NV = Engine::N_VARS, N_OPS = Engine::N_OPS;
+  const index_t f = blockIdx.x * blockDim.x + threadIdx.x;
+  if (f >= n_faces)
+    return;
+  const index_t c = faces[3 * f], a = faces[3 * f + 1], b = faces[3 * f + 2];
+  value_t flux[2][NE], der_a[NE][NV], der_b[NE][NV], volume_flux[2];
+  ihu_face_flux<Engine, GRAV_DENS>(&op_vals_arr[a * N_OPS], &op_vals_arr[b * N_OPS], &op_ders_arr[a * N_OPS * NV],
+                                   &op_ders_arr[b * N_OPS * NV], X[a * NV + Engine::P_VAR], X[b * NV + Engine::P_VAR],
+                                   tran[c], grav_coef[c], cell_spe[a], cell_spe[b], gamma, rho_ref, flux, der_a, der_b,
+                                   volume_flux);
+  value_t *r = face_values + f * NE * (2 * NV + 1);
+  for (int e = 0; e < NE; ++e)
+  {
+    r[e] = flux[0][e] + flux[1][e];
+    for (int v = 0; v < NV; ++v)
+    {
+      r[NE + e * NV + v] = der_a[e][v];
+      r[NE + (NE + e) * NV + v] = der_b[e][v];
+    }
+  }
+}
+
 template <uint8_t NC, uint8_t NP, uint8_t NE, uint8_t N_VARS, uint8_t P_VAR, uint8_t T_VAR, uint16_t N_OPS,
           uint16_t ACC_OP, uint16_t FLUX_OP, uint16_t DENS_OP, uint16_t UPSAT_OP, uint16_t GRAD_OP, uint16_t KIN_OP, uint16_t GRAV_OP,
           uint16_t PC_OP, uint16_t MULT_OP, uint16_t LAMBDA_OP, uint16_t SAT_OP, uint16_t ENTH_OP, uint16_t TEMP_OP, uint16_t PRES_OP,
-          bool THERMAL>
+          bool THERMAL, uint8_t GRAV_DENS, bool IHU>
 __global__ void
 assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n_res_blocks, const bool enable_permporo,
                                value_t phase_existence_tolerance,
@@ -411,7 +456,7 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
                                value_t *op_vals_arr, value_t *op_vals_arr_n, value_t *op_ders_arr,
                                value_t *tran, value_t *tranD, value_t *hcap, value_t *rock_cond, value_t *poro,
                                value_t *PV, value_t *RV, value_t *grav_coef, value_t *kin_fac, value_t *cell_spe,
-                               const int *grad_active)
+                               const int *grad_active, const index_t *ihu_conn_face, const value_t *ihu_face_values)
 {
   // Each matrix block row is processed by N_VARS * N_VARS threads
   // Memory access is coalesced for most data, while communications minimized
@@ -542,11 +587,39 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
     p_diff = X[j * N_VARS + P_VAR] - X[i * N_VARS + P_VAR];
 
     // [2] fill offdiagonal part + contribute to diagonal, only fluid part is considered in energy equation
+    // IHU inside a property region, the PPU flux on the other connections (see engine_super_cpu)
+    bool ppu_connection = true;
+    if constexpr (IHU)
+    {
+      const index_t face = ihu_conn_face[conn_idx];
+      if (face >= 0)
+      {
+        ppu_connection = false;
+        // the face values hold the flux from the smaller block index (ihu_face_kernel)
+        const value_t *r = ihu_face_values + face * NE * (2 * N_VARS + 1);
+        const bool first = i < j;
+        const value_t sign = first ? 1.0 : -1.0;
+        const value_t flux_sum = sign * r[c];
+        if (v == 0)
+          rhs += dt * trans_mult * flux_sum;
+        const value_t der_i = r[NE + ((first ? 0 : NE) + c) * N_VARS + v];
+        const value_t der_j = r[NE + ((first ? NE : 0) + c) * N_VARS + v];
+        jac_diag += dt * (trans_mult * sign * der_i + trans_mult_der_i * flux_sum);
+        jac_offd += dt * (trans_mult * sign * der_j + trans_mult_der_j * flux_sum);
+      }
+    }
+    if (ppu_connection)
+    { // PPU flux
     for (uint8_t p = 0; p < NP; p++)
     { // loop over number of phases for convective operator
 
-      // calculate gravity term for phase p
-      value_t avg_density = (op_vals_arr[i * N_OPS + GRAV_OP + p] + op_vals_arr[j * N_OPS + GRAV_OP + p]) / 2;
+      // calculate gravity term for phase p with the face density (c_i * rho_i + c_j * rho_j) / 2 of
+      // sim_params::gravity_face_density (gravity_face_weights in ihu_flux.hpp)
+      value_t c_i, c_j, e_i, e_j;
+      gravity_face_weights<GRAV_DENS>(op_vals_arr[i * N_OPS + SAT_OP + p], op_vals_arr[j * N_OPS + SAT_OP + p],
+                                      op_vals_arr[i * N_OPS + GRAV_OP + p], op_vals_arr[j * N_OPS + GRAV_OP + p],
+                                      c_i, c_j, e_i, e_j);
+      value_t avg_density = (c_i * op_vals_arr[i * N_OPS + GRAV_OP + p] + c_j * op_vals_arr[j * N_OPS + GRAV_OP + p]) / 2;
 
       // p = 1 means oil phase, it's reference phase. pw=po-pcow, pg=po-(-pcog).
       value_t phase_p_diff = p_diff + avg_density * grav_coef[conn_idx] - op_vals_arr[j * N_OPS + PC_OP + p] + op_vals_arr[i * N_OPS + PC_OP + p];
@@ -555,8 +628,13 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
       value_t grav_pc_der_i;
       value_t grav_pc_der_j;
 
-      grav_pc_der_i = (op_ders_arr[(i * N_OPS + GRAV_OP + p) * N_VARS + v]) * grav_coef[conn_idx] / 2 + op_ders_arr[(i * N_OPS + PC_OP + p) * N_VARS + v];
-      grav_pc_der_j = (op_ders_arr[(j * N_OPS + GRAV_OP + p) * N_VARS + v]) * grav_coef[conn_idx] / 2 - op_ders_arr[(j * N_OPS + PC_OP + p) * N_VARS + v];
+      grav_pc_der_i = (op_ders_arr[(i * N_OPS + GRAV_OP + p) * N_VARS + v]) * grav_coef[conn_idx] * c_i / 2 + op_ders_arr[(i * N_OPS + PC_OP + p) * N_VARS + v];
+      grav_pc_der_j = (op_ders_arr[(j * N_OPS + GRAV_OP + p) * N_VARS + v]) * grav_coef[conn_idx] * c_j / 2 - op_ders_arr[(j * N_OPS + PC_OP + p) * N_VARS + v];
+      if constexpr (GRAV_DENS == sim_params::GRAV_DENSITY_SATURATION)
+      {
+        grav_pc_der_i += e_i * op_ders_arr[(i * N_OPS + SAT_OP + p) * N_VARS + v] * grav_coef[conn_idx];
+        grav_pc_der_j += e_j * op_ders_arr[(j * N_OPS + SAT_OP + p) * N_VARS + v] * grav_coef[conn_idx];
+      }
 
       if (phase_p_diff < 0)
       {
@@ -645,6 +723,7 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
         }
       }
     } // end of loop over number of phases for convective operator with gravity and capillarity
+    } // PPU flux
 
     // [3] Additional diffusion code here:   (phi_p * S_p) * (rho_p * D_cp * Delta_x_cp)  or (phi_p * S_p) * (kappa_p * Delta_T)
     // Only if block connection is between reservoir and reservoir cells!
@@ -928,6 +1007,20 @@ int engine_super_gpu<NC, NP, THERMAL>::init(conn_mesh *mesh_, std::vector<ms_wel
                                             operator_set_gradient_evaluator_iface* thermal_var_etor_,
                                             sim_params *params_, timer_node *timer_)
 {
+  // the first IHU assembly maps the faces of this mesh
+  for (index_t **p : {&ihu_conn_face_d, &ihu_faces_d})
+    if (*p)
+    {
+      free_device_data(*p);
+      *p = nullptr;
+    }
+  if (ihu_face_values_d)
+  {
+    free_device_data(ihu_face_values_d);
+    ihu_face_values_d = nullptr;
+  }
+  ihu_faces_ready = false;
+
   // prepare dg_dx_n_temp for the adjoint method (mirrors engine_super_cpu::init;
   // must exist before init_base runs init_adjoint_base under opt_history_matching)
   if (opt_history_matching)
@@ -982,6 +1075,43 @@ int engine_super_gpu<NC, NP, THERMAL>::init(conn_mesh *mesh_, std::vector<ms_wel
 template <uint8_t NC, uint8_t NP, bool THERMAL>
 int engine_super_gpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::vector<value_t> &X, csr_matrix_base *jacobian, std::vector<value_t> &RHS)
 {
+  const bool use_ihu = flux_scheme == "ihu";
+  if (flux_scheme != "ppu" && !use_ihu)
+    throw std::invalid_argument("flux_scheme must be 'ppu' or 'ihu'");
+  if (use_ihu && (NP != 2 || mesh->has_dfm_well || opt_history_matching || !mesh->velocity_appr.empty()))
+    throw std::invalid_argument("IHU on the GPU supports two-phase flow without DFM wells, adjoints or velocity "
+                                "reconstruction");
+  if (use_ihu && (!std::isfinite(ihu_smoothing) || ihu_smoothing < 0
+      || !std::isfinite(ihu_reference_density) || ihu_reference_density <= 0))
+    throw std::invalid_argument("IHU requires finite nonnegative smoothing and positive reference density");
+  if (opt_history_matching && params->gravity_face_density != sim_params::GRAV_DENSITY_MEAN)
+    throw std::invalid_argument("The adjoint assembly supports the mean face density only");
+  if (use_ihu && !ihu_faces_ready) // the IHU faces of the static mesh
+  {
+    std::vector<index_t> conn_face, face_conn;
+    ihu_faces(mesh->block_m, mesh->block_p, mesh->op_num, mesh->n_res_blocks, conn_face, face_conn);
+    ihu_n_faces = static_cast<index_t>(face_conn.size());
+    std::vector<index_t> faces(3 * face_conn.size());
+    for (size_t f = 0; f < face_conn.size(); ++f)
+    {
+      faces[3 * f] = face_conn[f];
+      faces[3 * f + 1] = mesh->block_m[face_conn[f]];
+      faces[3 * f + 2] = mesh->block_p[face_conn[f]];
+    }
+    if (!conn_face.empty())
+    {
+      allocate_device_data(conn_face, &ihu_conn_face_d);
+      copy_data_to_device(conn_face, ihu_conn_face_d);
+    }
+    if (ihu_n_faces > 0)
+    {
+      allocate_device_data(faces, &ihu_faces_d);
+      copy_data_to_device(faces, ihu_faces_d);
+      allocate_device_data(&ihu_face_values_d, ihu_n_faces * NE * (2 * N_VARS + 1));
+    }
+    ihu_faces_ready = true;
+  }
+
   timer->node["jacobian assembly"].node["kernel"].start_gpu();
   //cudaMemset(jac_values_d(), 0, jac_rows_ptr()[mesh->n_blocks] * N_VARS_SQ * sizeof(double));
 
@@ -989,8 +1119,33 @@ int engine_super_gpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
   grad_operators_active_kernel<NC, NP, NE, N_VARS, N_OPS, GRAD_OP>
       KERNEL_1D(mesh->n_res_blocks, 1, 256)(mesh->n_res_blocks, op_vals_arr_d, op_ders_arr_d, grad_active_d);
 
-  assemble_jacobian_array_kernel<NC, NP, NE, N_VARS, P_VAR, T_VAR, N_OPS, ACC_OP, FLUX_OP, DENS_OP, UPSAT_OP, GRAD_OP, KIN_OP,
-                                 GRAV_OP, PC_OP, MULT_OP, LAMBDA_OP, SAT_OP, ENTH_OP, TEMP_OP, PRES_OP, THERMAL>
+  // sim_params::gravity_face_density and flux_scheme select the instantiation; a single phase is present wherever it
+  // flows, and IHU is compiled for two phases only
+  const bool saturation = params->gravity_face_density == sim_params::GRAV_DENSITY_SATURATION;
+  if constexpr (NP == 2)
+    if (use_ihu && ihu_n_faces > 0) // fluxes of the IHU faces, which the assembly kernel reads
+    {
+      using E = engine_super_gpu<NC, NP, THERMAL>;
+      auto face_kernel = saturation ? ihu_face_kernel<E, sim_params::GRAV_DENSITY_SATURATION>
+                                    : ihu_face_kernel<E, sim_params::GRAV_DENSITY_MEAN>;
+      face_kernel KERNEL_1D(ihu_n_faces, 1, 128)(ihu_n_faces, ihu_faces_d, X_d, op_vals_arr_d, op_ders_arr_d,
+                                                 mesh_tran_d, mesh_grav_coef_d, mesh_cell_spe_d, ihu_smoothing,
+                                                 ihu_reference_density, ihu_face_values_d);
+    }
+#define SUPER_GPU_ASSEMBLY_KERNEL(GRAV_DENS, IHU)                                                                     \
+  assemble_jacobian_array_kernel<NC, NP, NE, N_VARS, P_VAR, T_VAR, N_OPS, ACC_OP, FLUX_OP, DENS_OP, UPSAT_OP, GRAD_OP,  \
+                                 KIN_OP, GRAV_OP, PC_OP, MULT_OP, LAMBDA_OP, SAT_OP, ENTH_OP, TEMP_OP, PRES_OP,       \
+                                 THERMAL, GRAV_DENS, IHU>
+  auto assemble_kernel = SUPER_GPU_ASSEMBLY_KERNEL(sim_params::GRAV_DENSITY_MEAN, false);
+  if constexpr (NP == 2)
+    if (use_ihu)
+      assemble_kernel = saturation ? SUPER_GPU_ASSEMBLY_KERNEL(sim_params::GRAV_DENSITY_SATURATION, true)
+                                   : SUPER_GPU_ASSEMBLY_KERNEL(sim_params::GRAV_DENSITY_MEAN, true);
+  if constexpr (NP > 1)
+    if (!use_ihu && saturation)
+      assemble_kernel = SUPER_GPU_ASSEMBLY_KERNEL(sim_params::GRAV_DENSITY_SATURATION, false);
+#undef SUPER_GPU_ASSEMBLY_KERNEL
+  assemble_kernel
       KERNEL_1D(mesh->n_blocks, N_VARS * N_VARS, 64)(mesh->n_blocks, mesh->n_res_blocks, params->enable_permporo,
                                                      params->phase_existence_tolerance,
                                                      dt, X_d, RHS_d,
@@ -998,7 +1153,7 @@ int engine_super_gpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                                                      op_vals_arr_d, op_vals_arr_n_d, op_ders_arr_d,
                                                      mesh_tran_d, mesh_tranD_d, mesh_hcap_d, mesh_rcond_d, mesh_poro_d,
                                                      PV_d, RV_d, mesh_grav_coef_d, mesh_kin_factor_d, mesh_cell_spe_d,
-                                                     grad_active_d);
+                                                     grad_active_d, ihu_conn_face_d, ihu_face_values_d);
 
   if (!mesh->velocity_appr.empty()) // reconstruction of phase velocities
   {
@@ -1008,7 +1163,13 @@ int engine_super_gpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
       exit(-1);
     }
 
-    reconstruct_velocities<NC, NP, NE, N_VARS, P_VAR, N_OPS, FLUX_OP, GRAV_OP, PC_OP, MULT_OP, LAMBDA_OP>
+    auto velocity_kernel = reconstruct_velocities<NC, NP, NE, N_VARS, P_VAR, N_OPS, FLUX_OP, GRAV_OP, PC_OP, MULT_OP,
+                                                  LAMBDA_OP, SAT_OP, sim_params::GRAV_DENSITY_MEAN>;
+    if constexpr (NP > 1)
+      if (saturation)
+        velocity_kernel = reconstruct_velocities<NC, NP, NE, N_VARS, P_VAR, N_OPS, FLUX_OP, GRAV_OP, PC_OP, MULT_OP,
+                                                 LAMBDA_OP, SAT_OP, sim_params::GRAV_DENSITY_SATURATION>;
+    velocity_kernel
         KERNEL_1D(mesh->n_res_blocks, 1, 64)(mesh->n_res_blocks, params->enable_permporo,
                                         X_d, op_vals_arr_d, mesh_op_num_d, jac_rows_ptr_d(),
                                         jac_cols_ind_d(), mesh_tran_d, mesh_grav_coef_d,

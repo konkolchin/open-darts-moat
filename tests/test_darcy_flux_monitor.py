@@ -2,7 +2,8 @@
 
 The column has no wells, kinetics or diffusion, so the rebuilt Darcy fluxes and
 the accumulation account for the whole Taylor remainder of the residual that
-the assembled Jacobian gives.
+the assembled Jacobian gives, for the PPU and IHU flux schemes and every face
+density of the gravity term.
 """
 
 import copy
@@ -25,18 +26,26 @@ RUN = dict(
 )
 
 
-@pytest.fixture
-def column(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+def make_column(tmp_path, density=None, scheme="ppu"):
+    """140 m gas column (above the seal capacity, so gas enters the seal) under 40 m of seal."""
     spec = importlib.util.spec_from_file_location("gravity_column_model", COLUMN)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     model = module.Model(14, 4, dz=10.0)
+    if density is not None:
+        model.params.gravity_face_density = density
     model.init(discr_type="tpfa", platform="cpu", verbose=False)
+    model.physics.engine.flux_scheme = scheme
     model.set_output(
         output_folder=str(tmp_path / "output"), save_initial=False, verbose=False
     )
     return model
+
+
+@pytest.fixture
+def column(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    return make_column(tmp_path)
 
 
 def test_fluxes_residuals_and_remainder_closure(column):
@@ -102,3 +111,31 @@ def test_probe_restores_the_state_and_detach_the_solver(column):
     )
     column.run(30.0, **RUN)
     assert len(monitor.iterations()) == rows
+
+
+@pytest.mark.parametrize("density", ["mean", "saturation"])
+@pytest.mark.parametrize("scheme", ["ppu", "ihu"])
+def test_flux_schemes_and_face_densities(tmp_path, monkeypatch, scheme, density):
+    from darts.engines import sim_params
+
+    monkeypatch.chdir(tmp_path)
+    column = make_column(
+        tmp_path, getattr(sim_params, f"grav_density_{density}"), scheme
+    )
+    engine, mesh = column.physics.engine, column.reservoir.mesh
+    engine.enable_flux_output()
+    monitor = DarcyFluxMonitor(column)
+    # IHU inside the sand and inside the seal, PPU on the sand/seal interface
+    assert monitor.fi.size == (monitor.m.size - 1 if scheme == "ihu" else 0)
+    column.run(60.0, **RUN)
+    iterations = monitor.iterations()
+    assert column.cell_properties()["mass_gas"][column.seal].sum() > 100.0
+
+    once = np.flatnonzero(np.asarray(mesh.block_m) < np.asarray(mesh.block_p))
+    engine_flux = np.asarray(engine.darcy_fluxes).reshape(-1, monitor.nph, 2)[once]
+    np.testing.assert_allclose(
+        monitor.face_fluxes(), engine_flux, atol=1e-11 * np.abs(engine_flux).max()
+    )
+    total = iterations[[f"E_total_{eq}" for eq in monitor.equations]].to_numpy()
+    other = iterations[[f"E_other_{eq}" for eq in monitor.equations]].to_numpy()
+    assert np.nanmax(np.abs(other)) < 1e-7 * np.nanmax(total)

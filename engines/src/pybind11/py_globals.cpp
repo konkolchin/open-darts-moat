@@ -125,6 +125,9 @@ void pybind_globals(py::module &m)
         "[n_vars-1, 0, .., n_vars-2]. Combines with schur_elim_count (pairs in the original numbering).")
     .def_readwrite("finalize_mpi", &sim_params::finalize_mpi)
     .def_readwrite("phase_existence_tolerance", &sim_params::phase_existence_tolerance)
+    .def_readwrite("gravity_face_density", &sim_params::gravity_face_density,
+        "Face density of a phase in the gravity term of engine_super_cpu/gpu: grav_density_mean (default) - mean of "
+        "the two cells; grav_density_saturation - saturation-weighted mean (Bosma et al., CMAME 2022, Eq. 14)")
     .def_readwrite("linear_print_level", &sim_params::linear_print_level);
 
 
@@ -166,6 +169,12 @@ void pybind_globals(py::module &m)
     .value("L1", sim_params::nonlinear_norm_t::L1)
     .value("L2", sim_params::nonlinear_norm_t::L2)
     .value("LINF", sim_params::nonlinear_norm_t::LINF)
+    .export_values();
+
+  py::enum_<sim_params::gravity_face_density_t>(sim_params, "gravity_face_density_t",
+                                                "Face densities of a phase in the gravity term of the super engines")
+    .value("grav_density_mean", sim_params::gravity_face_density_t::GRAV_DENSITY_MEAN)
+    .value("grav_density_saturation", sim_params::gravity_face_density_t::GRAV_DENSITY_SATURATION)
     .export_values();
 
   // HYPRE MGR strategy constants exposed on sim_params for Python-side solver setup.

@@ -1,6 +1,7 @@
 #ifndef D240CA8D_F200_4D4A_9312_42994D1DFBC7
 #define D240CA8D_F200_4D4A_9312_42994D1DFBC7
 
+#include <string>
 #include <vector>
 #include <array>
 #include <fstream>
@@ -86,12 +87,22 @@ public:
     free_device_data(dg_dx_n_temp_values_d);
     free_device_data(dg_dT_general_values_d);
     free_device_data(conn_index_to_one_way_d);
+    // ... and the IHU face data (flux_scheme "ihu" only)
+    free_device_data(ihu_conn_face_d);
+    free_device_data(ihu_faces_d);
+    free_device_data(ihu_face_values_d);
   }
 
   uint8_t get_n_vars() const override { return N_VARS; };
   uint16_t get_n_ops() const override { return N_OPS; };
   uint8_t get_n_comps() const override { return NC; };
   uint8_t get_z_var_idx() const override { return Z_VAR; };
+
+  // IHU (ihu_flux.hpp) affects connections between reservoir cells of one property region; connections between
+  // regions and well connections retain PPU.
+  std::string flux_scheme = "ppu";
+  value_t ihu_smoothing = 2.0;
+  value_t ihu_reference_density = 1000.0; // kg/m3; fixed normalization, not a gravity density
 
   engine_super_gpu()
   {
@@ -139,6 +150,13 @@ public:
   value_t *dg_dx_n_temp_values_d = nullptr; // [(n_conns+n_blocks)*N_VARS^2] block values of dg/dx^n
   value_t *dg_dT_general_values_d = nullptr; // [n_conns*N_VARS] scalar values of dg/dT
   index_t *conn_index_to_one_way_d = nullptr; // [n_conns] connection -> one-way (interface) index
+
+  // IHU faces (ihu_faces in ihu_flux.hpp), set up at the first IHU assembly
+  bool ihu_faces_ready = false;
+  index_t ihu_n_faces = 0;
+  index_t *ihu_conn_face_d = nullptr;   // [n_conns] face of every connection, -1: PPU
+  index_t *ihu_faces_d = nullptr;       // [3 * n_faces] connection, smaller and larger block of every face
+  value_t *ihu_face_values_d = nullptr; // [n_faces * NE * (2 * N_VARS + 1)] ihu_face_kernel results
 };
 
 #include "engine_super_gpu.tpp"

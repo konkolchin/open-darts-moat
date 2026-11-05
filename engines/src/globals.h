@@ -104,6 +104,13 @@ public:
     LINF
   };
 
+  // face density of a phase in the gravity term of engine_super_cpu/gpu
+  enum gravity_face_density_t
+  {
+    GRAV_DENSITY_MEAN = 0,  // mean of the two cells
+    GRAV_DENSITY_SATURATION // saturation-weighted mean (Bosma et al., CMAME 2022, Eq. 14)
+  };
+
   sim_params()
   {
     // set default params
@@ -129,6 +136,7 @@ public:
     finalize_mpi = 1;
 
     phase_existence_tolerance = 1.e-6;
+    gravity_face_density = GRAV_DENSITY_MEAN;
   }
 
   index_t max_i_linear;     // maximum number of linear iterations
@@ -187,6 +195,7 @@ public:
   index_t finalize_mpi;         // flag to run MPI_Finalize in relevant solvers (required for multiple model run)
 
   value_t phase_existence_tolerance;    // tolerance defining presence of phase in a cell
+  gravity_face_density_t gravity_face_density; // face density of a phase in the gravity term of engine_super_cpu/gpu
 };
 
 class linear_solver_params
