@@ -88,6 +88,7 @@ target_link_libraries(engines
     opendarts_compiler_flags
     engines_global
     engines_wells
+    engines_pipes
     engines_build_info
     engines_engines
     engines_mechanics

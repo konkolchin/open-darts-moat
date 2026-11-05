@@ -10,6 +10,7 @@ configure_file(${CMAKE_CURRENT_SOURCE_DIR}/engines_build_info.cpp.in ${CMAKE_CUR
 # - mech
 # - conn_mesh
 # - wells (including stream)
+# - pipes
 # - engines
 # - python_interface
 
@@ -409,6 +410,53 @@ install(TARGETS engines_engines
 #         DESTINATION include
 #         COMPONENT header_files
 #         FILES_MATCHING PATTERN "*.hpp")
+# ------------------------------------------------------------------------------
+
+
+# --- Build engines_pipes ------------------------------------------------------
+set(OD_ENGINES_PIPE_SRC_FILES
+  ${CMAKE_CURRENT_SOURCE_DIR}/pipe_correlations.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/pipe_equipment.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/pipe_heat_transfer.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/pipe_kernels.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/pipe_linear_ipr.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/pipe_runtime.cpp
+)
+
+set(OD_ENGINES_PIPE_HEADER_FILES
+  ${CMAKE_CURRENT_SOURCE_DIR}/pipe_correlations.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/pipe_equipment.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/pipe_heat_transfer.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/pipe_kernels.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/pipe_linear_ipr.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/pipe_runtime.h
+)
+
+set(OD_ENGINES_PIPE_INLINE_FILES
+  ${CMAKE_CURRENT_SOURCE_DIR}/pipe_correlations.inl
+  ${CMAKE_CURRENT_SOURCE_DIR}/pipe_heat_transfer.inl
+  ${CMAKE_CURRENT_SOURCE_DIR}/pipe_kernels.inl
+)
+
+add_library(engines_pipes OBJECT
+  ${OD_ENGINES_PIPE_SRC_FILES}
+  ${OD_ENGINES_PIPE_HEADER_FILES}
+  ${OD_ENGINES_PIPE_INLINE_FILES}
+)
+set_target_properties(engines_pipes PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+target_link_libraries(engines_pipes PUBLIC opendarts_compiler_flags)
+target_include_directories(engines_pipes PUBLIC
+  ${INTERPOLATION_INCLUDE_DIRS}
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
+  $<INSTALL_INTERFACE:include>
+)
+
+source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR}/.. FILES
+  ${OD_ENGINES_PIPE_SRC_FILES}
+  ${OD_ENGINES_PIPE_HEADER_FILES}
+  ${OD_ENGINES_PIPE_INLINE_FILES}
+)
 # ------------------------------------------------------------------------------
 
 
