@@ -6,7 +6,7 @@ self-sharpening shock; the slower temperature front is a nearly linear wave.
 
 Run one case and store its fields (.npz) and statistics (.json) with::
 
-    python quarter_five_spot.py --mesh wedge --n 64 --flux mpfa --scheme weno2 --layers --out results
+    python quarter_five_spot.py --mesh wedge --n 64 --flux mpfa --scheme weno2 --time bdf2 --layers --out results
 """
 
 import argparse
@@ -24,6 +24,7 @@ from darts.engines import (
 )
 from model import Model
 
+from darts.discretization import FLOW_TIME
 from darts.nonlinear_solvers import NewtonSolver
 
 L, H = 1000.0, 10.0  # side and thickness [m] set in meshes/*.geo
@@ -119,6 +120,7 @@ class QuarterFiveSpot(Model):
 
 def run_case(args):
     tag = f"{args.mesh}_{args.n}_{'layers' if args.layers else 'homog'}_{args.flux}_{args.scheme}"
+    tag += "_bdf2" * (args.time == "bdf2")
     os.makedirs(args.out, exist_ok=True)
     workdir = os.path.abspath(os.path.join(args.out, tag))
     os.makedirs(workdir, exist_ok=True)
@@ -129,6 +131,7 @@ def run_case(args):
 
     t0 = time.time()
     m = QuarterFiveSpot(mesh_file, args.flux, args.scheme, args.layers, n_steps=2 * args.n)
+    m.discretization.time.flow = FLOW_TIME[args.time]()
     m.init()
     m.set_output()
     t_init = time.time() - t0
@@ -154,6 +157,7 @@ def run_case(args):
         layers=args.layers,
         flux=args.flux,
         scheme=args.scheme,
+        time=args.time,
         threads=args.threads,
         cells=int(m.reservoir.discr_mesh.n_cells),
         nnz=len(engine.jac_cols),
@@ -185,6 +189,7 @@ if __name__ == "__main__":
     parser.add_argument("--n", type=int, default=32)
     parser.add_argument("--flux", choices=("tpfa", "mpfa"), default="mpfa")
     parser.add_argument("--scheme", choices=("spu", "weno2"), default="spu")
+    parser.add_argument("--time", choices=tuple(FLOW_TIME), default="backward_euler")
     parser.add_argument("--layers", action="store_true", help="rotated anisotropic bands; else isotropic")
     parser.add_argument("--out", default="results")
     parser.add_argument("--threads", type=int, default=1)

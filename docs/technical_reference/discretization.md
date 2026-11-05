@@ -91,7 +91,7 @@ expensive setup, listing every problem at once; defaults pass on every engine.
 | `DFM wells` | yes |  |  |  |  |
 | `mechanics` |  |  |  | yes | yes |
 | `contact.solver` |  |  |  |  | yes |
-| `time.flow=bdf2` | yes |  |  |  |  |
+| `time.flow=bdf2` | yes |  | yes |  |  |
 
 Besides the table, `init()` checks that the reservoir's connection list matches the flux
 family, `THMCModel` checks that the physics, the reservoir and the spec name the same
@@ -103,7 +103,7 @@ friction and no radiation damping).
 ## Time integration of the flow equations
 
 `time.flow = BDF2()` integrates the mass and energy balances with the variable-step,
-second-order backward differentiation formula on the TPFA CPU engine. With
+second-order backward differentiation formula on the TPFA and MPFA CPU engines. With
 `w = dt_n/dt_{n-1}` it is backward Euler with fluxes and sources multiplied by
 `dt (1+w)/(1+2w)` plus a residual term `-w^2/(1+2w) (A^n - A^{n-1})` of the accumulations
 of the two previous levels, so the Jacobian keeps its structure.
@@ -114,7 +114,7 @@ of the two previous levels, so the Jacobian keeps its structure.
   the zero-stability bound 1 + sqrt(2).
 - After a discontinuity such as a change of well controls, a driver can set
   `engine.time_history_valid = False` to take one backward Euler step.
-- Not available with MPFA, the GPU and the mechanics engines, with the adjoint, or with DFM
+- Not available with the GPU and the mechanics engines, with the adjoint, or with DFM
   wells. An `apply_rhs_flux()` override that multiplies by `dt` must multiply by
   `engine.flux_dt` instead and set `rhs_flux_dt_is_multiplier = True`.
 - BDF2 is not monotone: a sharp front can overshoot. The well volumes in `time_data` are

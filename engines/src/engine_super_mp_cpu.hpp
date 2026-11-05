@@ -123,7 +123,8 @@ public:
   std::vector<value_t> fluxes;
 
   int assemble_jacobian_array(value_t dt, std::vector<value_t> &X, csr_matrix_base *jacobian, std::vector<value_t> &RHS);
-
+  bool supports_bdf2() const override { return true; }
+  void compute_accumulation_increment() override;
 
   int assemble_linear_system(value_t deltat);
   //double calc_newton_residual();

@@ -1,6 +1,6 @@
-"""Variable-step BDF2 (model.discretization.time.flow = BDF2()) on engine_super_cpu: second
-order in time where backward Euler is first order, the backward Euler start-up and step-ratio
-fallback, and the engines that reject it."""
+"""Variable-step BDF2 (model.discretization.time.flow = BDF2()) on the TPFA and MPFA CPU engines:
+second order in time where backward Euler is first order, the backward Euler start-up and
+step-ratio fallback, and the engines that reject it."""
 
 import numpy as np
 import pytest
@@ -136,10 +136,37 @@ def test_order_falls_back_to_backward_euler(tmp_path):
     assert e.time_order == 1 and e.flux_dt == 0.01
 
 
-def test_only_the_tpfa_cpu_engine_accepts_it():
-    for engine in (E.engine_super_mp_cpu2_2(), E.engine_super_elastic_cpu1_2()):
+def test_only_the_cpu_flow_engines_accept_it():
+    for engine in (E.engine_super_elastic_cpu1_2(), E.engine_pm_cpu()):
         with pytest.raises(ValueError, match='not implemented by this engine'):
             engine.use_bdf2 = True
-    e = E.engine_super_cpu1_1()
-    e.use_bdf2 = True
-    assert e.use_bdf2 and e.bdf2_max_step_ratio == 1.5
+    for e in (E.engine_super_cpu1_1(), E.engine_super_mp_cpu2_2()):
+        e.use_bdf2 = True
+        assert e.use_bdf2 and e.bdf2_max_step_ratio == 1.5
+
+
+def test_mpfa_engine_reproduces_the_tpfa_engine(
+    quarter_five_spot, tmp_path, monkeypatch
+):
+    """On isotropic hexahedra both flux families assemble the same thermal two-phase equations,
+    so the MPFA engine under BDF2 must reproduce the TPFA engine checked above."""
+    monkeypatch.chdir(tmp_path)
+    mesh = quarter_five_spot.generate_mesh('hex', 8, str(tmp_path))
+    fields = {}
+    for flux, scheme in (('tpfa', BDF2()), ('mpfa', BDF2()), ('mpfa', BackwardEuler())):
+        m = quarter_five_spot.QuarterFiveSpot(
+            mesh, flux, 'spu', layers=False, n_steps=16, runtime=500.0
+        )
+        m.discretization.time.flow = scheme
+        m.init()
+        m.set_output(output_folder=str(tmp_path / f'{flux}_{scheme.NAME}'), verbose=0)
+        m.run(m.runtime, verbose=False)
+        assert m.physics.engine.time_order == (2 if scheme.NAME == 'bdf2' else 1)
+        fields[flux, scheme.NAME] = np.array(m.fields())
+    # pressure [bar], water saturation, temperature [K]; BDF2 moves them by 0.3, 0.03 and 0.3
+    np.testing.assert_allclose(
+        fields['mpfa', 'bdf2'], fields['tpfa', 'bdf2'], rtol=0, atol=1e-5
+    )
+    assert (
+        np.abs(fields['mpfa', 'bdf2'] - fields['mpfa', 'backward_euler']).max() > 1e-2
+    )

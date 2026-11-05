@@ -1,4 +1,5 @@
-"""Shared fixtures for the pure-Python nonlinear-solver unit tests.
+"""Shared fixtures: fakes for the pure-Python nonlinear-solver unit tests, and the quarter
+five-spot model module of models/2ph_do_thermal_mpfa.
 
 The nonlinear driver (``darts.nonlinear_solvers``) only lazily imports the
 compiled ``darts.engines`` (for the residual-norm/chop enum constants synced in
@@ -7,7 +8,10 @@ compiled ``darts.engines`` (for the residual-norm/chop enum constants synced in
 linear-solve return codes -- no compiled simulator needed for the control flow.
 """
 
+import importlib
+import sys
 from collections import defaultdict
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -239,3 +243,18 @@ def make_mechanics():
         return solver, model, engine, log
 
     return _make
+
+
+@pytest.fixture
+def quarter_five_spot(monkeypatch):
+    """models/2ph_do_thermal_mpfa/quarter_five_spot.py. The model imports its siblings by bare
+    name: other models' modules of the same name must not be picked up, and these must not
+    outlive the test."""
+    siblings = ("quarter_five_spot", "model", "reservoir")
+    for name in siblings:
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    folder = Path(__file__).parents[1] / "models" / "2ph_do_thermal_mpfa"
+    monkeypatch.syspath_prepend(str(folder))
+    yield importlib.import_module("quarter_five_spot")
+    for name in siblings:
+        sys.modules.pop(name, None)

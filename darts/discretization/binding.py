@@ -447,7 +447,7 @@ SUPPORT = {
     'DFM wells': ('tpfa_cpu',),
     'mechanics': ('elastic', 'pm'),
     'contact.solver': ('pm',),
-    'time.flow=bdf2': ('tpfa_cpu',),
+    'time.flow=bdf2': ('tpfa_cpu', 'mpfa_cpu'),
 }
 
 

@@ -1,6 +1,4 @@
-import importlib
 import importlib.util
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -75,20 +73,6 @@ def test_weno_jacobian_matches_finite_difference():
         # that the test exercised an expanded WENO dependency rather than only SPU.
         remote_slice = analytic[remote_row * n_vars : (remote_row + 1) * n_vars]
         assert np.linalg.norm(remote_slice, ord=np.inf) > 1.0e-8
-
-
-@pytest.fixture
-def quarter_five_spot(monkeypatch):
-    # The model imports its siblings by bare name: other models' modules of the same
-    # name must not be picked up, and these must not outlive the test
-    siblings = ("quarter_five_spot", "model", "reservoir")
-    for name in siblings:
-        monkeypatch.delitem(sys.modules, name, raising=False)
-    folder = Path(__file__).parents[1] / "models" / "2ph_do_thermal_mpfa"
-    monkeypatch.syspath_prepend(str(folder))
-    yield importlib.import_module("quarter_five_spot")
-    for name in siblings:
-        sys.modules.pop(name, None)
 
 
 @pytest.mark.parametrize("flux", ["tpfa", "mpfa"])

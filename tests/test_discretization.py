@@ -320,7 +320,7 @@ GOLDEN = {
     'DFM wells': 'YNNNNN',
     'mechanics': 'NNNYYN',
     'contact.solver': 'NNNNYN',
-    'time.flow=bdf2': 'YNNNNN',
+    'time.flow=bdf2': 'YNYNNN',
 }
 
 
@@ -347,14 +347,18 @@ def test_check_follows_the_golden_matrix(fam, request_key):
         assert len(err) == 1 and request_key.split('=')[0] in err[0]
 
 
-def test_isothermal_potential_energy_only_warns_and_bdf2_on_tpfa_cpu():
+def test_isothermal_potential_energy_only_warns_and_bdf2_on_cpu_flow_engines():
     m = model('engine_super_cpu2_2', thermal=False)
     m.discretization.terms.potential_energy_gravity = 9.80665
     B.resolve(m, None, 'cpu')
     with pytest.warns(UserWarning, match='no effect without an energy equation'):
         B.setup(m)
     assert m.reservoir.grav_acceleration_for_spe == 9.80665
-    for name, ok in (('engine_super_cpu2_2', True), ('engine_super_mp_cpu2_2', False)):
+    for name, ok in (
+        ('engine_super_cpu2_2', True),
+        ('engine_super_mp_cpu2_2', True),
+        ('engine_super_gpu2_2', False),
+    ):
         m = model(name)
         m.discretization.time.flow = BDF2()
         assert (B.check(m, B.effective(m)) == []) is ok
@@ -736,7 +740,7 @@ def test_bdf2_binding_freezes_the_scheme_and_follows_the_ratio():
     m.discretization.time.flow = BackwardEuler()
     with pytest.raises(ValueError, match=r'which engine.init\(\) used'):
         B.sync(m)
-    m = model('engine_super_mp_cpu2_2')  # unsupported: reported, nothing written
+    m = model('engine_super_gpu2_2')  # unsupported: reported, nothing written
     m.discretization.time.flow = BDF2()
     with pytest.raises(UnsupportedApproximationError, match='time.flow=bdf2'):
         init(m)
