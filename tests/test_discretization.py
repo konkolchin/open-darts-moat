@@ -14,6 +14,7 @@ E = pytest.importorskip("darts.engines")
 
 from darts.discretization import (  # noqa: E402
     BDF2,
+    MOOD,
     MPFA,
     NATIVE,
     SPU,
@@ -46,6 +47,9 @@ def engine(name, **attrs):
             dispersivity=[],
             use_bdf2=False,
             bdf2_max_step_ratio=1.5,
+            mood=False,
+            mood_tolerance=1e-3,
+            mood_max_passes=10,
             **attrs,
         ),
     )()
@@ -98,6 +102,9 @@ def test_native_values_match_fresh_objects():
     assert e.is_fickian_energy_transport_on is NATIVE['terms.fickian_energy_transport']
     assert B.TIME[3](e.use_bdf2) == NATIVE['time.flow']
     assert e.bdf2_max_step_ratio == NATIVE['time.flow.max_step_ratio']
+    assert B.LIMIT[3](e.mood) == NATIVE['limiter']
+    for attr, path, _, from_cpp in B.MOOD_PAIRS:
+        assert from_cpp(getattr(e, attr)) == NATIVE[path]
     assert (
         inspect.signature(PhysicsBase.init_physics).parameters['discr_type'].default
         == NATIVE['flux']
@@ -304,6 +311,7 @@ REQUEST = {
         setattr(m.reservoir, 'contacts', [object()]),
     ),
     'time.flow=bdf2': lambda m: setattr(m.discretization.time, 'flow', BDF2()),
+    'limiter=mood': lambda m: setattr(m.discretization, 'limiter', MOOD()),
 }
 #                                          tpfa_cpu tpfa_gpu mpfa_cpu elastic pm other
 GOLDEN = {
@@ -321,6 +329,7 @@ GOLDEN = {
     'mechanics': 'NNNYYN',
     'contact.solver': 'NNNNYN',
     'time.flow=bdf2': 'YNYNNN',
+    'limiter=mood': 'NNYNNN',
 }
 
 

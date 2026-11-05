@@ -293,6 +293,8 @@ class SolverStats:
         # timestep attempts abandoned by the divergence guard (a subset of
         # n_timesteps_wasted)
         self.n_divergence_aborts = 0
+        # repeated solves of accepted steps after MOOD lowered the order of cells
+        self.n_mood_passes = 0
 
     def update(self, converged: bool, status: NonlinearStatus):
         if converged:

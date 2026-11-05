@@ -267,8 +267,6 @@ class NewtonSolver(NonlinearSolver):
         :param verbose: Verbosity level; ``None`` inherits ``model.verbose``.
         :return: True if the timestep converged.
         """
-        from darts.models.darts_model import DartsModel
-
         model = self.model
         engine = self.engine
         spec = self.spec
@@ -277,8 +275,6 @@ class NewtonSolver(NonlinearSolver):
         # revalidate the spec (catches post-construction mutation of any field)
         spec.validate()
 
-        max_newt = spec.max_iterations
-        max_residual = np.zeros(max_newt + 1)
         self.status.reset()
         status = self.status
         model._linear_solver_rc_last = 0
@@ -286,6 +282,55 @@ class NewtonSolver(NonlinearSolver):
         self._corrections = self.build_corrections()
         self.timer.node["simulation"].start()
 
+        # MOOD: solve again after the troubled cells dropped an order, until none can drop;
+        # after mood_max_passes they drop to their lowest order at once
+        mood = getattr(engine, "mood", False)
+        if mood:
+            engine.mood_reset()
+        self._newton_iterations(dt, t, verbose)
+        passes = 0
+        while (
+            mood
+            and self.converged()
+            and engine.mood_detect(passes >= engine.mood_max_passes)
+        ):
+            passes += 1
+            self._newton_iterations(dt, t, verbose)
+        self.stats.n_mood_passes += passes
+
+        # End of newton loop: the convergence decision is made here and the
+        # engine only commits (converged) or rolls back (failed) its state.
+        converged = self.converged()
+        if not converged:
+            write_to_log(self._failure_message(dt))
+        converged = engine.post_newtonloop(dt, t, converged)
+        self.stats.update(converged, status)
+        if converged and not engine.opt_history_matching:
+            engine.print_timestep(
+                t + dt,
+                dt,
+                status.n_newton,
+                status.n_linear,
+                status.newton_residual,
+                status.well_residual,
+            )
+
+        if converged:
+            model.ts_control.time.append(t)
+            self.n_newton_iters.append(status.n_newton)
+            model.ts_control.time_step_size.append(dt)
+
+        self.timer.node["simulation"].stop()
+        return converged
+
+    def _newton_iterations(self, dt: float, t: float, verbose: int):
+        """Newton iterations from the current state; counters continue in self.status."""
+        from darts.models.darts_model import DartsModel
+
+        model, engine, spec, status = self.model, self.engine, self.spec, self.status
+        max_newt = spec.max_iterations
+        max_residual = np.zeros(max_newt + 1)
+        first = status.n_newton
         residual_history = self.status.residual_history
         for i in range(max_newt + 1):
             # A RecoverableEvaluationError raised by a property/flash evaluator (OBL
@@ -341,7 +386,7 @@ class NewtonSolver(NonlinearSolver):
                 )
             )  # Newton update coefficient
 
-            status.n_newton = i
+            status.n_newton = first + i
             self.on_iteration(i, dt, t)
 
             #  check tolerance if it converges
@@ -349,7 +394,7 @@ class NewtonSolver(NonlinearSolver):
                 status.newton_residual < spec.tolerance
                 and status.well_residual
                 < spec.tolerance * spec.well_tolerance_multiplier
-            ) or status.n_newton == max_newt:
+            ) or i == max_newt:
                 if i > 0:
                     break
 
@@ -383,31 +428,6 @@ class NewtonSolver(NonlinearSolver):
             except RecoverableEvaluationError as err:
                 self._abort_recoverable(err)
                 break
-
-        # End of newton loop: the convergence decision is made here and the
-        # engine only commits (converged) or rolls back (failed) its state.
-        converged = self.converged()
-        if not converged:
-            write_to_log(self._failure_message(dt))
-        converged = engine.post_newtonloop(dt, t, converged)
-        self.stats.update(converged, status)
-        if converged and not engine.opt_history_matching:
-            engine.print_timestep(
-                t + dt,
-                dt,
-                status.n_newton,
-                status.n_linear,
-                status.newton_residual,
-                status.well_residual,
-            )
-
-        if converged:
-            model.ts_control.time.append(t)
-            self.n_newton_iters.append(status.n_newton)
-            model.ts_control.time_step_size.append(dt)
-
-        self.timer.node["simulation"].stop()
-        return converged
 
     # -------- divergence guard (NewtonSpec.max_residual & co.)
 

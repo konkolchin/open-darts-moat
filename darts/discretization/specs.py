@@ -39,6 +39,9 @@ NATIVE = {
     'contact.solver': 'return_mapping',
     'time.flow': 'backward_euler',
     'time.flow.max_step_ratio': 1.5,
+    'limiter': 'none',
+    'limiter.tolerance': 1e-3,
+    'limiter.max_passes': 10,
 }
 
 
@@ -348,6 +351,42 @@ class BDF2(_Spec):
         )
 
 
+# --------------------------------------------------------------- a posteriori limiter
+@dataclass(slots=True)
+class NoLimiter(_Spec):
+    """The requested schemes everywhere (every flow engine)."""
+
+    NAME: ClassVar[str] = 'none'
+
+
+@dataclass(slots=True)
+class MOOD(_Spec):
+    """A posteriori order reduction (engine_super_mp_cpu). After a converged step, a cell
+    whose phase saturations leave the range of the old ones within two rings of reservoir
+    neighbours drops one order on all its connections and sources, BDF2 to backward Euler
+    and then WENO2 to SPU, and the step is solved again until no cell can drop. The
+    saturations then keep this discrete maximum principle, which backward Euler with SPU
+    satisfies up to compressibility, and the requested schemes remain where it holds.
+
+    :ivar tolerance: slack of the bounds, in saturation (native 1e-3)
+    :ivar max_passes: repeated solves of a step that lower troubled cells one order each;
+        after them a troubled cell drops to its lowest order at once (native 10)
+    """
+
+    NAME: ClassVar[str] = 'mood'
+    tolerance: float | None = None
+    max_passes: int | None = None
+
+    def validate(self):
+        _check('limiter.tolerance', self.tolerance, _nonnegative, 'finite and >= 0')
+        _check(
+            'limiter.max_passes',
+            self.max_passes,
+            lambda v: _positive(v) and int(v) == v,
+            'an integer >= 1',
+        )
+
+
 class _Registry(dict):
     """name -> class; an unknown name raises ValueError listing the known ones."""
 
@@ -362,6 +401,7 @@ def _by_name(*classes):
 FLUX, TRANSPORT = _by_name(TPFA, MPFA), _by_name(SPU, WENO2)
 MECHANICS = _by_name(MechDiscretizer, PMDiscretizer)
 FLOW_TIME = _by_name(BackwardEuler, BDF2)
+LIMITER = _by_name(NoLimiter, MOOD)
 
 
 def _kind(path, value, kinds, optional=True):
@@ -392,11 +432,13 @@ class DiscretizationSpec(_Spec):
     mechanics: MechDiscretizer | PMDiscretizer | None = None
     contact: ContactSpec = field(default_factory=ContactSpec)
     time: TimeSpec = field(default_factory=TimeSpec)
+    limiter: NoLimiter | MOOD | None = None
 
     def validate(self):
         _kind('flux', self.flux, FLUX)
         _kind('transport', self.transport, TRANSPORT)
         _kind('mechanics', self.mechanics, MECHANICS)
+        _kind('limiter', self.limiter, LIMITER)
         containers = (
             ('terms', TermsSpec),
             ('contact', ContactSpec),

@@ -150,6 +150,16 @@ void pybind_engine_base (py::module &m)
 	   .def_readwrite("time_history_valid", &engine_base::time_history_valid, "False: the next step is backward Euler") \
 	   .def_readonly("flux_dt", &engine_base::flux_dt) \
 	   .def_readonly("time_order", &engine_base::time_order) \
+	   .def_property("mood", [](const engine_base& e) { return e.mood; }, [](engine_base& e, bool on) {
+			if (on && !e.supports_mood())
+				throw std::invalid_argument("the MOOD limiter is not implemented by this engine");
+			e.mood = on; }, "A posteriori (MOOD) limiter; set through model.discretization.limiter") \
+	   .def_readwrite("mood_tolerance", &engine_base::mood_tolerance) \
+	   .def_readwrite("mood_max_passes", &engine_base::mood_max_passes) \
+	   .def_readonly("mood_level", &engine_base::mood_level, "Order level per block of the last pass") \
+	   .def_readonly("mood_troubled", &engine_base::mood_troubled, "Blocks lowered by the last mood_detect()") \
+	   .def("mood_reset", &engine_base::mood_reset) \
+	   .def("mood_detect", &engine_base::mood_detect, py::arg("to_lowest") = false, "Lower the order of the troubled blocks; returns their number") \
 	   .def_readwrite("inj_phase_name", &engine_base::inj_phase_name) \
 	   .def_readwrite("unit", &engine_base::unit) \
 	   .def_readwrite("Temp_dj_dx", &engine_base::Temp_dj_dx) \

@@ -590,6 +590,38 @@ public:
 	virtual void compute_accumulation_increment() {}
 	value_t bdf2_step(value_t step, value_t& beta);
 
+	// A posteriori (MOOD) limiter, on engines with supports_mood(). After a converged step
+	// mood_detect() lowers the order level of every reservoir block whose phase saturations
+	// (overall composition with one phase) leave [min, max] of the old values within two rings
+	// of reservoir neighbours by more than mood_tolerance; a connection uses the lower level
+	// of its two blocks (2: the requested schemes, 1: backward Euler in time, 0: backward
+	// Euler and SPU). The nonlinear solver then solves the step again, at most mood_max_passes
+	// times. Saturations, not compositions: with phases of different compressibility a
+	// pressure rise alone moves the composition of a block that a phase cannot leave.
+	bool mood = false;
+	value_t mood_tolerance = 1e-3;
+	index_t mood_max_passes = 10;
+	std::vector<uint8_t> mood_level, mood_level_start;
+	std::vector<index_t> mood_troubled; // blocks lowered by the last mood_detect()
+	index_t mood_sat_op = 0;  // first saturation operator, used when mood_n_sat > 0
+	uint8_t mood_n_sat = 0;   // saturations checked: NP - 1 of a multiphase engine
+	bool mood_accepted = false; // a step was accepted since the last mood_reset()
+	virtual bool supports_mood() const { return false; }
+	// a block starts a step one level above where it ended the last accepted step: cells
+	// the front has just crossed begin in backward Euler; a retried step starts as before
+	void mood_reset()
+	{
+		if (mood_level_start.size() != static_cast<size_t>(mesh->n_blocks))
+			mood_level_start.assign(mesh->n_blocks, 2);
+		else if (mood_accepted)
+			for (size_t i = 0; i < mood_level.size(); i++)
+				mood_level_start[i] = std::min<uint8_t>(2, mood_level[i] + 1);
+		mood_level = mood_level_start;
+		mood_accepted = false;
+	}
+	// to_lowest: the troubled blocks drop to the lowest level at once
+	index_t mood_detect(bool to_lowest = false);
+
 	index_t output_counter;
 	bool print_linear_system;
 

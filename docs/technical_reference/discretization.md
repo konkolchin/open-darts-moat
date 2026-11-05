@@ -39,11 +39,12 @@ model.discretization : DiscretizationSpec
 │    PMDiscretizer: scheme ['default'], min_alpha_stabilization [0.01; 0 = no floor]
 ├─ contact: ContactSpec
 │    solver ['return_mapping'] | 'flux_from_previous_iteration'
-└─ time: TimeSpec
-     flow: BackwardEuler() | BDF2(max_step_ratio [1.5])
+├─ time: TimeSpec
+│    flow: BackwardEuler() | BDF2(max_step_ratio [1.5])
+└─ limiter: NoLimiter() | MOOD(tolerance [1e-3], max_passes [10]) | None    [none]
 ```
 
-The registries `FLUX`, `TRANSPORT`, `MECHANICS` and `FLOW_TIME` map names to classes, for
+The registries `FLUX`, `TRANSPORT`, `MECHANICS`, `FLOW_TIME` and `LIMITER` map names to classes, for
 models that take a string argument: `self.discretization.transport = TRANSPORT[name]()`.
 Field meanings and native values are in the class docstrings. A misspelt attribute, a wrong
 type or an out-of-range value raises `TypeError` or `ValueError` naming the field.
@@ -58,6 +59,8 @@ type or an out-of-range value raises `TypeError` or `ValueError` naming the fiel
 | `contact.solver` | `THMCModel.reinit()`, after the equilibrium stage | before `reinit()` |
 | `time.flow` | `engine.init()` | before `init()` |
 | `BDF2.max_step_ratio` | at every assembly | any time |
+| `limiter` | `engine.init()` | before `init()` |
+| `MOOD.tolerance`, `max_passes` | at every step | any time |
 
 A field changed after its consumer ran raises at the next sync (`reset()`, the start of
 `run()`, or `update_discretization()`). A model with its own Newton loop calls
@@ -92,6 +95,7 @@ expensive setup, listing every problem at once; defaults pass on every engine.
 | `mechanics` |  |  |  | yes | yes |
 | `contact.solver` |  |  |  |  | yes |
 | `time.flow=bdf2` | yes |  | yes |  |  |
+| `limiter=mood` |  |  | yes |  |  |
 
 Besides the table, `init()` checks that the reservoir's connection list matches the flux
 family, `THMCModel` checks that the physics, the reservoir and the spec name the same
@@ -117,9 +121,36 @@ of the two previous levels, so the Jacobian keeps its structure.
 - Not available with the GPU and the mechanics engines, with the adjoint, or with DFM
   wells. An `apply_rhs_flux()` override that multiplies by `dt` must multiply by
   `engine.flux_dt` instead and set `rhs_flux_dt_is_multiplier = True`.
-- BDF2 is not monotone: a sharp front can overshoot. The well volumes in `time_data` are
-  rates times step length and do not balance the accumulation exactly under BDF2. A custom
-  Newton loop must end on an assembly at the accepted state, as `NewtonSolver` does.
+- BDF2 is not monotone: behind a sharp front it extrapolates the last jump, and where the
+  displaced phase is immobile the overshoot stays; `limiter = MOOD()` bounds it. The well
+  volumes in `time_data` are rates times step length and do not balance the accumulation
+  exactly under BDF2. A custom Newton loop must end on an assembly at the accepted state,
+  as `NewtonSolver` does.
+
+## A posteriori limiter
+
+`limiter = MOOD()` (multi-dimensional optimal order detection) checks every converged step
+of the MPFA CPU engine. A reservoir cell whose phase saturations leave the range of the old
+values within two rings of reservoir neighbours by more than `tolerance` drops one order,
+and the step is solved again from its last state until no troubled cell can drop; after
+`max_passes` such solves the troubled cells drop to their lowest order at once:
+
+- level 2, the requested schemes; level 1, backward Euler; level 0, backward Euler and SPU.
+  A level that would not change the step (backward Euler in a backward Euler step, SPU
+  without WENO2) is skipped. A connection uses the lower level of its two cells, so a step
+  stays conservative: BDF2 keeps its history per connection, advective and diffusive, and a
+  connection on backward Euler drops its share; a cell's sources follow its own level.
+- A cell starts each step one level above where it ended the previous accepted one.
+- Where no cell is troubled the result is the unlimited scheme, bit for bit, and so keeps its
+  order in smooth regions; at fronts the order drops locally, as with any bounded scheme.
+- The bound is on saturations rather than compositions: with phases of different
+  compressibility a pressure rise alone changes the composition of a cell that one phase
+  cannot leave. Compressibility still moves saturations a little; `tolerance` absorbs it.
+- MOOD falls back to backward Euler with SPU and cannot do better than that scheme: with
+  multi-point fluxes of a strongly anisotropic tensor on triangles, SPU itself gives the
+  front a sawtooth of spurious extrema, which only a monotone flux removes.
+- The repeated solves cost Newton iterations: about 1.4-1.6 times those of backward Euler
+  with WENO2 on the quarter five-spot of `models/2ph_do_thermal_mpfa`.
 
 ## Legacy spellings
 

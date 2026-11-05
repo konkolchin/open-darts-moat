@@ -37,6 +37,8 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::init(conn_mesh *mesh_, std::vector<ms_
 	weno_check_setup(mesh_, params_, opt_history_matching);
 	if (use_bdf2 && opt_history_matching)
 		throw std::invalid_argument("variable-step BDF2 has no adjoint: use backward Euler for history matching");
+	if (mood && opt_history_matching)
+		throw std::invalid_argument("the MOOD limiter has no adjoint");
 
 	// prepare dg_dx_n_temp for adjoint method
 	if (opt_history_matching)
@@ -257,6 +259,17 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::init_base(conn_mesh *mesh_, std::vecto
 
 	fluxes.resize(n_vars * mesh->n_conns);
 	std::fill_n(fluxes.begin(), fluxes.size(), 0.0);
+	conn_transfer.assign(n_vars * mesh->n_conns, 0.0);
+	diff_rates.assign(n_vars * mesh->n_conns, 0.0);
+	conn_dt.assign(mesh->n_conns, 0.0);
+	conn_beta.assign(mesh->n_conns, 0.0);
+	src_transfer.assign(n_vars * mesh->n_res_blocks, 0.0);
+	src_dt.assign(mesh->n_res_blocks, 0.0);
+	src_beta.assign(mesh->n_res_blocks, 0.0);
+	mood_level_start.clear(); // a new run starts at the requested order everywhere
+	mood_reset();
+	mood_sat_op = SAT_OP;
+	mood_n_sat = NP > 1 ? NP : 0;  // every phase: bounds on some saturations do not bound the rest
 
 	X_init = mesh->initial_state;
 	this->apply_composition_correction(X_init);  // apply composition correction for initial state
@@ -747,6 +760,7 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
 	const index_t conn_end = std::lower_bound(block_m, block_m + n_conns, end) - block_m;
 	numa_set(RHS.data(), 0, start * N_VARS, end * N_VARS);
 	numa_set(fluxes.data(), 0, conn_id * N_VARS, conn_end * N_VARS);
+	numa_set(diff_rates.data(), 0, conn_id * N_VARS, conn_end * N_VARS);
 
     for (index_t i = start; i < end; ++i)
     { // loop over grid blocks
@@ -772,6 +786,13 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
 			j = block_p[conn_id];
 			if (j >= n_res_blocks && j < n_blocks)
 				connected_with_well = 1;
+			// MOOD order of the connection; a backward Euler connection of a BDF2 step has the step
+			// length as multiplier and no history (subtracted from the block's history at [6])
+			const uint8_t level = mood ? std::min(mood_level[i], j < n_blocks ? mood_level[j] : mood_level[i]) : 2;
+			const bool low_time = time_order == 2 && level < 2;
+			const value_t dtc = low_time ? step : dt;
+			conn_dt[conn_id] = dtc;
+			conn_beta[conn_id] = time_order == 2 && !low_time ? bdf2_beta : 0.0;
 
 			// [0] transmissibility multiplier
 			/*value_t trans_mult = 1;
@@ -865,9 +886,10 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
 				upwd_idx[p] = upwind_is_m ? i : j;
 				upwd_jac_idx[p] = upwind_is_m ? diag_ind[i] : nebr_jac_idx;
 				const bool res_conn = use_weno && i < n_res_blocks && j < n_res_blocks;
-				weno_face[p] = res_conn && (upwind_is_m ? mesh->weno_face_status_m[conn_id] : mesh->weno_face_status_p[conn_id]);
-				if (res_conn && !weno_face[p])
+				const bool weno_ok = res_conn && (upwind_is_m ? mesh->weno_face_status_m[conn_id] : mesh->weno_face_status_p[conn_id]);
+				if (res_conn && !weno_ok)
 					weno_geometry_fallback_local++;
+				weno_face[p] = weno_ok && level >= 1;
 				upw_lambda[p] = weno_face[p] ? 1.0 : op_vals_arr[upwd_idx[p] * N_OPS + LAMBDA_OP + p];
 				for (c = 0; c < NE; c++)
 				{
@@ -888,7 +910,7 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
 						{
 							const size_t field = (static_cast<size_t>(sources[dep]) * NP + p) * WENO_FIELDS_PER_PHASE + WENO_FLUX_FIELD + c;
 							for (v = 0; v < NE; v++)
-								Jac[slots[slot_offset[conn_id] + dep] * N_VARS_SQ + (P_VAR + c) * N_VARS + v] += dt * phase_p_diff[p] *
+								Jac[slots[slot_offset[conn_id] + dep] * N_VARS_SQ + (P_VAR + c) * N_VARS + v] += dtc * phase_p_diff[p] *
 									reconstruction.derivative[dep] * weno_field_derivatives[field * N_VARS + v];
 						}
 					}
@@ -945,23 +967,23 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
 							r_ind6 = i * N_OPS + DENS_OP + p;
 							r_ind7 = j * N_OPS + DENS_OP + p;
 							// pressure contribution to flux
-							Jac[l_ind1 + P_VAR] += dt * upw_flux[p * NE + c] * upw_lambda[p] * tran[conn_st_id];
+							Jac[l_ind1 + P_VAR] += dtc * upw_flux[p * NE + c] * upw_lambda[p] * tran[conn_st_id];
 							for (v = 0; v < NE; v++)
 							{
 								// capillary contribution to flux
-								Jac[l_ind1 + v] -= dt * upw_flux[p * NE + c] * upw_lambda[p] * tran[conn_st_id] * op_ders_arr[r_ind1 + v];
+								Jac[l_ind1 + v] -= dtc * upw_flux[p * NE + c] * upw_lambda[p] * tran[conn_st_id] * op_ders_arr[r_ind1 + v];
 								// component diffusion
 								if (i < mesh->n_res_blocks && j < mesh->n_res_blocks)
 								{
 									if (c < NC) // mass: diffusion
 									{
-										Jac[l_ind1 + v] += dt * (mesh->poro[i] * op_vals_arr[i * N_OPS + DENS_OP + p] * op_vals_arr[i * N_OPS + UPSAT_OP + p] +
+										Jac[l_ind1 + v] += dtc * (mesh->poro[i] * op_vals_arr[i * N_OPS + DENS_OP + p] * op_vals_arr[i * N_OPS + UPSAT_OP + p] +
 																	mesh->poro[j] * op_vals_arr[j * N_OPS + DENS_OP + p] * op_vals_arr[j * N_OPS + UPSAT_OP + p]) * 0.5 *
 															phase_presence_mult * tranD[conn_st_id] * op_ders_arr[r_ind3 + v];
 									}
 									else // energy: fluid heat conduction
 									{
-										Jac[l_ind1 + v] += dt * (mesh->poro[i] * op_vals_arr[r_ind2] + mesh->poro[j] * op_vals_arr[r_ind4]) * 0.5 *
+										Jac[l_ind1 + v] += dtc * (mesh->poro[i] * op_vals_arr[r_ind2] + mesh->poro[j] * op_vals_arr[r_ind4]) * 0.5 *
 															phase_presence_mult * tranD[conn_st_id] * op_ders_arr[r_ind3 + v];
 									}
 								}
@@ -974,7 +996,7 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
 					  // rock energy
 					  l_ind1 = st_id * N_VARS_SQ + T_VAR * N_VARS;
 					  // heat conduction
-					  Jac[l_ind1 + T_VAR] += dt * avg_heat_cond_multiplier * tran_heat_cond[conn_st_id]; // TODO: where is heat conduction for fluid phases?
+					  Jac[l_ind1 + T_VAR] += dtc * avg_heat_cond_multiplier * tran_heat_cond[conn_st_id]; // TODO: where is heat conduction for fluid phases?
 					}
 
 					conn_st_id++;
@@ -996,13 +1018,13 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
 					{
 						if (!weno_face[p] && upwd_jac_idx[p] < csr_idx_end)
 						{
-							Jac[upwd_jac_idx[p] * N_VARS_SQ + (P_VAR + c) * N_VARS + v] += dt * phase_p_diff[p] *
+							Jac[upwd_jac_idx[p] * N_VARS_SQ + (P_VAR + c) * N_VARS + v] += dtc * phase_p_diff[p] *
 								(op_vals_arr[r_ind2] * op_ders_arr[r_ind1 + v] + op_ders_arr[r_ind3 + v] * op_vals_arr[r_ind]);
 						}
 						// gravity
-						Jac[l_ind + v] += dt * rhs[conn_id] * upw_flux[p * NE + c] * upw_lambda[p] * op_ders_arr[(i * N_OPS + GRAV_OP + p) * N_STATE + v] / 2.0;// *grav_pc_der_i[v];
+						Jac[l_ind + v] += dtc * rhs[conn_id] * upw_flux[p * NE + c] * upw_lambda[p] * op_ders_arr[(i * N_OPS + GRAV_OP + p) * N_STATE + v] / 2.0;// *grav_pc_der_i[v];
 						if (nebr_jac_idx < csr_idx_end)
-							Jac[l_ind1 + v] += dt * rhs[conn_id] * upw_flux[p * NE + c] * upw_lambda[p] * op_ders_arr[(j * N_OPS + GRAV_OP + p) * N_STATE + v] / 2.0;// *grav_pc_der_j[v];
+							Jac[l_ind1 + v] += dtc * rhs[conn_id] * upw_flux[p * NE + c] * upw_lambda[p] * op_ders_arr[(j * N_OPS + GRAV_OP + p) * N_STATE + v] / 2.0;// *grav_pc_der_j[v];
 					}
 				}
 			}
@@ -1030,29 +1052,31 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
 
 						if (c < NC) // mass: diffusion
 						{
-							RHS[i * N_VARS + c] += dt * phase_presence_mult * diff_diff[p * NE + c] *
-								(mesh->poro[i] * op_vals_arr[i * N_OPS + DENS_OP + p] * op_vals_arr[i * N_OPS + UPSAT_OP + p] +
+							const value_t mob = (mesh->poro[i] * op_vals_arr[i * N_OPS + DENS_OP + p] * op_vals_arr[i * N_OPS + UPSAT_OP + p] +
 								mesh->poro[j] * op_vals_arr[j * N_OPS + DENS_OP + p] * op_vals_arr[j * N_OPS + UPSAT_OP + p]) * 0.5;
+							RHS[i * N_VARS + c] += dtc * phase_presence_mult * diff_diff[p * NE + c] * mob;
+							diff_rates[N_VARS * conn_id + c] += phase_presence_mult * diff_diff[p * NE + c] * mob;
 
 							for (v = 0; v < N_VARS; v++)
 							{
 								// w.r.t.UPSAT_OP
-								Jac[l_ind + v] += diff_diff[p * NE + c] * phase_presence_mult * dt * mesh->poro[i] * op_vals_arr[i * N_OPS + DENS_OP + p] * op_ders_arr[r_ind + v] * 0.5;
-								Jac[l_ind1 + v] += diff_diff[p * NE + c] * phase_presence_mult * dt * mesh->poro[j] * op_vals_arr[j * N_OPS + DENS_OP + p] * op_ders_arr[r_ind1 + v] * 0.5;
+								Jac[l_ind + v] += diff_diff[p * NE + c] * phase_presence_mult * dtc * mesh->poro[i] * op_vals_arr[i * N_OPS + DENS_OP + p] * op_ders_arr[r_ind + v] * 0.5;
+								Jac[l_ind1 + v] += diff_diff[p * NE + c] * phase_presence_mult * dtc * mesh->poro[j] * op_vals_arr[j * N_OPS + DENS_OP + p] * op_ders_arr[r_ind1 + v] * 0.5;
 								// w.r.t.DENS_OP
-								Jac[l_ind + v] += diff_diff[p * NE + c] * phase_presence_mult * dt * mesh->poro[i] * op_ders_arr[r_ind2 + v] * op_vals_arr[i * N_OPS + UPSAT_OP + p] * 0.5;
-								Jac[l_ind1 + v] += diff_diff[p * NE + c] * phase_presence_mult * dt * mesh->poro[j] * op_ders_arr[r_ind3 + v] * op_vals_arr[j * N_OPS + UPSAT_OP + p] * 0.5;
+								Jac[l_ind + v] += diff_diff[p * NE + c] * phase_presence_mult * dtc * mesh->poro[i] * op_ders_arr[r_ind2 + v] * op_vals_arr[i * N_OPS + UPSAT_OP + p] * 0.5;
+								Jac[l_ind1 + v] += diff_diff[p * NE + c] * phase_presence_mult * dtc * mesh->poro[j] * op_ders_arr[r_ind3 + v] * op_vals_arr[j * N_OPS + UPSAT_OP + p] * 0.5;
 							}
 						}
 						else // energy: fluid heat conduction
 						{
-							RHS[i * N_VARS + c] += dt * phase_presence_mult * diff_diff[p * NE + c] *
-								(mesh->poro[i] * op_vals_arr[i * N_OPS + UPSAT_OP + p] + mesh->poro[j] * op_vals_arr[j * N_OPS + UPSAT_OP + p]) * 0.5;
+							const value_t sat = (mesh->poro[i] * op_vals_arr[i * N_OPS + UPSAT_OP + p] + mesh->poro[j] * op_vals_arr[j * N_OPS + UPSAT_OP + p]) * 0.5;
+							RHS[i * N_VARS + c] += dtc * phase_presence_mult * diff_diff[p * NE + c] * sat;
+							diff_rates[N_VARS * conn_id + c] += phase_presence_mult * diff_diff[p * NE + c] * sat;
 
 							for (v = 0; v < N_VARS; v++)
 							{
-								Jac[l_ind + v] += diff_diff[p * NE + c] * phase_presence_mult * dt * mesh->poro[i] * op_ders_arr[r_ind + v] * 0.5;
-								Jac[l_ind1 + v] += diff_diff[p * NE + c] * phase_presence_mult * dt * mesh->poro[j] * op_ders_arr[r_ind1 + v] * 0.5;
+								Jac[l_ind + v] += diff_diff[p * NE + c] * phase_presence_mult * dtc * mesh->poro[i] * op_ders_arr[r_ind + v] * 0.5;
+								Jac[l_ind1 + v] += diff_diff[p * NE + c] * phase_presence_mult * dtc * mesh->poro[j] * op_ders_arr[r_ind1 + v] * 0.5;
 							}
 						}
 					}
@@ -1072,7 +1096,9 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
 					fm = 1.0;
 				}
 
-				RHS[i * N_VARS + P_VAR + c] += dt * fm * fluxes[N_VARS * conn_id + P_VAR + c];
+				RHS[i * N_VARS + P_VAR + c] += dtc * fm * fluxes[N_VARS * conn_id + P_VAR + c];
+				if (low_time)
+					RHS[i * N_VARS + P_VAR + c] -= bdf2_beta * conn_transfer[N_VARS * conn_id + P_VAR + c];
 			}
 		}
 
@@ -1113,9 +1139,15 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
 
 		if (i < n_res_blocks)
 		{
+			// a block below the requested order takes the step length and no history for its sources too
+			const bool low_cell = time_order == 2 && mood && mood_level[i] < 2;
+			src_dt[i] = low_cell ? step : dt;
+			src_beta[i] = time_order == 2 && !low_cell ? bdf2_beta : 0.0;
 			for (c = 0; c < NE; c++)
 			{
-				RHS[i * N_VARS + P_VAR + c] += V[i] * dt * f[i * N_VARS + P_VAR + c];
+				RHS[i * N_VARS + P_VAR + c] += V[i] * src_dt[i] * f[i * N_VARS + P_VAR + c];
+				if (low_cell)
+					RHS[i * N_VARS + P_VAR + c] -= bdf2_beta * src_transfer[i * N_VARS + P_VAR + c];
 			}
 		}
 
@@ -1134,8 +1166,7 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
   weno_geometry_fallback_count += weno_geometry_fallback_local;
   weno_bound_fallback_count += weno_bound_fallback_local;
 #endif
-  if (time_order == 2)
-    CFL_max *= step / dt;  // CFL of the step length, not of the flux multiplier
+  CFL_max *= step;  // the rates above are per unit time: the Courant number of the step length
 
   for (ms_well *w : wells)
   {
@@ -1161,6 +1192,14 @@ void engine_super_mp_cpu<NC, NP, THERMAL>::compute_accumulation_increment()
     if (THERMAL)
       acc_increment[i * N_VARS + T_VAR] += RV[i] * (op[TEMP_OP] - op_n[TEMP_OP]) * hcap[i];
   }
+  // rates are those of the converged state: the last assembly of the step
+  for (size_t k = 0; k < conn_dt.size(); k++)
+    for (uint8_t c = 0; c < N_VARS; c++)
+      conn_transfer[k * N_VARS + c] = conn_dt[k] * (fluxes[k * N_VARS + c] + diff_rates[k * N_VARS + c]) + conn_beta[k] * conn_transfer[k * N_VARS + c];
+  const value_t *V = mesh->volume.data(), *f = mesh->f.data();
+  for (size_t i = 0; i < src_dt.size(); i++)
+    for (uint8_t c = 0; c < N_VARS; c++)
+      src_transfer[i * N_VARS + c] = src_dt[i] * V[i] * f[i * N_VARS + c] + src_beta[i] * src_transfer[i * N_VARS + c];
 }
 
 

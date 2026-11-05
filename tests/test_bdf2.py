@@ -1,13 +1,13 @@
 """Variable-step BDF2 (model.discretization.time.flow = BDF2()) on the TPFA and MPFA CPU engines:
 second order in time where backward Euler is first order, the backward Euler start-up and
-step-ratio fallback, and the engines that reject it."""
+step-ratio fallback, the engines that reject it, and the MOOD limiter that bounds it."""
 
 import numpy as np
 import pytest
 
 E = pytest.importorskip("darts.engines")
 
-from darts.discretization import BDF2, BackwardEuler  # noqa: E402
+from darts.discretization import BDF2, MOOD, BackwardEuler  # noqa: E402
 from darts.linear_solvers import SuperLUSolverSpec  # noqa: E402
 from darts.models.darts_model import DartsModel  # noqa: E402
 from darts.nonlinear_solvers import NewtonSolver  # noqa: E402
@@ -170,3 +170,81 @@ def test_mpfa_engine_reproduces_the_tpfa_engine(
     assert (
         np.abs(fields['mpfa', 'bdf2'] - fields['mpfa', 'backward_euler']).max() > 1e-2
     )
+
+
+def quarter_five_spot_run(qfs, tmp_path, name, flow, limiter=None, scheme='weno2'):
+    """The 16 x 16 isotropic quarter five-spot over 1000 days in 32 steps."""
+    mesh = qfs.generate_mesh('hex', 16, str(tmp_path))
+    m = qfs.QuarterFiveSpot(
+        mesh, 'mpfa', scheme, layers=False, n_steps=32, runtime=1000.0
+    )
+    m.discretization.time.flow = flow
+    m.discretization.limiter = limiter
+    m.init()
+    m.set_output(output_folder=str(tmp_path / name), verbose=0)
+    m.run(m.runtime, verbose=False)
+    return m
+
+
+def test_mood_bounds_the_bdf2_overshoot(quarter_five_spot, tmp_path, monkeypatch):
+    """Behind the water front BDF2 extrapolates the saturation jump past the residual oil
+    plateau; MOOD keeps every cell within the range of its neighbourhood, so the maximum
+    stays at the backward Euler one."""
+    monkeypatch.chdir(tmp_path)
+    sw = {}
+    for name, flow, limiter in (
+        ('be', BackwardEuler(), None),
+        ('bdf2', BDF2(), None),
+        ('mood', BDF2(), MOOD()),
+    ):
+        m = quarter_five_spot_run(quarter_five_spot, tmp_path, name, flow, limiter)
+        sw[name] = m.fields()[1]
+    assert sw['bdf2'].max() > sw['be'].max() + 0.02
+    assert sw['mood'].max() < sw['be'].max() + 1e-3
+    assert m.nonlinear_solver.stats.n_mood_passes > 0
+
+
+def test_mood_without_troubled_cells_is_the_unlimited_scheme(
+    quarter_five_spot, tmp_path, monkeypatch
+):
+    """Per-connection multipliers and histories reproduce the cell form of BDF2 exactly."""
+    monkeypatch.chdir(tmp_path)
+    plain = quarter_five_spot_run(quarter_five_spot, tmp_path, 'plain', BDF2())
+    loose = quarter_five_spot_run(
+        quarter_five_spot, tmp_path, 'loose', BDF2(), MOOD(tolerance=1e9)
+    )
+    assert loose.nonlinear_solver.stats.n_mood_passes == 0
+    np.testing.assert_array_equal(np.array(loose.fields()), np.array(plain.fields()))
+
+
+def test_mood_keeps_the_transfers_conservative(
+    quarter_five_spot, tmp_path, monkeypatch
+):
+    """A connection that drops to backward Euler does so on both sides: every transfer of
+    the accepted step leaves one block and enters the other."""
+    monkeypatch.chdir(tmp_path)
+    m = quarter_five_spot_run(quarter_five_spot, tmp_path, 'mood', BDF2(), MOOD())
+    assert m.nonlinear_solver.stats.n_mood_passes > 0
+    mesh, e = m.reservoir.mesh, m.physics.engine
+    transfer = np.array(e.conn_transfer).reshape(len(mesh.block_m), -1)
+    index = {
+        (a, b): k
+        for k, (a, b) in enumerate(zip(mesh.block_m, mesh.block_p, strict=False))
+    }
+    pairs = [
+        (k, index[b, a]) for (a, b), k in index.items() if a < b and (b, a) in index
+    ]
+    assert len(pairs) > 0
+    forward, backward = transfer[[k for k, _ in pairs]], transfer[[k for _, k in pairs]]
+    np.testing.assert_allclose(
+        forward, -backward, rtol=1e-12, atol=1e-12 * np.abs(transfer).max()
+    )
+
+
+def test_only_the_mpfa_engine_accepts_mood():
+    for engine in (E.engine_super_cpu2_2(), E.engine_pm_cpu()):
+        with pytest.raises(ValueError, match='MOOD limiter is not implemented'):
+            engine.mood = True
+    e = E.engine_super_mp_cpu2_2()
+    e.mood = True
+    assert e.mood and e.mood_tolerance == 1e-3 and e.mood_max_passes == 10

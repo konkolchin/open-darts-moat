@@ -30,6 +30,7 @@ struct engine_super_mp_exposer
 		.def("init", (int (engine_super_mp_cpu<NC, NP, THERMAL>::*)(conn_mesh *, std::vector<ms_well*> &, std::vector<operator_set_gradient_evaluator_iface*> &, operator_set_gradient_evaluator_iface*, sim_params*, timer_node*)) &engine_super_mp_cpu<NC, NP, THERMAL>::init, "Initialize simulator by mesh, tables and wells", py::keep_alive<1, 6>())
 		.def("assemble_linear_system", &engine_super_mp_cpu<NC, NP, THERMAL>::assemble_linear_system) \
 		.def_readwrite("fluxes", &engine_super_mp_cpu<NC, NP, THERMAL>::fluxes) \
+		.def_readonly("conn_transfer", &engine_super_mp_cpu<NC, NP, THERMAL>::conn_transfer, "Per connection and equation: what the last accepted step moved through it") \
 		.def_readwrite("dX", &engine_super_mp_cpu<NC, NP, THERMAL>::dX) \
 		.def_readwrite("RHS", &engine_super_mp_cpu<NC, NP, THERMAL>::RHS) \
 		.def_readonly("weno_geometry_fallback_count", &engine_super_mp_cpu<NC, NP, THERMAL>::weno_geometry_fallback_count) \

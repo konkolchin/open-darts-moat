@@ -3311,6 +3311,83 @@ int engine_base::solve_linear_equation()
 	return 0;
 }
 
+index_t engine_base::mood_detect(bool to_lowest)
+{
+	const index_t n_res = mesh->n_res_blocks, n_blocks = mesh->n_blocks, n_conns = mesh->n_conns;
+	const index_t *block_m = mesh->block_m.data(), *block_p = mesh->block_p.data();
+	// the phase saturations, or the overall composition of a single-phase engine
+	const bool sat = mood_n_sat > 0;
+	const uint8_t n_fields = sat ? mood_n_sat : nc - 1;
+	auto value = [&](const std::vector<value_t> &ops, const std::vector<value_t> &x, index_t i, uint8_t k) {
+		if (sat)
+			return ops[i * n_ops + mood_sat_op + k];
+		const value_t v = x[i * n_vars + z_var_idx + k];
+		return log_transform ? exp(v) : v;
+	};
+	if (mood_level.size() != static_cast<size_t>(n_blocks))
+		mood_reset();
+	// first connection of every reservoir block (connections are sorted by block_m)
+	std::vector<index_t> first(n_res + 1);
+	for (index_t i = 0, c = 0; i <= n_res; i++)
+	{
+		while (c < n_conns && block_m[c] < i)
+			c++;
+		first[i] = c;
+	}
+	mood_troubled.clear();
+	for (index_t i = 0; i < n_res; i++)
+	{
+		if (mood_level[i] == 0)
+			continue;
+		for (uint8_t k = 0; k < n_fields; k++)
+		{
+			// old values within two rings of reservoir neighbours: the domain of dependence of
+			// a step that moves a front by up to two cells, and one a group of cells cannot
+			// lift together; well blocks bring injected fluid that the cell need not reach
+			value_t lo = value(op_vals_arr_n, Xn, i, k), hi = lo;
+			for (index_t c = first[i]; c < first[i + 1]; c++)
+			{
+				const index_t j = block_p[c];
+				if (j >= n_res)
+					continue;
+				lo = std::min(lo, value(op_vals_arr_n, Xn, j, k));
+				hi = std::max(hi, value(op_vals_arr_n, Xn, j, k));
+				for (index_t d = first[j]; d < first[j + 1]; d++)
+					if (block_p[d] < n_res)
+					{
+						lo = std::min(lo, value(op_vals_arr_n, Xn, block_p[d], k));
+						hi = std::max(hi, value(op_vals_arr_n, Xn, block_p[d], k));
+					}
+			}
+			const value_t v = value(op_vals_arr, X, i, k);
+			if (v > hi + mood_tolerance || v < lo - mood_tolerance)
+			{
+				mood_troubled.push_back(i);
+				break;
+			}
+		}
+	}
+	// a block goes to the next level that changes the equations of this step, or with to_lowest
+	// to the lowest: backward Euler differs from level 2 only in a BDF2 step, SPU only under WENO2
+	const bool weno = params->transport_scheme == sim_params::WENO2, bdf2 = time_order == 2;
+	auto lower = [&](uint8_t level) -> uint8_t {
+		if (level == 2 && bdf2 && !(to_lowest && weno))
+			return 1;
+		return weno ? 0 : level;
+	};
+	size_t kept = 0;
+	for (index_t i : mood_troubled)
+	{
+		const uint8_t next = lower(mood_level[i]);
+		if (next == mood_level[i])
+			continue;  // nothing lower to try: its scheme is already backward Euler with SPU
+		mood_level[i] = next;
+		mood_troubled[kept++] = i;
+	}
+	mood_troubled.resize(kept);
+	return static_cast<index_t>(kept);
+}
+
 value_t engine_base::bdf2_step(value_t step, value_t& beta)
 {
 	beta = 0.0;
@@ -3370,6 +3447,7 @@ int engine_base::post_newtonloop(value_t deltat, value_t time, index_t converged
 			time_history_valid = true;
 		}
 		prev_usual_dt = deltat;
+		mood_accepted = true;
 
 		Xn = X;
 		if (keep_host_op_vals_n_mirror)

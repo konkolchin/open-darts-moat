@@ -124,7 +124,14 @@ public:
 
   int assemble_jacobian_array(value_t dt, std::vector<value_t> &X, csr_matrix_base *jacobian, std::vector<value_t> &RHS);
   bool supports_bdf2() const override { return true; }
+  bool supports_mood() const override { return true; }
   void compute_accumulation_increment() override;
+
+  // BDF2 history per connection: the transfer conn_dt * (fluxes + diff_rates) + conn_beta *
+  // transfer of the last accepted step, so that a connection can be backward Euler on its own;
+  // conn_dt and conn_beta are what the last assembly applied. The same per block for sources.
+  std::vector<value_t> conn_transfer, conn_dt, conn_beta, diff_rates;
+  std::vector<value_t> src_transfer, src_dt, src_beta;
 
   int assemble_linear_system(value_t deltat);
   //double calc_newton_residual();

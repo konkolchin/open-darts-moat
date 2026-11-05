@@ -19,7 +19,7 @@ import warnings
 
 import numpy as np
 
-from darts.discretization.specs import FLOW_TIME, FLUX, NATIVE, TRANSPORT
+from darts.discretization.specs import FLOW_TIME, FLUX, LIMITER, NATIVE, TRANSPORT
 from darts.discretization.specs import UnsupportedApproximationError as Unsupported
 
 #: engine class-name prefix -> family; an engine matching none is 'other', which
@@ -32,7 +32,12 @@ FAMILIES = (
     ('engine_pm', 'pm'),
 )
 FLOW = ('tpfa_cpu', 'tpfa_gpu', 'mpfa_cpu')
-CHOICES = {'flux': FLUX, 'transport': TRANSPORT, 'time.flow': FLOW_TIME}
+CHOICES = {
+    'flux': FLUX,
+    'transport': TRANSPORT,
+    'time.flow': FLOW_TIME,
+    'limiter': LIMITER,
+}
 G_PAIR = ('grav_acceleration_for_spe', 'terms.potential_energy_gravity', float, float)
 FICK = ('is_fickian_energy_transport_on', 'terms.fickian_energy_transport', bool, bool)
 TIME = (
@@ -42,6 +47,11 @@ TIME = (
     lambda b: 'bdf2' if b else 'backward_euler',
 )
 RATIO = ('bdf2_max_step_ratio', 'time.flow.max_step_ratio', float, float)
+LIMIT = ('mood', 'limiter', lambda v: v == 'mood', lambda b: 'mood' if b else 'none')
+MOOD_PAIRS = [
+    ('mood_tolerance', 'limiter.tolerance', float, float),
+    ('mood_max_passes', 'limiter.max_passes', int, int),
+]
 FLOW_SITE = 'init() (prepare_weno, init_wells)'
 FLOW_HINT = '; init_wells() used the stored value (the model skips DartsModel.init())'
 MECH_HINT = (
@@ -61,6 +71,10 @@ def _obj(obj, path):
     for name in path.split('.'):
         obj = getattr(obj, name, None)
     return obj
+
+
+def _name(choice):
+    return getattr(choice, 'NAME', 'none')
 
 
 def _get(obj, path):
@@ -178,6 +192,12 @@ def _bind_flow(model, write_setup):
         if not bdf2 or family(engine) in SUPPORT['time.flow=bdf2']:  # else check()
             err += _bind(bound, spec, engine, [TIME], not bound.get('engine_init'))
             err += _bind(bound, spec, engine, [RATIO]) if bdf2 else []
+        mood = _get(spec, 'limiter') == 'mood'
+        if not mood or family(engine) in SUPPORT['limiter=mood']:  # else check()
+            err += _bind(bound, spec, engine, [LIMIT], not bound.get('engine_init'))
+            # also when the engine runs it without a request: its parameters are reported
+            active = mood or bool(getattr(engine, 'mood', False))
+            err += _bind(bound, spec, engine, MOOD_PAIRS) if active else []
     paths = [p for _, p, _, _ in setup] + ['terms.potential_energy_gravity']
     _freeze(bound, paths, FLOW_SITE)
     return err
@@ -448,6 +468,7 @@ SUPPORT = {
     'mechanics': ('elastic', 'pm'),
     'contact.solver': ('pm',),
     'time.flow=bdf2': ('tpfa_cpu', 'mpfa_cpu'),
+    'limiter=mood': ('mpfa_cpu',),
 }
 
 
@@ -489,6 +510,7 @@ def _requested(model, eff):
         'mechanics': spec.mechanics is not None,
         'contact.solver': spec.contact.solver is not None,
         f'time.flow={eff.time.flow.NAME}': eff.time.flow.NAME != 'backward_euler',
+        f'limiter={_name(eff.limiter)}': _name(eff.limiter) != 'none',
     }
 
 
