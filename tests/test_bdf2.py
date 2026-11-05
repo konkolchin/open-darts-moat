@@ -163,9 +163,11 @@ def test_mpfa_engine_reproduces_the_tpfa_engine(
         m.run(m.runtime, verbose=False)
         assert m.physics.engine.time_order == (2 if scheme.NAME == 'bdf2' else 1)
         fields[flux, scheme.NAME] = np.array(m.fields())
-    # pressure [bar], water saturation, temperature [K]; BDF2 moves them by 0.3, 0.03 and 0.3
+    # pressure [bar], water saturation, temperature [K] and water mass fraction; the engines
+    # take different Newton paths, so they agree to the Newton tolerance, while BDF2 moves
+    # the fields by more than 1e-2
     np.testing.assert_allclose(
-        fields['mpfa', 'bdf2'], fields['tpfa', 'bdf2'], rtol=0, atol=1e-5
+        fields['mpfa', 'bdf2'], fields['tpfa', 'bdf2'], rtol=0, atol=5e-4
     )
     assert (
         np.abs(fields['mpfa', 'bdf2'] - fields['mpfa', 'backward_euler']).max() > 1e-2

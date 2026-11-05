@@ -1,61 +1,78 @@
-"""Grid convergence and cost of TPFA/MPFA, SPU/WENO2 and backward Euler/BDF2 on the quarter
-five-spot, and profiles along the diagonal.
+"""Convergence of the quarter five-spot schemes under grid and time-step refinement, and
+profiles along the diagonal.
 
-    python study.py jobs > jobs.txt
-    xargs -P 16 -L 1 python quarter_five_spot.py --out results < jobs.txt
-    python study.py report results
+    python study.py jobs space > space.txt     # n = 16..256 at a fixed Courant number
+    python study.py jobs time > time.txt       # n = 64, steps = 32..1024
+    xargs -P 16 -L 1 python quarter_five_spot.py --out results < space.txt
+    python study.py space results
+    python study.py time results
     python study.py profiles results
 
-Errors are L1 norms against the finest available MPFA + WENO2 backward Euler run on the same mesh
-family: TPFA does not converge to the right limit on non-K-orthogonal grids, so its own finest run
-cannot be the reference. Cell averages are sampled on a common fine grid, because wedge grids are
-not nested.
+Errors are L1 norms of the differences between successive refinement levels of one scheme, so no
+single reference biases the observed orders, and against the finest level of that scheme. Two
+runs are compared on the cells of the coarser one, to which the finer is averaged through a common
+fine sampling grid (wedge grids are not nested). Pressure is in bar; water mass fraction z and
+saturation Sw are fractions.
 """
 
 import argparse
 import glob
 import json
 import os
+from collections import defaultdict
 from itertools import product
 
 import matplotlib.tri as mtri
 import meshio
 import numpy as np
-from quarter_five_spot import RUNTIME, L
+from quarter_five_spot import RUNTIME, L, mesh_name
 from scipy.spatial import cKDTree
 
-MESHES, FLUXES, SCHEMES = ("hex", "wedge"), ("tpfa", "mpfa"), ("spu", "weno2")
-TIMES = ("backward_euler", "bdf2")
-LEVELS, REF_LEVEL = (16, 32, 64, 128), 256
+MESHES = ("hex", "wedge")
 N_SAMPLES = 1024  # per side of the sampling grid
-DT_INJ = 30.0  # temperature contrast between the initial state and the injected water [K]
-REFERENCE = ("mpfa", "weno2", "backward_euler")
-TIME_LABEL = {"backward_euler": "BE", "bdf2": "BDF2"}
+FIELDS = ("p", "z", "sw")
+REPORTS = (16, 32)  # report steps of quarter_five_spot.run_case: 1000 and 2000 days
+# (scheme, time, limiter) of each study; plain BDF2 shows the oscillations MOOD removes
+SPACE_SCHEMES = (
+    ("spu", "backward_euler", "none"),
+    ("weno2", "backward_euler", "none"),
+    ("spu", "bdf2", "mood"),
+    ("weno2", "bdf2", "mood"),
+    ("weno2", "bdf2", "none"),
+)
+TIME_SCHEMES = (("weno2", "backward_euler", "none"), ("weno2", "bdf2", "mood"), ("weno2", "bdf2", "none"))
+SPACE_LEVELS, TIME_N, TIME_STEPS, TIME_TOL = (16, 32, 64, 128, 256), 64, (32, 64, 128, 256, 512, 1024), 1e-6
+LABEL = {"backward_euler": "BE", "bdf2": "BDF2", "none": "", "mood": "+MOOD"}
 # Profile series of the MPFA runs: orange backward Euler, aqua BDF2; SPU dashed, WENO2 solid
 PROFILE_RUNS = (
-    ("spu", "backward_euler", dict(color="#eb6834", dashes=(6, 4))),
-    ("weno2", "backward_euler", dict(color="#eb6834")),
-    ("spu", "bdf2", dict(color="#1baf7a", dashes=(6, 4))),
-    ("weno2", "bdf2", dict(color="#1baf7a")),
+    ("spu", "backward_euler", "none", dict(color="#eb6834", dashes=(6, 4))),
+    ("weno2", "backward_euler", "none", dict(color="#eb6834")),
+    ("weno2", "bdf2", "none", dict(color="#1baf7a", dashes=(6, 4))),
+    ("weno2", "bdf2", "mood", dict(color="#1baf7a")),
 )
-T_INIT = 350.0  # [K]
+T_INIT, DT_INJ = 350.0, 30.0  # [K]
 
 
-def jobs():
-    for mesh, layers, flux, scheme, n in product(MESHES, (False, True), FLUXES, SCHEMES, LEVELS):
-        print(f"--mesh {mesh} --n {n} --flux {flux} --scheme {scheme}" + " --layers" * layers)
-    for mesh, layers, scheme, n in product(MESHES, (False, True), SCHEMES, LEVELS):
-        print(f"--mesh {mesh} --n {n} --flux mpfa --scheme {scheme} --time bdf2" + " --layers" * layers)
-    for mesh, layers, time in product(MESHES, (False, True), TIMES):
-        print(f"--mesh {mesh} --n {REF_LEVEL} --flux mpfa --scheme weno2 --time {time}" + " --layers" * layers)
+def jobs(kind):
+    for mesh, layers in product(MESHES, (False, True)):
+        case = f"--mesh {mesh} --flux mpfa" + " --layers" * layers
+        if kind == "space":
+            for (scheme, time, limiter), n in product(SPACE_SCHEMES, SPACE_LEVELS):
+                if n == 256 and (scheme, time, limiter) in (("spu", "bdf2", "mood"), ("weno2", "bdf2", "none")):
+                    continue  # comparison only
+                threads = 4 if n == 256 else 1
+                print(f"{case} --n {n} --scheme {scheme} --time {time} --limiter {limiter} --threads {threads}")
+        else:
+            for (scheme, time, limiter), steps in product(TIME_SCHEMES, TIME_STEPS):
+                print(f"{case} --n {TIME_N} --scheme {scheme} --time {time} --limiter {limiter} --steps {steps} --tol {TIME_TOL:g}")
 
 
-def cell_at(mesh, n, centroids, folder, x, y):
+def cell_at(mesh_file, centroids, x, y):
     """Id of the cell that contains each point (x, y)."""
-    if mesh == "hex":
+    if "hex" in os.path.basename(mesh_file):
         ids = cKDTree(centroids[:, :2]).query(np.column_stack((x.ravel(), y.ravel())))[1]
         return ids.reshape(x.shape)
-    data = meshio.read(os.path.join(folder, f"{mesh}_{n}.msh"))
+    data = meshio.read(mesh_file)
     cells = data.cells_dict["wedge"]
     # Bottom triangles of the wedges, compressed to the nodes they use: trifinder rejects duplicates
     nodes, triangles = np.unique(cells[:, :3], return_inverse=True)
@@ -66,112 +83,122 @@ def cell_at(mesh, n, centroids, folder, x, y):
 
 
 def load_records(folder):
-    """Run statistics keyed by (mesh, layers, flux, scheme, time, n)."""
-    records = {}
-    for path in glob.glob(os.path.join(folder, "*_*.json")):  # not summary.json
+    """Run records, with the defaults of the options that older runs did not store."""
+    records = []
+    for path in glob.glob(os.path.join(folder, "*_*.json")):
         with open(path) as f:
             rec = json.load(f)
         rec.setdefault("time", "backward_euler")
-        records[(rec["mesh"], rec["layers"], rec["flux"], rec["scheme"], rec["time"], rec["n"])] = rec
+        rec.setdefault("limiter", "none")
+        rec.setdefault("steps", 2 * rec["n"])
+        rec.setdefault("tol", 1e-4)
+        rec["mesh_file"] = os.path.join(folder, mesh_name(rec["mesh"], rec["n"], rec["layers"]) + ".msh")
+        records.append(rec)
     return records
 
 
-def report(folder):
-    records = load_records(folder)
-    centres = (np.arange(N_SAMPLES) + 0.5) * L / N_SAMPLES
-    grid = np.meshgrid(centres, centres)
+class Sampler:
+    """Fields of a run as cell averages on the common sampling grid."""
 
-    def sampled(key, field):
-        rec = records[key]
+    def __init__(self, folder):
+        centres = (np.arange(N_SAMPLES) + 0.5) * L / N_SAMPLES
+        self.grid, self.folder, self.ids = np.meshgrid(centres, centres), folder, {}
+
+    def cells(self, rec):
+        """Cell of the run at each sampling point."""
+        if rec["mesh_file"] not in self.ids:
+            data = np.load(os.path.join(self.folder, rec["tag"] + ".npz"))
+            self.ids[rec["mesh_file"]] = cell_at(rec["mesh_file"], data["centroids"], *self.grid).ravel()
+        return self.ids[rec["mesh_file"]]
+
+    def __call__(self, rec, field):
+        return np.load(os.path.join(self.folder, rec["tag"] + ".npz"))[field][self.cells(rec)]
+
+
+def l1(sample, a, b, field):
+    """L1 difference of two runs on the cells of the coarser one, to which the finer is averaged:
+    comparing the piecewise-constant fields themselves would add a first-order difference even
+    between exact cell averages of a smooth field."""
+    coarse, fine = (a, b) if a["cells"] <= b["cells"] else (b, a)
+    ids = sample.cells(coarse)
+    count = np.bincount(ids)
+    restricted = np.bincount(ids, weights=sample(fine, field)) / np.maximum(count, 1)
+    return float(np.abs(sample(coarse, field) - restricted[ids]).mean())
+
+
+def orders(values, ratio=2.0):
+    return [np.log(a / b) / np.log(ratio) if a > 0 and b > 0 else np.nan for a, b in zip(values, values[1:])]
+
+
+def table(groups, sample, key, title):
+    """Successive differences, their orders and the difference from the finest run, per group of
+    runs that differ in `key` only; one block per report time."""
+    for r in REPORTS:
+        print(f"\n{title}, {r * RUNTIME / 32:.0f} days: |u_k - u_2k|, order, |u_k - u_finest|")
+        print(f"{'mesh':6s}{'case':7s}{'scheme':18s}{key:>6s}{'NI':>7s}{'cuts':>5s}{'MOOD':>6s}" + "".join(f"{f:>24s}" for f in FIELDS))
+        for (mesh, layers, scheme, time, limiter), runs in sorted(groups.items()):
+            runs = sorted(runs, key=lambda run: run[key])
+            diffs = {f: [l1(sample, a, b, f"{f}_{r}") for a, b in zip(runs, runs[1:])] for f in FIELDS}
+            for k, run in enumerate(runs):
+                row = f"{mesh:6s}{'layers' if layers else 'homog':7s}{scheme.upper() + ' ' + LABEL[time] + LABEL[limiter]:18s}"
+                row += f"{run[key]:6d}{run['newton']:7d}{run['wasted_timesteps']:5d}{run.get('mood_passes', 0):6d}"
+                for f in FIELDS:
+                    d = diffs[f][k] if k < len(runs) - 1 else np.nan
+                    o = orders(diffs[f])[k - 1] if 0 < k < len(runs) - 1 else np.nan
+                    e = l1(sample, run, runs[-1], f"{f}_{r}") if k < len(runs) - 1 else np.nan
+                    row += f"{d:10.2e}{o:6.2f}{e:8.1e}".replace("nan", "  -")
+                print(row)
+
+
+def space(folder):
+    sample, groups = Sampler(folder), defaultdict(list)
+    for rec in load_records(folder):
+        if rec["flux"] == "mpfa" and rec["steps"] == 2 * rec["n"] and rec["tol"] == 1e-4:
+            groups[rec["mesh"], rec["layers"], rec["scheme"], rec["time"], rec["limiter"]].append(rec)
+    table(groups, sample, "n", "Grid refinement at a fixed Courant number (dt = runtime / 2n)")
+
+
+def time_refinement(folder, n=TIME_N):
+    sample, groups = Sampler(folder), defaultdict(list)
+    for rec in load_records(folder):
+        if rec["flux"] == "mpfa" and rec["n"] == n and rec["tol"] == TIME_TOL:
+            groups[rec["mesh"], rec["layers"], rec["scheme"], rec["time"], rec["limiter"]].append(rec)
+    table(groups, sample, "steps", f"Time-step refinement on the n = {n} grids")
+
+
+def extrema(folder):
+    """Saturation range of every run: the residual oil plateau bounds the maximum."""
+    print(f"\n{'run':60s}{'Sw min':>9s}{'Sw max':>9s}{'z max':>10s}")
+    for rec in sorted(load_records(folder), key=lambda r: r["tag"]):
         data = np.load(os.path.join(folder, rec["tag"] + ".npz"))
-        rec.setdefault("_ids", cell_at(key[0], key[5], data["centroids"], folder, *grid))
-        return data[field][rec["_ids"]]
-
-    rows = []
-    # 16 and 32 are the half and final report steps of quarter_five_spot.run_case
-    fields = [("sw_32", 1.0, "l1_sw"), ("t_32", DT_INJ, "l1_t"), ("sw_16", 1.0, "l1_sw_half"), ("t_16", DT_INJ, "l1_t_half")]
-    for mesh, layers in product(MESHES, (False, True)):
-        ref_level = max((k[5] for k in records if k[:5] == (mesh, layers, *REFERENCE)), default=None)
-        if ref_level is None:
-            print("no reference for", mesh, layers)
-            continue
-        refs = {field: sampled((mesh, layers, *REFERENCE, ref_level), field) for field, _, _ in fields}
-        for flux, scheme, time, n in product(FLUXES, SCHEMES, TIMES, LEVELS):
-            key = (mesh, layers, flux, scheme, time, n)
-            if key not in records or n >= ref_level:
-                continue
-            rec = {k: v for k, v in records[key].items() if not k.startswith("_")}
-            rec["ref_level"] = ref_level
-            for field, scale, name in fields:
-                rec[name] = float(np.abs(sampled(key, field) - refs[field]).mean() / scale)
-            data = np.load(os.path.join(folder, rec["tag"] + ".npz"))
-            rec["history"] = data["history"].tolist()
-            # Solution ranges, to show spurious extrema
-            rec["sw_range"] = [float(data["sw_32"].min()), float(data["sw_32"].max())]
-            rec["t_range"] = [float(data["t_32"].min()), float(data["t_32"].max())]
-            rows.append(rec)
-
-    # The two mesh families should agree on the limit they converge to, and the reference
-    # should not depend on the time integration
-    def difference(a, b):
-        return {name: float(np.abs(sampled(a, f) - sampled(b, f)).mean() / scale) for f, scale, name in fields}
-
-    cross, time_difference = {}, {}
-    for layers in (False, True):
-        level = min(max(k[5] for k in records if k[:5] == (mesh, layers, *REFERENCE)) for mesh in MESHES)
-        keys = [(mesh, layers, *REFERENCE, level) for mesh in MESHES]
-        if all(k in records for k in keys):
-            cross[str(layers)] = difference(*keys)
-        for mesh in MESHES:
-            keys = [(mesh, layers, "mpfa", "weno2", time, REF_LEVEL) for time in TIMES]
-            if all(k in records for k in keys):
-                time_difference[f"{mesh} {layers}"] = difference(*keys)
-
-    with open(os.path.join(folder, "summary.json"), "w") as f:
-        json.dump(dict(rows=rows, reference_difference=cross, reference_time_difference=time_difference), f, indent=1)
-
-    def observed_order(previous_rec, rec, name):
-        ratio = np.log(np.sqrt(rec["cells"] / previous_rec["cells"]))
-        return f"{np.log(previous_rec[name] / rec[name]) / ratio:6.2f}"
-
-    header = f"{'mesh':6s}{'layers':7s}{'flux':5s}{'scheme':6s}{'time':5s}{'n':>4s}{'cells':>7s}{'L1 Sw':>10s}{'order':>6s}{'L1 T':>10s}{'order':>6s}"
-    print(header + f"{'wall':>8s}{'jac':>8s}{'lin':>8s}{'NI':>6s}{'LI':>7s}{'TS(w)':>10s}")
-    previous = {}
-    for r in rows:
-        key = (r["mesh"], r["layers"], r["flux"], r["scheme"], r["time"])
-        prev = previous.get(key)
-        order_sw = observed_order(prev, r, "l1_sw") if prev else " " * 6
-        order_t = observed_order(prev, r, "l1_t") if prev else " " * 6
-        print(
-            f"{r['mesh']:6s}{str(r['layers']):7s}{r['flux']:5s}{r['scheme']:6s}{TIME_LABEL[r['time']]:5s}{r['n']:4d}{r['cells']:7d}"
-            f"{r['l1_sw']:10.2e}{order_sw}{r['l1_t']:10.2e}{order_t}"
-            f"{r['wall']:8.0f}{r['jac_time']:8.0f}{r['lin_setup_time'] + r['lin_solve_time']:8.0f}"
-            f"{r['newton']:6d}{r['linear']:7d}{r['timesteps']:6d}({r['wasted_timesteps']})"
-        )
-        previous[key] = r
-    print("difference of the hex and wedge references:", cross)
-    print("difference of the backward Euler and BDF2 references:", time_difference)
+        print(f"{rec['tag']:60s}{data['sw_32'].min():9.4f}{data['sw_32'].max():9.4f}{data['z_32'].max():10.6f}")
 
 
 def profiles(folder, n=64):
     """Water saturation and temperature of the MPFA runs on level n along the diagonal from the
     injector to the producer, the central streamline on isotropic rock, at half and full time;
-    dotted lines mark the initial and injected states. Prints the extrema of every MPFA run."""
+    dotted lines mark the initial and injected states."""
     import matplotlib.pyplot as plt
 
-    records = load_records(folder)
+    records = {
+        (r["mesh"], r["layers"], r["scheme"], r["time"], r["limiter"], r["n"]): r
+        for r in load_records(folder)
+        if r["flux"] == "mpfa" and r["steps"] == 2 * r["n"] and r["tol"] == 1e-4
+    }
     s = (np.arange(N_SAMPLES) + 0.5) * L / N_SAMPLES  # the points (s, s)
-    runs = [(scheme, time, n, f"MPFA + {scheme.upper()}, {TIME_LABEL[time]}", style) for scheme, time, style in PROFILE_RUNS]
-    runs.append(("weno2", "backward_euler", REF_LEVEL, f"MPFA + WENO2, BE, {REF_LEVEL}² (reference)", dict(color="#52514e", lw=1.0)))
-    for mesh, step in product(MESHES, (16, 32)):
+    ref = max((k[5] for k in records if k[2:5] == ("weno2", "bdf2", "mood")), default=None)
+    runs = [(*r[:3], n, f"MPFA + {r[0].upper()}, {LABEL[r[1]]}{LABEL[r[2]]}", r[3]) for r in PROFILE_RUNS]
+    if ref is not None and ref > n:
+        runs.append(("weno2", "bdf2", "mood", ref, f"MPFA + WENO2, BDF2+MOOD, {ref}² (reference)", dict(color="#52514e", lw=1.0)))
+    for mesh, step in product(MESHES, REPORTS):
         fig, axes = plt.subplots(2, 2, figsize=(11, 6.5), sharex=True, constrained_layout=True)
         for col, layers in enumerate((False, True)):
-            for scheme, time, level, label, style in runs:
-                rec = records.get((mesh, layers, "mpfa", scheme, time, level))
+            for scheme, time, limiter, level, label, style in runs:
+                rec = records.get((mesh, layers, scheme, time, limiter, level))
                 if rec is None:
                     continue
                 data = np.load(os.path.join(folder, rec["tag"] + ".npz"))
-                ids = cell_at(mesh, level, data["centroids"], folder, s, s)
+                ids = cell_at(rec["mesh_file"], data["centroids"], s, s)
                 for ax, field in zip(axes[:, col], ("sw", "t")):
                     ax.plot(np.sqrt(2) * s, data[f"{field}_{step}"][ids], label=label, **{"lw": 1.5, **style})
             axes[0, col].set_title(f"{mesh}, {n}², {'rotated bands' if layers else 'isotropic'}, {step * RUNTIME / 32:.0f} days")
@@ -188,17 +215,17 @@ def profiles(folder, n=64):
         fig.savefig(os.path.join(folder, f"profiles_{mesh}_{n}_{step}.png"), dpi=150)
         plt.close(fig)
 
-    print(f"{'mesh':6s}{'layers':7s}{'scheme':7s}{'time':5s}{'n':>4s}" + "".join(f"{f'{f} {k}':>18s}" for k in (16, 32) for f in ("Sw", "T")))
-    for key in sorted(k for k in records if k[2] == "mpfa"):
-        data = np.load(os.path.join(folder, records[key]["tag"] + ".npz"))
-        ranges = "".join(f"{data[f'{f}_{k}'].min():9.4f}{data[f'{f}_{k}'].max():9.4f}" for k in (16, 32) for f in ("sw", "t"))
-        print(f"{key[0]:6s}{str(key[1]):7s}{key[3]:7s}{TIME_LABEL[key[4]]:5s}{key[5]:4d}{ranges}")
-
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("jobs", "report", "profiles"))
-    parser.add_argument("folder", nargs="?", default="results")
-    parser.add_argument("--n", type=int, default=64, help="profiles: grid level")
+    parser.add_argument("action", choices=("jobs", "space", "time", "extrema", "profiles"))
+    parser.add_argument("folder", nargs="?", default="results", help="results folder; jobs: space or time")
+    parser.add_argument("--n", type=int, default=64, help="profiles and time: grid level")
     args = parser.parse_args()
-    {"jobs": jobs, "report": lambda: report(args.folder), "profiles": lambda: profiles(args.folder, args.n)}[args.action]()
+    {
+        "jobs": lambda: jobs(args.folder),
+        "space": lambda: space(args.folder),
+        "time": lambda: time_refinement(args.folder, args.n),
+        "extrema": lambda: extrema(args.folder),
+        "profiles": lambda: profiles(args.folder, args.n),
+    }[args.action]()
