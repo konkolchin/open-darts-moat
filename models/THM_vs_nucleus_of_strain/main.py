@@ -467,13 +467,6 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
 
     t_wall_start = time.time()
 
-    try:
-        # if compiled with OpenMP, set to run with 1 thread, as mech tests are not working in the multithread version yet
-        from darts.engines import set_num_threads
-        set_num_threads(1)
-    except:
-        pass
-
     idata = set_input_data(model_folder)
     print_idata(idata)
     physics_type, wells_type = idata.other.physics_type, idata.other.wells_type
@@ -828,13 +821,6 @@ def run_ref_checks(cases=REF_CHECK_CASES):
 
 
 if __name__ == '__main__':
-    try:
-        # if compiled with OpenMP, set to run with 1 thread, as mech tests are not working in the multithread version yet
-        from darts.engines import set_num_threads
-        set_num_threads(1)
-    except:
-        pass
-
     # if True, ignore the case list below and instead run the CI reference check of this
     # model (run_ref_checks): the suite's cases with its own short settings, each compared
     # with ref/. Set UPLOAD_PKL=1 to regenerate the references instead of comparing them.
