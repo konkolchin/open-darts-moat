@@ -138,7 +138,8 @@ class Model(DFMPipeModel):
         """ Define flash """
         mixture = Mixture(comp_data)
         mixture.set_vl_eos("PR", root_order=[EoS.MAX, EoS.MIN])
-        self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PHFlash if ph else DARTSFlash.FlashType.PTFlash)
+        self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PHFlash if ph else DARTSFlash.FlashType.PTFlash,
+                                 t_min=200.0)
         property_container.flash_ev = self.physics.get_flash_ev()
 
         """ Define phase properties """
