@@ -6,13 +6,7 @@
 #include <stdexcept>
 #include <utility>
 #include <vector>
-#include "globals.h"
-
-#ifdef __CUDACC__
-#define OPENDARTS_HOST_DEVICE __host__ __device__
-#else
-#define OPENDARTS_HOST_DEVICE
-#endif
+#include "globals.h"  // OPENDARTS_HOST_DEVICE
 
 // Face density of a phase in the gravity term of the super engines, PPU and IHU, rho_ij = (c_i rho_i + c_j rho_j) / 2,
 // from the cell densities rho and saturations s (sim_params::gravity_face_density_t):

@@ -137,6 +137,7 @@ public:
 
     phase_existence_tolerance = 1.e-6;
     gravity_face_density = GRAV_DENSITY_MEAN;
+    phase_existence_ramp = 0;
   }
 
   index_t max_i_linear;     // maximum number of linear iterations
@@ -196,7 +197,35 @@ public:
 
   value_t phase_existence_tolerance;    // tolerance defining presence of phase in a cell
   gravity_face_density_t gravity_face_density; // face density of a phase in the gravity term of engine_super_cpu/gpu
+  // 0: diffusion of a phase through a connection stops where UPSAT_i * UPSAT_j falls to phase_existence_tolerance;
+  // > 0: it fades out smoothly below phase_existence_ramp * phase_existence_tolerance (phase_existence_weight)
+  value_t phase_existence_ramp;
 };
+
+#ifdef __CUDACC__
+#define OPENDARTS_HOST_DEVICE __host__ __device__
+#else
+#define OPENDARTS_HOST_DEVICE
+#endif
+
+// Weight of the diffusion of a phase through a connection, w(P) with P = UPSAT_i * UPSAT_j, and dw/dP. ramp <= 0: the
+// step at the tolerance (w = 1 for P > tol, else 0); ramp > 0: the C1 smoothstep x^2 (3 - 2x), x = P / (ramp tol),
+// clamped to [0, 1]. The step makes the residual jump where a drying cell crosses the tolerance, so that a Newton
+// iterate on either side can have no solution on its own side.
+OPENDARTS_HOST_DEVICE inline value_t phase_existence_weight(value_t P, value_t tol, value_t ramp, value_t &dw_dP)
+{
+  dw_dP = 0;
+  if (!(ramp > 0))
+    return P > tol ? 1 : 0;
+  const value_t width = ramp * tol;
+  if (!(P > 0))
+    return 0;
+  if (P >= width)
+    return 1;
+  const value_t x = P / width;
+  dw_dP = 6 * x * (1 - x) / width;
+  return x * x * (3 - 2 * x);
+}
 
 class linear_solver_params
 {

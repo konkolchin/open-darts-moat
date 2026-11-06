@@ -664,6 +664,8 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::init_adjoint_structure_mpfa(csr_matrix
 template <uint8_t NC, uint8_t NP, bool THERMAL>
 int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::vector<value_t> &X, csr_matrix_base *jacobian, std::vector<value_t> &RHS)
 {
+	if (params->phase_existence_ramp > 0)
+		throw std::invalid_argument("sim_params.phase_existence_ramp is implemented for the TPFA super engines only");
 	index_t n_blocks = mesh->n_blocks;
 	index_t n_matrix = mesh->n_matrix;
 	index_t n_res_blocks = mesh->n_res_blocks;

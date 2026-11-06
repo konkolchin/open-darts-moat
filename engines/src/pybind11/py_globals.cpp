@@ -128,6 +128,11 @@ void pybind_globals(py::module &m)
     .def_readwrite("gravity_face_density", &sim_params::gravity_face_density,
         "Face density of a phase in the gravity term of engine_super_cpu/gpu: grav_density_mean (default) - mean of "
         "the two cells; grav_density_saturation - saturation-weighted mean (Bosma et al., CMAME 2022, Eq. 14)")
+    .def_readwrite("phase_existence_ramp", &sim_params::phase_existence_ramp,
+        "0 (default): molecular diffusion and conduction of a phase through a connection stop where "
+        "UPSAT_i * UPSAT_j falls to phase_existence_tolerance; > 0: they fade out with a C1 smoothstep below "
+        "phase_existence_ramp * phase_existence_tolerance, which removes the residual jump at the tolerance. Super "
+        "CPU and GPU engines (TPFA), not with MPFA or adjoints")
     .def_readwrite("linear_print_level", &sim_params::linear_print_level);
 
 

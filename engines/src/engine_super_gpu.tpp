@@ -342,6 +342,7 @@ assemble_dispersion(const unsigned int n_res_blocks, value_t *X, value_t *RHS, v
  * @param[in] n_res_blocks Number of reservoir blocks.
  * @param[in] enable_permporo Flag to activate permeability multiplier due to permeability-porosity relationship.
  * @param[in] phase_existence_tolerance Tolerance value for phase existence.
+ * @param[in] phase_existence_ramp Width of the smooth phase-existence weight in units of the tolerance (0: step).
  * @param[in] dt Time step size.
  * @param[in] X Array of unknowns.
  * @param[out] RHS Right-hand side residual array.
@@ -450,7 +451,7 @@ template <uint8_t NC, uint8_t NP, uint8_t NE, uint8_t N_VARS, uint8_t P_VAR, uin
           bool THERMAL, uint8_t GRAV_DENS, bool IHU>
 __global__ void
 assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n_res_blocks, const bool enable_permporo,
-                               value_t phase_existence_tolerance,
+                               value_t phase_existence_tolerance, value_t phase_existence_ramp,
                                value_t dt, value_t *X, value_t *RHS,
                                index_t *rows, index_t *cols, value_t *Jac, index_t *diag_ind,
                                value_t *op_vals_arr, value_t *op_vals_arr_n, value_t *op_ders_arr,
@@ -737,37 +738,50 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
       {
         value_t grad_con = op_vals_arr[j * N_OPS + GRAD_OP + p * NE + c] - op_vals_arr[i * N_OPS + GRAD_OP + p * NE + c];
 
-        // nothing diffuses through a phase that is absent on either side of the connection
-        if (!(op_vals_arr[i * N_OPS + UPSAT_OP + p] * op_vals_arr[j * N_OPS + UPSAT_OP + p] > phase_existence_tolerance))
+        // nothing diffuses through a phase that is absent on either side of the connection; with
+        // phase_existence_ramp the term fades out with the weight gate (dgate = dgate/dP, P = ups_i ups_j), which
+        // multiplies every term below as an outer factor, so gate = 1 leaves the terms unchanged (bitwise, unless
+        // FMA contraction meets a subnormal term)
+        const value_t ups_i = op_vals_arr[i * N_OPS + UPSAT_OP + p], ups_j = op_vals_arr[j * N_OPS + UPSAT_OP + p];
+        value_t dgate;
+        const value_t gate = phase_existence_weight(ups_i * ups_j, phase_existence_tolerance, phase_existence_ramp, dgate);
+        if (gate == 0)
           continue;
 
         value_t diff_mob_ups_m = 0.0;
         if (c < NC)
         {
           //// molecular diffusion
-          diff_mob_ups_m = dt * tranD[conn_idx] * (poro[i] * op_vals_arr[i * N_OPS + DENS_OP + p] * op_vals_arr[i * N_OPS + UPSAT_OP + p] +
-                                                   poro[j] * op_vals_arr[j * N_OPS + DENS_OP + p] * op_vals_arr[j * N_OPS + UPSAT_OP + p]) / 2;
+          diff_mob_ups_m = gate * (dt * tranD[conn_idx] * (poro[i] * op_vals_arr[i * N_OPS + DENS_OP + p] * op_vals_arr[i * N_OPS + UPSAT_OP + p] +
+                                                   poro[j] * op_vals_arr[j * N_OPS + DENS_OP + p] * op_vals_arr[j * N_OPS + UPSAT_OP + p]) / 2);
           // w.r.t. mole fraction's gradient
           jac_diag += diff_mob_ups_m * op_ders_arr[(i * N_OPS + GRAD_OP + p * NE + c) * N_VARS + v];
           jac_offd -= diff_mob_ups_m * op_ders_arr[(j * N_OPS + GRAD_OP + p * NE + c) * N_VARS + v];
           // w.r.t. saturation & rock compressibility
-          jac_diag -= grad_con * dt * tranD[conn_idx] * poro[i] * op_vals_arr[i * N_OPS + DENS_OP + p] * op_ders_arr[(i * N_OPS + UPSAT_OP + p) * N_VARS + v] / 2;
-          jac_offd -= grad_con * dt * tranD[conn_idx] * poro[j] * op_vals_arr[j * N_OPS + DENS_OP + p] * op_ders_arr[(j * N_OPS + UPSAT_OP + p) * N_VARS + v] / 2;
+          jac_diag -= gate * (grad_con * dt * tranD[conn_idx] * poro[i] * op_vals_arr[i * N_OPS + DENS_OP + p] * op_ders_arr[(i * N_OPS + UPSAT_OP + p) * N_VARS + v] / 2);
+          jac_offd -= gate * (grad_con * dt * tranD[conn_idx] * poro[j] * op_vals_arr[j * N_OPS + DENS_OP + p] * op_ders_arr[(j * N_OPS + UPSAT_OP + p) * N_VARS + v] / 2);
           // w.r.t. density
-          jac_diag -= grad_con * dt * tranD[conn_idx] * poro[i] * op_ders_arr[(i * N_OPS + DENS_OP + p) * N_VARS + v] * op_vals_arr[i * N_OPS + UPSAT_OP + p] / 2;
-          jac_offd -= grad_con * dt * tranD[conn_idx] * poro[j] * op_ders_arr[(j * N_OPS + DENS_OP + p) * N_VARS + v] * op_vals_arr[j * N_OPS + UPSAT_OP + p] / 2;
+          jac_diag -= gate * (grad_con * dt * tranD[conn_idx] * poro[i] * op_ders_arr[(i * N_OPS + DENS_OP + p) * N_VARS + v] * op_vals_arr[i * N_OPS + UPSAT_OP + p] / 2);
+          jac_offd -= gate * (grad_con * dt * tranD[conn_idx] * poro[j] * op_ders_arr[(j * N_OPS + DENS_OP + p) * N_VARS + v] * op_vals_arr[j * N_OPS + UPSAT_OP + p] / 2);
         }
         else
         {
           //// heat conduction in fluid
-          diff_mob_ups_m = dt * tranD[conn_idx] * (poro[i] * op_vals_arr[i * N_OPS + UPSAT_OP + p] +
-                                                   poro[j] * op_vals_arr[j * N_OPS + UPSAT_OP + p]) / 2;
+          diff_mob_ups_m = gate * (dt * tranD[conn_idx] * (poro[i] * op_vals_arr[i * N_OPS + UPSAT_OP + p] +
+                                                   poro[j] * op_vals_arr[j * N_OPS + UPSAT_OP + p]) / 2);
           // w.r.t. mole fraction's gradient
           jac_diag += diff_mob_ups_m * op_ders_arr[(i * N_OPS + GRAD_OP + p * NE + c) * N_VARS + v];
           jac_offd -= diff_mob_ups_m * op_ders_arr[(j * N_OPS + GRAD_OP + p * NE + c) * N_VARS + v];
           // w.r.t. saturation & rock compressibility
-          jac_diag -= grad_con * dt * tranD[conn_idx] * poro[i] * op_ders_arr[(i * N_OPS + UPSAT_OP + p) * N_VARS + v] * 0.5;
-          jac_offd -= grad_con * dt * tranD[conn_idx] * poro[j] * op_ders_arr[(j * N_OPS + UPSAT_OP + p) * N_VARS + v] * 0.5;
+          jac_diag -= gate * (grad_con * dt * tranD[conn_idx] * poro[i] * op_ders_arr[(i * N_OPS + UPSAT_OP + p) * N_VARS + v] * 0.5);
+          jac_offd -= gate * (grad_con * dt * tranD[conn_idx] * poro[j] * op_ders_arr[(j * N_OPS + UPSAT_OP + p) * N_VARS + v] * 0.5);
+        }
+        // w.r.t. the weight: dP/dx = ups_j dups_i (cell i) and ups_i dups_j (cell j)
+        if (dgate != 0)
+        {
+          const value_t f = dgate * diff_mob_ups_m / gate * grad_con;
+          jac_diag -= f * ups_j * op_ders_arr[(i * N_OPS + UPSAT_OP + p) * N_VARS + v];
+          jac_offd -= f * ups_i * op_ders_arr[(j * N_OPS + UPSAT_OP + p) * N_VARS + v];
         }
 
         if (v == 0)
@@ -791,7 +805,7 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
             value_t avg_enthalpy = (op_vals_arr[i * N_OPS + ENTH_OP + p] + op_vals_arr[j * N_OPS + ENTH_OP + p]) * 0.5;
             // mobility of molecular diffusion (the one of the component rows) and its derivatives w.r.t. saturation,
             // rock compressibility and density
-            value_t diff_coef = dt * tranD[conn_idx] * 0.5;
+            value_t diff_coef = gate * (dt * tranD[conn_idx] * 0.5);
             value_t diff_mob_c = diff_coef * (poro[i] * op_vals_arr[i * N_OPS + DENS_OP + p] * op_vals_arr[i * N_OPS + UPSAT_OP + p] +
                                               poro[j] * op_vals_arr[j * N_OPS + DENS_OP + p] * op_vals_arr[j * N_OPS + UPSAT_OP + p]);
             value_t diff_mob_der_i = diff_coef * poro[i] * (op_vals_arr[i * N_OPS + DENS_OP + p] * op_ders_arr[(i * N_OPS + UPSAT_OP + p) * N_VARS + v] +
@@ -807,6 +821,13 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
                         op_ders_arr[(i * N_OPS + ENTH_OP + p) * N_VARS + v] * diff_mob_c * grad_con_sum * 0.5;
             jac_offd -= avg_enthalpy * (diff_mob_c * grad_der_j + diff_mob_der_j * grad_con_sum) +
                         op_ders_arr[(j * N_OPS + ENTH_OP + p) * N_VARS + v] * diff_mob_c * grad_con_sum * 0.5;
+            // w.r.t. the weight
+            if (dgate != 0)
+            {
+              const value_t f = avg_enthalpy * dgate * diff_mob_c / gate * grad_con_sum;
+              jac_diag -= f * ups_j * op_ders_arr[(i * N_OPS + UPSAT_OP + p) * N_VARS + v];
+              jac_offd -= f * ups_i * op_ders_arr[(j * N_OPS + UPSAT_OP + p) * N_VARS + v];
+            }
           }
         }
       }
@@ -1086,6 +1107,8 @@ int engine_super_gpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
     throw std::invalid_argument("IHU requires finite nonnegative smoothing and positive reference density");
   if (opt_history_matching && params->gravity_face_density != sim_params::GRAV_DENSITY_MEAN)
     throw std::invalid_argument("The adjoint assembly supports the mean face density only");
+  if (params->phase_existence_ramp > 0 && opt_history_matching)
+    throw std::invalid_argument("sim_params.phase_existence_ramp is not supported with adjoints");
   if (use_ihu && !ihu_faces_ready) // the IHU faces of the static mesh
   {
     std::vector<index_t> conn_face, face_conn;
@@ -1147,7 +1170,7 @@ int engine_super_gpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
 #undef SUPER_GPU_ASSEMBLY_KERNEL
   assemble_kernel
       KERNEL_1D(mesh->n_blocks, N_VARS * N_VARS, 64)(mesh->n_blocks, mesh->n_res_blocks, params->enable_permporo,
-                                                     params->phase_existence_tolerance,
+                                                     params->phase_existence_tolerance, params->phase_existence_ramp,
                                                      dt, X_d, RHS_d,
                                                      jac_rows_ptr_d(), jac_cols_ind_d(), jac_values_d(), jac_diag_ind_d(),
                                                      op_vals_arr_d, op_vals_arr_n_d, op_ders_arr_d,
