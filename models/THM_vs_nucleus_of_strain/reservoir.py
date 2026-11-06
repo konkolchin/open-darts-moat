@@ -689,8 +689,14 @@ class UnstructReservoirCustom(UnstructReservoirMech):
             sv = overburden_profile(z_col, poro, rho_rock=self.idata.rock.density, rho_fluid=self.idata.fluid.density)
             self._geostatic_sv_table = (z_col, sv)
             kx, ky, biot = self.geostatic_parameters()
-            print('[INFO] geostatic initial stress: kx = %.4g, ky = %.4g, biot = %.4g, Sv from the column at '
-                  'x = %.0f, y = %.0f' % (kx, ky, biot, column_xy[0], column_xy[1]))
+            k_tags = self.geostatic_settings()['k_tags']
+            if k_tags:
+                k_desc = 'K per tag (%s), kx = %.4g, ky = %.4g in the cells of the other tags' % (
+                    ', '.join('tag %s: %.4g' % (tag, k) for tag, k in k_tags.items()), kx, ky)
+            else:
+                k_desc = 'single K, kx = %.4g, ky = %.4g in every cell' % (kx, ky)
+            print('[INFO] k0 initial stress: %s, biot = %.4g, Sv from the column at x = %.0f, y = %.0f'
+                  % (k_desc, biot, column_xy[0], column_xy[1]))
         return np.interp(z, *self._geostatic_sv_table)
 
     def geostatic_settings(self):
