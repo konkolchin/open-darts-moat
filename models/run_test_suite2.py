@@ -89,12 +89,16 @@ def run_testing(platform, overwrite, heavy_models, test_all_models):
 
         # Tests for drift-flux well model (DFM) (implemented only for CPU)
         accepted_dirs += [
-            # Coupled well-reservoir modeling using DFM wells is
+            # Coupled well-reservoir modeling using a DFM well
             os.path.join('dfm_well', '2ph_1comp_coupled_dfm_well_reservoir'),
-            # Single-phase thermal well flow in a DFM well
-            os.path.join('dfm_well', '1ph_1comp_thermal_dfm_well_vs_dwell'),
-            # Two-phase isothermal well flow in a DFM well
-            os.path.join('dfm_well', '2ph_2comp_isothermal_dfm_vertical_well_vs_dwell'),
+            # Single-phase thermal well flow in a DFM well to benchmark against OLGA well simulator
+            os.path.join('dfm_well', '1ph_1comp_thermal_dfm_well_vs_olga'),
+            # Two-phase isothermal vertical well flow in a DFM well to benchmark against OLGA well simulator
+            os.path.join('dfm_well', '2ph_2comp_isothermal_dfm_vertical_well_vs_olga'),
+            # Two-phase isothermal inclined well flow in a DFM well to benchmark against OLGA well simulator
+            os.path.join('dfm_well', '2ph_2comp_isothermal_dfm_inclined_well_vs_olga'),
+            # Closed-loop geothermal heat extraction through a U-shaped DFM well
+            os.path.join('dfm_well', '1ph_1comp_u_shaped_well'),
         ]
 
     # Poromechanics. Every case runs the in-tree FS-CPR on the open-source
@@ -207,12 +211,15 @@ def run_testing(platform, overwrite, heavy_models, test_all_models):
         accepted_dirs_adjoint += ['Adjoint_mpfa']
 
     # Parametrized model.py runs: the same model folder is tested in several
-    # formulations, each producing/comparing its own reference pkl. Entries are
-    # (directory, proc_kwargs) tuples passed through for_each_model to check_performance.
+    # formulations or configurations, each producing/comparing its own reference pkl. Entries are
+    # (directory, proc_kwargs) tuples passed through for_each_model to check_performance and Model.
     accepted_dirs_variants = [
         ('GeoRising', {'formulation': 'PT'}),
         ('GeoRising', {'formulation': 'PH'}),
     ]
+    if platform == 'cpu':
+        # moonwater as closed crucible and open in situ; its heater and producer write into the host Jacobian
+        accepted_dirs_variants += [('moonwater', {'config': 'closed'}), ('moonwater', {'config': 'open'})]
 
     # RUN
     failed_models_m = []
@@ -252,16 +259,17 @@ def run_testing(platform, overwrite, heavy_models, test_all_models):
         failed_well_time_series = 0
         n_well_time_series = 0
         skipped_well_time_series = False
-        if not rcode:
-            with open(stdout_path, 'a') as stdout_file:
-                print('\nWell time-series comparison:', file=stdout_file)
-                with redirect_stdout(stdout_file):
-                    failed_well_time_series, n_well_time_series, skipped_well_time_series = compare_generated_well_time_series(
-                        model_path,
-                        well_time_series_snapshot,
-                        overwrite=overwrite,
-                        pkl_suffix=_pkl_suffix(),
-                    )
+        # done even when main.py failed (e.g. a changed perf reference), so that an UPLOAD_PKL=1
+        # run still refreshes the well time-series reference; only files this run wrote are compared
+        with open(stdout_path, 'a') as stdout_file:
+            print('\nWell time-series comparison:', file=stdout_file)
+            with redirect_stdout(stdout_file):
+                failed_well_time_series, n_well_time_series, skipped_well_time_series = compare_generated_well_time_series(
+                    model_path,
+                    well_time_series_snapshot,
+                    overwrite=overwrite,
+                    pkl_suffix=_pkl_suffix(),
+                )
         if not rcode and not failed_well_time_series:
             if skipped_well_time_series:
                 print('OK (main.py ran without errors; well time-series comparison skipped for multithread run)')
@@ -340,12 +348,12 @@ def run_testing(platform, overwrite, heavy_models, test_all_models):
     exit(n_failed)
 
 
-def check_performance(mod, formulation=None):
+def check_performance(mod, **variant):
     _normalize_odls_env()
     pkl_suffix = _pkl_suffix()
     # A parametrized run (e.g. a formulation) gets its own reference pkl and log so
     # several variants of one model do not overwrite each other.
-    tag = '_' + str(formulation) if formulation is not None else ''
+    tag = ''.join('_' + str(v) for v in variant.values())
     x = os.path.basename(os.getcwd())
     print("Running {:<30}".format(x + tag.replace('_', ' ') + ': '), flush=True)
     # erase previous log file if existed
@@ -359,7 +367,7 @@ def check_performance(mod, formulation=None):
     log_stream = redirect_all_output(log_file)
     shutil.rmtree("__pycache__", ignore_errors=True)
     # create model instance
-    m = mod.Model() if formulation is None else mod.Model(formulation=formulation)
+    m = mod.Model(**variant)
     #m.params.linear_type = sim_params.cpu_superlu
 
     platform='cpu'
@@ -374,21 +382,22 @@ def check_performance(mod, formulation=None):
 
     m.set_output()
     model_path = os.getcwd()
-    if formulation is not None:
-        # Parametrized runs do not go through the main.py suite path, so produce and
-        # check the well time-series here, against a variant-tagged reference
-        # (e.g. well_time_data_lin_iter_PT.pkl).
+    # Parametrized runs do not go through the main.py suite path, so produce and
+    # check the well time-series of a model with wells here, against a variant-tagged
+    # reference (e.g. well_time_data_lin_iter_PT.pkl).
+    well_series = bool(variant) and len(m.reservoir.wells) > 0
+    if well_series:
         well_snapshot = create_well_time_series_snapshot(model_path)
     m.run(save_well_data=False, save_reservoir_data=False)
     m.print_stat()
-    if formulation is not None:
+    if well_series:
         m.output.store_well_time_data(save_output_files=True)
     abort_redirection(log_stream)
     overwrite = 0
     if os.getenv('UPLOAD_PKL') != None and os.getenv('UPLOAD_PKL') == '1':
         overwrite = 1
     failed = cicd_check_performance(m, overwrite=overwrite, pkl_suffix=pkl_suffix + tag)
-    if formulation is not None:
+    if well_series:
         failed_well_time_series, _, _ = compare_generated_well_time_series(
             model_path,
             well_snapshot,
@@ -425,7 +434,7 @@ if __name__ == '__main__':
     # print build info
     engines_pbi()
 
-    # environment variables that select what the suite runs and how, as set by the caller (before the defaults below); 
+    # environment variables that select what the suite runs and how, as set by the caller (before the defaults below);
     for var in ['UPLOAD_PKL', 'TEST_ALL_MODELS', 'MR_NON_DRAFT', 'OMP_NUM_THREADS', 'TEST_GPU',
                 'GPU_DEVICE', 'ODLS', 'TEST_CUSTOM_BRANCH']:
         print('env %s=%s' % (var, os.getenv(var, '<unset>')))

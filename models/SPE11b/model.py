@@ -823,6 +823,10 @@ class Model(DartsModel):
                     )
                 )
 
+            # before the stationary-point break, so the verdict after it judges this
+            # iterate's wells too
+            status.well_residual = self.physics.engine.calc_well_residual()
+
             max_residual[i] = status.newton_residual
             counter = 0
             for j in range(i):
@@ -832,12 +836,16 @@ class Model(DartsModel):
                     < self.nonlinear_solver.spec.stationary_point_tolerance
                 ):
                     counter += 1
-            if counter > 2:
+            # a stall ends the loop only while the reservoir residual is not converged;
+            # a converged one, zero included, leaves the iterations to the wells
+            if (
+                counter > 2
+                and status.newton_residual >= self.nonlinear_solver.spec.tolerance
+            ):
                 if verbose:
                     print("Stationary point detected!")
                 break
 
-            status.well_residual = self.physics.engine.calc_well_residual()
             residual_history.append(
                 (
                     status.newton_residual,  # matrix residual
@@ -875,15 +883,18 @@ class Model(DartsModel):
         # post_newtonloop (linear solver rc + residual re-check), now in Python.
         converged = not (
             status.linear_solver_rc != 0
+            or not np.isfinite(status.newton_residual)
+            or not np.isfinite(status.well_residual)
             or status.newton_residual >= self.nonlinear_solver.spec.tolerance
             or status.well_residual > 1e2 * self.nonlinear_solver.spec.tolerance
         )
         converged = self.physics.engine.post_newtonloop(dt, t, converged)
         solver.stats.update(converged, status)
 
-        self.ts_control.time.append(t)
-        solver.n_newton_iters.append(status.n_newton)
-        self.ts_control.time_step_size.append(dt)
+        if converged:
+            self.ts_control.time.append(t)
+            solver.n_newton_iters.append(status.n_newton)
+            self.ts_control.time_step_size.append(dt)
 
         self.timer.node["simulation"].stop()
 

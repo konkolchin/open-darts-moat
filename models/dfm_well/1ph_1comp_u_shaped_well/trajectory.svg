@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 750" width="700" height="750" role="img" aria-labelledby="title description">
+  <title id="title">U-shaped geothermal well trajectory</title>
+  <desc id="description">Water descends 850 metres, turns smoothly with a 150 metre radius to a 200 metre horizontal section at 1000 metres depth, then turns upward to the production wellhead. The wellheads are 500 metres apart.</desc>
+  <defs>
+    <marker id="dimension" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 10 5 L 0 0 L 0 10 Z" fill="#475569"/>
+    </marker>
+    <marker id="flow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M 0 0 L 10 5 L 0 10 Z" fill="#0369a1"/>
+    </marker>
+  </defs>
+  <rect width="700" height="750" fill="white"/>
+  <g font-family="Arial, sans-serif" font-size="16" fill="#1e293b">
+    <path d="M 200 30 H 500" stroke="#475569" marker-start="url(#dimension)" marker-end="url(#dimension)"/>
+    <text x="350" y="20" text-anchor="middle">500 m</text>
+    <path d="M 200 38 V 65 M 500 38 V 65" stroke="#94a3b8"/>
+    <path d="M 110 70 H 590" stroke="#64748b" stroke-width="2"/>
+    <text x="195" y="60" text-anchor="end">Injection</text>
+    <text x="505" y="60">Production</text>
+    <text x="35" y="76">0 m</text>
+    <text x="35" y="586">850 m</text>
+    <text x="35" y="676">1000 m</text>
+    <text x="35" y="335" transform="rotate(-90 35 335)">Depth below surface</text>
+    <path d="M 110 580 H 590 M 110 670 H 590" stroke="#cbd5e1" stroke-dasharray="6 5"/>
+    <path d="M 200 70 V 580 A 90 90 0 0 0 290 670 H 410 A 90 90 0 0 0 500 580 V 70"
+          fill="none" stroke="#0369a1" stroke-width="5"/>
+    <path d="M 200 285 V 345 M 320 670 H 380 M 500 345 V 285"
+          fill="none" stroke="#0369a1" stroke-width="3" marker-end="url(#flow)"/>
+    <path d="M 290 580 H 200 M 290 580 V 670 M 410 580 H 500 M 410 580 V 670"
+          fill="none" stroke="#94a3b8" stroke-dasharray="4 4"/>
+    <circle cx="290" cy="580" r="3" fill="#64748b"/>
+    <circle cx="410" cy="580" r="3" fill="#64748b"/>
+    <text x="240" y="555" text-anchor="middle">R = 150 m</text>
+    <text x="460" y="555" text-anchor="middle">R = 150 m</text>
+    <path d="M 290 700 H 410" stroke="#475569" marker-start="url(#dimension)" marker-end="url(#dimension)"/>
+    <path d="M 290 680 V 708 M 410 680 V 708" stroke="#94a3b8"/>
+    <text x="350" y="727" text-anchor="middle">200 m horizontal section</text>
+  </g>
+</svg>

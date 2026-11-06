@@ -138,7 +138,8 @@ class NonlinearSolverSpec:
     :ivar well_tolerance_multiplier: well-block tolerance = ``tolerance * well_tolerance_multiplier``.
     :ivar max_iterations: maximum nonlinear iterations per timestep.
     :ivar stationary_point_tolerance: relative residual-stagnation tolerance
-        used for stationary-point detection.
+        used for stationary-point detection; only a reservoir residual at or above
+        ``tolerance`` can be stationary.
     :ivar norm: residual norm type (:class:`Norm`).
     :ivar coupled_well_res_norm_method: norm evaluation method (1 or 2) for the
         coupled well-reservoir residual of DFM wells.
@@ -150,12 +151,13 @@ class NonlinearSolverSpec:
     :ivar on_linear_nonconvergence: policy for a linear solve that exhausted its
         iteration budget on a *usable* iterate (finite, non-regressing residual;
         the unified ``linear_solver::solve()`` convention reports it as a
-        positive code). ``'accept'`` (default) applies the inexact-Newton step
-        and lets the Newton residual gate decide -- the historical behaviour of
-        the default FGMRES+CPR solver; ``'cut'`` treats it as a failed solve and
-        cuts the timestep -- the historical behaviour of MGR. A hard linear
-        failure (non-finite or growing residual) always cuts, regardless of
-        this policy.
+        positive code). ``'cut'`` (default) treats it as a failed solve and
+        cuts the timestep -- the historical behaviour of MGR; ``'accept'``
+        applies the inexact-Newton step and lets the Newton residual gate
+        decide -- the historical behaviour of FGMRES+CPR, which can drive the
+        state far off (out of the OBL box, into a failing flash) when the solve
+        is poor. A hard linear failure (non-finite or growing residual) always
+        cuts, regardless of this policy.
     """
 
     tolerance: float = 1e-3
@@ -170,7 +172,7 @@ class NonlinearSolverSpec:
     # keyword-only: appending a positional field to this base would shift every
     # positional argument the subclasses inherit (NewtonSpec's `chop` was the
     # 10th), silently rebinding existing call sites.
-    on_linear_nonconvergence: str = field(default="accept", kw_only=True)
+    on_linear_nonconvergence: str = field(default="cut", kw_only=True)
 
     def __post_init__(self):
         self.validate()
@@ -413,6 +415,8 @@ class NonlinearSolver:
                 f"Nonlinear fallback: retrying DT = {dt:g} with {type(solver.spec).__name__}\n"
             )
             converged = solver.run_timestep(dt, t, verbose)
+            if converged:
+                self.n_newton_iters.append(solver.status.n_newton)
             # expose the last attempt's status to the model/driver
             self.status = solver.status
         return converged
@@ -490,10 +494,7 @@ class NonlinearSolver:
     def compute_residuals(self) -> tuple:
         """Return ``(reservoir_residual, well_residual)`` for the current state.
         NOTE the main Newton loop calls :meth:`compute_reservoir_residual` and
-        :meth:`compute_well_residual` separately (the reservoir residual is
-        needed for stationary-point detection before the well residual is
-        computed); this composite is used where both are needed at once (line
-        search)."""
+        :meth:`compute_well_residual` separately."""
         return self.compute_reservoir_residual(), self.compute_well_residual()
 
     def on_iteration(self, iteration: int, dt: float, t: float):
@@ -559,9 +560,9 @@ class NonlinearSolver:
             if rc == 3:
                 # Unified solve() convention: the linear solver exhausted its
                 # budget on a USABLE iterate (finite, non-regressing residual).
-                # Count and mark it, then apply the spec policy: 'accept'
-                # (default) takes the inexact-Newton step and lets the Newton
-                # residual gate decide; 'cut' fails the step like a hard error.
+                # Count and mark it, then apply the spec policy: 'cut'
+                # (default) fails the step like a hard error; 'accept' takes the
+                # inexact-Newton step and lets the Newton residual gate decide.
                 status.n_linear_nonconverged += 1
                 nc_marker = " NC"
             write_to_log(

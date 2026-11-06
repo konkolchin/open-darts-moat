@@ -75,6 +75,10 @@ def run_python(m, days=0, restart_dt=0, log_3d_body_path=0, init_step = False):
             new_time -= dt
             if dt / mult_dt > 1.e-8 / 86400:
                 dt /= mult_dt
+            elif m.physics.engine.momentum_inertia != 0.0:
+                # the dynamic stage stops at its 10 ns floor; the quasi-static stage switches to it below
+                raise RuntimeError('Stop simulation. Reason: reached min. timestep '
+                                   + str(1.e-8 / 86400) + ' dt=' + str(dt / mult_dt))
 
             if dt < 1.e-2 / 86400.0 and m.physics.engine.momentum_inertia == 0.0 and m.enable_dynamic_mode: # less than smth -> go to fully dynamic (implicit) stepping
                 m.physics.engine.momentum_inertia = 2406.0

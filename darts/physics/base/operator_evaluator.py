@@ -74,6 +74,8 @@ class OperatorsBase(operator_set_evaluator_iface):
         super().__init__()
 
         self.property = property_container
+        # Describe this operator's input, not just the shared property container.
+        self.n_history = getattr(property_container, 'n_history', 0)
 
         self.thermal = thermal
 
@@ -261,10 +263,16 @@ class OperatorsBase(operator_set_evaluator_iface):
         When composition lies outside the simplex (∑ z_i ≠ 1 or some z_i < 0), perform exact hyperplane extrapolation:
         Fit each operator value via val = a·z + c through exactly d+1 valid reference points ,
         then evaluate at the out‑of‑bounds composition. Pressure (and temperature) remain constant.
-        State layout: [ p, z₁, …, z_d, (T) ]
+        State layout: [ p, z₁, …, z_d, (T), (h₁, …, h_n) ] with n = self.n_history OBL history variables,
+        which are kept constant as well.
         """
-        # Unpack state
+        # Unpack state; OBL history variables (e.g. sg_max) trail the primary state and are carried
+        # unchanged into every reference state
         vec = state.to_numpy()
+        n_history = self.n_history
+        history = vec[len(vec) - n_history :] if n_history else np.empty(0)
+        if n_history:
+            vec = vec[: len(vec) - n_history]
         if self.thermal:
             p, T = vec[0], vec[-1]
             z = vec[1:-1].copy()
@@ -375,9 +383,9 @@ class OperatorsBase(operator_set_evaluator_iface):
         vals_list = []
         for zp in supporting_points:
             if self.thermal:
-                ref_state = value_vector(np.concatenate(([p], zp, [T])))
+                ref_state = value_vector(np.concatenate(([p], zp, [T], history)))
             else:
-                ref_state = value_vector(np.concatenate(([p], zp)))
+                ref_state = value_vector(np.concatenate(([p], zp, history)))
             ref_vals = value_vector(np.zeros(self.n_ops))
             self.evaluate(ref_state, ref_vals)
             zps_list.append(zp)
@@ -595,6 +603,8 @@ class ThermalVarOperator(OperatorsBase):
 
         self.n_ops = 1
         self.is_pt = is_pt
+        # The thermal-variable interpolator consumes primary PT state only.
+        self.n_history = 0
 
     def evaluate(self, state_pt, values):
         # Check if extrapolation needs to be applied
@@ -607,7 +617,7 @@ class ThermalVarOperator(OperatorsBase):
         if not self.thermal:
             values_np[0] = self.property.temperature
         elif self.is_pt:
-            values_np[0] = state_pt[-1]
+            values_np[0] = state_pt[self.nc]
         else:
             values_np[0] = self.property.compute_total_enthalpy(state_pt=state_pt)
 
@@ -983,15 +993,12 @@ class ReservoirOperators(OperatorsSuper):
                 * self.property.enthalpy[self.property.ph]
             )
         )  # fluid enthalpy (kJ/m3)
-        # solid enthalpy: phi_s[-] s_j [-] rho_mj [kmol/m3] H_j [kJ/kmol] (kJ/m3)
-        values[self.ACC_OP + self.nc] += (
-            self.compr
-            * self.phi_s
-            * np.sum(
-                self.property.sat[self.np_fl : self.np_fl + self.ns]
-                * self.property.dens_m[self.np_fl : self.np_fl + self.ns]
-                * self.property.enthalpy[self.np_fl : self.np_fl + self.ns]
-            )
+        # solid enthalpy: s_j [-] rho_mj [kmol/m3] H_j [kJ/kmol] (kJ/m3); the solid s_j = z_j
+        # is a fraction of the whole pore volume, as in the solid mass accumulation
+        values[self.ACC_OP + self.nc] += self.compr * np.sum(
+            self.property.sat[self.np_fl : self.np_fl + self.ns]
+            * self.property.dens_m[self.np_fl : self.np_fl + self.ns]
+            * self.property.enthalpy[self.np_fl : self.np_fl + self.ns]
         )
         # Enthalpy to internal energy conversion
         values[self.ACC_OP + self.nc] -= self.compr * 100 * pressure
@@ -1008,6 +1015,11 @@ class ReservoirOperators(OperatorsSuper):
         values[self.GRAD_OP + self.property.ph * self.ne + self.nc] = (
             self.property.temperature * self.property.cond[self.property.ph]
         )
+        if self.ns:  # energy entries GRAD_OP + j * ne + nc of the solid phases j
+            start = self.GRAD_OP + self.np_fl * self.ne + self.nc
+            values[start : self.GRAD_OP + self.nph * self.ne : self.ne] = (
+                self.property.temperature * self.property.cond[self.np_fl :]
+            )
 
         """ Delta operator for reaction """
         # energy source: Q [kJ/m3/day] (kJ/m3/day)
@@ -1082,6 +1094,10 @@ class WellOperators(OperatorsSuper):
             ] = self.property.x[j][: self.nc_fl] * self.property.dens_m[j]
 
         """ Molar density operator """
+        # molar density: rho_mj [kmol/m3]
+        values_np[self.DENS_OP + self.property.ph] = self.property.dens_m[
+            self.property.ph
+        ]
 
         """ Gamma operator for diffusion (for heat conduction and molecular diffusion) """
 
@@ -1165,6 +1181,7 @@ class WellOperators(OperatorsSuper):
                 v[:, flux : flux + nc_fl] = np.where(
                     on[:, None], b.x[:, j, :nc_fl] * b.dens_m[:, j : j + 1], 0.0
                 )
+                v[:, self.DENS_OP + j] = np.where(on, b.dens_m[:, j], 0.0)
                 v[:, self.GRAV_OP + j] = np.where(on, b.dens[:, j], 0.0)
                 v[:, self.LAMBDA_OP + j] = np.where(on, b.kr[:, j] / b.mu[:, j], 0.0)
                 v[:, self.SAT_OP + j] = np.where(on, b.sat[:, j], 0.0)
@@ -1193,8 +1210,9 @@ class WellOperators(OperatorsSuper):
             * self.property.dens_m[self.property.ph]
             * self.property.enthalpy[self.property.ph]
         )  # fluid enthalpy (kJ/m3)
-        # solid enthalpy: s_j [-] rho_mj [kmol/m3] H_j [kJ/kmol] (kJ/m3)
-        values[self.ACC_OP + self.nc] += self.phi_s * np.sum(
+        # solid enthalpy: s_j [-] rho_mj [kmol/m3] H_j [kJ/kmol] (kJ/m3); the solid s_j = z_j
+        # is a fraction of the whole pore volume, as in the solid mass accumulation
+        values[self.ACC_OP + self.nc] += np.sum(
             self.property.sat[self.np_fl : self.np_fl + self.ns]
             * self.property.dens_m[self.np_fl : self.np_fl + self.ns]
             * self.property.enthalpy[self.np_fl : self.np_fl + self.ns]
@@ -1215,6 +1233,11 @@ class WellOperators(OperatorsSuper):
         values[self.GRAD_OP + self.property.ph * self.ne + self.nc] = (
             self.property.temperature * self.property.cond[self.property.ph]
         )
+        if self.ns:  # energy entries GRAD_OP + j * ne + nc of the solid phases j
+            start = self.GRAD_OP + self.np_fl * self.ne + self.nc
+            values[start : self.GRAD_OP + self.nph * self.ne : self.ne] = (
+                self.property.temperature * self.property.cond[self.np_fl :]
+            )
 
         """ Delta operator for reaction """
         # energy source: V [m3] dt [day] c_r phi^T Q [kJ/m3.days] (kJ/m3)

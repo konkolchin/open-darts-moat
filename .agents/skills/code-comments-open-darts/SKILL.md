@@ -7,6 +7,8 @@ description: Rules for what goes into code comments versus commit messages in op
 
 Use this skill whenever you add or change a code comment, docstring, or commit message.
 History and evidence go in the commit message; comments describe the code as it stands now.
+Do not refer to the past or removed versions of the code in comments.
+Explain the current behavior, requirement, or invariant directly.
 
 ## Reference
 

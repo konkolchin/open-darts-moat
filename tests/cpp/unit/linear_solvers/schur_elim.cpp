@@ -272,7 +272,9 @@ namespace
     double err = 0.0, ref = 0.0;
     for (size_t i = 0; i < x.size(); i++)
     {
-      err = std::max(err, std::fabs((double)x[i] - (double)x_ref[i]));
+      // running maximum that keeps a NaN error, so the check below fails on it
+      const double d = std::fabs((double)x[i] - (double)x_ref[i]);
+      err = (std::isnan(err) || d <= err) ? err : d;
       ref = std::max(ref, std::fabs((double)x_ref[i]));
     }
     const double rel = err / (ref > 0 ? ref : 1.0);
@@ -349,7 +351,9 @@ int main()
     double rel = 0.0, ref = 0.0;
     for (size_t q = 0; q < x.size(); q++)
     {
-      rel = std::max(rel, std::fabs((double)x[q] - (double)x_ref[q]));
+      // running maximum that keeps a NaN error, so the check below fails on it
+      const double d = std::fabs((double)x[q] - (double)x_ref[q]);
+      rel = (std::isnan(rel) || d <= rel) ? rel : d;
       ref = std::max(ref, std::fabs((double)x_ref[q]));
     }
     rel /= (ref > 0 ? ref : 1.0);

@@ -46,13 +46,6 @@
 
 namespace
 {
-// mirrors the file-local helper in engine_base.cpp
-inline value_t safe_denominator_gpu(value_t denom)
-{
-  value_t abs_denom = std::fabs(denom);
-  return abs_denom > value_t(0) ? abs_denom : std::numeric_limits<value_t>::min();
-}
-
 constexpr int NORM_MAX_VARS = 16;
 constexpr int NORM_BLOCK = 256;
 
@@ -221,15 +214,20 @@ int engine_base_gpu::post_newtonloop(value_t deltat, value_t time, index_t conve
 	return converged;
 }
 
+void engine_base_gpu::copy_wellhead_state_to_device(ms_well& well)
+{
+	const index_t wellhead_index = well.well_head_idx * well.n_block_size + well.P_VAR;
+	copy_data_to_device(X.data() + wellhead_index, X_d + wellhead_index, well.n_vars);
+	copy_data_to_device(Xn.data() + wellhead_index, Xn_d + wellhead_index, well.n_vars);
+}
+
 int engine_base_gpu::assemble_linear_system(value_t deltat)
 {
-	// switch constraints if needed
+	// Check well constraints.
+	// Update injector wellhead states only when the prescribed injection compositions change.
 	timer->node["jacobian assembly"].start_gpu();
 
-	for (ms_well *w : wells)
-	{
-		w->check_constraints(deltat, X);
-	}
+	check_constraints_and_update_wellhead_states(deltat);
 
 	// evaluate all operators and their derivatives
 	timer->node["jacobian assembly"].node["interpolation"].start_gpu();
@@ -281,7 +279,7 @@ double engine_base_gpu::calc_newton_residual_L2()
 
 	double residual = 0;
 	for (int c = 0; c < n_vars; c++)
-		residual = std::max(residual, sqrt(acc[c] / safe_denominator_gpu(acc[n_vars + c])));
+		residual = max_keep_nan(residual, sqrt(acc[c] / safe_denominator(acc[n_vars + c])));
 	return residual;
 }
 
@@ -352,6 +350,7 @@ int engine_base_gpu::solve_linear_equation()
 	timer->node["host<->device_overhead"].start_gpu();
 	copy_data_to_host(dX, dX_d);
 	timer->node["host<->device_overhead"].stop_gpu();
+	r_code = check_linear_solution(r_code);
 
   if (print_linear_system) //changed this to write jacobian to file!
   {
@@ -475,12 +474,10 @@ int engine_base_gpu::test_assembly(int n_times, int kernel_number, int dump_jaco
   timer->node["jacobian assembly"].node["kernel"].timer = 0;
   timer->node["jacobian assembly"].node["interpolation"].timer = 0;
 
-  // switch constraints if needed
+  // Check well constraints.
+  // Update injector wellhead states only when the prescribed injection compositions change.
 
-  for (ms_well *w : wells)
-  {
-    w->check_constraints(deltat, X);
-  }
+  check_constraints_and_update_wellhead_states(deltat);
   // reset Jacobian and RHS values for correct dump result
 #ifdef OPENDARTS_LINEAR_SOLVERS
   cudaMemset(Jacobian->get_values_d(), 0, sizeof(double) * Jacobian->n_row_size * Jacobian->n_row_size * Jacobian->get_rows_ptr()[mesh->n_blocks]);
