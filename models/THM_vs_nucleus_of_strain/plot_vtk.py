@@ -9,8 +9,12 @@ import os
 import numpy as np
 
 if pv is not None:
-    pv.global_theme.jupyter_backend = 'static' # do not print Widget(...) output messages - they appear in case of pyvista[jupyter] is installed
-
+    # do not print Widget(...) output messages - they appear in case of pyvista[jupyter] is installed;
+    # pyvista refuses to set a jupyter backend without IPython, and then there is nothing to silence
+    try:
+        pv.global_theme.jupyter_backend = 'static'
+    except ImportError:
+        pass
 
 # Standard open-DARTS field names.  Callers can pass field_map when a proxy
 # writer uses different names, while this default keeps the common case terse.
