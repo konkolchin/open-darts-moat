@@ -200,7 +200,7 @@ class Model(DartsModel):
         self.T0 = sublimation_temperature(ice, steam, self.p0)  # equilibrium temperature at p0
 
         # For PH-formulation, specify two flash objects; for PT-formulation, only one
-        state_spec = PhysicsBase.StateSpecification.PT
+        state_spec = PhysicsBase.StateSpecification.PH
         if state_spec == PhysicsBase.StateSpecification.PH:
             # PH-formulation (not actually required in 1-comp, 1-phase flash here)
             state_specs, flash_types = ([PhysicsBase.StateSpecification.PT, PhysicsBase.StateSpecification.PH],
