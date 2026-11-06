@@ -37,14 +37,16 @@ from math import pi, sqrt
 
 import numpy as np
 from dartsflash.components import CompData
-from dartsflash.dartsflash import DARTSFlash, R
+from dartsflash.dartsflash import R
 from dartsflash.libflash import EoS, IdealGas, PureSolid
+from dartsflash.mixtures import Mixture
 from scipy.optimize import brentq
 
 from darts.engines import value_vector
 from darts.linear_solvers import SuperLUSolverSpec
 from darts.models.darts_model import DartsModel
 from darts.nonlinear_solvers import ChopSpec, NewtonSolver, OBLBoundsSpec
+from darts.physics.eos_physics import EoSPhysics
 from darts.physics.base.physics import PhysicsBase
 from darts.physics.base.property_container import PropertyContainer
 from darts.physics.properties.basic import ConstFunc
@@ -197,26 +199,13 @@ class Model(DartsModel):
         steam = IdealGas(comp_data)
         ice = PureSolid(comp_data, PureSolid.SolidType.Ice)
         ice.set_eos_ptrange(T_max=np.inf)  # ice EoS valid above 275 K too
+
+        mixture = Mixture(comp_data=comp_data)
+        mixture.add_eos('steam', steam)
+
         self.T0 = sublimation_temperature(ice, steam, self.p0)  # equilibrium temperature at p0
 
-        # For PH-formulation, specify two flash objects; for PT-formulation, only one
         state_spec = PhysicsBase.StateSpecification.PH
-        if state_spec == PhysicsBase.StateSpecification.PH:
-            # PH-formulation (not actually required in 1-comp, 1-phase flash here)
-            state_specs, flash_types = ([PhysicsBase.StateSpecification.PT, PhysicsBase.StateSpecification.PH],
-                                        [DARTSFlash.FlashType.PTFlash, DARTSFlash.FlashType.PHFlash])
-        else:
-            # PT-formulation
-            state_specs, flash_types = ([PhysicsBase.StateSpecification.PT],
-                                        [DARTSFlash.FlashType.PTFlash])
-
-        pc.flash_ev = {}
-        for spec, flash_type in zip(state_specs, flash_types):
-            from dartsflash.mixtures import Mixture
-            pc.flash_ev[spec] = Mixture(comp_data=comp_data)
-            pc.flash_ev[spec].add_eos('steam', steam)
-            pc.flash_ev[spec].init_flash(flash_type=flash_type, eos_order=['steam'],
-                                               pxflash_ftol=1e-13, pxflash_ttol=1e-11, t_min=T_MIN, t_max=T_MAX)
 
         pc.density_ev = {'steam': IdealGasDensity(eos=steam, root_flag=EoS.RootFlag.MAX), 'ice': IceDensity(eos=ice)}
         pc.enthalpy_ev = {'steam': EoSEnthalpy(eos=steam, root_flag=EoS.RootFlag.MAX), 'ice': EoSEnthalpy(eos=ice)}
@@ -245,10 +234,16 @@ class Model(DartsModel):
         axes_max = [0.5, 1 - eps * sim_eps_multiplier, thermal_max]
         n_points = [round(12.5 / self.p0), 1001, 5001]
         axes_step = [(hi - lo) / (n - 1) for lo, hi, n in zip(axes_min, axes_max, n_points, strict=True)]
-        self.physics = PhysicsBase(components=components, phases=phases, timer=self.timer, axes_step=axes_step,
-                                   axes_origin=axes_min, epsilon_z=eps, sim_eps_multiplier=sim_eps_multiplier,
-                                   state_spec=state_spec)
+
+        self.physics = EoSPhysics(components=components, phases=phases, timer=self.timer, axes_step=axes_step,
+                                  axes_origin=axes_min, epsilon_z=eps, sim_eps_multiplier=sim_eps_multiplier,
+                                  state_spec=state_spec)
         self.physics.add_property_region(pc)
+
+        # Call flash constructor and create PT- and PH-flash objects
+        self.physics.set_mixture(region=0, mixture=mixture, eos_order=['steam'], pxflash_ftol=1e-13, pxflash_ttol=1e-11,
+                                 t_min=T_MIN, t_max=T_MAX)
+
         # the PT grid of the thermal variable bounds the temperature of the Newton updates (engine correction)
         if state_spec == PhysicsBase.StateSpecification.PH:
             self.physics.thermal_var_axes_origin[-1] = T_MIN
