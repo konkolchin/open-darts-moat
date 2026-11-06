@@ -593,11 +593,15 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     n_cells = m.reservoir.mesh.n_blocks
     est_mem_gb = 16 * n_vars * n_cells / 1024**2  # 16 KB per cell per variable (for THM)
     print(f"Estimated memory requirement: 16 KB * {n_vars} vars * {n_cells} cells = {est_mem_gb:.2f} GB")
-    import psutil
+    try:
+        import psutil  # optional, as in darts.tools.memory: without it the memory check is skipped
+    except ImportError:
+        psutil = None
+        print('[INFO] psutil not installed: the free-memory check is skipped')
     # the estimate is the whole run, and m.init() above has already allocated part of it: what is
     # available to the run is the free memory plus what this process holds
-    used_gb = psutil.Process().memory_info().rss / 1024**3
-    free_gb = psutil.virtual_memory().available / 1024**3 + used_gb
+    used_gb = psutil.Process().memory_info().rss / 1024**3 if psutil else 0.
+    free_gb = psutil.virtual_memory().available / 1024**3 + used_gb if psutil else float('inf')
     if est_mem_gb > 0.8 * free_gb:
         print(f"WARNING: estimated memory {est_mem_gb:.2f} GB exceeds 80% of the memory available to the run "
               f"({free_gb:.2f} GB = free {free_gb - used_gb:.2f} GB + held by this process {used_gb:.2f} GB): "
@@ -900,10 +904,10 @@ def run_ref_checks(cases=REF_CHECK_CASES):
         # only the files this case writes are compared, so snapshot before it runs
         snapshot = create_well_time_series_snapshot(BASE_DIR)
         failed, t = run_test(list(args))
-        if not failed:
-            failed_pkl, _, _ = compare_generated_well_time_series(
-                BASE_DIR, snapshot, overwrite=overwrite, pkl_suffix=get_pkl_suffix())
-            failed += failed_pkl
+        # compared even when the vtk check failed, as in the suite, so UPLOAD_PKL=1 refreshes both
+        failed_pkl, _, _ = compare_generated_well_time_series(
+            BASE_DIR, snapshot, overwrite=overwrite, pkl_suffix=get_pkl_suffix())
+        failed += failed_pkl
         results.append((args, failed, t))
 
     print('\n' + str_splitter + 'reference check summary (pkl suffix: %s)\n' % get_pkl_suffix() + str_splitter)
@@ -946,13 +950,15 @@ if __name__ == '__main__':
     # (cases/base.py: base_HM, base_THM); rect_NXxNYxNZ is HM, thm_rect_NXxNYxNZ THM.
     cases = []
 
-    # nx ny nz
+    # nx ny nz; the proxy benchmarks (cases/base.py: _set_proxy_benchmark_wells): 2000 m3/day
+    # into one mid-reservoir cell, HM 1 year (single injector), THM 30 years (doublet)
     #cases += ['rect_17x17x15']  # for debugging
     # cases += ['thm_rect_17x17x15']
     #cases += ['rect_41x41x66']
     #cases += ['rect_71x71x66']
     #cases += ['rect_83x83x90']  # for isothermal (single well)
-    #cases += ['thm_rect_97x97x90'] # for thermal (doublet)
+    cases += ['thm_rect_97x97x90'] # for thermal (doublet)
+    #cases += ['thm_rect_41x41x66']  # the doublet on the coarse mesh, for quick checks
     #cases += ['rect_71x1x66']  # 1 layer by Y; it is not correct to use this as it corresponds to plane-strain solution
 
     # compare against the analytic formulas for stress changes
@@ -980,7 +986,7 @@ if __name__ == '__main__':
     #cases += ['heter']
     # initial stress: equilibration under gravity vs the prescribed K0 state with the mechanics gravity off
     #cases += ['heter_equilibrium', 'heter_k0', 'homog_k0']
-    cases += ['heter_k0']
+    #cases += ['heter_k0']
     # same as homog but with the mechanics->flow coupling on
     #cases += ['homog_coupled']
     # vertical fault, hexahedral mesh (gen_fault_msh_vertical_hex)

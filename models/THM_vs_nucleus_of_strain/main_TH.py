@@ -145,7 +145,7 @@ if __name__ == '__main__':
     parser.add_argument('--rock-heat-capacity', type=float, default=None,
                         help='[kJ/m3/K]; default: idata.rock.heat_capacity of the case')
     parser.add_argument('--threads', type=int, default=1,
-                        help='OpenMP threads of the engine (main.run runs THM on 1 thread)')
+                        help='OpenMP threads of the engine (main.run runs THM on all available threads)')
     args = parser.parse_args()
     try:
         from darts.engines import set_num_threads

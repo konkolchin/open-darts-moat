@@ -689,8 +689,14 @@ class UnstructReservoirCustom(UnstructReservoirMech):
             sv = overburden_profile(z_col, poro, rho_rock=self.idata.rock.density, rho_fluid=self.idata.fluid.density)
             self._geostatic_sv_table = (z_col, sv)
             kx, ky, biot = self.geostatic_parameters()
-            print('[INFO] geostatic initial stress: kx = %.4g, ky = %.4g, biot = %.4g, Sv from the column at '
-                  'x = %.0f, y = %.0f' % (kx, ky, biot, column_xy[0], column_xy[1]))
+            k_tags = self.geostatic_settings()['k_tags']
+            if k_tags:
+                k_desc = 'K per tag (%s), kx = %.4g, ky = %.4g in the cells of the other tags' % (
+                    ', '.join('tag %s: %.4g' % (tag, k) for tag, k in k_tags.items()), kx, ky)
+            else:
+                k_desc = 'single K, kx = %.4g, ky = %.4g in every cell' % (kx, ky)
+            print('[INFO] k0 initial stress: %s, biot = %.4g, Sv from the column at x = %.0f, y = %.0f'
+                  % (k_desc, biot, column_xy[0], column_xy[1]))
         return np.interp(z, *self._geostatic_sv_table)
 
     def geostatic_settings(self):
@@ -896,12 +902,15 @@ class UnstructReservoirCustom(UnstructReservoirMech):
                 sigma = 0.5 * sum(self.geostatic_stress(z, pressure, tags=self.tags[self._fault_cells[:, k]])
                                   for k in range(2))
                 self._fault_traction_geo_initial = stress_traction(sigma, self._fault['normals'])
-                d = np.linalg.norm(self._fault_traction_geo_initial - traction, axis=1)
-                print('[INFO] geostatic fault traction: |geostatic - equilibrium| at step 0 is %.3g bar on '
-                      'average, %.3g bar at most' % (d.mean(), d.max()))
                 if hasattr(self, '_k0_force_ref'):
-                    # what the equilibration step changed in the engine traction (set_k0_reference)
-                    self._fault_traction_geo_initial += traction - self._fault_scale * self._k0_force_ref[self._fault_conn]
+                    # what the equilibration step changed in the engine traction (set_k0_reference); the
+                    # engine traction itself is not compared with the prescribed one: in the gravity-free
+                    # model it is not a physical stress
+                    change = traction - self._fault_scale * self._k0_force_ref[self._fault_conn]
+                    self._fault_traction_geo_initial += change
+                    d = np.linalg.norm(change, axis=1)
+                    print('[INFO] k0 fault traction: the equilibration step changed it by %.3g bar on average, '
+                          '%.3g bar at most' % (d.mean(), d.max()))
             cell_data['traction_equil'] = split_by_blocks(traction, cells)
             traction = self._fault_traction_geo_initial + (traction - self._fault_traction_initial)
         cell_data.update({'traction': split_by_blocks(traction, cells),

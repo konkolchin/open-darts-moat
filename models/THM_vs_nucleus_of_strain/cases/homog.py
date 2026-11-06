@@ -119,6 +119,12 @@ def _homog(idata):
     return idata
 
 
+def homog_equilibrium():
+    # homog itself, the initial stress of the equilibration step under gravity, under the name the
+    # initial-stress comparison uses next to homog_k0, heter_equilibrium and heter_k0
+    return homog()
+
+
 def homog_k0():
     # homog with the mechanics started from the prescribed K0 stress, without gravity in the
     # momentum balance (main.set_k0_initial_force), instead of the equilibration under gravity

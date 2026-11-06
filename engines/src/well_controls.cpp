@@ -3,9 +3,13 @@
 #include <cstring>
 #include <cmath>
 #include <algorithm>
+#include <stdexcept>
 
 int well_control_iface::set_bhp_control(bool is_inj, value_t target_, std::vector<value_t>& inj_comp_, value_t inj_temp_)
 {
+	if (is_inj && inj_comp_.size() < n_comps - 1)
+		throw std::invalid_argument("Injection composition must supply n_comps - 1 mole fractions.");
+
 	this->well_state_offset = (is_inj) ? 0 : 1; // if injection well, evaluates operators with state of well head; for production, it uses well body
 	this->control_type = well_control_iface::WellControlType::BHP;
 	this->phase_idx = std::nullopt;  // phase_idx is not used for BHP control
@@ -19,6 +23,9 @@ int well_control_iface::set_bhp_control(bool is_inj, value_t target_, std::vecto
 
 int well_control_iface::set_rate_control(bool is_inj, well_control_iface::WellControlType control_type_, std::optional<index_t> phase_idx_, value_t target_, std::vector<value_t>& inj_comp_, value_t inj_temp_)
 {
+	if (is_inj && inj_comp_.size() < n_comps - 1)
+		throw std::invalid_argument("Injection composition must supply n_comps - 1 mole fractions.");
+
 	this->well_state_offset = (is_inj) ? 0 : 1;  // if injection well, evaluates operators with state of well head; for production, it uses well body
 	this->control_type = control_type_;
 	this->phase_idx = phase_idx_;  // if phase_idx is nullopt, total rate is controlled
@@ -210,9 +217,10 @@ int well_control_iface::check_constraint_violation(value_t dt, index_t well_head
 		well_ctrl_etor->evaluate(state, well_ctrl_ops);
 		index_t pres_op_idx = get_pres_ctrl_op_idx();
 
-		return (p_diff > 0.) ?
-			well_ctrl_ops[pres_op_idx] > this->target : // injection well
-		well_ctrl_ops[pres_op_idx] < this->target;  // production well
+		// Report a violation above the target BHP for injectors or below it for producers.
+		const bool is_injection = (this->well_state_offset == 0);
+		const value_t pressure = well_ctrl_ops[pres_op_idx];
+		return is_injection ? pressure > this->target : pressure < this->target;
 	}
 	else
 	{

@@ -92,6 +92,8 @@ public:
         value_t target_, std::vector<value_t>& inj_comp_, value_t inj_temp_);
 
     WellControlType get_well_control_type() { return this->control_type; }
+    bool is_injector() const { return control_type != WellControlType::NONE && well_state_offset == 0; }
+    const std::vector<value_t>& get_injection_composition() const { return inj_comp; }
     std::string get_well_control_type_str();
     std::string get_well_control_target_str();
 
