@@ -51,7 +51,7 @@ _PARAMETER_LEVELS = {
         'fault_perm': 10.0,  # [mD]
     },
     'maximum': {
-        'E': (25.0, 30.0, 12.0, 6.0),  # [GPa]
+        'E': (25.0, 30.0, 12.0, 10.0),  # [GPa]
         'nu': (0.30, 0.35, 0.30, 0.25),
         'biot': (0.85, 0.65, 0.85, 0.84),
         'thermal_expension': (20.0, 15.0, 18.0, 15.0),  # [1e-6 K^-1]
@@ -216,6 +216,11 @@ def damage_zone(mesh_dir='damage_zone',
 
     # recompute the per-tag derived quantities from the E, nu, biot and th_expn_orig above
     recompute_rock_derived(idata)
+    idata.other.initial_stress = 'k0'
+    idata.other.geostatic.update(kx=0.55, ky=0.55)
+    # the equilibrium check compares the engine stress with the K0 solution, and here the engine
+    # stress is the change from the prescribed state (tot_stress_geo is the full one)
+    idata.other.check_equil = False
     return idata
 
 

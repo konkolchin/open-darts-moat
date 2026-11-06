@@ -445,7 +445,7 @@ def _set_wells(idata):
         idata.other.delta_p = None
         idata.other.wctrl_type = well_control_iface.MASS_RATE
         idata.other.well_rate = idata.other.well_rate_m3_day * idata.fluid.density  # [m3/day] -> [kg/day]
-    elif not idata.other.thermal and idata.other.wells_type is 'doublet':
+    elif not idata.other.thermal and idata.other.wells_type == 'doublet':
         idata.other.delta_p = None
         idata.other.wctrl_type = well_control_iface.MASS_RATE
         idata.other.well_rate = idata.other.well_rate_m3_day * idata.fluid.density  # [m3/day] -> [kg/day]

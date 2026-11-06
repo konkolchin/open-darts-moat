@@ -534,18 +534,6 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     '''
 
     t_wall_start = time.time()
-
-    try:
-        from darts.engines import set_num_threads
-    except ImportError:
-        pass
-    else:
-        n_threads = int(os.environ.get('SLURM_CPUS_PER_TASK',
-                                      os.environ.get('OMP_NUM_THREADS', '1')))
-        if n_threads < 1:
-            raise ValueError('Thread count must be positive')
-        set_num_threads(n_threads)
-
     idata = set_input_data(model_folder) if realization is None else realization.idata
     print_idata(idata)
     physics_type, wells_type = idata.other.physics_type, idata.other.wells_type
@@ -920,11 +908,12 @@ def run_ref_checks(cases=REF_CHECK_CASES):
 
 
 if __name__ == '__main__':
-    import sys
-    if len(sys.argv) > 1:
+    # Set to False to run the manually selected cases below.
+    run_ensemble = False
+    if run_ensemble:
         from cases.damage_zone import _lhs_cli
+
         _lhs_cli(obj=run)
-        sys.exit(0)
 
     try:
         from darts.engines import set_num_threads
@@ -957,7 +946,7 @@ if __name__ == '__main__':
     #cases += ['rect_41x41x66']
     #cases += ['rect_71x71x66']
     #cases += ['rect_83x83x90']  # for isothermal (single well)
-    cases += ['thm_rect_97x97x90'] # for thermal (doublet)
+    # cases += ['thm_rect_97x97x90'] # for thermal (doublet)
     #cases += ['thm_rect_41x41x66']  # the doublet on the coarse mesh, for quick checks
     #cases += ['rect_71x1x66']  # 1 layer by Y; it is not correct to use this as it corresponds to plane-strain solution
 
@@ -976,8 +965,8 @@ if __name__ == '__main__':
     # included in each output directory, so results remain separated by level.
     cases += [
         'damage_zone_minimum',
-        'damage_zone_intermediate',
-        'damage_zone_maximum',
+        # 'damage_zone_intermediate',
+        # 'damage_zone_maximum',
     ]
 
     #cases += ['homog_offset0']
