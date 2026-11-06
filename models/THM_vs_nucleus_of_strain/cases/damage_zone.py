@@ -17,7 +17,7 @@ from cases.base import (
 
 # Three-level experimental design. Material-property tuples are ordered as
 # sandstone, shale, damage zone, and fault core. Well spacing is fixed at
-# 1000 m in all levels, as prescribed by the design table.
+# 1200 m in all levels, as prescribed by the design table.
 
 _PARAMETER_LEVELS = {
     'minimum': {
@@ -31,7 +31,6 @@ _PARAMETER_LEVELS = {
         'damage_zone_width': 50.0,  # [m]
         'fault_core_thickness': 15.0,  # [m]
         'injector_fault_distance': 300.0,  # [m]
-        'well_spacing': 1200.0,  # [m]
         'damage_zone_perm': 50.0,  # [mD]
         'fault_perm': 1.0,  # [mD]
     },
@@ -46,7 +45,6 @@ _PARAMETER_LEVELS = {
         'damage_zone_width': 75.0,  # [m]
         'fault_core_thickness': 20.0,  # [m]
         'injector_fault_distance': 500.0,  # [m]
-        'well_spacing': 1200.0,  # [m]
         'damage_zone_perm': 800.0,  # [mD]
         'fault_perm': 10.0,  # [mD]
     },
@@ -61,7 +59,6 @@ _PARAMETER_LEVELS = {
         'damage_zone_width': 100.0,  # [m]
         'fault_core_thickness': 50.0,  # [m]
         'injector_fault_distance': 700.0,  # [m]
-        'well_spacing': 1200.0,  # [m]
         'damage_zone_perm': 2000.0,  # [mD]
         'fault_perm': 50.0,  # [mD]
     },
@@ -80,7 +77,6 @@ def damage_zone(mesh_dir='damage_zone',
                 nu=_PARAMETER_LEVELS['intermediate']['nu'],
                 biot=_PARAMETER_LEVELS['intermediate']['biot'],
                 fault_core_thickness=_PARAMETER_LEVELS['intermediate']['fault_core_thickness'],
-                well_spacing=_PARAMETER_LEVELS['intermediate']['well_spacing'],
                 thermal_expension=_PARAMETER_LEVELS['intermediate']['thermal_expension'],
                 fault_perm=_PARAMETER_LEVELS['intermediate']['fault_perm'],
                 damage_zone_perm=_PARAMETER_LEVELS['intermediate']['damage_zone_perm']):
@@ -104,7 +100,6 @@ def damage_zone(mesh_dir='damage_zone',
     :param nu: Four Poisson's ratios in the same material order as E.
     :param biot: Four Biot coefficients in the same material order as E.
     :param fault_core_thickness: True fault-core thickness normal to the fault [m].
-    :param well_spacing: Horizontal injector-to-producer distance [m].
     :param thermal_expension: Four linear thermal expansion coefficients in
         units of 1e-6 K^-1, in the same material order as E.
     :param fault_perm: Fault-core horizontal permeability [mD].
@@ -128,7 +123,7 @@ def damage_zone(mesh_dir='damage_zone',
     idata.other.fault_thickness = float(fault_core_thickness)  # [m], true thickness normal to fault
     idata.other.well_plane_strike = float(well_plane_strike)  # [degrees] angle of the well pair from the fault strike
     idata.other.reservoir_block_offset = float(reservoir_block_offset)  # [m] vertical shift of the block opposite the wells
-    idata.other.doublet_shift = 0.5 * float(well_spacing)  # [m]
+    idata.other.doublet_shift = 600.0  # [m], half the fixed 1200 m well spacing
     # mesh: Gmsh physical tags of the volumes, in the order of gen_fault_msh: reservoir, overburden, underburden,
     # damage zone left, damage zone right, fault
     idata.other.matrix_tags = (1, 2, 3, 4, 5, 99991)
@@ -262,7 +257,7 @@ _SCALAR_COLUMNS = {
 
 
 def _read_samples(filename):
-    required = {'simulation_id', 'well_spacing', *_SCALAR_COLUMNS.values()}
+    required = {'simulation_id', *_SCALAR_COLUMNS.values()}
     required.update(f'{prefix}_{material}' for prefix in ('E', 'nu', 'biot', 'alpha_T')
                     for material in _MATERIALS)
     samples = {}
@@ -279,8 +274,6 @@ def _read_samples(filename):
                 values = {name: float(row[name]) for name in required - {'simulation_id'}}
                 if not all(np.isfinite(value) for value in values.values()):
                     raise ValueError('all parameters must be finite')
-                if values['well_spacing'] != 1000.0:
-                    raise ValueError('this case requires well_spacing=1000 m')
                 kwargs = {name: values[column] for name, column in _SCALAR_COLUMNS.items()}
                 for name in ('E', 'nu', 'biot'):
                     kwargs[name] = tuple(values[f'{name}_{material}'] for material in _MATERIALS)
