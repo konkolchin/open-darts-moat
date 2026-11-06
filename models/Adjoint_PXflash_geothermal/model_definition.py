@@ -140,7 +140,7 @@ class Model(DartsModel, OptModuleSettings):
 
             # Initialize flash object
             self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PHFlash,
-                                     eos_order=["Aq", "PR"], t_min=250., t_max=575.,
+                                     eos_order=["PR", "Aq"], t_min=250., t_max=575.,
                                      pxflash_switch_ttol=1e-1, pxflash_ftol=1e-10)
 
 
