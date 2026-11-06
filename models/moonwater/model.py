@@ -37,14 +37,16 @@ from math import pi, sqrt
 
 import numpy as np
 from dartsflash.components import CompData
-from dartsflash.dartsflash import DARTSFlash, R
+from dartsflash.dartsflash import R
 from dartsflash.libflash import EoS, IdealGas, PureSolid
+from dartsflash.mixtures import Mixture
 from scipy.optimize import brentq
 
 from darts.engines import value_vector
 from darts.linear_solvers import SuperLUSolverSpec
 from darts.models.darts_model import DartsModel
 from darts.nonlinear_solvers import ChopSpec, NewtonSolver, OBLBoundsSpec
+from darts.physics.eos_physics import EoSPhysics
 from darts.physics.base.physics import PhysicsBase
 from darts.physics.base.property_container import PropertyContainer
 from darts.physics.properties.basic import ConstFunc
@@ -190,18 +192,21 @@ class Model(DartsModel):
         viscosity and conductivities (kJ/(m day K)); the OBL box and its resolution."""
         components, phases = ['H2O', 'ICE'], ['steam', 'ice']
         comp_data = CompData(components=['H2O'], setprops=True)  # darts-flash holds the fluid components only
-        flash = DARTSFlash(comp_data=comp_data)
-        flash.add_eos('steam', IdealGas(comp_data))
-        flash.init_flash(flash_type=DARTSFlash.FlashType.PHFlash, eos_order=['steam'], pxflash_ftol=1e-13,
-                         pxflash_ttol=1e-11, t_min=T_MIN, t_max=T_MAX)
-        steam = flash.eos['steam']
-        ice = PureSolid(comp_data, PureSolid.SolidType.Ice)
-        ice.set_eos_ptrange(T_max=np.inf)  # ice EoS valid above 275 K too
-        self.T0 = sublimation_temperature(ice, steam, self.p0)  # equilibrium temperature at p0
 
         pc = RarefiedVapour(phases_name=phases, components_name=components, Mw=[comp_data.Mw[0]] * 2, nc_sol=1,
                             np_sol=1, eps_z=1e-13, temperature=None)
-        pc.flash_ev = flash
+
+        steam = IdealGas(comp_data)
+        ice = PureSolid(comp_data, PureSolid.SolidType.Ice)
+        ice.set_eos_ptrange(T_max=np.inf)  # ice EoS valid above 275 K too
+
+        mixture = Mixture(comp_data=comp_data)
+        mixture.add_eos('steam', steam)
+
+        self.T0 = sublimation_temperature(ice, steam, self.p0)  # equilibrium temperature at p0
+
+        state_spec = PhysicsBase.StateSpecification.PH
+
         pc.density_ev = {'steam': IdealGasDensity(eos=steam, root_flag=EoS.RootFlag.MAX), 'ice': IceDensity(eos=ice)}
         pc.enthalpy_ev = {'steam': EoSEnthalpy(eos=steam, root_flag=EoS.RootFlag.MAX), 'ice': EoSEnthalpy(eos=ice)}
         pc.viscosity_ev = {'steam': ConstFunc(0.0185)}  # cP
@@ -221,16 +226,27 @@ class Model(DartsModel):
         # steps of p0 / 25 in p (an OBL axis holds at most 2^31 points: p0 above ~6e-9 bar); the ice fugacity grows by
         # ~10 % per K: steps of ~0.12 K in h. The p axis starts at p0 / 100: the producer and the far field hold p0 and
         # an icy cell holds p_sat(T) with T >= T0, so only Newton iterates go below p0.
-        h_min, h_max = (pc.enthalpy_ev['steam'].evaluate(self.p0, T, [1.0]) for T in (T_MIN, T_MAX))
-        axes_min, axes_max = [self.p0 / 100, eps, h_min], [0.5, 1 - eps * sim_eps_multiplier, h_max]
+        if state_spec == PhysicsBase.StateSpecification.PH:
+            thermal_min, thermal_max = (pc.enthalpy_ev['steam'].evaluate(self.p0, T, [1.0]) for T in (T_MIN, T_MAX))
+        else:
+            thermal_min, thermal_max = T_MIN, T_MAX  # the third variable is the temperature itself
+        axes_min = [self.p0 / 100, eps, thermal_min]
+        axes_max = [0.5, 1 - eps * sim_eps_multiplier, thermal_max]
         n_points = [round(12.5 / self.p0), 1001, 5001]
         axes_step = [(hi - lo) / (n - 1) for lo, hi, n in zip(axes_min, axes_max, n_points, strict=True)]
-        self.physics = PhysicsBase(components=components, phases=phases, timer=self.timer, axes_step=axes_step,
-                                   axes_origin=axes_min, epsilon_z=eps, sim_eps_multiplier=sim_eps_multiplier,
-                                   state_spec=PhysicsBase.StateSpecification.PH)
+
+        self.physics = EoSPhysics(components=components, phases=phases, timer=self.timer, axes_step=axes_step,
+                                  axes_origin=axes_min, epsilon_z=eps, sim_eps_multiplier=sim_eps_multiplier,
+                                  state_spec=state_spec)
         self.physics.add_property_region(pc)
+
+        # Call flash constructor and create PT- and PH-flash objects
+        self.physics.set_mixture(region=0, mixture=mixture, eos_order=['steam'], pxflash_ftol=1e-13, pxflash_ttol=1e-11,
+                                 t_min=T_MIN, t_max=T_MAX)
+
         # the PT grid of the thermal variable bounds the temperature of the Newton updates (engine correction)
-        self.physics.thermal_var_axes_origin[-1] = T_MIN
+        if state_spec == PhysicsBase.StateSpecification.PH:
+            self.physics.thermal_var_axes_origin[-1] = T_MIN
         self.obl_bounds = OBLBoundsSpec(mode='obl_axes', axis_min=axes_min, axis_max=axes_max)
 
     def set_solver(self):
@@ -252,12 +268,18 @@ class Model(DartsModel):
     def set_initial_conditions(self):
         """Uniform p0, the ice volume fraction s_ice0 of the ice mass fraction ice_wt and the temperature T0."""
         pc = self.physics.property_containers[0]
-        h0 = pc.enthalpy_ev['steam'].evaluate(self.p0, self.T0, [1.0])
+        if self.physics.state_spec == PhysicsBase.StateSpecification.PH:
+            thermal0 = pc.enthalpy_ev['steam'].evaluate(self.p0, self.T0, [1.0])
+            thermal = {'enthalpy': thermal0}
+        else:
+            thermal0 = self.T0
+            thermal = {'temperature': thermal0}
         self.s_vap0 = 1 - self.s_ice0
         self.physics.set_initial_conditions_from_array(self.reservoir.mesh,
-                                                       {'pressure': self.p0, 'H2O': self.s_vap0, 'enthalpy': h0})
+                                                       {'pressure': self.p0, 'H2O': self.s_vap0, **thermal})
         self.t_last = 0.0
-        self.far_mobility = self.vapour_mobility([self.p0, self.s_vap0, h0])  # the far field stays at the initial state
+        # the far field stays at the initial state
+        self.far_mobility = self.vapour_mobility([self.p0, self.s_vap0, thermal0])
 
     def vapour_mobility(self, state):
         """Mobilities of the vapour (phase 0) at the state, one per equation: rho kr/mu of the water, 0 of the ice and
