@@ -1,8 +1,7 @@
 from model import Model
-from reservoir import file_sha256
+from reservoir import file_sha256, mesh_up_to_date, store_mesh_key
 from darts.tools.memory import print_allocated_memory
 from darts.tools.vtk_io import compare_vtk_with_ref, save_vtk_ref
-import json
 import numpy as np
 import os
 import shutil
@@ -48,30 +47,6 @@ def supports_mesh_generation(case):
     # a committed tetrahedral mesh with no generator in the repo (generate_box_3d
     # produces hexahedra), so they keep loading the committed file.
     return is_struct_like_case(case) or is_unstructured_generated_case(case)
-
-
-def mesh_key_file(mesh_filename):
-    # .cache/ is git-ignored
-    return os.path.join(os.path.dirname(mesh_filename), '.cache', 'mesh_key.json')
-
-
-def mesh_up_to_date(mesh_files, key):
-    """True when mesh_files were generated from `key` and have not changed since."""
-    try:
-        with open(mesh_key_file(mesh_files[0])) as f:
-            stored = json.load(f)
-        return stored['key'] == key and all(
-            stored['files'][os.path.basename(fn)] == file_sha256(fn) for fn in mesh_files)
-    except (OSError, ValueError, KeyError):
-        return False
-
-
-def store_mesh_key(mesh_files, key):
-    key_file = mesh_key_file(mesh_files[0])
-    os.makedirs(os.path.dirname(key_file), exist_ok=True)
-    with open(key_file, 'w') as f:
-        json.dump({'key': key, 'files': {os.path.basename(fn): file_sha256(fn) for fn in mesh_files}},
-                  f, indent=1)
 
 
 def generate_unstructured_mesh(case, idata=None, bulk_mesh_size=None, force=False):

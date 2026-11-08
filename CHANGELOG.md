@@ -31,6 +31,7 @@
   - A singular gradient matrix in a threaded discretizer loop is reported as a Python `RuntimeError`, as before.
   - `pm_discretizer` models: fixed a Jacobian entry of inflow through the first boundary that used a stale or uninitialised index, and `CFL_max` is again the maximum over all cells of the current assembly (with OpenMP it was a run-long maximum over one cell per thread, or an uninitialised value).
   - The threaded Jacobian assembly no longer leaves rows unassembled when `OMP_THREAD_LIMIT` is below `OMP_NUM_THREADS` or when an engine is called inside an outer OpenMP parallel region.
+  - `THM_vs_nucleus_of_strain`: `rect_*` meshes are regenerated only when their inputs change (saves the gmsh run, ~107 s at 333k cells), and VTK output computes the constant rock fields once per run (~3.7 s per report step at 333k cells).
   - Windows: `build_darts_cmake.bat` silently built hypre without OpenMP; fixed, a clean thirdparty rebuild (`-c`) is needed to pick it up.
 - Build system and CI/CD:
   - The reference checks of the model test suite (`check_performance`, `THMCModel.check_performance_data`, `compare_vtk_with_ref`, the well time-series comparison), the poroelastic convergence test and the linear-solver unit tests fail on a NaN or inf in the results; a NaN solution used to pass them. ([`6232b457`](https://gitlab.com/open-darts/open-darts/-/commit/6232b457))
