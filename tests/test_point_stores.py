@@ -71,6 +71,7 @@ def make_operators(with_stores=True):
     }
     pc.viscosity_ev = {'gas': ConstFunc(0.05), 'oil': ConstFunc(0.5)}
     pc.rel_perm_ev = {'gas': PhaseRelPerm('gas'), 'oil': PhaseRelPerm('oil')}
+    pc.check_properties()
     flash = FlashOperators(pc, False, dz=STEP[1])
     ops = ReservoirOperators(pc, False, dz=STEP[1], flash_operators=flash)
     if not with_stores:

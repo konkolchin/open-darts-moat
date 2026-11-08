@@ -148,6 +148,9 @@ class PropertyContainer:
         # Flash and results of the most recent run_flash() call, generic over flash type
         self.flash_ev: Flash = 0
         self.flash_results = None
+        self.state_spec: PhysicsBase.StateSpecification | None = (
+            None  # Key for the flash_ev dict; set by check_properties()
+        )
 
         # Allocate (empty) evaluators for functions
         self.density_ev = {}
@@ -480,10 +483,11 @@ class PropertyContainer:
         # Resolve the active flash key:
         # PH/PS container carries flash_ev[PT] and flash_ev[PH/PS], P/PT only flash_ev[P/PT]
         flash_key = self.state_spec if state_spec is None else state_spec
+        flash_ev = self.flash_ev[flash_key]
 
         # Evaluates flash, then uses getter for nu and x - for compatibility with DARTS-flash
-        self.flash_ev[flash_key].evaluate(pressure, state_spec_2, zc_norm)
-        self.flash_results = self.flash_ev[flash_key].get_flash_results()
+        flash_ev.evaluate(pressure, state_spec_2, zc_norm)
+        self.flash_results = flash_ev.get_flash_results()
 
         # Get temperature directly from state (P/PT) or flash results (PH/PS)
         self.temperature = (
@@ -615,15 +619,8 @@ class PropertyContainer:
         self.pressure = row[self.np_fl + self.np_fl * self.nc_fl + 1]
 
         # Stateless property evaluation requires to set flash results to DARTSFlash object
-        if isinstance(self._native_flash_ev(), DARTSFlash):
+        if isinstance(self.flash_ev[self.state_spec], DARTSFlash):
             self._set_flash_ev_results(state)
-
-    def _native_flash_ev(self):
-        """The flash of ``self.state_spec`` -- the one :meth:`run_flash` uses by default -- from the ``flash_ev``
-        dict of :meth:`check_properties`; a ``flash_ev`` that has not been normalized into a dict is returned as is."""
-        if isinstance(self.flash_ev, dict):
-            return self.flash_ev.get(self.state_spec)
-        return self.flash_ev
 
     def _set_flash_ev_results(self, state) -> None:
         """
@@ -636,27 +633,27 @@ class PropertyContainer:
         from the FlashParams -- of the flash of ``self.state_spec``, which produced the snapshot: as ``FlashResults``
         for a PTFlash and as ``PXFlashResults`` otherwise. They hold until the next ``flash_ev.evaluate()``.
         """
-        flash_ev = self._native_flash_ev()
+        flash_ev = self.flash_ev[self.state_spec]
         z = self.normalize_fluid_composition(self.get_state(state)[2])
         if flash_ev.flash_type <= DARTSFlash.FlashType.PTFlash:
-            results = FlashResults(
+            self.flash_results = FlashResults(
                 flash_ev.flash_params, StateSpecification.TEMPERATURE
             )
         else:
-            results = PXFlashResults(
+            self.flash_results = PXFlashResults(
                 flash_ev.flash_params,
                 StateSpecification.ENTHALPY
                 if flash_ev.flash_type == DARTSFlash.FlashType.PHFlash
                 else StateSpecification.ENTROPY,
             )
-        results.set_flash_results(
+        self.flash_results.set_flash_results(
             float(self.pressure),
             float(self.temperature),
             list(z),
             list(self.nu),
             list(self.x.ravel()),
         )
-        flash_ev.set_flash_results(results)
+        flash_ev.set_flash_results(self.flash_results)
 
     def evaluate_properties(self, state):
         """
