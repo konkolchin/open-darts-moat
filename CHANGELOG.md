@@ -30,6 +30,7 @@
   - `THMCModel` solves with GMRES + FS-CPR (relative tolerance 1e-8, `u_amg_relax_type=18`) by default instead of the direct SuperLU solver; models with fault contacts or elastodynamics (`enable_dynamic_mode`) keep SuperLU unless they choose a linear solver spec.
   - A singular gradient matrix in a threaded discretizer loop is reported as a Python `RuntimeError`, as before.
   - `pm_discretizer` models: fixed a Jacobian entry of inflow through the first boundary that used a stale or uninitialised index, and `CFL_max` is again the maximum over all cells of the current assembly (with OpenMP it was a run-long maximum over one cell per thread, or an uninitialised value).
+  - The threaded Jacobian assembly no longer leaves rows unassembled when `OMP_THREAD_LIMIT` is below `OMP_NUM_THREADS` or when an engine is called inside an outer OpenMP parallel region.
   - Windows: `build_darts_cmake.bat` silently built hypre without OpenMP; fixed, a clean thirdparty rebuild (`-c`) is needed to pick it up.
 - Build system and CI/CD:
   - The reference checks of the model test suite (`check_performance`, `THMCModel.check_performance_data`, `compare_vtk_with_ref`, the well time-series comparison), the poroelastic convergence test and the linear-solver unit tests fail on a NaN or inf in the results; a NaN solution used to pass them. ([`6232b457`](https://gitlab.com/open-darts/open-darts/-/commit/6232b457))

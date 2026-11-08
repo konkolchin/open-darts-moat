@@ -46,12 +46,20 @@ namespace opendarts
     /** Number of threads the engine's OpenMP assembly / SpMV parallel regions
         will run with. This mirrors omp_get_max_threads(): the team size of a
         plain `#pragma omp parallel` when dynamic teams are disabled (the engine
-        disables them at init so the running team matches this partition). Builds
-        without OpenMP return 1, so the partition collapses to a single range. */
+        disables them at init so the running team matches this partition), capped
+        by OMP_THREAD_LIMIT and 1 when called where a nested region would be
+        inactive. A partition with more parts than the team leaves rows
+        unassembled. Builds without OpenMP return 1, so the partition collapses
+        to a single range. */
     inline int omp_assembly_n_threads()
     {
 #ifdef _OPENMP
-      const int nt = omp_get_max_threads();
+      int nt = omp_get_max_threads();
+#if _OPENMP >= 200805  // OpenMP 3.0 (MSVC has 2.0)
+      nt = std::min(nt, omp_get_thread_limit());
+      if (omp_get_active_level() >= omp_get_max_active_levels())
+        nt = 1;
+#endif
       return nt > 0 ? nt : 1;
 #else
       return 1;

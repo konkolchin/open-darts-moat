@@ -29,16 +29,20 @@ namespace dis
 	public:
 	  bool failed() const { return failed_.load(std::memory_order_relaxed); }
 
-	  void set(const std::string& msg)
+	  //! true for the call that recorded the failure (the first one), so that only it reports
+	  bool set(const std::string& msg)
 	  {
+		bool first = false;
 #pragma omp critical(dis_parallel_error)
 		{
 		  if (!failed_.load())
 		  {
 			msg_ = msg;
 			failed_.store(true);
+			first = true;
 		  }
 		}
+		return first;
 	  }
 
 	  void rethrow() const
