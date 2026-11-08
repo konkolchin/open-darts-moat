@@ -2,14 +2,13 @@ import warnings
 
 from darts.engines import timer_node
 from darts.physics.base.operator_evaluator import (
-    FlashOperators,
+    PropertyOperators as BasePropertyOperators,
+)
+from darts.physics.base.operator_evaluator import (
     ThermalVarOperator,
     WellCtrlOperators,
     assert_flash_snapshot_consistent,
     supports_flash_reuse,
-)
-from darts.physics.base.operator_evaluator import (
-    PropertyOperators as BasePropertyOperators,
 )
 from darts.physics.base.physics import PhysicsBase
 from darts.physics.chemistry.operator_evaluator import (
@@ -106,6 +105,10 @@ class ElementBasedReactiveFlow(PhysicsBase):
                 continue
             container = self.property_containers[region]
             if not supports_flash_reuse(container):
+                assert not self.share_flash_operators, (
+                    f"{type(container).__name__} overrides evaluate(), so it can not share flash results: "
+                    f"implement evaluate_flash() and evaluate_properties(), or pass share_flash_operators=False"
+                )
                 # Legacy container (deprecated monolithic evaluate() override, see
                 # supports_flash_reuse): no shared FlashOperators for this region -- each
                 # operator set built below falls back to calling evaluate() directly
@@ -114,12 +117,7 @@ class ElementBasedReactiveFlow(PhysicsBase):
                 continue
             assert_flash_snapshot_consistent(container)
             self.flash_operators[region] = (
-                FlashOperators(
-                    container,
-                    self.thermal,
-                    extrapolation_flag=self.extrapolation_flag,
-                    dz=self.dz,
-                )
+                self.build_flash_operators(container)
                 if self.share_flash_operators
                 else None
             )
@@ -160,7 +158,7 @@ class ElementBasedReactiveFlow(PhysicsBase):
                 self.thermal,
                 extrapolation_flag=self.extrapolation_flag,
                 dz=self.dz,
-                flash_operators=self.flash_operators[region],
+                flash_operators=self.get_flash_operators(region),
             )
             # ConversionOperators evaluates on the volumetric initialization state
             # [p, phi_minerals, z_fluid] rather than the reservoir state, but
@@ -173,7 +171,7 @@ class ElementBasedReactiveFlow(PhysicsBase):
                 self.thermal,
                 extrapolation_flag=self.extrapolation_flag,
                 dz=self.dz,
-                flash_operators=self.flash_operators[region],
+                flash_operators=self.get_flash_operators(region),
             )
             # The output property container is a different object than
             # property_containers[region], but implements the same flash-row contract
@@ -184,7 +182,7 @@ class ElementBasedReactiveFlow(PhysicsBase):
                 self.thermal,
                 extrapolation_flag=self.extrapolation_flag,
                 dz=self.dz,
-                flash_operators=self.flash_operators[region],
+                flash_operators=self.get_flash_operators(region),
             )
 
         self.well_ctrl_operators = WellCtrlOperators(
@@ -192,16 +190,21 @@ class ElementBasedReactiveFlow(PhysicsBase):
             self.thermal,
             extrapolation_flag=self.extrapolation_flag,
             dz=self.dz,
-            flash_operators=self.flash_operators[self.regions[0]],
+            flash_operators=self.get_flash_operators(self.regions[0]),
         )
 
         self.thermal_var_operator = ThermalVarOperator(
             self.property_containers[self.regions[0]],
             self.thermal,
-            is_pt=(self.state_spec <= PhysicsBase.StateSpecification.PT),
+            state_spec=self.state_spec,
             extrapolation_flag=self.extrapolation_flag,
             dz=self.dz,
-            flash_operators=self.flash_operators[self.regions[0]],
+            flash_operators=self.get_flash_operators(
+                self.regions[0],
+                None
+                if self.state_spec <= PhysicsBase.StateSpecification.PT
+                else PhysicsBase.StateSpecification.PT,
+            ),
         )
 
     def add_property_region(

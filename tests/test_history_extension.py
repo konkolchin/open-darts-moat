@@ -184,14 +184,19 @@ def test_three_phase_history_interpolator_templates() -> None:
 
 
 @pytest.mark.parametrize("n_history", [0, 1, 2])
-@pytest.mark.parametrize("is_pt", [False, True])
+@pytest.mark.parametrize(
+    "state_spec", [PhysicsBase.StateSpecification.PH, PhysicsBase.StateSpecification.PT]
+)
 @pytest.mark.parametrize("composition", [(0.2, 0.3), (0.6, 0.45)])
 def test_thermal_state_excludes_container_history(
-    n_history: int, is_pt: bool, composition: tuple[float, float]
+    n_history: int,
+    state_spec: PhysicsBase.StateSpecification,
+    composition: tuple[float, float],
 ) -> None:
     """
     Preserve temperature and primary-only reference states during extrapolation.
     """
+    is_pt = state_spec == PhysicsBase.StateSpecification.PT
     reference_states = []
 
     def enthalpy(state_pt: value_vector) -> float:
@@ -212,7 +217,7 @@ def test_thermal_state_excludes_container_history(
         n_history=n_history,
         compute_total_enthalpy=enthalpy,
     )
-    thermal = ThermalVarOperator(prop, thermal=True, is_pt=is_pt, dz=0.01)
+    thermal = ThermalVarOperator(prop, thermal=True, state_spec=state_spec, dz=0.01)
     regular = OperatorsBase(prop, thermal=True, dz=0.01)
     assert regular.n_history == n_history
     assert thermal.n_history == 0

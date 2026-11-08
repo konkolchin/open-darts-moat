@@ -178,6 +178,10 @@ class Poroelasticity(PhysicsBase):
             if self.flash_region[region] != region:
                 continue
             if not supports_flash_reuse(prop_container):
+                assert not self.share_flash_operators, (
+                    f"{type(prop_container).__name__} overrides evaluate(), so it can not share flash results: "
+                    f"implement evaluate_flash() and evaluate_properties(), or pass share_flash_operators=False"
+                )
                 # Legacy container (deprecated monolithic evaluate() override, see
                 # supports_flash_reuse): no shared FlashOperators for this region -- each
                 # operator set built below falls back to calling evaluate() directly
@@ -186,12 +190,7 @@ class Poroelasticity(PhysicsBase):
                 continue
             assert_flash_snapshot_consistent(prop_container)
             self.flash_operators[region] = (
-                FlashOperators(
-                    prop_container,
-                    self.thermal,
-                    extrapolation_flag=self.extrapolation_flag,
-                    dz=self.dz,
-                )
+                self.build_flash_operators(prop_container)
                 if self.share_flash_operators
                 else None
             )
@@ -231,21 +230,21 @@ class Poroelasticity(PhysicsBase):
                     self.thermal,
                     extrapolation_flag=self.extrapolation_flag,
                     dz=self.dz,
-                    flash_operators=self.flash_operators[region],
+                    flash_operators=self.get_flash_operators(region),
                 )
                 self.property_operators[region] = PropertyOperators(
                     prop_container,
                     self.thermal,
                     extrapolation_flag=self.extrapolation_flag,
                     dz=self.dz,
-                    flash_operators=self.flash_operators[region],
+                    flash_operators=self.get_flash_operators(region),
                 )
             self.well_operators = SinglePhaseGeomechanicsOperators(
                 self.property_containers[self.regions[0]],
                 self.thermal,
                 extrapolation_flag=self.extrapolation_flag,
                 dz=self.dz,
-                flash_operators=self.flash_operators[self.regions[0]],
+                flash_operators=self.get_flash_operators(self.regions[0]),
             )
         else:
             for region, prop_container in self.property_containers.items():
@@ -254,21 +253,21 @@ class Poroelasticity(PhysicsBase):
                     self.thermal,
                     extrapolation_flag=self.extrapolation_flag,
                     dz=self.dz,
-                    flash_operators=self.flash_operators[region],
+                    flash_operators=self.get_flash_operators(region),
                 )
                 self.property_operators[region] = PropertyOperators(
                     prop_container,
                     self.thermal,
                     extrapolation_flag=self.extrapolation_flag,
                     dz=self.dz,
-                    flash_operators=self.flash_operators[region],
+                    flash_operators=self.get_flash_operators(region),
                 )
             self.well_operators = GeomechanicsReservoirOperators(
                 self.property_containers[self.regions[0]],
                 thermal=False,
                 extrapolation_flag=self.extrapolation_flag,
                 dz=self.dz,
-                flash_operators=self.flash_operators[self.regions[0]],
+                flash_operators=self.get_flash_operators(self.regions[0]),
             )
 
         self.well_ctrl_operators = WellCtrlOperators(
@@ -276,16 +275,21 @@ class Poroelasticity(PhysicsBase):
             self.thermal,
             extrapolation_flag=self.extrapolation_flag,
             dz=self.dz,
-            flash_operators=self.flash_operators[self.regions[0]],
+            flash_operators=self.get_flash_operators(self.regions[0]),
         )
 
         self.thermal_var_operator = ThermalVarOperator(
             self.property_containers[self.regions[0]],
             self.thermal,
-            is_pt=(self.state_spec <= PhysicsBase.StateSpecification.PT),
+            state_spec=self.state_spec,
             extrapolation_flag=self.extrapolation_flag,
             dz=self.dz,
-            flash_operators=self.flash_operators[self.regions[0]],
+            flash_operators=self.get_flash_operators(
+                self.regions[0],
+                None
+                if self.state_spec <= PhysicsBase.StateSpecification.PT
+                else PhysicsBase.StateSpecification.PT,
+            ),
         )
 
         return

@@ -107,17 +107,20 @@ class Initialize:
         self.secondary_specs = {}
 
         # Create PropertyOperators and interpolators, solving in the PT-domain
+        state_spec = (
+            PhysicsBase.StateSpecification.P
+            if physics.state_spec == PhysicsBase.StateSpecification.P
+            else PhysicsBase.StateSpecification.PT
+        )
         self.etor = PropertyOperators(
             pc,
             self.thermal,
             self.props,
             extrapolation_flag=self.physics.extrapolation_flag,
             dz=self.physics.dz,
-            state_spec=(
-                PhysicsBase.StateSpecification.P
-                if physics.state_spec == PhysicsBase.StateSpecification.P
-                else PhysicsBase.StateSpecification.PT
-            ),
+            state_spec=state_spec,
+            # the PT flash of the region, shared with the ThermalVarOperator, if the physics shares its flash
+            flash_operators=physics.get_flash_operators(0, state_spec),
         )
         # PT-parametrization for the initialization itor: it evaluates properties from a
         # PT state, so it rides the physics' thermal-var grid -- the main grid for P/PT,

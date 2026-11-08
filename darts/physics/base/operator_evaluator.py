@@ -163,15 +163,19 @@ class OperatorsBase(operator_set_evaluator_iface):
         :type flash_operators: FlashOperators, optional
         :param state_spec: Explicit flash_ev dict key for the flash of this operator set, e.g. the PT-flash entry
                     for the initialization of a PH/PS formulation, whose state holds a temperature. Default None
-                    uses the container's own ``state_spec``. The flash of a shared ``flash_operators`` instance
-                    always uses the container's own key, so this can not be combined with ``flash_operators``.
+                    uses the container's own ``state_spec``. Together with ``flash_operators`` it must be the key
+                    of that instance's flash (see :meth:`FlashOperators.flash_key`).
         :type state_spec: PhysicsBase.StateSpecification, optional
         """
         super().__init__()
 
-        assert state_spec is None or flash_operators is None, (
-            "state_spec selects the flash of a private FlashOperators; it can not be combined with a shared "
-            "flash_operators instance"
+        assert (
+            state_spec is None
+            or flash_operators is None
+            or state_spec == flash_operators.flash_key
+        ), (
+            f"state_spec {state_spec} does not match the flash {flash_operators.flash_key} of the shared "
+            f"flash_operators instance"
         )
         self.state_spec = state_spec
 
@@ -458,7 +462,7 @@ class OperatorsBase(operator_set_evaluator_iface):
             # since the callers read the results from self.property.
             row = np.zeros(self.flash.property.flash_row_width())
             self.flash.property.get_flash_snapshot(row)
-            self.property.set_flash_results(row, state_np)
+            self.flash.restore_flash_results(self.property, row, state_np)
 
     def evaluate_property_container(self, state_np):
         """
@@ -904,6 +908,19 @@ class FlashOperators(OperatorsBase):
             itor, n_slots=n_slots, axes_origin=axes_origin, axes_step=axes_step
         )
 
+    @property
+    def flash_key(self):
+        """Key of the ``flash_ev`` dict of the flash of this instance: its ``state_spec``, or the container's own."""
+        return (
+            self.state_spec if self.state_spec is not None else self.property.state_spec
+        )
+
+    def restore_flash_results(self, container, row, state_np):
+        """Restore the flash snapshot ``row`` of this instance's flash on ``container`` (this instance's own, or the
+        container of a region sharing it)."""
+        state_spec_arg = () if self.state_spec is None else (self.state_spec,)
+        container.set_flash_results(row, state_np, *state_spec_arg)
+
     def _run_flash(self, state_np):
         """Run the flash of the property container at ``state_np`` with this instance's ``state_spec``."""
         state_spec_arg = () if self.state_spec is None else (self.state_spec,)
@@ -924,7 +941,7 @@ class FlashOperators(OperatorsBase):
             return
         cached = self._point_itor.try_get_point(key)
         if cached is not None:
-            self.property.set_flash_results(cached, state_np)
+            self.restore_flash_results(self.property, cached, state_np)
             self.cache_hits += 1
             return
 
@@ -1151,7 +1168,7 @@ class ThermalVarOperator(OperatorsBase):
         self,
         property_container: PropertyContainer,
         thermal: bool,
-        is_pt: bool = True,
+        state_spec: PhysicsBase.StateSpecification = None,
         extrapolation_flag: bool = True,
         dz: float = None,
         flash_operators: FlashOperators = None,
@@ -1161,20 +1178,28 @@ class ThermalVarOperator(OperatorsBase):
 
         :param property_container: Property container of type PropertyContainer
         :param thermal: Switch to indicate if energy conservation equation is there
-        :param is_pt: Switch to indicate if state specification is P, PT, or PH
+        :param state_spec: State specification of the physics (P, PT, PH or PS), default None is PT. A PH/PS
+                    formulation takes its thermal variable from a PT flash.
         :param extrapolation_flag: Switch to turn on extrapolation logic (z[last component] < 0 in case nc >= 3)
         :param dz: Composition OBL cell size(s) used to step onto neighbouring grid nodes
                     during boundary extrapolation. Scalar (uniform spacing) or a per-axis
                     vector of length nc-1 (non-uniform cell size across composition axes).
-        :param flash_operators: Shared :class:`FlashOperators` of this property region
+        :param flash_operators: Shared :class:`FlashOperators` of this property region; its PT flash for a
+                    PH/PS formulation, otherwise its native flash
         :type flash_operators: FlashOperators, optional
         """
+        from darts.physics.base.physics import PhysicsBase
+
+        is_pt = state_spec is None or state_spec <= PhysicsBase.StateSpecification.PT
+
+        # The enthalpy/entropy of a PH/PS formulation follows from a PT flash, so that is this operator's flash
         super().__init__(
             property_container,
             thermal,
             extrapolation_flag,
             dz,
             flash_operators=flash_operators,
+            state_spec=None if is_pt else PhysicsBase.StateSpecification.PT,
         )
 
         self.n_ops = 1
@@ -1195,7 +1220,13 @@ class ThermalVarOperator(OperatorsBase):
         elif self.is_pt:
             values_np[0] = state_pt[self.nc]
         else:
-            values_np[0] = self.property.compute_total_enthalpy(state_pt=state_pt)
+            # The PT flash is tabulated and shared with the initialization operators, unless this is a legacy
+            # container, see supports_flash_reuse
+            if self.flash is not None:
+                self.ensure_flash_results(state_pt.to_numpy())
+            values_np[0] = self.property.compute_total_enthalpy(
+                None if self.flash is not None else state_pt
+            )
 
         return 0
 

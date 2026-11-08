@@ -52,7 +52,7 @@ class PhysicsBase:
     :type engine: :class:`engine_base`
     :ivar property_containers: Set of :class:`PropertyContainer` objects for each of the regions for evaluation of reservoir cell properties
     :type property_containers: dict
-    :ivar flash_operators: Set of :class:`FlashOperators` objects for each of the regions, shared by the region's operator sets for reuse of tabulated flash results
+    :ivar flash_operators: Dict of :class:`FlashOperators` per flash key (see :meth:`build_flash_operators`) for each of the regions, shared by the region's operator sets for reuse of tabulated flash results
     :type flash_operators: dict
     :ivar reservoir_operators: Set of :class:`ReservoirOperators` objects for each of the regions for evaluation of reservoir cell states
     :type reservoir_operators: dict
@@ -511,6 +511,48 @@ class PhysicsBase:
                 state_spec=self.state_spec
             )
 
+    def build_flash_operators(self, container: Any) -> dict:
+        """
+        Build the :class:`FlashOperators` of one property region, keyed like ``flash_ev`` of its container:
+        ``{state_spec: <native>}`` for a P/PT-formulation, ``{PT: <PT>, state_spec: <native>}`` for a PH/PS one.
+        The PT instance serves the evaluations at a given temperature: the initialization and the
+        :class:`ThermalVarOperator`. Each instance tabulates the flash of its own key.
+
+        :param container: Property container of the region
+        :returns: Dict of :class:`FlashOperators` per :class:`PhysicsBase.StateSpecification`
+        """
+        keys = [(self.state_spec, None)]
+        if self.is_ph:
+            keys.insert(
+                0,
+                (PhysicsBase.StateSpecification.PT, PhysicsBase.StateSpecification.PT),
+            )
+        return {
+            key: FlashOperators(
+                container,
+                self.thermal,
+                extrapolation_flag=self.extrapolation_flag,
+                dz=self.dz,
+                state_spec=state_spec,
+            )
+            for key, state_spec in keys
+        }
+
+    def get_flash_operators(
+        self, region: int, state_spec: 'PhysicsBase.StateSpecification' = None
+    ) -> FlashOperators | None:
+        """
+        :class:`FlashOperators` of a region for a flash key, None if the region has none (not shared, or a legacy
+        container).
+
+        :param region: Key of the property region
+        :param state_spec: Key of the flash, default None is the native flash of ``self.state_spec``
+        """
+        flash_operators = self.flash_operators[region]
+        if flash_operators is None:
+            return None
+        return flash_operators[self.state_spec if state_spec is None else state_spec]
+
     def set_operators(self) -> None:
         """
         Build
@@ -549,6 +591,10 @@ class PhysicsBase:
                 continue
             container = self.property_containers[region]
             if not supports_flash_reuse(container):
+                assert not self.share_flash_operators, (
+                    f"{type(container).__name__} overrides evaluate(), so it can not share flash results: "
+                    f"implement evaluate_flash() and evaluate_properties(), or pass share_flash_operators=False"
+                )
                 # Legacy container (deprecated monolithic evaluate() override, see
                 # supports_flash_reuse): no shared FlashOperators for this region -- each
                 # operator set built below falls back to calling evaluate() directly
@@ -557,12 +603,7 @@ class PhysicsBase:
                 continue
             assert_flash_snapshot_consistent(container)
             self.flash_operators[region] = (
-                FlashOperators(
-                    container,
-                    self.thermal,
-                    extrapolation_flag=self.extrapolation_flag,
-                    dz=self.dz,
-                )
+                self.build_flash_operators(container)
                 if self.share_flash_operators
                 else None
             )
@@ -604,14 +645,14 @@ class PhysicsBase:
                 self.thermal,
                 extrapolation_flag=self.extrapolation_flag,
                 dz=self.dz,
-                flash_operators=self.flash_operators[region],
+                flash_operators=self.get_flash_operators(region),
             )
             self.property_operators[region] = PropertyOperators(
                 self.property_containers[region],
                 self.thermal,
                 extrapolation_flag=self.extrapolation_flag,
                 dz=self.dz,
-                flash_operators=self.flash_operators[region],
+                flash_operators=self.get_flash_operators(region),
             )
 
         self.well_operators = WellOperators(
@@ -619,7 +660,7 @@ class PhysicsBase:
             self.thermal,
             extrapolation_flag=self.extrapolation_flag,
             dz=self.dz,
-            flash_operators=self.flash_operators[self.regions[0]],
+            flash_operators=self.get_flash_operators(self.regions[0]),
         )
 
         self.well_ctrl_operators = WellCtrlOperators(
@@ -627,16 +668,21 @@ class PhysicsBase:
             self.thermal,
             extrapolation_flag=self.extrapolation_flag,
             dz=self.dz,
-            flash_operators=self.flash_operators[self.regions[0]],
+            flash_operators=self.get_flash_operators(self.regions[0]),
         )
 
         self.thermal_var_operator = ThermalVarOperator(
             self.property_containers[self.regions[0]],
             self.thermal,
-            is_pt=(self.state_spec <= PhysicsBase.StateSpecification.PT),
+            state_spec=self.state_spec,
             extrapolation_flag=self.extrapolation_flag,
             dz=self.dz,
-            flash_operators=self.flash_operators[self.regions[0]],
+            flash_operators=self.get_flash_operators(
+                self.regions[0],
+                None
+                if self.state_spec <= PhysicsBase.StateSpecification.PT
+                else PhysicsBase.StateSpecification.PT,
+            ),
         )
 
     def set_engine(
@@ -746,7 +792,7 @@ class PhysicsBase:
         # the attach to the parent-side serial evaluator, which also receives the
         # supporting-point rows worker processes ship back after each batch.
 
-        # Dedup for regions sharing one FlashOperators
+        # Dedup for regions sharing their FlashOperators
         # (add_property_region's flash_region): id(flash_operators) -> flash_itor
         # The shared instance's dedicated flash interpolator/point store is built and attached only once.
         built_flash_stores = {}
@@ -793,62 +839,25 @@ class PhysicsBase:
                 axes_step=operator_axes_step,
             )
 
-            # FlashOperators gets its own interpolator so its supporting-point cache lives in the C++ point_data_store.
-            # Sharing the incremental disk-persistence machinery (OblCacheCodec) that acc_flux_itor/property_itor already use.
-            # n_ops requests exactly the row width for its flash snapshot (see PropertyContainer.flash_row_width)
-            # This interpolator is only ever accessed as a key/row point store, never interpolated through.
-            # The container's flash-snapshot methods were already validated in set_operators()
-            # The only remaining reasons to fall back to evaluating the flash uncached every call are:
-            # - a missing compiled (n_dims, n_ops) template for this region,
-            # - an un-rebuilt extension predating the try_get_point/set_point bindings.
-            flash_operators = self.flash_operators[region]
-            container = self.property_containers[region]
-            if (
-                flash_operators is not None
-                and id(flash_operators) in built_flash_stores
-            ):
-                # Shares another region's FlashOperators (add_property_region's
-                # flash_region); its dedicated flash interpolator/point store was
-                # already built and attached below for that region.
-                self.flash_itor[region] = built_flash_stores[id(flash_operators)]
-                continue
-            flash_itor = None
-            flash_n_slots = None
-            flash_row_width = (
-                container.flash_row_width() if flash_operators is not None else 0
-            )
-            if flash_operators is not None and flash_row_width > 0:
-                try:
-                    flash_itor, flash_n_slots = self.create_interpolator(
-                        flash_operators,
-                        n_ops=flash_row_width,
-                        platform=platform,
-                        algorithm=itor_type,
-                        precision=itor_precision,
-                        timer_name=f'flash {region:d} interpolation',
-                        region=str(region),
-                        is_barycentric=is_barycentric,
-                        include_history=False,
+            # Each FlashOperators of the region gets its own interpolator so its supporting-point cache lives in
+            # the C++ point_data_store, see _create_flash_point_store()
+            self.flash_itor[region] = {}
+            for key, flash_operators in (self.flash_operators[region] or {}).items():
+                if id(flash_operators) not in built_flash_stores:
+                    built_flash_stores[id(flash_operators)] = (
+                        self._create_flash_point_store(
+                            region,
+                            key,
+                            flash_operators,
+                            platform,
+                            itor_type,
+                            itor_precision,
+                            is_barycentric,
+                        )
                     )
-                    if not (
-                        hasattr(flash_itor, 'try_get_point')
-                        and hasattr(flash_itor, 'set_point')
-                    ):
-                        flash_itor = None
-                except ValueError:
-                    # No compiled OBL interpolator template for this region's
-                    # (n_dims, n_ops) -- flash results will be recomputed uncached
-                    # (see FlashOperators.ensure_flash).
-                    flash_itor = None
-            self.flash_itor[region] = flash_itor
-            if flash_operators is not None:
-                flash_operators.attach_point_store(
-                    flash_itor,
-                    n_slots=flash_n_slots,
-                    axes_origin=self.axes_origin,
-                    axes_step=self.axes_step,
-                )
-                built_flash_stores[id(flash_operators)] = flash_itor
+                # A region sharing another's FlashOperators (add_property_region's flash_region) gets the
+                # store that was built for it
+                self.flash_itor[region][key] = built_flash_stores[id(flash_operators)]
 
         self.acc_flux_w_itor, well_n_slots = self.create_interpolator(
             self.well_operators,
@@ -911,6 +920,77 @@ class PhysicsBase:
             is_barycentric=is_barycentric,
         )
         return
+
+    def _create_flash_point_store(
+        self,
+        region: int,
+        key: 'PhysicsBase.StateSpecification',
+        flash_operators: FlashOperators,
+        platform: str,
+        itor_type: str,
+        itor_precision: str,
+        is_barycentric: bool,
+    ):
+        """
+        Create the dedicated interpolator of a :class:`FlashOperators` and attach it as its point store. This is
+        sharing the incremental disk-persistence machinery (OblCacheCodec) that acc_flux_itor/property_itor already
+        use. ``n_ops`` requests exactly the row width of the flash snapshot (see PropertyContainer.flash_row_width);
+        the interpolator is only ever accessed as a key/row point store, never interpolated through.
+
+        The PT flash of a PH/PS formulation lives on the PT grid of the thermal variable (``thermal_var_axes_*``),
+        every other flash on the main grid.
+
+        The container's flash-snapshot methods were already validated in set_operators(). The only remaining reasons
+        to fall back to evaluating the flash uncached every call are a missing compiled (n_dims, n_ops) template for
+        this region, or an un-rebuilt extension predating the try_get_point/set_point bindings.
+
+        :returns: The interpolator, or None if the flash is not tabulated
+        """
+        thermal_grid = self.is_ph and key == PhysicsBase.StateSpecification.PT
+        axes_step = (
+            getattr(self, 'thermal_var_axes_step', None) if thermal_grid else None
+        )
+        axes_origin = (
+            getattr(self, 'thermal_var_axes_origin', None) if thermal_grid else None
+        )
+        axes_step = self.axes_step if axes_step is None else axes_step
+        axes_origin = self.axes_origin if axes_origin is None else axes_origin
+
+        flash_itor, flash_n_slots = None, None
+        flash_row_width = self.property_containers[region].flash_row_width()
+        if flash_row_width > 0:
+            try:
+                flash_itor, flash_n_slots = self.create_interpolator(
+                    flash_operators,
+                    n_ops=flash_row_width,
+                    axes_step=axes_step,
+                    axes_origin=axes_origin,
+                    platform=platform,
+                    algorithm=itor_type,
+                    precision=itor_precision,
+                    timer_name=f'flash {region:d} {key.name} interpolation',
+                    # the cache file name follows the region: keep the name of the native flash, tell the PT flash
+                    # of a PH/PS formulation apart
+                    region=f'{region:d}_{key.name}' if thermal_grid else str(region),
+                    is_barycentric=is_barycentric,
+                    include_history=False,
+                )
+                if not (
+                    hasattr(flash_itor, 'try_get_point')
+                    and hasattr(flash_itor, 'set_point')
+                ):
+                    flash_itor = None
+            except ValueError:
+                # No compiled OBL interpolator template for this region's (n_dims, n_ops) -- flash results will be
+                # recomputed uncached (see FlashOperators.ensure_flash).
+                flash_itor = None
+        flash_operators.attach_point_store(
+            flash_itor,
+            n_slots=flash_n_slots,
+            axes_origin=axes_origin,
+            axes_step=axes_step,
+        )
+        return flash_itor
 
     def _parallel_wrap_targets(self):
         """

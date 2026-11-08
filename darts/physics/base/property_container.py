@@ -434,14 +434,23 @@ class PropertyContainer:
 
         return self.sat[0]
 
-    def compute_total_enthalpy(self, state_pt):
-        # Evaluate flash at PT
+    def compute_total_enthalpy(self, state_pt=None):
+        """
+        Molar enthalpy [kJ/kmol] of the multiphase mixture at a PT state, from a PT flash.
+
+        :param state_pt: PT state ``[pressure, compositions..., temperature]`` to flash; if ``None``, uses the
+                         already-computed PT flash results (``self.ph``, ``self.nu``, ``self.x``), e.g. restored
+                         from a flash point store
+        """
         from darts.physics.base.physics import PhysicsBase
 
-        pressure, temperature, zc = self.get_state(state_pt)
-        ph = self.run_flash(
-            pressure, temperature, zc, PhysicsBase.StateSpecification.PT
-        )
+        if state_pt is None:
+            pressure, temperature, ph = self.pressure, self.temperature, self.ph
+        else:
+            pressure, temperature, zc = self.get_state(state_pt)
+            ph = self.run_flash(
+                pressure, temperature, zc, PhysicsBase.StateSpecification.PT
+            )
 
         # Compute molar enthalpy of multiphase mixture
         enthalpy = 0.0
@@ -592,7 +601,12 @@ class PropertyContainer:
         row[self.np_fl + self.np_fl * self.nc_fl] = self.temperature
         row[self.np_fl + self.np_fl * self.nc_fl + 1] = self.pressure
 
-    def set_flash_results(self, row: np.ndarray, state) -> None:
+    def set_flash_results(
+        self,
+        row: np.ndarray,
+        state,
+        state_spec: PhysicsBase.StateSpecification = None,
+    ) -> None:
         """
         Restore flash results from a row produced by :meth:`get_flash_snapshot`,
         skipping :meth:`run_flash`.
@@ -606,6 +620,9 @@ class PropertyContainer:
         :param state: state the row was taken at [pres, comp_0, ..., comp_N-1, temperature (optional)], which holds
                       the feed composition of the flash results
         :type state: value_vector
+        :param state_spec: Key of the ``flash_ev`` dict of the flash that produced the row; default None is the
+                      native flash of ``self.state_spec``
+        :type state_spec: PhysicsBase.StateSpecification, optional
         """
         self.clean_arrays()
         self.nu = row[: self.np_fl].copy()
@@ -619,10 +636,12 @@ class PropertyContainer:
         self.pressure = row[self.np_fl + self.np_fl * self.nc_fl + 1]
 
         # Stateless property evaluation requires to set flash results to DARTSFlash object
-        if isinstance(self.flash_ev[self.state_spec], DARTSFlash):
-            self._set_flash_ev_results(state)
+        if state_spec is None:
+            state_spec = self.state_spec
+        if isinstance(self.flash_ev[state_spec], DARTSFlash):
+            self._set_flash_ev_results(state, state_spec)
 
-    def _set_flash_ev_results(self, state) -> None:
+    def _set_flash_ev_results(self, state, state_spec) -> None:
         """
         Make ``flash_ev.get_flash_results()`` return the flash results held by this container, so that the
         EoS property evaluators that read the phase EoS and root from the flash result (see
@@ -630,10 +649,10 @@ class PropertyContainer:
         results restored from a row rather than from the last flash evaluation.
 
         Results are (re)built from the stateless arrays (p, T, z, nu, x) -- the EoS and root of each phase follow
-        from the FlashParams -- of the flash of ``self.state_spec``, which produced the snapshot: as ``FlashResults``
+        from the FlashParams -- of the flash ``flash_ev[state_spec]``, which produced the snapshot: as ``FlashResults``
         for a PTFlash and as ``PXFlashResults`` otherwise. They hold until the next ``flash_ev.evaluate()``.
         """
-        flash_ev = self.flash_ev[self.state_spec]
+        flash_ev = self.flash_ev[state_spec]
         z = self.normalize_fluid_composition(self.get_state(state)[2])
         if flash_ev.flash_type <= DARTSFlash.FlashType.PTFlash:
             self.flash_results = FlashResults(

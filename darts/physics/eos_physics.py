@@ -118,6 +118,11 @@ class EoSPhysics(PhysicsBase):
         If a property container has been added for ``region`` already, its ``flash_ev`` is set to the result;
         otherwise, use :meth:`get_flash_ev` after ``add_property_region()``.
 
+        A region added with ``add_property_region(..., flash_region=other)`` shares the FlashOperators of region
+        ``other``, so it also shares its flash: pass the same ``mixture`` object as for ``other``, which must be set
+        first, and its flash objects are reused (``init_flash_kwargs`` are not used). The region must be added
+        before ``set_mixture()`` for this to apply.
+
         Checks that the Mixture components + salts match the Physics.components, which may be followed by
         explicit-solid components.
         - TODO: Phase labels in Physics object are consistent with phase types specified in Mixture
@@ -135,6 +140,24 @@ class EoSPhysics(PhysicsBase):
                          ``NegativeFlash`` instead of ``PTFlash`` for a P/PT physics);
                          the PT-flash clone's call always uses ``PTFlash`` regardless.
         """
+        region = region if region is not None else 0
+
+        # A region sharing the FlashOperators of another region shares its flash
+        shared_region = self.flash_region.get(region, region)
+        if shared_region != region:
+            assert shared_region in self.flash_evs, (
+                f"Region {region} shares the flash of region {shared_region}: call set_mixture() for region "
+                f"{shared_region} first"
+            )
+            assert mixture is self.flash_evs[shared_region][self.state_spec], (
+                f"Region {region} shares the flash of region {shared_region}: pass the same mixture object as "
+                f"for region {shared_region}"
+            )
+            self.flash_evs[region] = self.flash_evs[shared_region]
+            if region in self.property_containers:
+                self.property_containers[region].flash_ev = self.flash_evs[region]
+            return
+
         assert isinstance(mixture, self.mixture_type), (
             f"Provide an object of type dartsflash.{self.mixture_type.__name__}"
         )
@@ -148,7 +171,6 @@ class EoSPhysics(PhysicsBase):
         )
 
         # Create instance of flash evaluators for state specification, as well as PT (in case of PH/PS formulation)
-        region = region if region is not None else 0
         self.flash_evs[region] = self.get_flash_evs(
             mixture, self.state_spec, **init_flash_kwargs
         )
