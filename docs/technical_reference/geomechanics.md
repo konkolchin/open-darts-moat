@@ -108,7 +108,7 @@ its own engine.
 | Faults with contact mechanics | no | yes (friction, slip, see `displaced_fault_reactivation`) |
 | Inertia (dynamic mode) | no | yes (`momentum_inertia`) |
 | Stabilization | -- | optional: `set_scheme_pm_discretizer('stabilized')` (eigen-splitting) |
-| Default linear solver (open-source build) | SuperLU, through `params.linear_type` | SuperLU, through `engine.ls_params` |
+| Default linear solver | GMRES + FS-CPR | GMRES + FS-CPR; SuperLU (`engine.ls_params`) with fault contacts or `enable_dynamic_mode` |
 | Examples | `SPE10_mech`, `THM_vs_nucleus_of_strain`, `1ph_1comp_poroelastic_*` | `displaced_fault_reactivation`, `1ph_1comp_poroelastic_*` |
 
 `1ph_1comp_poroelastic_analytics` compares both discretizers against analytical solutions of the
@@ -117,9 +117,12 @@ Terzaghi, two-layer Terzaghi, Mandel and (thermoporoelastic) Bai problems; its d
 for both discretizers on rectangular and tetrahedral meshes, poroelastic and (with
 `mech_discretizer`) thermoporoelastic.
 
-Mechanics engines take their linear solver from `params.linear_type` / `engine.ls_params`, not from
-`self.linear_solver.spec`; FS-CPR (`FSCPRSolverSpec`) is the iterative alternative to the default
-direct solver, see [Nonlinear and linear solvers](solvers.md). Nonlinear iterations run in
+A model that does not choose `self.linear_solver.spec` gets GMRES + FS-CPR (`FSCPRSolverSpec`,
+relative tolerance `1e-8`, l1-Jacobi smoother on the displacement stage, `u_amg_relax_type=18`) from
+`THMCModel.set_solver()`, see [Nonlinear and linear solvers](solvers.md).
+Models with fault contacts or elastodynamics (`enable_dynamic_mode = True`, set before `init()`) keep
+the direct SuperLU solve of `params.linear_type` / `engine.ls_params` unless they choose a spec, e.g.
+an `AdaptiveSolverSpec` that changes the solver for the dynamic stage. Nonlinear iterations run in
 `MechanicsNewtonSolver`. Geomechanical models are CPU-only and do not support OpenMP: `THMCModel`
 stops if more than one thread is configured.
 

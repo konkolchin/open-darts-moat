@@ -9,6 +9,7 @@ from darts.engines import (
     sim_params,
     timer_node,
 )
+from darts.linear_solvers import FSCPRSolverSpec, GMRESSolverSpec
 from darts.models.darts_model import DartsModel
 from darts.physics.base.property_container import PropertyContainer
 from darts.physics.mech.poroelasticity import Poroelasticity
@@ -20,9 +21,13 @@ from darts.reservoirs.unstruct_reservoir_mech import UnstructReservoirMech
 
 
 class THMCModel(DartsModel):
-    # Mechanics engines select their linear solver through params.linear_type /
-    # engine.ls_params (see set_solver below), not through a LinearSolverSpec.
+    # Without a spec of its own, a model gets GMRES + FS-CPR from set_solver(), or the
+    # direct solve of the engine factory (params.linear_type / engine.ls_params) when
+    # it has fault contacts or elastodynamics.
     linear_solver_from_engine_factory = True
+    # Set before init() by a model that switches elastodynamics on (a non-zero
+    # engine.momentum_inertia, which engine.init() resets to 0) during the run.
+    enable_dynamic_mode = False
 
     def __init__(self):
         super().__init__()
@@ -72,13 +77,7 @@ class THMCModel(DartsModel):
         )
 
     def set_solver(self):
-        # Unified per-model solver hook (!280): called from the base reset(),
-        # before engine.init. Mechanics models drive the LINEAR solver through
-        # params.linear_type / engine.ls_params (a direct cpu_superlu by
-        # default), NOT through a self.linear_solver spec -- so they do NOT call
-        # super().set_solver() (which would select the flow CPR/AMG default) and
-        # leave self.linear_solver at the untouched platform default.
-        # The NONLINEAR solver is configured through its spec (!327).
+        # Called from the base reset(), before engine.init, on every reset().
         super().set_solver()
         spec = self.nonlinear_solver.spec
         spec.tolerance = 1e-6  # Tolerance of newton residual norm ||residual||<tol_newt
@@ -93,32 +92,66 @@ class THMCModel(DartsModel):
         self.nonlinear_solver = MechanicsNewtonSolver(spec)
         self.nonlinear_solver.bind(self)
 
-        # Per-engine default (decision 2026-06-12): in a BOS build
-        # (ENABLE_BOS_SOLVERS, no open-source registry) mechanics engines
-        # default to the proprietary fixed-stress CPR -- the flow-tuned
-        # CPU_GMRES_CPR_AMG factory default is not supported on mechanics
-        # engines. The open-source build keeps the direct SuperLU default
-        # (the in-tree 'fs_cpr' registry solver is opt-in via FSCPRSolverSpec).
-        mech_default = (
-            sim_params.cpu_superlu
-            if self.linear_solver.open_source_solvers_available()
-            else sim_params.cpu_gmres_fs_cpr
-        )
+        # Linear solver: GMRES + the in-tree fixed-stress CPR unless the model chose a
+        # spec. Contact mechanics and elastodynamics need a solver set up by the model
+        # (e.g. an AdaptiveSolverSpec that follows the dynamic stage), so without one
+        # they keep the direct solve of the engine factory configured below.
+        if (
+            self.linear_solver._solver_is_default()
+            and not self.has_contacts_or_dynamics()
+        ):
+            self.linear_solver.spec = GMRESSolverSpec(
+                prec=self.default_fs_cpr_spec(),
+                tolerance=1e-8,  # well above the FGMRES round-off floor of these systems
+                max_iterations=500,
+                restart=50,
+            )
         if self.discretizer_name == 'mech_discretizer':
             self.params.tolerance_linear = (
                 1e-10  # Tolerance for linear solver ||Ax - b||<tol_linslv
             )
-            self.params.linear_type = mech_default
+            self.params.linear_type = sim_params.cpu_superlu
             self.params.max_i_linear = 5000
         elif self.discretizer_name == 'pm_discretizer':
             # Idempotent: set_solver() runs on every reset(), but ls_params is
-            # appended once (subclasses then tune ls_params[-1]).
+            # appended once (subclasses then tune ls_params[-1]). engine_pm_cpu
+            # solves with an injected spec-built solver when there is one.
             if len(self.physics.engine.ls_params) == 0:
                 ls1 = linear_solver_params()
-                ls1.linear_type = mech_default
+                ls1.linear_type = sim_params.cpu_superlu
                 ls1.tolerance_linear = 1.0e-12
                 ls1.max_i_linear = 500
                 self.physics.engine.ls_params.append(ls1)
+
+    def has_contacts_or_dynamics(self) -> bool:
+        """True for fault contacts or elastodynamics (``enable_dynamic_mode``)."""
+        return (
+            bool(getattr(self.reservoir, 'contacts', None)) or self.enable_dynamic_mode
+        )
+
+    def default_fs_cpr_spec(self) -> FSCPRSolverSpec:
+        """FS-CPR set up for this model's mesh and engine: matrix and fracture cells
+        form the reservoir block, and engine_pm_cpu (pm_discretizer) passes its
+        variable layout (displacement first, no composition variable). The U stage
+        smooths with l1-Jacobi: cheaper per sweep than hybrid symmetric Gauss-Seidel,
+        and its convergence does not depend on the thread count."""
+        mesh = self.reservoir.mesh
+        kwargs = dict(
+            n_res=getattr(self.reservoir, 'n_matrix', mesh.n_res_blocks)
+            + getattr(self.reservoir, 'n_fracs', 0),
+            n_fracs=0,
+            n_wells=mesh.n_blocks - mesh.n_res_blocks,
+            u_amg_relax_type=18,
+        )
+        if self.discretizer_name == 'pm_discretizer':
+            engine = self.physics.engine
+            kwargs.update(
+                p_var=engine.P_VAR,
+                z_var=engine.Z_VAR,
+                u_var=engine.U_VAR,
+                nc=engine.get_n_vars() - 3,
+            )
+        return FSCPRSolverSpec(**kwargs)
 
     def set_input_data(self):
         self.idata.check()

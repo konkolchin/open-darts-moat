@@ -27,6 +27,7 @@
   - FS-CPR is faster with many threads: the BoomerAMG matrices of both stages are updated in place in parallel instead of being rebuilt serially at every Newton iteration. `SPE10_mech` and `thm_rect_71x71x66` at 16-64 threads: linear-solver setup 2.7-4x faster, simulation 1.2-1.4x faster; results are bitwise unchanged.
   - Linear iteration counts depend on the thread count (8 threads: +13% to +47% in `1ph_1comp_poroelastic_analytics`), so model tests that compare iterations with the 1% tolerance fail when the reference was recorded at another thread count; solutions agree to 2e-8 or better.
   - New `FSCPRSolverSpec` options `u_amg_relax_type` / `p_amg_relax_type` select the BoomerAMG smoothers (defaults unchanged). `u_amg_relax_type=18` (l1-Jacobi), whose convergence does not depend on the thread count, runs the first year of `thm_rect_71x71x66` 1.4x / 1.3x / 2.4x faster at 16 / 32 / 64 threads (it can also be slower, e.g. `SPE10_mech` single_phase +8% at 64 threads).
+  - `THMCModel` solves with GMRES + FS-CPR (relative tolerance 1e-8, `u_amg_relax_type=18`) by default instead of the direct SuperLU solver; models with fault contacts or elastodynamics (`enable_dynamic_mode`) keep SuperLU unless they choose a linear solver spec.
   - A singular gradient matrix in a threaded discretizer loop is reported as a Python `RuntimeError`, as before.
   - Windows: `build_darts_cmake.bat` silently built hypre without OpenMP; fixed, a clean thirdparty rebuild (`-c`) is needed to pick it up.
 - Build system and CI/CD:
@@ -38,6 +39,7 @@
   - Results of models with DFM wells change slightly; re-baseline their reference data ([!380](https://gitlab.com/open-darts/open-darts/-/merge_requests/380)).
   - Models whose Newton loops stalled on a converged reservoir residual take different timesteps, e.g. `CoaxWell` and `fracture_network` case 1; re-baseline their reference data ([!381](https://gitlab.com/open-darts/open-darts/-/merge_requests/381)).
   - Results of thermal models with explicit solids change; re-baseline their reference data, and drop model-side corrections of the solid enthalpy term, which would now count it twice ([!NNN](https://gitlab.com/open-darts/open-darts/-/merge_requests/NNN)).
+  - Geomechanical models that do not choose a linear solver solve with GMRES + FS-CPR instead of SuperLU, so their results change at the solver tolerance; set `self.linear_solver.spec = SuperLUSolverSpec()` before `super().set_solver()` to keep the direct solve ([!358](https://gitlab.com/open-darts/open-darts/-/merge_requests/358)).
   - Geomechanical models in MT builds now use all available OpenMP threads by default instead of exiting; set `OMP_NUM_THREADS=1` for single-thread runs. ([!358](https://gitlab.com/open-darts/open-darts/-/merge_requests/358))
 
 # 2.1.0 [26-10-2026]
