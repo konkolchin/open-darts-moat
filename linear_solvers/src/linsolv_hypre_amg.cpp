@@ -150,6 +150,13 @@ namespace opendarts
       check_result(HYPRE_BoomerAMGSetCoarsenType(this->solver, 6));   // Falgout (PMIS is 8)
       check_result(HYPRE_BoomerAMGSetInterpType(this->solver, 6));    // extended+i (direct is 3)
       check_result(HYPRE_BoomerAMGSetRelaxType(this->solver, 6));     // hybrid symmetric GS/SSOR
+      // down and up cycles only: when coarsening stalls, BoomerAMG ends with one sweep of
+      // the type set above, which must stay a strong smoother
+      if (relax_type_ >= 0)
+      {
+        check_result(HYPRE_BoomerAMGSetCycleRelaxType(this->solver, relax_type_, 1));
+        check_result(HYPRE_BoomerAMGSetCycleRelaxType(this->solver, relax_type_, 2));
+      }
       // NOTE: everything else is left at the HYPRE default, in particular
       // StrongThreshold = 0.25 (tuned for 2-D Laplace), RelaxOrder = 0 (no C/F
       // ordering) and MaxCoarseSize = 9. cpr_solver_config carries a tuned
