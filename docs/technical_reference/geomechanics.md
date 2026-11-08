@@ -123,8 +123,9 @@ relative tolerance `1e-8`, l1-Jacobi smoother on the displacement stage, `u_amg_
 Models with fault contacts or elastodynamics (`enable_dynamic_mode = True`, set before `init()`) keep
 the direct SuperLU solve of `params.linear_type` / `engine.ls_params` unless they choose a spec, e.g.
 an `AdaptiveSolverSpec` that changes the solver for the dynamic stage. Nonlinear iterations run in
-`MechanicsNewtonSolver`. Geomechanical models are CPU-only and do not support OpenMP: `THMCModel`
-stops if more than one thread is configured.
+`MechanicsNewtonSolver`. Geomechanical models are CPU-only; MT builds run them with OpenMP threads
+(`OMP_NUM_THREADS` / `darts.engines.set_num_threads()`). With FS-CPR their linear iteration counts and
+results depend on the thread count, see `u_amg_relax_type` in [Nonlinear and linear solvers](solvers.md).
 
 ## Boundary conditions
 
