@@ -1,5 +1,5 @@
 """
-Run the 100-year doublet, or use the configured duration for the CPU test suite.
+Run the 40-year doublet, or use the configured duration for the CPU test suite.
 """
 
 import argparse
@@ -15,7 +15,7 @@ from darts.engines import redirect_darts_output
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('platform', nargs='?', choices=['cpu'], help='Use the configured model duration for the CPU test suite')
-    parser.add_argument('--100-years', dest='hundred_years', action='store_true', help='Run 100 years instead of the configured duration')
+    parser.add_argument('--40-years', dest='forty_years', action='store_true', help='Run 40 years instead of the configured duration')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
     if args.output is None:
@@ -23,8 +23,8 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     redirect_darts_output(str(args.output / 'run.log'))
     model = Model()
-    if args.hundred_years or args.platform is None:
-        model.ts_control.runtime = 100.0 * 365.0
+    if args.forty_years or args.platform is None:
+        model.ts_control.runtime = 40.0 * 365.0
     model.init(platform=args.platform or 'cpu')
     model.set_output(output_folder=str(args.output))
     properties = list(dict.fromkeys(model.physics.vars + model.output.properties))
@@ -36,12 +36,12 @@ def main():
 
     write_output(0)
     report_times = [1 / SECONDS_PER_DAY, 10 / SECONDS_PER_DAY, 30 / SECONDS_PER_DAY, 60 / SECONDS_PER_DAY, 300 / SECONDS_PER_DAY,
-        600 / SECONDS_PER_DAY, 1 / 24, 6 / 24, 1.0, 7.0, 30.0, 90.0, 180.0] + [365.0 * year for year in range(1, 101)]
+        600 / SECONDS_PER_DAY, 1 / 24, 6 / 24, 1.0, 7.0, 30.0, 90.0, 180.0] + [365.0 * year for year in range(1, 41)]
     report_times = [target for target in report_times if target < model.ts_control.runtime] + [model.ts_control.runtime]
     for index, target in enumerate(report_times, start=1):
         elapsed = model.physics.engine.t
         if elapsed >= 30.0:
-            maximum_step = 50.0
+            maximum_step = 12 / 24
         elif elapsed >= 1.0:
             maximum_step = 4 / 24
         elif elapsed >= 1 / 24:
@@ -54,7 +54,6 @@ def main():
             raise RuntimeError(f'Simulation stopped before report time {target} day')
         write_output(index)
     print(f'Completed {model.ts_control.runtime:g} days.')
-    model.print_timers()
 
 
 if __name__ == '__main__':

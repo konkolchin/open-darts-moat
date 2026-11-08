@@ -138,11 +138,6 @@ class Model(DFMPipeModel):
         self.nonlinear_solver = NewtonSolver(tolerance=1e-3, max_iterations=20, chop=ChopSpec(mode='local'), coupled_well_res_norm_method=2)
         self.linear_solver.spec = SuperLUSolverSpec(tolerance=1e-4, max_iterations=20)
 
-    def run_timestep(self, dt, t, verbose=None):
-        """Scale the raw residual tolerance with attempted step duration after day 30."""
-        self.nonlinear_solver.spec.tolerance = max(1e-3, 1e-2 * dt) if t >= 30.0 else 1e-3
-        return super().run_timestep(dt, t, verbose)
-
     def set_wells(self):
         for name, geometry in self.geometries.items():
             self.wells[name] = Pipe(name, geometry, self.physics, self.reservoir, None, prop_eval_method='OBL',

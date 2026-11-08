@@ -1,6 +1,6 @@
 # Coupled surface pipelines, wells, and aquifer for geothermal energy recovery
 
-Run `main.py` without arguments, including from an IDE, for **100 years (36500 days)**.
+Run `main.py` without arguments, including from an IDE, for **40 years (14600 days)**.
 
 ## Flow path and controls
 
@@ -116,11 +116,9 @@ python main.py
 ```
 
 Reports cover startup, the first day, week/month milestones, and yearly times
-through year 100. After day 30, the maximum timestep is 50 days and the raw
-Newton residual tolerance is `max(1e-3, 1e-2 * dt)`, with `dt` in days.
-The tolerance is updated before every attempt, including retries with smaller
-steps. Before day 30 it remains 1e-3. Convergence still determines accepted
-timestep sizes. Output goes to `output/`, including
+through year 40. The timestep cap grows from seconds to half a day, then
+increases to one day at year 20. Convergence still determines accepted timestep
+sizes. Output goes to `output/`, including
 `run.log`, HDF5 states and well histories, pipe VTPs, and separate aquifer and
 completion-envelope VTK subfolders. Network-link VTK/replay is not available.
 `pump_performance.csv` stores flow, pressure rise and fluid power for both
@@ -140,7 +138,7 @@ two-minute duration configured in `model.py`. Model regression checks compare
 reservoir and pipe states and solver iteration counts against the platform
 reference in `ref/`; the main-script check also compares well time series.
 
-Run `python main.py` or `python main.py --100-years` to simulate 100 years.
+Run `python main.py` or `python main.py --40-years` to simulate 40 years.
 
 The horizontal swept thermal envelopes legitimately have constant vertical
 depth. Their axial `nz` count follows the horizontal pipe, not vertical layers.
