@@ -475,6 +475,7 @@ int engine_pm_cpu::assemble_jacobian_array_time_dependent_discr(value_t _dt, std
 	const value_t *eps_vol_ref = mesh->ref_eps_vol.data();
 
 #ifdef _OPENMP
+	CFL_max = 0;
 	//#pragma omp parallel reduction (max: CFL_max)
 #pragma omp parallel
 	{
@@ -501,7 +502,7 @@ int engine_pm_cpu::assemble_jacobian_array_time_dependent_discr(value_t _dt, std
 	int connected_with_well;
 	index_t i, j, upwd_jac_idx, upwd_idx, diag_idx, jac_idx = 0, conn_id = conn_start, st_id = 0, conn_st_id = 0, idx, csr_idx_start, csr_idx_end;
 	value_t CFL_mech[ND_];
-	value_t CFL_max_global = 0, CFL_max_local;
+	value_t CFL_max_global = 0, CFL_max_local = 0;
 	const value_t *cur_bc, *cur_bc_n, *ref_bc, *buf, *buf_n;
 	value_t p_diff, gamma, biot_mult, comp_mult, phi, phi_n, p_ref_cur, *n;
 	uint8_t d, v;
@@ -521,7 +522,7 @@ int engine_pm_cpu::assemble_jacobian_array_time_dependent_discr(value_t _dt, std
 
 		//jac_idx = N_VARS_SQ * csr_idx_start;
 		CFL_mech[0] = CFL_mech[1] = CFL_mech[2] = biot_mult = 0.0;
-		for (; block_m[conn_id] == i && conn_id < n_conns; conn_id++)
+		for (; conn_id < n_conns && block_m[conn_id] == i; conn_id++)
 		{
 			j = block_p[conn_id];
 			if (j >= n_res_blocks && j < n_blocks)
@@ -563,8 +564,7 @@ int engine_pm_cpu::assemble_jacobian_array_time_dependent_discr(value_t _dt, std
 			else
 			{
 				upwd_idx = j;
-				if (j > n_blocks)
-					upwd_jac_idx = csr_idx_end;
+				upwd_jac_idx = csr_idx_end;  // the stencil loop below sets it for j < n_blocks
 				fluxes[N_VARS * conn_id + P_VAR] = gamma * op_vals_arr[j * N_OPS + FLUX_OP] / op_vals_arr[j * N_OPS + ACC_OP];
 			}
 
@@ -752,8 +752,7 @@ int engine_pm_cpu::assemble_jacobian_array_time_dependent_discr(value_t _dt, std
 #ifdef _OPENMP
 #pragma omp critical
 		{
-			if (CFL_max < CFL_max_local)
-				CFL_max = CFL_max_local;
+			CFL_max = std::max(CFL_max, CFL_max_global);
 		}
 	}
 #else
@@ -825,6 +824,7 @@ int engine_pm_cpu::assemble_jacobian_array(value_t _dt, std::vector<value_t> &X,
 	const value_t *eps_vol_ref = mesh->ref_eps_vol.data();
 
 #ifdef _OPENMP
+	CFL_max = 0;
 	//#pragma omp parallel reduction (max: CFL_max)
 #pragma omp parallel
 	{
@@ -870,7 +870,7 @@ int engine_pm_cpu::assemble_jacobian_array(value_t _dt, std::vector<value_t> &X,
 
 		//jac_idx = N_VARS_SQ * csr_idx_start;
 		CFL_mech[0] = CFL_mech[1] = CFL_mech[2] = biot_mult = 0.0;
-		for (; block_m[conn_id] == i && conn_id < n_conns; conn_id++)
+		for (; conn_id < n_conns && block_m[conn_id] == i; conn_id++)
 		{
 			j = block_p[conn_id];
 			if (j >= n_res_blocks && j < n_blocks)
@@ -911,8 +911,7 @@ int engine_pm_cpu::assemble_jacobian_array(value_t _dt, std::vector<value_t> &X,
 			else
 			{
 				upwd_idx = j;
-				if (j > n_blocks)
-					upwd_jac_idx = csr_idx_end;
+				upwd_jac_idx = csr_idx_end;  // the stencil loop below sets it for j < n_blocks
 				fluxes[N_VARS * conn_id + P_VAR] = gamma * op_vals_arr[j * N_OPS + FLUX_OP] / op_vals_arr[j * N_OPS + ACC_OP];
 			}
 
@@ -1093,8 +1092,7 @@ int engine_pm_cpu::assemble_jacobian_array(value_t _dt, std::vector<value_t> &X,
 #ifdef _OPENMP
 #pragma omp critical
 	{
-		if (CFL_max < CFL_max_local)
-			CFL_max = CFL_max_local;
+		CFL_max = std::max(CFL_max, CFL_max_global);
 	}
 	}
 #else
@@ -1167,6 +1165,7 @@ int engine_pm_cpu::solve_explicit_scheme(value_t _dt)
 	const value_t* eps_vol_ref = mesh->ref_eps_vol.data();
 
 #ifdef _OPENMP
+	CFL_max = 0;
 	//#pragma omp parallel reduction (max: CFL_max)
 #pragma omp parallel
 	{
@@ -1192,7 +1191,7 @@ int engine_pm_cpu::solve_explicit_scheme(value_t _dt)
 	int connected_with_well;
 	index_t i, j, upwd_jac_idx, upwd_idx, diag_idx, jac_idx = 0, conn_id = conn_start, st_id = 0, conn_st_id = 0, idx, csr_idx_start, csr_idx_end, cur_conn_id;
 	value_t CFL_mech[ND_];
-	value_t CFL_max_global = 0, CFL_max_local;
+	value_t CFL_max_global = 0, CFL_max_local = 0;
 	value_t p_diff, gamma, * cur_bc, * cur_bc_prev, * ref_bc, biot_mult, comp_mult, phi, phi_n, * buf, * buf_prev, p_ref_cur, * n;
 	uint8_t d, v;
 	value_t tmp;
@@ -1211,7 +1210,7 @@ int engine_pm_cpu::solve_explicit_scheme(value_t _dt)
 
 		//jac_idx = N_VARS_SQ * csr_idx_start;
 		CFL_mech[0] = CFL_mech[1] = CFL_mech[2] = biot_mult = 0.0;
-		for (; block_m[conn_id] == i && conn_id < n_conns; conn_id++)
+		for (; conn_id < n_conns && block_m[conn_id] == i; conn_id++)
 		{
 			j = block_p[conn_id];
 			if (j >= n_res_blocks && j < n_blocks)
@@ -1252,8 +1251,7 @@ int engine_pm_cpu::solve_explicit_scheme(value_t _dt)
 			else
 			{
 				upwd_idx = j;
-				if (j > n_blocks)
-					upwd_jac_idx = csr_idx_end;
+				upwd_jac_idx = csr_idx_end;  // the stencil loop below sets it for j < n_blocks
 				fluxes[N_VARS * conn_id + P_VAR] = gamma * op_vals_arr[j * N_OPS + FLUX_OP] / op_vals_arr[j * N_OPS + ACC_OP];
 			}
 
@@ -1379,7 +1377,7 @@ int engine_pm_cpu::solve_explicit_scheme(value_t _dt)
 				for (d = 0; d < ND_; d++)
 				{
 					RHS[i * N_VARS + U_VAR + d] += momentum_inertia * mesh->volume[i] * (X[i * N_VARS + U_VAR + d] - Xn[i * N_VARS + U_VAR + d]) / dt / dt / engine_pm_cpu::BAR_DAY2_TO_PA_S2;
-					jacobian_explicit_scheme[i * N_VARS + U_VAR + d] += momentum_inertia * mesh->volume[i] / dt / dt / engine_pm_cpu::BAR_DAY2_TO_PA_S2;
+					jacobian_explicit_scheme[i * N_VARS + U_VAR + d] = momentum_inertia * mesh->volume[i] / dt / dt / engine_pm_cpu::BAR_DAY2_TO_PA_S2;
 				}
 
 				if (dt1 > 0.0)
@@ -1431,8 +1429,7 @@ int engine_pm_cpu::solve_explicit_scheme(value_t _dt)
 #ifdef _OPENMP
 #pragma omp critical
 	{
-		if (CFL_max < CFL_max_local)
-			CFL_max = CFL_max_local;
+		CFL_max = std::max(CFL_max, CFL_max_global);
 	}
 	}
 #else
