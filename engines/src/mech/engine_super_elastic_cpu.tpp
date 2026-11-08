@@ -1396,12 +1396,10 @@ template <uint8_t NC, uint8_t NP, bool THERMAL>
 int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_linear_system(value_t deltat)
 {
 	newton_update_coefficient = 1.0;
-	// switch constraints if needed
+	// Check well constraints.
+	// Update injector wellhead states only when the prescribed injection compositions change.
 	timer->node["jacobian assembly"].start();
-	for (ms_well *w : wells)
-	{
-		w->check_constraints(deltat, X);
-	}
+	this->check_constraints_and_update_wellhead_states(deltat);
 
 	// evaluate all operators and their derivatives
 	timer->node["jacobian assembly"].node["interpolation"].start();
@@ -1534,6 +1532,7 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::solve_linear_equation()
 	timer->node["linear solver solve"].start();
 	r_code = linear_solver->solve(&RHS[0], &dX[0]);
 	timer->node["linear solver solve"].stop();
+	r_code = check_linear_solution(r_code);
 
 	if (print_linear_system) //changed this to write jacobian to file!
 	{
@@ -1702,19 +1701,19 @@ std::vector<value_t> engine_super_elastic_cpu<NC, NP, THERMAL>::calc_newton_dev_
 	// mass normalization
 	for (int c = 0; c < NC; c++)
 	{
-		dev_by_balance[0] = std::max(dev_by_balance[0], sqrt(dev[P_VAR + c] / norm[P_VAR + c]));
+		dev_by_balance[0] = max_keep_nan(dev_by_balance[0], sqrt(dev[P_VAR + c] / safe_denominator(norm[P_VAR + c])));
 	}
 	dev_p_prev = dev_p;		dev_p = dev_by_balance[0];
 	// energy normalization
 	if (THERMAL)
 	{
-		dev_by_balance[2] = std::max(dev_by_balance[2], sqrt(dev[T_VAR] / norm[T_VAR]));
+		dev_by_balance[2] = max_keep_nan(dev_by_balance[2], sqrt(dev[T_VAR] / safe_denominator(norm[T_VAR])));
 		dev_e_prev = dev_e;		dev_e = dev_by_balance[2];
 	}
 	// momentum normalization
 	for (int c = 0; c < ND; c++)
 	{
-		dev_by_balance[1] = std::max(dev_by_balance[1], sqrt(dev[U_VAR + c] / norm[U_VAR + c]));
+		dev_by_balance[1] = max_keep_nan(dev_by_balance[1], sqrt(dev[U_VAR + c] / safe_denominator(norm[U_VAR + c])));
 	}
 	dev_u_prev = dev_u;		dev_u = dev_by_balance[1];
 	// gap norm
@@ -1759,7 +1758,7 @@ double engine_super_elastic_cpu<NC, NP, THERMAL>::calc_well_residual_L2()
 
 	for (int v = 0; v < NE; v++)
 	{
-		residual = std::max(residual, sqrt(res[v] / norm[v]));
+		residual = max_keep_nan(residual, sqrt(res[v] / safe_denominator(norm[v])));
 	}
 
 	well_residual_prev_dt = well_residual_last_dt;

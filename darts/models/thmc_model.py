@@ -462,9 +462,11 @@ class THMCModel(DartsModel):
             diff_abs = np.abs(diff)
             diff_max_abs = diff_abs.max()
             diff_abs_max_normalized = np.max(diff_abs) / sol_range
-            if (
-                diff_max_abs > diff_max_tol
-                and diff_abs_max_normalized > diff_max_normalized_tol
+            # fails unless within one of the two tolerances, so a NaN in either
+            # solution fails
+            if not (
+                diff_max_abs <= diff_max_tol
+                or diff_abs_max_normalized <= diff_max_normalized_tol
             ):
                 fail += 1
                 print(

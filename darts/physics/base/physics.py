@@ -326,15 +326,6 @@ class PhysicsBase:
         # presence of this attribute, which is always set.
         self.history = HistoryStateSupport(history_fields)
 
-    def check_properties(self):
-        """
-        Assert all properties have been specified for each phase in each region
-
-        """
-        for region in self.regions:
-            assert self.property_containers[region].check_properties()
-        return
-
     @property
     def has_history(self) -> bool:
         """
@@ -439,11 +430,6 @@ class PhysicsBase:
         # Set state specification in the engine
         self.set_state_spec(state_spec=self.state_spec)
 
-        # Run checks on Physics and PropertyContainer consistency:
-        # Assert all properties have been specified for each phase in each region
-        for region in self.regions:
-            self.property_containers[region].check_properties()
-
         # Set operators and interpolators
         self.set_operators()
         self.set_interpolators(
@@ -512,6 +498,19 @@ class PhysicsBase:
         self.flash_region[region] = flash_region if flash_region is not None else region
         return
 
+    def check_property_containers(self) -> None:
+        """
+        Run :meth:`PropertyContainer.check_properties` on every region: assert that all properties have been
+        specified for each phase and normalize ``flash_ev`` into a dict keyed by the state specification.
+        Idempotent. Called by :meth:`set_operators` rather than :meth:`init_physics`, since the parallel evaluators
+        rebuild a model with ``set_physics()`` and ``set_operators()`` only (see ``ModelEvaluatorFactory``);
+        subclasses overriding :meth:`set_operators` must call it as well.
+        """
+        for region in self.regions:
+            self.property_containers[region].check_properties(
+                state_spec=self.state_spec
+            )
+
     def set_operators(self) -> None:
         """
         Build
@@ -541,6 +540,8 @@ class PhysicsBase:
         shares that region's :class:`FlashOperators` instead of building its own.
         Built in three passes below so sharing regions can be registered before or after the region they target.
         """
+        self.check_property_containers()
+
         # Pass 1: build each non-sharing region's own FlashOperators, None when self.share_flash_operators is False
         # Every PropertyContainer must implement evaluate_flash()/evaluate_properties()
         for region in self.regions:

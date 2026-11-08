@@ -138,7 +138,8 @@ class NonlinearSolverSpec:
     :ivar well_tolerance_multiplier: well-block tolerance = ``tolerance * well_tolerance_multiplier``.
     :ivar max_iterations: maximum nonlinear iterations per timestep.
     :ivar stationary_point_tolerance: relative residual-stagnation tolerance
-        used for stationary-point detection.
+        used for stationary-point detection; only a reservoir residual at or above
+        ``tolerance`` can be stationary.
     :ivar norm: residual norm type (:class:`Norm`).
     :ivar coupled_well_res_norm_method: norm evaluation method (1 or 2) for the
         coupled well-reservoir residual of DFM wells.
@@ -414,6 +415,8 @@ class NonlinearSolver:
                 f"Nonlinear fallback: retrying DT = {dt:g} with {type(solver.spec).__name__}\n"
             )
             converged = solver.run_timestep(dt, t, verbose)
+            if converged:
+                self.n_newton_iters.append(solver.status.n_newton)
             # expose the last attempt's status to the model/driver
             self.status = solver.status
         return converged
@@ -491,10 +494,7 @@ class NonlinearSolver:
     def compute_residuals(self) -> tuple:
         """Return ``(reservoir_residual, well_residual)`` for the current state.
         NOTE the main Newton loop calls :meth:`compute_reservoir_residual` and
-        :meth:`compute_well_residual` separately (the reservoir residual is
-        needed for stationary-point detection before the well residual is
-        computed); this composite is used where both are needed at once (line
-        search)."""
+        :meth:`compute_well_residual` separately."""
         return self.compute_reservoir_residual(), self.compute_well_residual()
 
     def on_iteration(self, iteration: int, dt: float, t: float):

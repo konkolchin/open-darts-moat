@@ -1,6 +1,6 @@
 import numpy as np
 
-from darts.models.dfm_model import DFMWellModel
+from darts.models.dfm_pipe_model import DFMPipeModel
 from darts.engines import ms_well, value_vector
 from darts.nonlinear_solvers import NewtonSolver, ChopSpec
 
@@ -31,7 +31,7 @@ from darts.pipes.pipe import Pipe
 from darts.pipes.interfacial_tension import IFT_multicomponent_MCM
 
 
-class Model(DFMWellModel):
+class Model(DFMPipeModel):
     def __init__(self):
         # Call base class constructor
         super().__init__()
@@ -117,10 +117,8 @@ class Model(DFMWellModel):
                            root_order=[EoS.STABLE])
         mixture.set_aq_eos(aq_eos_name="Aq", )
 
-        mixture.init_flash(flash_type=DARTSFlash.FlashType.NegativeFlash,
-                           eos_order=["PR", "Aq"], nf_initial_guess=[NegativeFlash.Ki.Henry_VA])
-
-        self.physics.set_mixture(mixture)
+        self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.NegativeFlash,
+                                 eos_order=["PR", "Aq"], nf_initial_guess=[NegativeFlash.Ki.Henry_VA])
 
         """ PropertyContainer object and correlations """
         system_temperature = 40 + 273.15

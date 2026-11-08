@@ -373,6 +373,8 @@ class Model(DartsModel):
         # End of newton loop: convergence verdict previously made by the C++
         # post_newtonloop (linear solver rc + residual re-check), now in Python.
         converged = not (status.linear_solver_rc != 0 or
+                         not np.isfinite(status.newton_residual) or
+                         not np.isfinite(status.well_residual) or
                          status.newton_residual >= self.nonlinear_solver.spec.tolerance or
                          status.well_residual > 1e2 * self.nonlinear_solver.spec.tolerance)
         converged = self.physics.engine.post_newtonloop(dt, t, converged)

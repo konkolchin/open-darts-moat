@@ -590,22 +590,22 @@ class DartsModelWithLivePlots(DartsModel):
 
             # Get the property container to evaluate phase props
             pc = self.physics.property_containers[0]
-            n_segments = self.wells['I1'].geometry.num_segments
+            n_segments = i_end_well - i_start_well + 1
             n_res_blocks = self.reservoir.mesh.n_res_blocks
             n_vars = self.physics.n_vars
             T_well = np.zeros(n_segments)
             sat_well = np.zeros((n_segments, len(phase_names)))
             dens_well = np.zeros((n_segments, len(phase_names)))
             mu_well = np.zeros((n_segments, len(mobile_phase_names)))
-            for i in range(n_res_blocks, n_res_blocks + n_segments):
+            for i in range(i_start_well, i_end_well + 1):
                 state = np.asarray(self.physics.engine.X)[i * n_vars : (i + 1) * n_vars]
                 pc.evaluate(state)
                 if self.physics.thermal:
                     pc.evaluate_thermal(state)
-                T_well[i - n_res_blocks] = pc.temperature - 273.15
-                sat_well[i - n_res_blocks, :] = pc.sat[: len(phase_names)]
-                dens_well[i - n_res_blocks, :] = pc.dens[: len(phase_names)]
-                mu_well[i - n_res_blocks, :] = pc.mu[: len(mobile_phase_names)]
+                T_well[i - i_start_well] = pc.temperature - 273.15
+                sat_well[i - i_start_well, :] = pc.sat[: len(phase_names)]
+                dens_well[i - i_start_well, :] = pc.dens[: len(phase_names)]
+                mu_well[i - i_start_well, :] = pc.mu[: len(mobile_phase_names)]
 
             # Select the radial profile. Structured-grid cells are ordered with
             # x varying fastest and z slowest, so the final nx*ny cells belong

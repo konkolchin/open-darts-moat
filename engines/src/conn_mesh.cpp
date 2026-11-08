@@ -2066,23 +2066,8 @@ void conn_mesh::add_connection_for_lateral_heat_exchange_for_dfm(ms_well* &well)
 		value_t wid;
 		std::tie(i_w, i_r, wid) = well->connections_for_lateral_heat_transfer[i];
 
-		bool i_w_in_perforations = false;
-		for (index_t p = 0; p < well->perforations.size(); p++)
-		{
-			index_t i_w_perf, i_r_perf;
-			value_t wi_perf, wid_perf;
-			std::tie(i_w_perf, i_r_perf, wi_perf, wid_perf) = well->perforations[p];
-			if (i_w + well->well_head_idx == i_w_perf + well->well_head_idx + 1)
-			{
-				i_w_in_perforations = true;
-				break;
-			}
-		}
-		if (i_w_in_perforations == false)
-		{
-			value_t wi = 0.0;
-			add_conn(i_w + well->well_head_idx, i_r, wi, wid, false);
-		}
+		value_t wi = 0.0;
+		add_conn(i_w + well->well_head_idx, i_r, wi, wid, false);
 	}
 }
 
@@ -2115,7 +2100,7 @@ void conn_mesh::store_wellhead_conn_idx(index_t n_res_conns, std::vector<ms_well
 			if (w->with_lateral_heat_transfer)
 			{
 				// Connections of lateral heat transfer
-				num_conns += w->num_segments - w->perforations.size();
+				num_conns += w->connections_for_lateral_heat_transfer.size();
 			}
 		}
 	}

@@ -171,6 +171,8 @@ class Poroelasticity(PhysicsBase):
         region's :class:`FlashOperators` instead of building its own. Built in three passes
         below so sharing regions can be registered before or after the region they target.
         """
+        self.check_property_containers()
+
         # Pass 1: build each non-sharing region's own FlashOperators, None when self.share_flash_operators is False
         for region, prop_container in self.property_containers.items():
             if self.flash_region[region] != region:

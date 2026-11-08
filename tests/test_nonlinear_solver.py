@@ -297,6 +297,36 @@ def test_guard_spec_serializes():
     assert not NewtonSpec().divergence_guard_active
 
 
+# --------------------------------------------------------- stationary point
+@pytest.mark.parametrize(
+    "res_seq",
+    [
+        [0.0] * 5,  # a reservoir decoupled from its wells (CoaxWell)
+        [4e-17, 6.386e-20, 6.381e-20, 6.381e-20, 6.381e-20],  # fracture_network case 1
+    ],
+    ids=["zero", "round-off"],
+)
+def test_converged_reservoir_residual_is_not_a_stationary_point(make_newton, res_seq):
+    # the reservoir residual is converged and flat from the start; the wells converge
+    # only at the fifth iterate, and the loop goes on until they do
+    solver, model, engine, log = make_newton(
+        spec=NewtonSpec(tolerance=1e-4),
+        res_seq=res_seq,
+        well_seq=[10.9, 8.1, 2.9, 0.15, 4e-3],
+    )
+    assert solver.run_timestep(1.0, 0.0) is True
+    assert solver.status.n_newton == 4
+    assert solver.status.well_residual == 4e-3
+
+
+def test_reservoir_residual_stalled_above_the_tolerance_fails_the_step(make_newton):
+    # a reservoir residual that stays above the tolerance ends the loop at the fourth
+    # iterate, after three linear solves
+    solver, model, engine, log = make_newton(res_seq=[2e-3], well_seq=[0.0])
+    assert solver.run_timestep(1.0, 0.0) is False
+    assert log.count("solve_linear:0") == 3
+
+
 # ----------------------------------------------------------------- F3 hooks
 def test_on_iteration_called_once_per_iteration(make_newton):
     calls = []
@@ -350,6 +380,24 @@ def test_pre_update_post_ordering(make_newton):
     # default chop mode is 'local'; obl mode None => NO correct_obl_axes step (F2)
     assert "correct_chop_local" in elog
     assert "correct_obl_axes" not in elog
+
+
+def test_dfm_velocities_are_evaluated_between_prepare_and_finish(make_newton):
+    from darts.models.dfm_pipe_model import DFMPipeModel
+
+    solver, model, engine, elog = make_newton(res_seq=[1.0, 1e-12])
+    engine.prepare_assembly = lambda dt: elog.append("prepare") or 0
+    engine.finish_assembly = lambda dt: elog.append("finish") or 0
+    model.has_dfm_well = True
+    model.update_dfm_well_vels_and_ders = lambda dt, t, i: elog.append(f"dfm:{i}")
+    model.apply_rhs_flux = lambda dt, t: elog.append("rhs_flux")
+    assemble = DFMPipeModel.assemble_dfm_linear_system
+    model.assemble_dfm_linear_system = lambda dt, t, i: assemble(model, dt, t, i)
+    solver.run_timestep(1.0, 0.0)
+    order = [e for e in elog if e in ("prepare", "finish", "rhs_flux") or "dfm" in e]
+    cycle = lambda i: ["prepare", f"dfm:{i}", "finish", "rhs_flux"]
+    assert order == cycle(0) + cycle(1)
+    assert "assemble" not in elog
 
 
 # ---------------------------------------------------- F5 linear-solve results

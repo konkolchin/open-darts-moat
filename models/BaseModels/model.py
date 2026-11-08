@@ -231,7 +231,6 @@ class Model(DartsModel):
         from darts.physics.eos_physics import EoSPhysics
         from dartsflash.mixtures import DARTSFlash, Mixture, CompData, EoS
 
-        from darts.physics.properties.eos_properties import EoSDensity, EoSEnthalpy
         from darts.physics.properties.viscosity import Fenghour1998
         """Physical properties"""
         # Create property containers:
@@ -257,26 +256,17 @@ class Model(DartsModel):
         """ Specify Mixture object """
         mixture = Mixture(comp_data)
         mixture.set_vl_eos(vl_eos_name="VL", root_order=[EoS.MAX, EoS.MIN])
-        mixture.init_flash(flash_type=DARTSFlash.FlashType.PTFlash if pt else DARTSFlash.FlashType.PHFlash)
-        self.physics.set_mixture(mixture)
+        self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PTFlash if pt else DARTSFlash.FlashType.PHFlash)
 
         """ properties correlations """
-        flash_ev = self.physics.get_flash_ev()  # returns self.physics.mixture
+        flash_ev = self.physics.get_flash_ev()  # returns self.physics.flash_evs[0], a dict keyed by state_spec
         property_container.flash_ev = flash_ev
-        # property_container.density_ev = dict([('V', self.physics.get_density_ev_from_flash(phase_idx=0)),
-        #                                       ('L', self.physics.get_density_ev_from_flash(phase_idx=1))])
-        # property_container.density_ev = dict([('V', EoSDensity(flash_ev=flash_ev, phase_idx=0)),
-        #                                       ('L', EoSDensity(flash_ev=flash_ev, phase_idx=1))])
-        property_container.density_ev = dict([('V', EoSDensity(eos=flash_ev.eos["VL"], root_flag=EoS.RootFlag.MAX)),
-                                              ('L', EoSDensity(eos=flash_ev.eos["VL"], root_flag=EoS.RootFlag.MIN))])
+        property_container.density_ev = dict([('V', self.physics.get_density_ev_from_flash(phase_idx=0)),
+                                              ('L', self.physics.get_density_ev_from_flash(phase_idx=1))])
         property_container.viscosity_ev = dict([('V', Fenghour1998()),
                                                 ('L', Fenghour1998())])
         property_container.enthalpy_ev = dict([('V', self.physics.get_enthalpy_ev_from_flash(phase_idx=0)),
                                                ('L', self.physics.get_enthalpy_ev_from_flash(phase_idx=1))])
-        # property_container.enthalpy_ev = dict([('V', EoSEnthalpy(flash_ev=flash_ev, phase_idx=0)),
-        #                                        ('L', EoSEnthalpy(flash_ev=flash_ev, phase_idx=1))])
-        # property_container.enthalpy_ev = dict([('V', EoSEnthalpy(eos=flash_ev.eos["VL"], root_flag=EoS.RootFlag.MAX)),
-        #                                        ('L', EoSEnthalpy(eos=flash_ev.eos["VL"], root_flag=EoS.RootFlag.MIN))])
         property_container.rel_perm_ev = dict([('V', PhaseRelPerm("gas", swc=0.2)),
                                                ('L', PhaseRelPerm("oil", swc=0.2))])
         property_container.conductivity_ev = dict([('V', ConstFunc(10.)),
@@ -289,7 +279,6 @@ class Model(DartsModel):
         from darts.physics.iapws_physics import IAPWSPhysics
         from dartsflash.mixtures import DARTSFlash, CompData, EoS, IAPWS
 
-        from darts.physics.properties.eos_properties import EoSDensity, EoSEnthalpy
         from darts.physics.properties.viscosity import Fenghour1998
 
         """ Components and phases """
@@ -315,12 +304,11 @@ class Model(DartsModel):
 
         """ properties correlations """
         mixture = IAPWS(iapws_ideal=True, ice_phase=False)
-        mixture.init_flash(flash_type=DARTSFlash.FlashType.PHFlash if is_ph else DARTSFlash.FlashType.PTFlash)
-        self.physics.set_mixture(mixture)
+        self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PHFlash if is_ph else DARTSFlash.FlashType.PTFlash)
 
         property_container.flash_ev = self.physics.get_flash_ev()
-        property_container.density_ev = dict([('V', EoSDensity(eos=mixture.eos["IAPWS"], root_flag=EoS.RootFlag.MAX)),
-                                              ('L', EoSDensity(eos=mixture.eos["IAPWS"], root_flag=EoS.RootFlag.MIN))])
+        property_container.density_ev = dict([('V', self.physics.get_density_ev_from_flash(phase_idx=0)),
+                                              ('L', self.physics.get_density_ev_from_flash(phase_idx=1))])
         property_container.viscosity_ev = dict([('V', Fenghour1998()),
                                                 ('L', Fenghour1998())])
         property_container.enthalpy_ev = dict([('V', self.physics.get_enthalpy_ev_from_flash(phase_idx=0)),
@@ -364,12 +352,13 @@ class CompProperties(PropertyContainer):
         # Call base class constructor
         super().__init__(phases_name, components_name, Mw, eps_z=eps_z, temperature=1.)
 
-    def run_flash(self, pressure, temperature, zc, evaluate_PT: bool = None):
-        # evaluate_PT is required by PropertyContainer but is not needed in this model
+    def run_flash(self, pressure, temperature, zc, state_spec=None):
+        flash_key = self.state_spec if state_spec is None else state_spec
+        flash_ev = self.flash_ev[flash_key]
 
         zc_r = zc[:-1] / (1 - zc[-1])
-        self.flash_ev.evaluate(pressure, temperature, zc_r)
-        flash_results = self.flash_ev.get_flash_results()
+        flash_ev.evaluate(pressure, temperature, zc_r)
+        flash_results = flash_ev.get_flash_results()
         nu = np.array(flash_results.nu)
         xr = np.array(flash_results.X).reshape(self.nph-1, self.nc-1)
         V = nu[0]

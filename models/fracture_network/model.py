@@ -5,7 +5,6 @@ from darts.physics.base.physics import PhysicsBase
 from darts.physics.iapws_physics import IAPWSPhysics
 from darts.physics.base.property_container import PropertyContainer
 from dartsflash.mixtures import DARTSFlash, CompData, EoS, IAPWS
-from darts.physics.properties.eos_properties import EoSDensity, EoSEnthalpy
 from darts.physics.properties.basic import ConstFunc, PhaseRelPerm
 from darts.physics.properties.viscosity import MaoDuan2009
 from darts.reservoirs.unstruct_reservoir import UnstructReservoir
@@ -146,11 +145,10 @@ class Model(DartsModel):
             # PXFlash temperature root-finding to the IAPWS liquid range: the default
             # t_min=100 K lets the solver sample far below the ice point, where IAPWS-95
             # density bisection diverges ("LIQUID MINIMUM BISECTION not converged").
-            mixture.init_flash(flash_type=DARTSFlash.FlashType.PHFlash,
-                                t_min=273.15, t_max=575., t_init=350.)
+            self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PHFlash,
+                                     t_min=273.15, t_max=575., t_init=350.)
         else:
-            mixture.init_flash(flash_type=DARTSFlash.FlashType.PTFlash)
-        self.physics.set_mixture(mixture)
+            self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PTFlash)
 
         """ Set property container and define properties """
         pc = PropertyContainer(phases_name=phases, components_name=components,
@@ -160,8 +158,8 @@ class Model(DartsModel):
         pc.flash_ev = self.physics.get_flash_ev()
 
         pc.density_ev = {
-            'V': EoSDensity(eos=mixture.eos["IAPWS"], root_flag=EoS.RootFlag.MAX),
-            'L': EoSDensity(eos=mixture.eos["IAPWS"], root_flag=EoS.RootFlag.MIN),
+            'V': self.physics.get_density_ev_from_flash(phase_idx=0),
+            'L': self.physics.get_density_ev_from_flash(phase_idx=1),
         }
         pc.viscosity_ev = {
             'V': ConstFunc(0.01),                  # cP, steam
@@ -259,15 +257,9 @@ class Model(DartsModel):
         # Well controls are derived from the reservoir state (BHP targets, injection temperature). init() calls
         # set_well_controls() before the initial conditions are set, so the controls are applied here, right before
         # the engine is initialized (also on the restart path).
-        self.well_constraints_applied = False
         self.set_well_controls()
+        self.set_well_constraints()
         super().reset()
-
-    def run(self, *args, **kwargs):
-        ret = super().run(*args, **kwargs)
-        if not self.well_constraints_applied:
-            self.set_well_constraints()
-        return ret
 
     def well_is_inj(self, wname : str):  # determine well control by its name
         return "I" in wname
@@ -321,9 +313,6 @@ class Model(DartsModel):
         return 0
 
     def set_well_constraints(self):
-        # The engine tells an injector from a producer in a BHP constraint check by the sign of the well head - well
-        # body pressure difference, which is ~0 until the flow is established. A constraint active from t = 0 can
-        # switch the well to BHP control spuriously, so the constraints are applied after the first run() call.
         wctrl = self.idata.well_data.controls
         for w in self.reservoir.wells:
             if self.well_is_inj(w.name):
@@ -334,7 +323,6 @@ class Model(DartsModel):
             elif wctrl.prod_rate is not None:
                 self.physics.set_well_controls(wctrl=w.constraint, control_type=well_control_iface.BHP,
                                                is_inj=False, target=wctrl.prod_bhp_constraint)
-        self.well_constraints_applied = True
 
     def get_mat_frac_range(self, part):
         # order: fracture, matrix

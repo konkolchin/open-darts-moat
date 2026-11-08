@@ -98,6 +98,8 @@ class ElementBasedReactiveFlow(PhysicsBase):
         A region registered with ``flash_region=`` (see :meth:`~add_property_region`)
         shares that region's :class:`FlashOperators` instead of building its own.
         """
+        self.check_property_containers()
+
         # Pass 1: build each non-sharing region's own FlashOperators, None when self.share_flash_operators is False
         for region in self.regions:
             if self.flash_region[region] != region:

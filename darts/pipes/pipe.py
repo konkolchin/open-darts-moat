@@ -285,14 +285,21 @@ class Pipe:
             )
         self.drift_flux_model = drift_flux_model
 
-        if self.drift_flux_model == "bravo_2027":
-            inclination_angles = np.asarray(
-                pipe_geometry.inclination_angle_radian, dtype=float
+        inclination_angles = np.asarray(
+            pipe_geometry.inclination_angle_radian, dtype=float
+        )
+        if self.drift_flux_model == "shi_t2well" and np.any(
+            np.cos(inclination_angles) < 0.0
+        ):
+            raise ValueError(
+                "drift_flux_model='shi_t2well' does not support upward-directed "
+                "pipe connections (inclination greater than 90 degrees); use an "
+                "all-inclination closure such as 'tang_2019'"
             )
-            if np.any(np.abs(np.sin(inclination_angles)) > 1e-10):
-                raise ValueError(
-                    "drift_flux_model='bravo_2027' requires a vertical pipe."
-                )
+        elif self.drift_flux_model == "bravo_2027" and np.any(
+            np.abs(np.sin(inclination_angles)) > 1e-10
+        ):
+            raise ValueError("drift_flux_model='bravo_2027' requires a vertical pipe.")
 
         if friction_model is None:
             friction_model = (

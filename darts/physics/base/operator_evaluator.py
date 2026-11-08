@@ -1,5 +1,8 @@
+from __future__ import annotations
+
 import warnings
 from itertools import product
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -10,6 +13,11 @@ from darts.interpolators import (
     value_vector,
 )
 from darts.physics.base.property_container import PropertyContainer
+
+if TYPE_CHECKING:
+    # Only for static analysis/type hints: darts.physics.base.physics imports this
+    # module, so importing it here for real would be circular.
+    from darts.physics.base.physics import PhysicsBase
 
 
 def supports_flash_reuse(property_container) -> bool:
@@ -134,7 +142,8 @@ class OperatorsBase(operator_set_evaluator_iface):
         thermal: bool,
         extrapolation_flag: bool = True,
         dz: float = None,
-        flash_operators: 'FlashOperators' = None,
+        flash_operators: FlashOperators = None,
+        state_spec: PhysicsBase.StateSpecification = None,
     ):
         """
         Constructor of OperatorsBase base class
@@ -152,8 +161,19 @@ class OperatorsBase(operator_set_evaluator_iface):
                     (see :meth:`~darts.physics.base.physics.PhysicsBase.add_property_region`'s ``flash_region``)
                     In that case ``evaluate_property_container`` copies the flash results onto this container before use.
         :type flash_operators: FlashOperators, optional
+        :param state_spec: Explicit flash_ev dict key for the flash of this operator set, e.g. the PT-flash entry
+                    for the initialization of a PH/PS formulation, whose state holds a temperature. Default None
+                    uses the container's own ``state_spec``. The flash of a shared ``flash_operators`` instance
+                    always uses the container's own key, so this can not be combined with ``flash_operators``.
+        :type state_spec: PhysicsBase.StateSpecification, optional
         """
         super().__init__()
+
+        assert state_spec is None or flash_operators is None, (
+            "state_spec selects the flash of a private FlashOperators; it can not be combined with a shared "
+            "flash_operators instance"
+        )
+        self.state_spec = state_spec
 
         # Describe this operator's input, not just the shared property container.
         self.property = property_container
@@ -218,6 +238,7 @@ class OperatorsBase(operator_set_evaluator_iface):
                 thermal,
                 extrapolation_flag=extrapolation_flag,
                 dz=dz,
+                state_spec=state_spec,
             )
         else:
             # Legacy container: evaluate() is overridden monolithically, so there is no
@@ -425,7 +446,8 @@ class OperatorsBase(operator_set_evaluator_iface):
         :type state_np: np.ndarray
         """
         if self.flash is None:
-            self.property.evaluate(state_np)
+            state_spec_arg = () if self.state_spec is None else (self.state_spec,)
+            self.property.evaluate(state_np, *state_spec_arg)
             return
         self.flash.ensure_flash(state_np)
         if self.flash.property is not self.property:
@@ -808,6 +830,7 @@ class FlashOperators(OperatorsBase):
         thermal: bool,
         extrapolation_flag: bool = True,
         dz: float = None,
+        state_spec: PhysicsBase.StateSpecification = None,
     ):
         """
         Constructor of FlashOperators class
@@ -818,9 +841,16 @@ class FlashOperators(OperatorsBase):
         :param dz: Composition OBL cell size(s) used to step onto neighbouring grid nodes
                     during boundary extrapolation. Scalar (uniform spacing) or a per-axis
                     vector of length nc-1 (non-uniform cell size across composition axes).
+        :param state_spec: Explicit flash_ev dict key forwarded to every ``evaluate_flash()`` call of this
+                    instance; default None uses the container's own ``state_spec``
+        :type state_spec: PhysicsBase.StateSpecification, optional
         """
         super().__init__(
-            property_container, thermal, extrapolation_flag=extrapolation_flag, dz=dz
+            property_container,
+            thermal,
+            extrapolation_flag=extrapolation_flag,
+            dz=dz,
+            state_spec=state_spec,
         )
 
         # Operator layout (meaningful when the container defines a fluid-phase layout;
@@ -874,6 +904,11 @@ class FlashOperators(OperatorsBase):
             itor, n_slots=n_slots, axes_origin=axes_origin, axes_step=axes_step
         )
 
+    def _run_flash(self, state_np):
+        """Run the flash of the property container at ``state_np`` with this instance's ``state_spec``."""
+        state_spec_arg = () if self.state_spec is None else (self.state_spec,)
+        self.property.evaluate_flash(state_np, *state_spec_arg)
+
     def _ensure_flash_stored(self, state_np):
         """
         ``ensure_flash`` via the C++ flash point store (see
@@ -885,7 +920,7 @@ class FlashOperators(OperatorsBase):
         """
         key = self._node_key(state_np)
         if key is None:
-            self.property.evaluate_flash(state_np)
+            self._run_flash(state_np)
             return
         cached = self._point_itor.try_get_point(key)
         if cached is not None:
@@ -893,7 +928,7 @@ class FlashOperators(OperatorsBase):
             self.cache_hits += 1
             return
 
-        self.property.evaluate_flash(state_np)
+        self._run_flash(state_np)
         row = np.zeros(self._point_n_slots)
         self.property.get_flash_snapshot(row)
         self._point_itor.set_point(key, row)
@@ -921,7 +956,7 @@ class FlashOperators(OperatorsBase):
             self._ensure_flash_stored(state_np)
             return
 
-        self.property.evaluate_flash(state_np)
+        self._run_flash(state_np)
 
     def evaluate(self, state, values):
         """
@@ -1178,6 +1213,7 @@ class PropertyOperators(OperatorsBase):
         props: dict = None,
         extrapolation_flag: bool = True,
         dz: float = None,
+        state_spec: PhysicsBase.StateSpecification = None,
         flash_operators: FlashOperators = None,
     ):
         """
@@ -1191,6 +1227,12 @@ class PropertyOperators(OperatorsBase):
         :param dz: Composition OBL cell size(s) used to step onto neighbouring grid nodes
                     during boundary extrapolation. Scalar (uniform spacing) or a per-axis
                     vector of length nc-1 (non-uniform cell size across composition axes).
+        :param state_spec: Explicit flash_ev dict key for the flash of this operator set. Default None lets the
+                            container resolve its own ``self.state_spec``; Initialize passes
+                            ``PhysicsBase.StateSpecification.PT`` here to force the PT-flash entry for its
+                            dedicated instance without mutating the container's state. Not allowed together with
+                            a shared ``flash_operators``.
+        :type state_spec: PhysicsBase.StateSpecification, optional
         :param flash_operators: Shared :class:`FlashOperators` of this property region
         :type flash_operators: FlashOperators, optional
         """
@@ -1200,6 +1242,7 @@ class PropertyOperators(OperatorsBase):
             extrapolation_flag,
             dz,
             flash_operators=flash_operators,
+            state_spec=state_spec,
         )
 
         self.props = property_container.output_props if props is None else props
@@ -1223,6 +1266,7 @@ class PropertyOperators(OperatorsBase):
 
         state_np = state.to_numpy()
         values_np = values.to_numpy()
+
         self.evaluate_property_container(state_np)
         if self.thermal:
             self.property.evaluate_thermal(state_np)
@@ -1542,15 +1586,12 @@ class ReservoirOperators(OperatorsBase):
                 * self.property.enthalpy[self.property.ph]
             )
         )  # fluid enthalpy (kJ/m3)
-        # solid enthalpy: phi_s[-] s_j [-] rho_mj [kmol/m3] H_j [kJ/kmol] (kJ/m3)
-        values[self.ACC_OP + self.nc] += (
-            self.compr
-            * self.phi_s
-            * np.sum(
-                self.property.sat[self.np_fl : self.np_fl + self.ns]
-                * self.property.dens_m[self.np_fl : self.np_fl + self.ns]
-                * self.property.enthalpy[self.np_fl : self.np_fl + self.ns]
-            )
+        # solid enthalpy: s_j [-] rho_mj [kmol/m3] H_j [kJ/kmol] (kJ/m3); the solid s_j = z_j
+        # is a fraction of the whole pore volume, as in the solid mass accumulation
+        values[self.ACC_OP + self.nc] += self.compr * np.sum(
+            self.property.sat[self.np_fl : self.np_fl + self.ns]
+            * self.property.dens_m[self.np_fl : self.np_fl + self.ns]
+            * self.property.enthalpy[self.np_fl : self.np_fl + self.ns]
         )
         # Enthalpy to internal energy conversion
         values[self.ACC_OP + self.nc] -= self.compr * 100 * pressure
@@ -1567,6 +1608,11 @@ class ReservoirOperators(OperatorsBase):
         values[self.GRAD_OP + self.property.ph * self.ne + self.nc] = (
             self.property.temperature * self.property.cond[self.property.ph]
         )
+        if self.ns:  # energy entries GRAD_OP + j * ne + nc of the solid phases j
+            start = self.GRAD_OP + self.np_fl * self.ne + self.nc
+            values[start : self.GRAD_OP + self.nph * self.ne : self.ne] = (
+                self.property.temperature * self.property.cond[self.np_fl :]
+            )
 
         """ Delta operator for reaction """
         # energy source: Q [kJ/m3/day] (kJ/m3/day)
@@ -1757,8 +1803,9 @@ class WellOperators(ReservoirOperators):
             * self.property.dens_m[self.property.ph]
             * self.property.enthalpy[self.property.ph]
         )  # fluid enthalpy (kJ/m3)
-        # solid enthalpy: s_j [-] rho_mj [kmol/m3] H_j [kJ/kmol] (kJ/m3)
-        values[self.ACC_OP + self.nc] += self.phi_s * np.sum(
+        # solid enthalpy: s_j [-] rho_mj [kmol/m3] H_j [kJ/kmol] (kJ/m3); the solid s_j = z_j
+        # is a fraction of the whole pore volume, as in the solid mass accumulation
+        values[self.ACC_OP + self.nc] += np.sum(
             self.property.sat[self.np_fl : self.np_fl + self.ns]
             * self.property.dens_m[self.np_fl : self.np_fl + self.ns]
             * self.property.enthalpy[self.np_fl : self.np_fl + self.ns]
@@ -1779,6 +1826,11 @@ class WellOperators(ReservoirOperators):
         values[self.GRAD_OP + self.property.ph * self.ne + self.nc] = (
             self.property.temperature * self.property.cond[self.property.ph]
         )
+        if self.ns:  # energy entries GRAD_OP + j * ne + nc of the solid phases j
+            start = self.GRAD_OP + self.np_fl * self.ne + self.nc
+            values[start : self.GRAD_OP + self.nph * self.ne : self.ne] = (
+                self.property.temperature * self.property.cond[self.np_fl :]
+            )
 
         """ Delta operator for reaction """
         # energy source: V [m3] dt [day] c_r phi^T Q [kJ/m3.days] (kJ/m3)

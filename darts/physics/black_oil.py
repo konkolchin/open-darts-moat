@@ -98,12 +98,15 @@ class BlackOilProperties(PropertyContainer):
         # rederive it instead via V < 0, exactly mirroring evaluate_flash()
         self.ph = np.array([1, 2]) if self.V < 0 else np.array([0, 1, 2])
 
-    def evaluate_flash(self, state):
+    def evaluate_flash(self, state, state_spec=None):
         """
         Compute the black-oil flash: bubble-point pressure, gas-oil ratio, composition,
         phase presence, and phase mole fractions.
 
         :param state: state variables [pres, comp_0, ..., comp_N-1]
+        :param state_spec: Unused argument, added to conform to PropertyOperators API
+        :param values: values of the operators (used for storing the operator values)
+        :return: updated value for operators, stored in values
         """
         # Composition vector and pressure from state:
         vec_state_as_np = np.asarray(state)
@@ -118,7 +121,10 @@ class BlackOilProperties(PropertyContainer):
 
         self.clean_arrays()
         # two-phase flash - assume water phase is always present and water component last
-        self.xgo, self.V, self.pbub = self.flash_ev.evaluate(self.pressure, zc)
+        flash_key = self.state_spec if state_spec is None else state_spec
+        self.xgo, self.V, self.pbub = self.flash_ev[flash_key].evaluate(
+            self.pressure, zc
+        )
         for i in range(self.nph):
             self.x[i, i] = 1
 
