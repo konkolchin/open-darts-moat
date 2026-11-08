@@ -85,8 +85,8 @@ class RarefiedVapour(PropertyContainer):
 
     r_p = 8.4e-6  # equivalent hydraulic pore radius [m]
 
-    def evaluate(self, state):
-        super().evaluate(state)
+    def evaluate_properties(self, state):
+        super().evaluate_properties(state)
         j = 0  # the vapour
         if self.kr[j] > 0:
             mfp = self.mu[j] * 1e-3 / (self.pressure * 1e5) * sqrt(pi * 8314.462618 * self.temperature / (2 * self.Mw[0]))
