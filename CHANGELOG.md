@@ -2,6 +2,7 @@
 - Make Macleod-Sugden interfacial tension available as a shared fluid property ([implementation](darts/physics/properties/interfacial_tension.py)).
 - Add the thermal single-component water [surface-line/aquifer doublet example](models/dfm_well/1ph_1comp_coupled_surface_well_reservoir/README.md): 30 kg/s injection through a 1-km line and 2-km well, a producer 1000 m away with a submersible pump, a pressure-controlled production surface outlet, and the U-shaped example's completion properties.
 - Pipe flow and equipment (uncommitted worktree; [implementation record](PIPE_FLOW_REFACTOR.md)):
+  - Retain low-order DFM pressure corrections in pipe and network momentum calculations, with accepted-step and rollback handling.
   - Move IPR phase-density/enthalpy aggregation into C++ and reuse current PT flash results for phase enthalpy, avoiding a duplicate flash and the PX-only result interface on PT flashes. Configured property callbacks remain; the rebuilt extension passes all 135 focused pipe tests.
   - Move linear DFM IPR conversion, upstream transport, finite-difference derivatives and residual/Jacobian assembly into C++; retain the configured thermodynamic backend and correct composition differentiation at the upper simplex boundary. The rebuilt extension passes all 122 focused pipe tests.
   - Add opt-in native prescribed DFM injection residuals with component, enthalpy and potential-energy accounting; migrate the vertical/inclined isothermal and coupled thermal examples. The rebuilt extension passes all 102 focused pipe tests.

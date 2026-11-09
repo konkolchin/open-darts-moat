@@ -278,6 +278,10 @@ void pipe_runtime::current(const std::vector<double>& states, bool differentiate
         double flux = mixture_mass_flux(pressure_difference, config_.distances[i], gravity,
             rho.density, weight_[i], previous_.density[i], previous_.mixture_velocity[i],
             left_transport_[i], right_transport_[i], config_.area, attempt_dt_);
+        // Apply the low-order pressure difference after the hydrostatic terms cancel.
+        if (!pressure_corrections_.empty())
+            flux -= weight_[i] * ((pressure_corrections_[i + 1] - pressure_corrections_[i]) * 1e5)
+                / config_.distances[i];
         pump_connection_result machine{};
         const bool has_pump = pump_indices_[i] >= 0;
         if (has_pump) {
@@ -539,6 +543,7 @@ void pipe_runtime::reset()
     velocities_.clear(); velocity_derivatives_.clear();
     equipment_power_.clear(); equipment_power_derivatives_.clear(); equipment_pressure_.clear();
     accepted_momentum_.clear();
+    pressure_corrections_.clear();
     for (auto& compressor : compressors_) { compressor.cached_input.clear(); compressor.cached_values.clear(); }
 }
 
@@ -556,10 +561,16 @@ void pipe_runtime::accept()
 
 void pipe_runtime::evaluate(const std::vector<double>& old_states, const std::vector<double>& states,
               double dt_days, double time_days, int iteration, bool update_attempt,
-              bool derivatives, const std::vector<double>& operators)
+              bool derivatives, const std::vector<double>& operators,
+              const std::vector<double>& pressure_corrections)
 {
     if (!std::isfinite(dt_days) || dt_days <= 0 || !std::isfinite(time_days) || time_days < 0 || iteration < 0)
         throw std::invalid_argument("Invalid native pipe timestep");
+    if ((!pressure_corrections.empty() && pressure_corrections.size() != segments())
+        || std::any_of(pressure_corrections.begin(), pressure_corrections.end(),
+                       [](double value) { return !std::isfinite(value); }))
+        throw std::invalid_argument("Invalid native pipe pressure corrections");
+    pressure_corrections_ = pressure_corrections;
     const double seconds = dt_days * 86400;
     candidate_.valid = false;
     if (iteration == 0 && update_attempt) prepare_attempt(old_states, seconds, time_days);

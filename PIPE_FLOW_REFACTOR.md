@@ -340,6 +340,15 @@ uses the configured Python property container, while OBL uses its interpolator.
 Python configures the runtime and accepts converged states. Prescribed inlet
 thermodynamics are evaluated at source configuration, not each Newton iteration.
 
+The engine retains a low-order part of each DFM pressure during Newton updates.
+The native momentum adapter applies differences of these parts after evaluating
+the pressure and gravity terms, so corrections below an absolute-pressure ULP
+can change the phase velocities. Fluid-property evaluation uses the rounded
+absolute pressures in `X`. Pressure corrections follow timestep acceptance and
+rollback, are cleared on initialization, and are ignored when their associated
+pressure is replaced or its wellhead is under BHP control. This storage scales
+with the DFM segment count; reservoir and EPM updates retain their existing path.
+
 Explicit global block and connection IDs replace the runtime's contiguous-well
 assumption. The current engine adapter preserves the existing wellhead control
 edge and canonical derivative ordering when publishing velocities. This is

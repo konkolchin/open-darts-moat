@@ -79,14 +79,16 @@ void evaluate_states(pipe_runtime& pipe, engine_base& engine, double dt, double 
     if (engine.n_vars != c.n_vars || engine.n_ops != c.n_ops)
         throw std::invalid_argument("Native pipe and engine operator layouts do not agree");
     std::vector<double> states(c.block_ids.size() * c.n_vars), old(states.size());
+    std::vector<double> pressure_corrections(c.block_ids.size());
     for (size_t i = 0; i < c.block_ids.size(); ++i) {
         const size_t block = c.block_ids[i];
         if ((block + 1) * c.n_vars > engine.X.size() || (block + 1) * c.n_vars > engine.Xn.size())
             throw std::out_of_range("Native pipe block is outside the engine state");
         std::copy_n(engine.X.begin() + block * c.n_vars, c.n_vars, states.begin() + i * c.n_vars);
         std::copy_n(engine.Xn.begin() + block * c.n_vars, c.n_vars, old.begin() + i * c.n_vars);
+        pressure_corrections[i] = engine.dfm_pressure_correction(index_t(block * c.n_vars + c.pressure_variable));
     }
-    pipe.evaluate(old, states, dt, time, iteration, true, true, engine.op_ders_arr);
+    pipe.evaluate(old, states, dt, time, iteration, true, true, engine.op_ders_arr, pressure_corrections);
 }
 
 void evaluate_engine(pipe_runtime& pipe, engine_base& engine, ms_well& well,
@@ -363,7 +365,11 @@ void pybind_pipe_runtime(py::module_& m)
         .def("reset", &pipe_runtime::reset)
         .def("accept", &pipe_runtime::accept)
         .def_property_readonly("accepted_steps", &pipe_runtime::accepted_steps)
-        .def("evaluate", &pipe_runtime::evaluate, py::call_guard<py::gil_scoped_release>())
+        .def("evaluate", [](pipe_runtime& pipe, const std::vector<double>& old_states,
+                const std::vector<double>& states, double dt, double time, int iteration,
+                bool update_attempt, bool derivatives, const std::vector<double>& operators) {
+            pipe.evaluate(old_states, states, dt, time, iteration, update_attempt, derivatives, operators);
+        }, py::call_guard<py::gil_scoped_release>())
         .def("evaluate_engine", &evaluate_engine, py::call_guard<py::gil_scoped_release>())
         .def("evaluate_network", &evaluate_states, py::call_guard<py::gil_scoped_release>())
         .def("set_plenum_segment", &pipe_runtime::set_plenum_segment)

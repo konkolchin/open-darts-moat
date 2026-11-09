@@ -40,14 +40,18 @@ def main():
     report_times = [target for target in report_times if target < model.ts_control.runtime] + [model.ts_control.runtime]
     for index, target in enumerate(report_times, start=1):
         elapsed = model.physics.engine.t
-        if elapsed >= 30.0:
-            maximum_step = 1
+        if elapsed >= 365.0:
+            maximum_step = 20
+        elif elapsed >= 30.0:
+            maximum_step = 10
         elif elapsed >= 1.0:
-            maximum_step = 4 / 24
+            maximum_step = 6 / 24
+        elif elapsed >= 5 / 24:
+            maximum_step = 30 / 24 / 60
         elif elapsed >= 1 / 24:
-            maximum_step = 300 / SECONDS_PER_DAY
+            maximum_step = 10 / 24 / 60
         else:
-            maximum_step = 40 / SECONDS_PER_DAY
+            maximum_step = 2 / 24 / 60
         model.ts_control.dt_max = maximum_step
         model.run(target - elapsed)
         if not np.isclose(model.physics.engine.t, target, atol=1e-9, rtol=0.0):

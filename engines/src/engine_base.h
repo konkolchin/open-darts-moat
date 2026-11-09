@@ -2,6 +2,7 @@
 #define ENGINE_BASE_HPP
 
 #include <vector>
+#include <algorithm>
 #include <stdexcept>
 #include <unordered_map>
 #include <cmath>
@@ -302,6 +303,9 @@ public:
 	/// @brief plain Newton update X -= newton_update_coefficient * dX (resets the coefficient)
 	virtual int apply_update(value_t dt);
 
+	/// @brief Return the retained low-order DFM pressure correction for a state-vector index.
+	value_t dfm_pressure_correction(index_t state_index);
+
 	/// @brief legacy composite: correction pipeline selected by newton_chop_mode + apply_update
 	virtual int apply_newton_update(value_t dt);
 
@@ -471,6 +475,20 @@ public:
 
 	/// @brief vector of unknowns in the previous timestep
 	std::vector<value_t> Xn;
+
+	// Low-order pressure parts retain DFM momentum corrections below one absolute-pressure ULP.
+	struct dfm_pressure_value
+	{
+		index_t index;
+		ms_well* owner;
+		value_t anchor, low, accepted_anchor, accepted_low;
+		bool fixed() const
+		{
+			return index == owner->well_head_idx * owner->n_block_size + owner->P_VAR
+				&& owner->control.get_well_control_type() == well_control_iface::WellControlType::BHP;
+		}
+	};
+	std::vector<dfm_pressure_value> dfm_pressures;
 
 	/// @brief current timestep
 	value_t t;
@@ -1208,6 +1226,16 @@ int engine_base::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_list_,
 	}
 
 	Xn = X = X_init;
+	dfm_pressures.clear();
+	for (auto* w : wells)
+		if (w->ms_type == ms_well::MS_Type::DFM)
+			for (index_t segment = 0; segment < w->num_segments; ++segment)
+			{
+				const index_t index = (w->well_head_idx + segment) * w->n_block_size + w->P_VAR;
+				dfm_pressures.push_back({index, w, X[index], 0.0, X[index], 0.0});
+			}
+	std::sort(dfm_pressures.begin(), dfm_pressures.end(),
+		[](const dfm_pressure_value& a, const dfm_pressure_value& b) { return a.index < b.index; });
 	dt = 0.0; // timestep sizing is owned by the Python driver
 	prev_usual_dt = dt;
 

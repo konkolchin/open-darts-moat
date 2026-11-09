@@ -2089,14 +2089,47 @@ void engine_base::correct_thermal()
 	}
 }
 
+value_t engine_base::dfm_pressure_correction(index_t state_index)
+{
+	const auto pressure = std::lower_bound(dfm_pressures.begin(), dfm_pressures.end(), state_index,
+		[](const dfm_pressure_value& value, index_t index) { return value.index < index; });
+	if (pressure == dfm_pressures.end() || pressure->index != state_index || size_t(state_index) >= X.size())
+		return 0.0;
+	if (pressure->anchor != X[state_index] || pressure->fixed())
+	{
+		pressure->anchor = X[state_index];
+		pressure->low = 0.0;
+	}
+	return pressure->low;
+}
+
 int engine_base::apply_update(value_t dt)
 {
+	for (auto& pressure : dfm_pressures)
+	{
+		const index_t index = pressure.index;
+		if (pressure.fixed())
+		{
+			pressure.low = 0.0;
+			continue;
+		}
+		const value_t increment = -newton_update_coefficient * dX[index];
+		const value_t sum = X[index] + increment;
+		const value_t carried = sum - X[index];
+		// TwoSum retains the rounding error of the absolute-pressure update.
+		const value_t remainder = ((X[index] - (sum - carried)) + (increment - carried))
+			+ dfm_pressure_correction(index);
+		pressure.anchor = sum + remainder;
+		pressure.low = remainder - (pressure.anchor - sum);
+	}
 	// make newton update
 	auto newton_update_coefficient_copy = this->newton_update_coefficient;
 	std::transform(X.begin(), X.end(), dX.begin(), X.begin(),
 	  [newton_update_coefficient_copy](double x, double dx) {
 		return x - newton_update_coefficient_copy * dx;
 	  });
+	for (const auto& pressure : dfm_pressures)
+		if (!pressure.fixed()) X[pressure.index] = pressure.anchor;
 	this->newton_update_coefficient = 1.0;
 
 	return 0;
@@ -3291,6 +3324,11 @@ int engine_base::post_newtonloop(value_t deltat, value_t time, index_t converged
 	if (!converged)
 	{
 		X = Xn;
+		for (auto& pressure : dfm_pressures)
+		{
+			pressure.low = pressure.accepted_anchor == Xn[pressure.index] ? pressure.accepted_low : 0.0;
+			pressure.anchor = X[pressure.index];
+		}
 	}
 	else //convergence reached
 	{
@@ -3324,6 +3362,11 @@ int engine_base::post_newtonloop(value_t deltat, value_t time, index_t converged
 			time_data["FIPS c " + std::to_string(c) + " (kmol)"].push_back(FIPS[c]);
 		}
 
+		for (auto& pressure : dfm_pressures)
+		{
+			pressure.accepted_low = pressure.low = dfm_pressure_correction(pressure.index);
+			pressure.accepted_anchor = pressure.anchor = X[pressure.index];
+		}
 		Xn = X;
 		if (keep_host_op_vals_n_mirror)
 			op_vals_arr_n = op_vals_arr;

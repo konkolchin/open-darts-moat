@@ -168,6 +168,132 @@ def dense_jacobian(engine):
     return result
 
 
+def uniform_pressure_model(layout='single'):
+    model = make_model(layout)
+    engine = model.physics.engine
+    for well in model.reservoir.wells:
+        blocks = slice(well.well_head_idx, well.well_head_idx + well.num_segments)
+        np.asarray(engine.X).reshape(-1, 2)[blocks, 0] = 100.0
+        np.asarray(engine.Xn).reshape(-1, 2)[blocks, 0] = 100.0
+    dt = 1 / 86400
+    model.assemble_dfm_linear_system(dt, 0, 0)
+    return model, model.reservoir.wells[0], dt
+
+
+def pressure_update(engine, index, increment, coefficient=1.0):
+    np.asarray(engine.dX)[:] = 0.0
+    np.asarray(engine.dX)[index] = -increment / coefficient
+    engine.newton_update_coefficient = coefficient
+    engine.apply_update(1 / 86400)
+
+
+@pytest.mark.parametrize('layout', ['single', 'series'])
+@pytest.mark.parametrize('direction', [-1, 1])
+def test_sub_ulp_pressure_updates_change_pipe_and_network_velocities(
+    layout, direction
+) -> None:
+    model, well, dt = uniform_pressure_model(layout)
+    engine = model.physics.engine
+    index = (well.well_head_idx + 2) * 2
+    increment = direction * np.spacing(100.0) / 8
+    runtimes = [model.wells['I1'].native]
+    if layout == 'series':
+        runtimes.append(model.pipe_network.connections[0].pipe.native)
+    references = []
+    for runtime in runtimes:
+        blocks = list(runtime.block_ids)
+        position = blocks.index(index // 2)
+        derivatives = runtime.phase_velocity_derivatives().reshape(2, -1, 4) / 86400
+        expected = np.zeros(len(blocks) - 1)
+        if position > 0:
+            expected[position - 1] = derivatives[1, position - 1, 2] * increment
+        if position < len(blocks) - 1:
+            expected[position] = derivatives[1, position, 0] * increment
+        references.append((runtime.diagnostic('vL'), expected))
+    pressure_update(engine, index, increment, coefficient=0.5)
+    assert np.asarray(engine.X)[index] == 100.0
+    assert engine.newton_update_coefficient == 1.0
+    model.assemble_dfm_linear_system(dt, 0, 1)
+    for runtime, (baseline, expected) in zip(runtimes, references, strict=True):
+        np.testing.assert_allclose(
+            runtime.diagnostic('vL') - baseline, expected, rtol=1e-6, atol=1e-28
+        )
+    for _ in range(7):
+        pressure_update(engine, index, increment)
+    assert np.asarray(engine.X)[index] == np.nextafter(100.0, direction * np.inf)
+    model.assemble_dfm_linear_system(dt, 0, 2)
+    for runtime, (baseline, expected) in zip(runtimes, references, strict=True):
+        np.testing.assert_allclose(
+            runtime.diagnostic('vL') - baseline, 8 * expected, rtol=1e-6, atol=1e-28
+        )
+    reservoir_pressure = np.asarray(engine.X)[0]
+    for _ in range(8):
+        pressure_update(engine, 0, np.spacing(reservoir_pressure) / 8)
+    assert np.asarray(engine.X)[0] == reservoir_pressure
+
+
+@pytest.mark.parametrize('accept_first', [False, True])
+def test_pressure_corrections_follow_timestep_acceptance_and_rollback(
+    accept_first,
+) -> None:
+    model, well, dt = uniform_pressure_model()
+    engine, runtime = model.physics.engine, model.wells['I1'].native
+    index = (well.well_head_idx + 2) * 2
+    increment = np.spacing(100.0) / 8
+    expected = runtime.diagnostic('vL')
+    if accept_first:
+        pressure_update(engine, index, increment)
+        model.assemble_dfm_linear_system(dt, 0, 1)
+        expected = runtime.diagnostic('vL')
+        engine.post_newtonloop(dt, 0, 1)
+    pressure_update(engine, index, increment)
+    model.assemble_dfm_linear_system(dt, engine.t, 0)
+    assert runtime.diagnostic('vL')[1] != expected[1]
+    engine.post_newtonloop(dt, engine.t, 0)
+    model.assemble_dfm_linear_system(dt, engine.t, 0)
+    np.testing.assert_array_equal(runtime.diagnostic('vL'), expected)
+
+
+def test_replaced_pressure_state_discards_its_old_correction() -> None:
+    model, well, dt = uniform_pressure_model()
+    engine, runtime = model.physics.engine, model.wells['I1'].native
+    baseline = runtime.diagnostic('vL')
+    index = (well.well_head_idx + 2) * 2
+    pressure_update(engine, index, np.spacing(100.0) / 8)
+    np.asarray(engine.X)[index] = np.nextafter(100.0, np.inf)
+    model.assemble_dfm_linear_system(dt, 0, 1)
+    actual = runtime.diagnostic('vL')
+    blocks = list(runtime.block_ids)
+    runtime.evaluate(
+        value_vector(np.asarray(engine.Xn).reshape(-1, 2)[blocks].ravel()),
+        value_vector(np.asarray(engine.X).reshape(-1, 2)[blocks].ravel()),
+        dt,
+        0,
+        1,
+        False,
+        True,
+        engine.op_ders_arr,
+    )
+    np.testing.assert_array_equal(actual, runtime.diagnostic('vL'))
+    np.asarray(engine.X)[index] = 100.0
+    model.assemble_dfm_linear_system(dt, 0, 2)
+    np.testing.assert_array_equal(runtime.diagnostic('vL'), baseline)
+
+
+def test_fixed_wellhead_pressure_discards_free_pressure_correction() -> None:
+    model, well, dt = uniform_pressure_model()
+    engine, runtime = model.physics.engine, model.wells['I1'].native
+    baseline = runtime.diagnostic('vL')
+    pressure_update(engine, well.well_head_idx * 2, np.spacing(100.0) / 8)
+    model.assemble_dfm_linear_system(dt, 0, 1)
+    assert runtime.diagnostic('vL')[0] != baseline[0]
+    model.physics.set_well_controls(
+        well.control, well_control_iface.BHP, is_inj=False, target=100.0
+    )
+    model.assemble_dfm_linear_system(dt, 0, 2)
+    np.testing.assert_array_equal(runtime.diagnostic('vL'), baseline)
+
+
 @pytest.mark.parametrize('controlled', [False, True])
 @pytest.mark.parametrize('reverse', [False, True])
 def test_series_split_matches_one_pipe_residual_and_jacobian(

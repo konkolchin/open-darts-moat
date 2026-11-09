@@ -73,6 +73,7 @@ class pipe_runtime {
     std::vector<double> profile_, drift_, left_transport_, right_transport_, weight_;
     std::vector<double> velocities_, velocity_derivatives_;
     std::vector<double> accepted_momentum_;
+    std::vector<double> pressure_corrections_;
     double external_momentum_[2] = {0, 0}, external_distance_[2] = {0, 0};
     bool has_external_momentum_[2] = {false, false};
     std::vector<bool> plenum_segments_;
@@ -164,7 +165,8 @@ public:
 
     void evaluate(const std::vector<double>& old_states, const std::vector<double>& states,
                   double dt_days, double time_days, int iteration, bool update_attempt,
-                  bool derivatives, const std::vector<double>& operators);
+                  bool derivatives, const std::vector<double>& operators,
+                  const std::vector<double>& pressure_corrections = {});
 };
 
 } // namespace darts_pipe
