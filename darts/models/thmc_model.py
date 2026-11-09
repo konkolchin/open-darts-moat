@@ -132,16 +132,13 @@ class THMCModel(DartsModel):
     def default_fs_cpr_spec(self) -> FSCPRSolverSpec:
         """FS-CPR set up for this model's mesh and engine: matrix and fracture cells
         form the reservoir block, and engine_pm_cpu (pm_discretizer) passes its
-        variable layout (displacement first, no composition variable). The U stage
-        smooths with l1-Jacobi: cheaper per sweep than hybrid symmetric Gauss-Seidel,
-        and its convergence does not depend on the thread count."""
+        variable layout (displacement first, no composition variable)."""
         mesh = self.reservoir.mesh
         kwargs = dict(
             n_res=getattr(self.reservoir, 'n_matrix', mesh.n_res_blocks)
             + getattr(self.reservoir, 'n_fracs', 0),
             n_fracs=0,
             n_wells=mesh.n_blocks - mesh.n_res_blocks,
-            u_amg_relax_type=18,
         )
         if self.discretizer_name == 'pm_discretizer':
             engine = self.physics.engine
