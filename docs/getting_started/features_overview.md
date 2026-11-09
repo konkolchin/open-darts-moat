@@ -136,5 +136,3 @@ history matching and optimization (`Adjoint_super_engine`, `Adjoint_mpfa`,
 
 * `load_restart_data(filepath, ts_idx=-1)` restarts a model from a saved reservoir solution
   (`reservoir_solution.h5`), by default from its last saved state; `ts_idx` selects another one.
-
-
