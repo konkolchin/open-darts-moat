@@ -1,20 +1,118 @@
 """
-Numerical production-accounting methods for :class:`darts.models.output.Output`.
+Production reporting from well tables, with model-aware input preparation.
 
 One module deliberately contains both the DataFrame arithmetic and the
-DARTS-aware inventory/flash calculations. The public API is
-``Output`` directly.
+DARTS-aware inventory/flash calculations. ``Output.store_well_time_data`` prepares the inputs;
+``calculate_production_accounting`` reports from saved tables alone.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from os import PathLike
 
 import numpy as np
 import pandas as pd
 
 VALID_WELL_ROLES = {"producer", "injector"}
+_PHASE_TYPES = {
+    "oil": "oil",
+    "gas": "gas",
+    "v": "gas",
+    "vapor": "gas",
+    "vapour": "gas",
+    "wat": "water",
+    "water": "water",
+    "aqueous": "water",
+    "aq": "water",
+}
+
+
+def _accounting_configuration(output, phases, mode, factors, rs=None, rv=None):
+    if mode == "auto":
+        from darts.physics.black_oil import BlackOilProperties
+        from darts.physics.dead_oil import DeadOilProperties
+
+        modes = {
+            "dead_oil"
+            if isinstance(container, DeadOilProperties)
+            else "black_oil"
+            if isinstance(container, BlackOilProperties)
+            else "compositional"
+            for container in output.physics.property_containers.values()
+        }
+        if len(modes) != 1:
+            raise ValueError(
+                "Mixed accounting models across regions; specify accounting_mode explicitly"
+            )
+        mode = modes.pop()
+    if mode not in {"compositional", "dead_oil", "black_oil"}:
+        raise ValueError(
+            "accounting_mode must be 'auto', 'compositional', 'dead_oil', or 'black_oil'"
+        )
+    if factors is not None and not isinstance(factors, Mapping):
+        raise ValueError(
+            "formation_volume_factors must be a mapping keyed by exact physics phase names"
+        )
+    if mode == "compositional":
+        if factors or rs is not None or rv is not None:
+            raise ValueError(
+                "Compositional accounting uses flashes; formation-volume factors and Rs/Rv must be omitted"
+            )
+        return mode, {}, None, None
+    factors = {} if factors is None else factors
+    missing = sorted(set(phases) - set(factors))
+    unknown = sorted(set(factors) - set(phases), key=str)
+    if missing or unknown:
+        raise ValueError(
+            "formation_volume_factors must match physics phases exactly: "
+            f"missing={missing}, unknown={unknown}"
+        )
+    fvf = {}
+    for phase in phases:
+        value = factors[phase]
+        if (
+            value is None
+            or not np.isscalar(value)
+            or isinstance(value, str | bytes | bool | np.bool_)
+            or not np.isfinite(value)
+            or value <= 0.0
+        ):
+            raise ValueError(
+                f"formation_volume_factors[{phase!r}] must be a finite positive constant"
+            )
+        fvf[phase] = float(value)
+    if mode == "dead_oil":
+        if rs is not None or rv is not None:
+            raise ValueError(
+                "Dead-oil accounting has no dissolved gas or vaporized oil; omit Rs/Rv"
+            )
+        return mode, fvf, None, None
+    phase_types = {phase: _PHASE_TYPES.get(phase.lower()) for phase in phases}
+    recognized = [kind for kind in phase_types.values() if kind is not None]
+    if len(recognized) != len(set(recognized)):
+        raise ValueError(
+            "Black-oil accounting requires unambiguous oil and gas phase names"
+        )
+    if not {"oil", "gas"} <= set(phase_types.values()):
+        raise ValueError("Black-oil accounting requires oil and gas phases")
+    if rs is None:
+        raise ValueError(
+            "solution_gas_oil_ratio (Rs) is required for black_oil accounting"
+        )
+    rv = 0.0 if rv is None else rv
+    for name, value in (
+        ("solution_gas_oil_ratio", rs),
+        ("vaporized_oil_gas_ratio", rv),
+    ):
+        if (
+            not np.isscalar(value)
+            or isinstance(value, str | bytes | bool | np.bool_)
+            or not np.isfinite(value)
+            or value < 0.0
+        ):
+            raise ValueError(f"{name} must be a finite nonnegative constant")
+    return mode, fvf, float(rs), float(rv)
 
 
 def _working_frame(time_data, inplace: bool) -> pd.DataFrame:
@@ -31,7 +129,7 @@ def _require_columns(time_data: pd.DataFrame, columns: Sequence[str]) -> None:
         raise KeyError("Missing required time-data columns: " + ", ".join(missing))
 
 
-def validate_time(time_data: pd.DataFrame) -> np.ndarray:
+def _validate_time(time_data: pd.DataFrame) -> np.ndarray:
     """
     Return a validated, strictly increasing time vector in days.
 
@@ -51,7 +149,7 @@ def validate_time(time_data: pd.DataFrame) -> np.ndarray:
     return time
 
 
-def cumulative_integral(
+def _cumulative_integral(
     rate: Sequence[float],
     time: Sequence[float],
     method: str = "trapezoidal",
@@ -148,13 +246,34 @@ def _calculate_field_totals(
     inplace: bool = False,
 ) -> pd.DataFrame:
     """
-    Add field phase rates and cumulative gross, injected, and net volumes.
+    Calculate field phase rates and cumulative volumes.
 
-    :return: Enriched time data.
+    For each phase and condition, add the following columns. ``{phase}`` is
+    a physics phase name, and ``{condition}`` is ``rc`` (reservoir conditions)
+    or ``sc`` (standard conditions):
+
+    * ``field_{phase}_production_rate_{condition}``: gross production rate.
+    * ``field_{phase}_injection_rate_{condition}``: injection rate.
+    * ``field_{phase}_net_production_rate_{condition}``: production rate minus
+      injection rate.
+    * ``cumulative_{phase}_production_{condition}``: cumulative gross production.
+    * ``cumulative_{phase}_injection_{condition}``: cumulative injection.
+    * ``cumulative_{phase}_net_production_{condition}``: cumulative production
+      minus cumulative injection.
+
+    Rates are in m3/day and cumulative volumes in m3 at the indicated conditions.
+    Cumulative volumes start at zero at the first reporting time and use the
+    requested integration convention (trapezoidal by default).
+
+    ``VRR`` is the total reservoir-condition injection rate divided by the total
+    reservoir-condition production rate across phases. It is dimensionless and
+    is NaN when the production rate is zero or negative.
+
+    :return: Time data with field rates, cumulative volumes, and VRR.
     :rtype: pandas.DataFrame
     """
     result = _working_frame(time_data, inplace)
-    time = validate_time(result)
+    time = _validate_time(result)
     invalid = {
         well: role for well, role in well_roles.items() if role not in VALID_WELL_ROLES
     }
@@ -190,7 +309,7 @@ def _calculate_field_totals(
                 ("net_production", net_rate),
             ):
                 result[f"cumulative_{phase}_{direction}_{condition}"] = (
-                    cumulative_integral(rate_values, time, integration)
+                    _cumulative_integral(rate_values, time, integration)
                 )
     production = (
         result[[f"field_{phase}_production_rate_rc" for phase in phase_names]]
@@ -241,7 +360,7 @@ def _calculate_injected_pore_volumes(
     return result
 
 
-def calculate_production_gor(
+def _calculate_production_gor(
     time_data: pd.DataFrame,
     producer_wells: Sequence[str],
     gas_phase: str = "gas",
@@ -292,13 +411,12 @@ def calculate_production_gor(
 
 def _calculate_volume_recovery_factors(
     field_totals: pd.DataFrame,
-    simple_stoiip: float,
-    compositional_stoiip: float,
+    stoiip: float,
     oil_phase: str = "oil",
     inplace: bool = False,
 ) -> pd.DataFrame:
     """
-    Add gross/net simple and compositional volume-based oil RFs.
+    Add gross/net volume-based oil RFs using the selected accounting route.
 
     :return: Enriched field-total data.
     :rtype: pandas.DataFrame
@@ -309,15 +427,12 @@ def _calculate_volume_recovery_factors(
     _require_columns(result, [produced_column, injected_column])
     produced = result[produced_column].to_numpy(dtype=float)
     injected = result[injected_column].to_numpy(dtype=float)
-    for method, stoiip in (
-        ("simple", float(simple_stoiip)),
-        ("compositional", float(compositional_stoiip)),
-    ):
-        if not np.isfinite(stoiip) or stoiip <= 0.0:
-            raise ValueError(f"{method}_stoiip must be finite and positive")
-        result[f"RF_volume_gross_{method}"] = produced / stoiip
-        result[f"RF_volume_net_{method}"] = (produced - injected) / stoiip
-        result[f"STOIIP_{method}"] = stoiip
+    stoiip = float(stoiip)
+    if not np.isfinite(stoiip) or stoiip <= 0.0:
+        raise ValueError("STOIIP must be finite and positive")
+    result["RF_volume_gross"] = produced / stoiip
+    result["RF_volume_net"] = (produced - injected) / stoiip
+    result["STOIIP"] = stoiip
     return result
 
 
@@ -334,7 +449,7 @@ def _calculate_mass_recovery_factors(
     :return: Component mass-accounting data.
     :rtype: pandas.DataFrame
     """
-    time = validate_time(time_data)
+    time = _validate_time(time_data)
     result = pd.DataFrame({"time": time})
     for component in component_names:
         columns = {
@@ -352,8 +467,8 @@ def _calculate_mass_recovery_factors(
                 production_rate -= signed_rate
             else:
                 injection_rate += signed_rate
-        produced = cumulative_integral(production_rate, time, integration)
-        injected = cumulative_integral(injection_rate, time, integration)
+        produced = _cumulative_integral(production_rate, time, integration)
+        injected = _cumulative_integral(injection_rate, time, integration)
         initial_mass = float(initial_component_masses[component])
         if not np.isfinite(initial_mass) or initial_mass <= 0.0:
             raise ValueError(
@@ -370,36 +485,10 @@ def _calculate_mass_recovery_factors(
     return result
 
 
-@dataclass(frozen=True)
-class InitialInventory:
-    """
-    Initial reservoir fluid inventory used by recovery-factor calculations.
-
-    :param pore_volume: Total initial reservoir pore volume [m3].
-    :type pore_volume: float
-    :param phase_volumes_reservoir: Initial phase volumes at reservoir conditions [m3].
-    :type phase_volumes_reservoir: dict[str, float]
-    :param component_masses: Initial component masses across all fluid phases [kg].
-    :type component_masses: dict[str, float]
-    :param oil_volume_standard: Initial oil volume after a standard-condition flash [m3].
-    :type oil_volume_standard: float
-    """
-
-    pore_volume: float
-    phase_volumes_reservoir: dict[str, float]
-    component_masses: dict[str, float]
-    oil_volume_standard: float
-
-
-def _containers(self) -> dict:
+def _fluid_definition(self) -> tuple[list[str], list[str]]:
     containers = self.physics.property_containers
     if not containers:
         raise ValueError("Production accounting requires a property container.")
-    return containers
-
-
-def _fluid_definition(self) -> tuple[list[str], list[str]]:
-    containers = self._containers()
     first = next(iter(containers.values()))
     components = list(first.components_name[: first.nc_fl])
     phases = list(first.phases_name[: first.np_fl])
@@ -412,10 +501,6 @@ def _fluid_definition(self) -> tuple[list[str], list[str]]:
                 f"phase ordering in every property region; region {region!r} differs."
             )
     return components, phases
-
-
-def _well_names(self) -> list[str]:
-    return [well.name for well in self.reservoir.wells]
 
 
 def _pore_volumes(self) -> np.ndarray:
@@ -437,7 +522,7 @@ def _region_ids(self) -> np.ndarray:
     region_ids = np.asarray(self.op_num, dtype=int)[:n_cells]
     if region_ids.size != n_cells:
         raise ValueError("A property-region number is required for every cell.")
-    missing = sorted(set(region_ids) - set(self._containers()))
+    missing = sorted(set(region_ids) - set(self.physics.property_containers))
     if missing:
         raise ValueError(f"Missing property-container regions: {missing}.")
     return region_ids
@@ -447,11 +532,15 @@ def _resolve_well_regions(
     self, well_regions: Mapping[str, int] | None
 ) -> dict[str, int]:
     wells = list(self.reservoir.wells)
-    containers = self._containers()
+    containers = self.physics.property_containers
     if well_regions is not None:
         regions = {str(name): int(region) for name, region in well_regions.items()}
         missing = [well.name for well in wells if well.name not in regions]
-        extra = [name for name in regions if name not in self._well_names()]
+        extra = [
+            name
+            for name in regions
+            if name not in [well.name for well in self.reservoir.wells]
+        ]
         invalid = {
             name: region for name, region in regions.items() if region not in containers
         }
@@ -462,7 +551,7 @@ def _resolve_well_regions(
             )
         return regions
 
-    cell_regions = self._region_ids()
+    cell_regions = _region_ids(self)
     regions = {}
     for well in wells:
         perforation_cells = [int(perf[1]) for perf in well.perforations]
@@ -492,10 +581,50 @@ def _standard_phase_state(
     previous_temperature = container.temperature
     previous_x, previous_nu = container.x, container.nu
     saved_x, saved_nu = previous_x.copy(), previous_nu.copy()
+    flash_type = getattr(getattr(container, "flash_ev", None), "flash_type", 0)
+    flash_type_value = getattr(flash_type, "value", flash_type)
+    # PH/PS evaluators expose their PT sub-flash for prescribed surface P and T.
+    evaluate_PT = (
+        bool(getattr(container, "evaluate_PT_bool", False)) or flash_type_value > 0
+    )
     try:
-        return _evaluate_standard_phase_state(
-            container, pressure, temperature, composition
+        active = np.asarray(
+            container.run_flash(
+                pressure,
+                temperature,
+                composition,
+                evaluate_PT=evaluate_PT,
+            ),
+            dtype=int,
         )
+        nu = np.asarray(container.nu, dtype=float).copy()
+        x = np.asarray(container.x, dtype=float).copy()
+        dens_m = np.zeros(container.np_fl, dtype=float)
+        molecular_weights = np.asarray(container.Mw[: container.nc_fl], dtype=float)
+        for phase_index in active:
+            mixture_mw = float(np.dot(molecular_weights, x[phase_index]))
+            if not np.isfinite(mixture_mw) or mixture_mw <= 0.0:
+                raise ValueError(
+                    "standard-condition phase molecular weight is invalid."
+                )
+            phase = container.phases_name[phase_index]
+            density_evaluator = container.density_ev[phase]
+            density_mode = getattr(density_evaluator, "evaluate_PT_bool", None)
+            try:
+                if evaluate_PT and density_mode is not None:
+                    density_evaluator.evaluate_PT_bool = True
+                density = float(
+                    density_evaluator.evaluate(pressure, temperature, x[phase_index])
+                )
+            finally:
+                if density_mode is not None:
+                    density_evaluator.evaluate_PT_bool = density_mode
+            dens_m[phase_index] = density / mixture_mw
+            if not np.isfinite(dens_m[phase_index]) or dens_m[phase_index] <= 0.0:
+                raise ValueError(
+                    f"standard-condition molar density for phase {phase!r} is invalid."
+                )
+        return active, nu, x, dens_m
     finally:
         container.temperature = previous_temperature
         previous_x[:] = saved_x
@@ -503,69 +632,22 @@ def _standard_phase_state(
         container.x, container.nu = previous_x, previous_nu
 
 
-def _evaluate_standard_phase_state(
-    container, pressure: float, temperature: float, composition: np.ndarray
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    active = np.asarray(
-        container.run_flash(
-            pressure,
-            temperature,
-            composition,
-            evaluate_PT=bool(getattr(container, "evaluate_PT_bool", False)),
-        ),
-        dtype=int,
-    )
-    nu = np.asarray(container.nu, dtype=float).copy()
-    x = np.asarray(container.x, dtype=float).copy()
-    dens_m = np.zeros(container.np_fl, dtype=float)
-    molecular_weights = np.asarray(container.Mw[: container.nc_fl], dtype=float)
-    for phase_index in active:
-        mixture_mw = float(np.dot(molecular_weights, x[phase_index]))
-        if not np.isfinite(mixture_mw) or mixture_mw <= 0.0:
-            raise ValueError("standard-condition phase molecular weight is invalid.")
-        phase = container.phases_name[phase_index]
-        density = float(
-            container.density_ev[phase].evaluate(pressure, temperature, x[phase_index])
-        )
-        dens_m[phase_index] = density / mixture_mw
-        if not np.isfinite(dens_m[phase_index]) or dens_m[phase_index] <= 0.0:
-            raise ValueError(
-                f"standard-condition molar density for phase {phase!r} is invalid."
-            )
-    return active, nu, x, dens_m
-
-
-def resolve_well_roles(
-    self,
-    time_data,
-    well_roles: Mapping[str, str] | None = None,
-) -> dict[str, str]:
-    """
-    Validate explicit roles or infer them from signed component molar rates.
-
-    :param time_data: Well time-series data.
-    :type time_data: pandas.DataFrame
-    :param well_roles: Optional mapping of well names to producer/injector.
-    :type well_roles: Mapping[str, str], optional
-    :return: Validated well-role mapping.
-    :rtype: dict[str, str]
-    """
-    components, _ = self._fluid_definition()
-    return _resolve_well_roles(
-        pd.DataFrame(time_data), self._well_names(), components, well_roles
-    )
-
-
-def convert_rates_to_standard_conditions(
+def _convert_rates_to_standard_conditions(
     self,
     time_data,
     standard_pressure: float = 1.013235,
     standard_temperature: float = 288.15,
     well_regions: Mapping[str, int] | None = None,
     inplace: bool = False,
+    formation_volume_factors: Mapping[str, float] | None = None,
+    solution_gas_oil_ratio: float = 0.0,
+    vaporized_oil_gas_ratio: float = 0.0,
 ) -> pd.DataFrame:
     """
-    Flash signed component molar well rates to phase volumes at standard conditions.
+    Convert well streams by a compositional flash or supplied phase-volume factors.
+
+    PH/PS flash evaluators use their PT override so ``standard_temperature`` is
+    interpreted as temperature. Flash-backed densities use the same PT result.
 
     :param time_data: Well time-series data containing component molar rates.
     :type time_data: pandas.DataFrame or Mapping
@@ -577,19 +659,43 @@ def convert_rates_to_standard_conditions(
     :type well_regions: Mapping[str, int], optional
     :param inplace: Modify an input DataFrame when True.
     :type inplace: bool
+    :param formation_volume_factors: Validated phase-name to constant FVF mapping
+        [reservoir m3/standard m3]. None selects the compositional flash route.
+    :type formation_volume_factors: Mapping[str, float], optional
+    :param solution_gas_oil_ratio: Rs [standard gas m3/stock-tank oil m3].
+    :type solution_gas_oil_ratio: float
+    :param vaporized_oil_gas_ratio: Rv [stock-tank oil m3/standard gas m3].
+    :type vaporized_oil_gas_ratio: float
     :return: Time data with standard-condition phase-volume rates.
     :rtype: pandas.DataFrame
     """
-    components, phases = self._fluid_definition()
-    standard_columns = [
-        f"well_{well}_volumetric_rate_{phase}_at_wh_sc"
-        for well in self._well_names()
-        for phase in phases
-    ]
+    components, phases = _fluid_definition(self)
     result = _working_frame(time_data, inplace)
-    if all(column in result for column in standard_columns):
+    if formation_volume_factors is not None:
+        for well in self.reservoir.wells:
+            standard = {}
+            for phase in phases:
+                column = f"well_{well.name}_volumetric_rate_{phase}_at_wh"
+                _require_columns(result, [column])
+                rate = result[column].to_numpy(dtype=float)
+                if not np.all(np.isfinite(rate)):
+                    raise ValueError(f"Column {column!r} contains non-finite values")
+                standard[phase] = rate / formation_volume_factors[phase]
+            oil = next(
+                (p for p in phases if _PHASE_TYPES.get(p.lower()) == "oil"), None
+            )
+            gas = next(
+                (p for p in phases if _PHASE_TYPES.get(p.lower()) == "gas"), None
+            )
+            if oil is not None and gas is not None:
+                oil_rate, gas_rate = standard[oil].copy(), standard[gas].copy()
+                standard[oil] = oil_rate + vaporized_oil_gas_ratio * gas_rate
+                standard[gas] = gas_rate + solution_gas_oil_ratio * oil_rate
+            for phase, rate in standard.items():
+                result[f"well_{well.name}_volumetric_rate_{phase}_at_wh_sc"] = rate
         return result
-    regions = self._resolve_well_regions(well_regions)
+    # Recompute with the requested conditions rather than reuse stale SC columns.
+    regions = _resolve_well_regions(self, well_regions)
     n_times = len(result)
 
     for well in self.reservoir.wells:  # calculate rates per well!
@@ -607,7 +713,7 @@ def convert_rates_to_standard_conditions(
             component_rates, axis=0
         )  # total number of moles being produced / day
         phase_rates = {phase: np.zeros(n_times, dtype=float) for phase in phases}
-        container = self._containers()[regions[well.name]]
+        container = self.physics.property_containers[regions[well.name]]
 
         # calcualte molar fraction
         for component_index, component in enumerate(components):
@@ -630,7 +736,7 @@ def convert_rates_to_standard_conditions(
                 )
             composition = np.maximum(composition, 0.0)
             composition /= np.sum(composition)  # zc
-            active, nu, _, dens_m = self._standard_phase_state(
+            active, nu, _, dens_m = _standard_phase_state(
                 container,
                 float(standard_pressure),
                 float(standard_temperature),
@@ -648,249 +754,72 @@ def convert_rates_to_standard_conditions(
     return result
 
 
-def calculate_field_totals(
-    self,
-    time_data,
-    well_roles: Mapping[str, str] | None = None,
-    standard_pressure: float = 1.013235,
-    standard_temperature: float = 288.15,
-    well_regions: Mapping[str, int] | None = None,
-    integration: str = "trapezoidal",
-    inplace: bool = False,
-) -> pd.DataFrame:
-    """
-    Calculate field phase rates and cumulative volumes.
-
-    Standard-condition rates are calculated only when they are absent.
-
-    :return: Time data with reservoir- and standard-condition field totals.
-    :rtype: pandas.DataFrame
-    """
-    result = _working_frame(time_data, inplace)
-    _, phases = self._fluid_definition()
-    standard_columns = [
-        f"well_{well}_volumetric_rate_{phase}_at_wh_sc"
-        for well in self._well_names()
-        for phase in phases
-    ]
-    if not all(column in result for column in standard_columns):
-        result = self.convert_rates_to_standard_conditions(
-            result, standard_pressure, standard_temperature, well_regions, True
-        )
-    roles = self.resolve_well_roles(result, well_roles)
-    return _calculate_field_totals(result, roles, phases, integration, inplace=True)
-
-
-def calculate_injected_pore_volumes(
-    self,
-    time_data,
-    initial_inventory: InitialInventory | None = None,
-    well_roles: Mapping[str, str] | None = None,
-    standard_pressure: float = 1.013235,
-    standard_temperature: float = 288.15,
-    well_regions: Mapping[str, int] | None = None,
-    integration: str = "trapezoidal",
-    inplace: bool = False,
-    **inventory_options,
-) -> pd.DataFrame:
-    """
-    Calculate cumulative injected pore volume.
-
-    Field totals are calculated first when their required columns are absent.
-
-    :return: Time data with ``injected_pv``.
-    :rtype: pandas.DataFrame
-    """
-    result = _working_frame(time_data, inplace)
-    _, phases = self._fluid_definition()
-    required = [f"cumulative_{phase}_injection_rc" for phase in phases]
-    if not all(column in result for column in required):
-        result = self.calculate_field_totals(
-            result,
-            well_roles=well_roles,
-            standard_pressure=standard_pressure,
-            standard_temperature=standard_temperature,
-            well_regions=well_regions,
-            integration=integration,
-            inplace=True,
-        )
-    inventory = initial_inventory or self.calculate_initial_inventory(
-        **inventory_options
-    )
-    return _calculate_injected_pore_volumes(
-        result, inventory.pore_volume, phases, inplace=True
-    )
-
-
-def calculate_volume_recovery_factors(
-    self,
-    time_data,
-    simple_stoiip: float | None = None,
-    oil_formation_volume_factor: float | None = None,
-    initial_inventory: InitialInventory | None = None,
-    well_roles: Mapping[str, str] | None = None,
-    standard_pressure: float = 1.013235,
-    standard_temperature: float = 288.15,
-    well_regions: Mapping[str, int] | None = None,
-    integration: str = "trapezoidal",
-    inplace: bool = False,
-    **inventory_options,
-) -> pd.DataFrame:
-    """
-    Calculate gross and net volume-based recovery factors.
-
-    The required standard-condition field totals are calculated when absent.
-
-    :return: Time data with gross/net simple and compositional RF columns.
-    :rtype: pandas.DataFrame
-    """
-    result = _working_frame(time_data, inplace)
-    required = ["cumulative_oil_production_sc", "cumulative_oil_injection_sc"]
-    if not all(column in result for column in required):
-        result = self.calculate_field_totals(
-            result,
-            well_roles=well_roles,
-            standard_pressure=standard_pressure,
-            standard_temperature=standard_temperature,
-            well_regions=well_regions,
-            integration=integration,
-            inplace=True,
-        )
-    inventory = initial_inventory or self.calculate_initial_inventory(
-        **inventory_options
-    )
-    if simple_stoiip is None:
-        if oil_formation_volume_factor is None:
-            raise ValueError(
-                "Provide simple_stoiip or oil_formation_volume_factor to calculate "
-                "simple volume-based RF."
-            )
-        simple_stoiip = inventory.phase_volumes_reservoir["oil"] / float(
-            oil_formation_volume_factor
-        )
-    return _calculate_volume_recovery_factors(
-        result,
-        float(simple_stoiip),
-        inventory.oil_volume_standard,
-        inplace=True,
-    )
-
-
-def _initial_states(
-    self,
-    mode: str,
-    pore_volumes: np.ndarray,
-    initial_pressure,
-    initial_composition,
-    initial_state_specification,
-) -> np.ndarray:
-    components, _ = self._fluid_definition()
-    mode = {"actual": "cellwise"}.get(str(mode).lower(), str(mode).lower())
-    if mode not in {"constant", "average", "cellwise"}:
-        raise ValueError(
-            "initial_state_mode must be 'constant', 'average', 'cellwise', or 'actual'"
-        )
-    n_cells = int(self.reservoir.n)
-    first = next(iter(self._containers().values()))
-
-    if mode == "constant":
-        if initial_pressure is None or initial_composition is None:
-            raise ValueError(
-                "constant initial_state_mode requires initial_pressure and "
-                "initial_composition"
-            )
-        pressure_values = np.asarray(initial_pressure, dtype=float).reshape(-1)
-        if pressure_values.size != 1:
-            raise ValueError("initial_pressure must be scalar in constant mode")
-        composition = np.asarray(initial_composition, dtype=float).reshape(-1)
-        if composition.size == len(components) - 1:
-            composition = np.append(composition, 1.0 - np.sum(composition))
-        if composition.size != len(components):
-            raise ValueError("initial_composition must contain every fluid component")
-        if np.any(composition < 0.0) or not np.isclose(np.sum(composition), 1.0):
-            raise ValueError("initial_composition must be non-negative and sum to one")
-        state = [float(pressure_values[0]), *composition[:-1]]
-        if first.thermal:
-            if initial_state_specification is None:
-                raise ValueError(
-                    "Thermal physics requires initial_state_specification in constant mode"
-                )
-            state.append(float(initial_state_specification))
-        return np.tile(np.asarray(state, dtype=float), (n_cells, 1))
-
-    variable_names = list(self.physics.vars)
-    _, properties = self.output_properties(
-        output_properties=variable_names, ts_idx=0, engine=False
-    )
-    states = np.column_stack(
-        [
-            np.asarray(properties[name], dtype=float).reshape(-1)[:n_cells]
-            for name in variable_names
-        ]
-    )
-    if states.shape != (n_cells, len(variable_names)):
-        raise ValueError("Saved initial state does not contain every reservoir cell.")
-    if not np.all(np.isfinite(states)):
-        raise ValueError("Saved initial state contains non-finite values.")
-    if mode == "average":
-        weights = pore_volumes / np.sum(pore_volumes)
-        averaged_state = np.sum(states * weights[:, None], axis=0)
-        states = np.tile(averaged_state, (n_cells, 1))
-    return states
-
-
-def calculate_initial_inventory(
+def _calculate_reservoir_inventory(
     self,
     standard_pressure: float = 1.013235,
     standard_temperature: float = 288.15,
-    initial_state_mode: str = "cellwise",
-    initial_pressure=None,
-    initial_composition=None,
-    initial_state_specification=None,
-    oil_phase: str = "oil",
-) -> InitialInventory:
+    oil_phase: str | None = "oil",
+    ts_idx: int = 0,
+) -> dict:
     """
-    Calculate regional initial phase volumes, component masses, and STOIIP.
+    Calculate regional phase volumes, component masses, and standard oil volume.
 
     :param standard_pressure: Reference pressure [bar].
     :type standard_pressure: float
     :param standard_temperature: Reference temperature [K].
     :type standard_temperature: float
-    :param initial_state_mode: ``constant``, ``average``, or ``cellwise``/``actual``.
-    :type initial_state_mode: str
-    :param initial_pressure: Constant-mode reservoir pressure [bar].
-    :type initial_pressure: float, optional
-    :param initial_composition: Constant-mode overall fluid composition.
-    :type initial_composition: Sequence[float], optional
-    :param initial_state_specification: Constant-mode thermal state variable [K or kJ/kmol].
-    :type initial_state_specification: float, optional
-    :param oil_phase: Phase treated as stock-tank oil.
-    :type oil_phase: str
-    :return: Initial reservoir inventory.
-    :rtype: InitialInventory
+    :param oil_phase: Phase treated as stock-tank oil, or None to calculate
+        only pore volume, reservoir phase volumes, and component masses.
+    :type oil_phase: str, optional
+    :param ts_idx: Saved reservoir timestep index; zero selects the initial state
+        and -1 selects the last saved state. Inventories include the regional
+        pressure-dependent rock-compaction factor used in fluid accumulation.
+    :type ts_idx: int
+    :return: Inventory and its saved reporting time [day].
+    :rtype: dict
     """
-    components, phases = self._fluid_definition()
-    if oil_phase not in phases:
+    components, phases = _fluid_definition(self)
+    if oil_phase is not None and oil_phase not in phases:
         raise ValueError(f"Phase {oil_phase!r} is required to calculate STOIIP.")
-    pore_volumes = self._pore_volumes()
-    region_ids = self._region_ids()
-    states = self._initial_states(
-        initial_state_mode,
-        pore_volumes,
-        initial_pressure,
-        initial_composition,
-        initial_state_specification,
+    pore_volumes = _pore_volumes(self)
+    region_ids = _region_ids(self)
+    variable_names = list(self.physics.vars)
+    times, properties = self.output_properties(
+        output_properties=variable_names, ts_idx=ts_idx, engine=False
     )
+    states = np.column_stack(
+        [
+            np.asarray(properties[name], dtype=float).reshape(-1)[: self.reservoir.n]
+            for name in variable_names
+        ]
+    )
+    if states.shape != (self.reservoir.n, len(variable_names)) or not np.all(
+        np.isfinite(states)
+    ):
+        raise ValueError(
+            "Saved reservoir state must contain finite values for every reservoir cell."
+        )
     phase_volumes = dict.fromkeys(phases, 0.0)
     component_masses = dict.fromkeys(components, 0.0)
-    oil_volume_standard = 0.0
+    oil_volume_standard = np.nan if oil_phase is None else 0.0
+    total_pore_volume = 0.0
 
     for region in np.unique(region_ids):
-        container = self._containers()[int(region)]
+        container = self.physics.property_containers[int(region)]
         molecular_weights = np.asarray(container.Mw[: container.nc_fl], dtype=float)
-        oil_index = phases.index(oil_phase)
+        oil_index = phases.index(oil_phase) if oil_phase is not None else None
         for cell in np.flatnonzero(region_ids == region):
             container.evaluate(states[cell].copy())
+            rock_compaction = getattr(container, "rock_compr_ev", None)
+            compaction = (
+                float(rock_compaction.evaluate(float(states[cell, 0])))
+                if rock_compaction is not None
+                else 1.0
+            )
+            if not np.isfinite(compaction) or compaction <= 0.0:
+                raise ValueError(f"Invalid rock-compaction factor in cell {cell}.")
+            cell_pore_volume = pore_volumes[cell] * compaction
+            total_pore_volume += cell_pore_volume
             saturation = np.asarray(
                 container.sat[: container.np_fl], dtype=float
             ).copy()
@@ -906,7 +835,7 @@ def calculate_initial_inventory(
                 )
 
             for phase_index, phase in enumerate(phases):
-                phase_volume = pore_volumes[cell] * max(saturation[phase_index], 0.0)
+                phase_volume = cell_pore_volume * max(saturation[phase_index], 0.0)
                 phase_volumes[phase] += phase_volume
                 if phase_volume == 0.0:
                     continue
@@ -921,13 +850,15 @@ def calculate_initial_inventory(
                 for component_index, component in enumerate(components):
                     component_masses[component] += phase_mass[component_index]
 
+            if oil_index is None:
+                continue
             reservoir_oil_moles = (
-                pore_volumes[cell] * saturation[oil_index] * dens_m[oil_index]
+                cell_pore_volume * saturation[oil_index] * dens_m[oil_index]
             )
             if reservoir_oil_moles <= 0.0:
                 continue
             oil_composition = phase_composition[oil_index].copy()
-            active, nu, _, standard_dens_m = self._standard_phase_state(
+            active, nu, _, standard_dens_m = _standard_phase_state(
                 container,
                 float(standard_pressure),
                 float(standard_temperature),
@@ -938,307 +869,313 @@ def calculate_initial_inventory(
                     reservoir_oil_moles * nu[oil_index] / standard_dens_m[oil_index]
                 )
 
-    return InitialInventory(
-        pore_volume=float(np.sum(pore_volumes)),
-        phase_volumes_reservoir={
+    return {
+        "time": float(np.asarray(times).reshape(-1)[0]),
+        "pore_volume": float(total_pore_volume),
+        "phase_volumes_reservoir": {
             key: float(value) for key, value in phase_volumes.items()
         },
-        component_masses={key: float(value) for key, value in component_masses.items()},
-        oil_volume_standard=float(oil_volume_standard),
-    )
+        "component_masses": {
+            key: float(value) for key, value in component_masses.items()
+        },
+        "oil_volume_standard": float(oil_volume_standard),
+    }
 
 
-def calculate_compositional_stoiip(self, **kwargs) -> float:
-    """
-    Return initial oil volume at the requested standard conditions.
-
-    :return: Compositional STOIIP [m3].
-    :rtype: float
-    """
-    return self.calculate_initial_inventory(**kwargs).oil_volume_standard
-
-
-def calculate_compositional_recovery_factor(
-    self, cumulative_oil_production, **inventory_options
-):
-    """
-    Calculate gross compositional volume-based oil recovery factor.
-
-    :param cumulative_oil_production: Cumulative standard-condition oil production [m3].
-    :type cumulative_oil_production: array-like
-    :return: Recovery factor and compositional STOIIP.
-    :rtype: tuple[numpy.ndarray or float, float]
-    """
-    stoiip = self.calculate_compositional_stoiip(**inventory_options)
-    production = np.asarray(cumulative_oil_production, dtype=float)
-    if not np.isfinite(stoiip) or stoiip <= 0.0:
-        result = np.full_like(production, np.nan, dtype=float)
-    else:
-        result = production / stoiip
-    if result.ndim == 0:
-        return float(result), stoiip
-    return result, stoiip
-
-
-def calculate_gor(
-    self,
+def _prepare_accounting_data(
+    output,
     time_data,
-    well_roles: Mapping[str, str] | None = None,
-    producer_wells: Sequence[str] | None = None,
-    standard_pressure: float = 1.013235,
+    standard_pressure: float = 1.01325,
     standard_temperature: float = 288.15,
-    well_regions: Mapping[str, int] | None = None,
-    inplace: bool = False,
-) -> pd.DataFrame:
-    """
-    Calculate standard-condition GOR for production wells and the field.
-
-    :return: Time data with GOR columns.
-    :rtype: pandas.DataFrame
-    """
-    result = _working_frame(time_data, inplace)
-    required = [
-        f"well_{well}_volumetric_rate_{phase}_at_wh_sc"
-        for well in self._well_names()
-        for phase in ("gas", "oil")
-    ]
-    if not all(column in result for column in required):
-        result = self.convert_rates_to_standard_conditions(
-            result, standard_pressure, standard_temperature, well_regions, True
-        )
-    roles = self.resolve_well_roles(result, well_roles)
-    if producer_wells is None:
-        producer_wells = [well for well, role in roles.items() if role == "producer"]
-    invalid = [well for well in producer_wells if roles.get(well) != "producer"]
-    if invalid:
-        raise ValueError(f"GOR requested for non-production wells: {invalid}")
-    if not producer_wells:
-        raise ValueError("At least one production well is required for GOR.")
-    _, phases = self._fluid_definition()
-    if "gas" not in phases or "oil" not in phases:
-        raise ValueError("GOR requires phases named 'gas' and 'oil'.")
-    return calculate_production_gor(result, producer_wells, "gas", "oil", True)
-
-
-def compute_component_rf(
-    self,
-    time_data,
-    components: Sequence[str] | None = None,
     well_roles: Mapping[str, str] | None = None,
-    initial_inventory: InitialInventory | None = None,
-    integration: str = "trapezoidal",
-    inplace: bool = False,
-    **inventory_options,
-) -> pd.DataFrame:
-    """
-    Calculate gross and net mass-based component recovery factors.
-
-    :return: Component mass-accounting table.
-    :rtype: pandas.DataFrame
-    """
-    fluid_components, _ = self._fluid_definition()
-    selected = fluid_components if components is None else list(components)
-    unknown = sorted(set(selected) - set(fluid_components))
-    if unknown:
-        raise ValueError(f"Unknown fluid components: {unknown}")
-    roles = self.resolve_well_roles(time_data, well_roles)
-    inventory = initial_inventory or self.calculate_initial_inventory(
-        **inventory_options
-    )
-    result = _working_frame(time_data, inplace)
-    missing_mass = [
-        f"well_{well}_mass_rate_{component}_by_sum_perfs"
-        for well in self._well_names()
-        for component in selected
-        if f"well_{well}_mass_rate_{component}_by_sum_perfs" not in result
-    ]
-    if missing_mass:
-        for well in self._well_names():
-            for index, component in enumerate(fluid_components):
-                mass_column = f"well_{well}_mass_rate_{component}_by_sum_perfs"
-                molar_column = f"well_{well}_molar_rate_{component}_by_sum_perfs"
-                if mass_column not in result and molar_column in result:
-                    result[mass_column] = result[molar_column].to_numpy(
-                        dtype=float
-                    ) * float(next(iter(self._containers().values())).Mw[index])
-        missing_mass = [column for column in missing_mass if column not in result]
-        if missing_mass:
-            raise KeyError(
-                "Missing required mass-rate columns: " + ", ".join(missing_mass)
-            )
-    mass = _calculate_mass_recovery_factors(
-        result,
-        inventory.component_masses,
-        roles,
-        selected,
-        integration,
-    )
-    for column in mass.columns:
-        if column != "time":
-            result[column] = mass[column].to_numpy()
-    return result
-
-
-def calculate(
-    self,
-    time_data=None,
-    well_roles: Mapping[str, str] | None = None,
-    producer_wells: Sequence[str] | None = None,
     well_regions: Mapping[str, int] | None = None,
-    standard_pressure: float = 1.013235,
-    standard_temperature: float = 288.15,
-    initial_state_mode: str = "cellwise",
-    initial_pressure=None,
-    initial_composition=None,
-    initial_state_specification=None,
-    oil_formation_volume_factor: float | None = None,
-    simple_stoiip: float | None = None,
-    integration: str = "trapezoidal",
-    inplace: bool = False,
-) -> pd.DataFrame:
+    formation_volume_factors: Mapping[str, float] | None = None,
+    accounting_mode: str = "auto",
+    solution_gas_oil_ratio: float | None = None,
+    vaporized_oil_gas_ratio: float | None = None,
+) -> dict:
     """
-    Build a complete production-accounting table without plotting or file I/O.
+    Add standard-condition rates, inventories, and repeated reporting metadata.
 
-    ``simple_stoiip`` can be supplied directly. Otherwise a positive oil
-    formation-volume factor is required, and simple STOIIP is calculated as
-    initial reservoir-condition oil volume divided by that factor.
+    Compositional accounting flashes well streams at standard P/T and the initial
+    oil phase for STOIIP. Dead-oil accounting divides RC phase rates and initial
+    oil volume by user-supplied FVFs. Black-oil accounting also adds Rs times
+    stock-tank oil flow to gas flow and Rv times standard gas-phase flow to oil.
+    Initial STOIIP includes vaporized oil in initial gas when Rv is supplied.
 
+    Adds well_{well}_volumetric_rate_{phase}_at_wh_sc [m3/day],
+    initial_pore_volume [m3], initial_mass_{component} [kg],
+    initial_volume_{phase}_rc [m3], and STOIIP [standard m3] for oil.
+    Inventories include rock compaction at the saved initial state. Repeated
+    metadata include molecular weights [kg/kmol], well roles, standard P/T
+    [bar/K], accounting_mode, formation_volume_factor_{phase}
+    [reservoir m3/standard m3], and
+    black-oil Rs/Rv [standard m3/standard m3]. The standalone report calculates
+    field totals, cumulatives, GOR, injected PV, and RF from these inputs.
 
-    :param time_data: Existing time data or None to calculate it from well output.
-    :type time_data: pandas.DataFrame or Mapping, optional
-
-    :param well_roles: Optional producer/injector mapping.
-    :type well_roles: Mapping[str, str], optional
-
-    :param producer_wells: Optional subset of production wells for GOR.
-    :type producer_wells: Sequence[str], optional
-
-    :param well_regions: Optional property-container region for each well flash.
-    :type well_regions: Mapping[str, int], optional
-
+    :param output: Output supplying reservoir data and fluid evaluators.
+    :type output: darts.models.output.Output
+    :param time_data: Well rates and reporting times.
+    :type time_data: pandas.DataFrame or Mapping
     :param standard_pressure: Standard pressure [bar].
     :type standard_pressure: float
-
     :param standard_temperature: Standard temperature [K].
     :type standard_temperature: float
-
-    :param initial_state_mode: ``constant``, ``average``, or ``cellwise``/``actual``.
-    :type initial_state_mode: str
-
-    :param initial_pressure: Constant-mode reservoir pressure [bar].
-    :type initial_pressure: float, optional
-
-    :param initial_composition: Constant-mode overall fluid composition.
-    :type initial_composition: Sequence[float], optional
-
-    :param initial_state_specification: Constant-mode thermal state variable.
-    :type initial_state_specification: float, optional
-
-    :param oil_formation_volume_factor: Oil formation-volume factor for simple STOIIP.
-    :type oil_formation_volume_factor: float, optional
-
-    :param simple_stoiip: Explicit simple STOIIP denominator [m3].
-    :type simple_stoiip: float, optional
-
-    :param integration: Cumulative integration convention.
-    :type integration: str
-
-    :param inplace: Modify an input DataFrame when True.
-    :type inplace: bool
-
-    :return: Enriched production-accounting table.
-    :rtype: pandas.DataFrame
+    :param well_roles: Optional producer/injector mapping.
+    :type well_roles: Mapping[str, str], optional
+    :param well_regions: Optional property region per compositional well flash.
+    :type well_regions: Mapping[str, int], optional
+    :param formation_volume_factors: Constants keyed by exact physics phase names,
+        e.g. {"oil": 1.2, "wat": 1.01}. All defined phases must be supplied in FVF
+        modes, with no extra keys. Values are reservoir m3/standard m3. Omit for
+        compositional accounting.
+    :type formation_volume_factors: Mapping[str, float], optional
+    :param accounting_mode: auto, compositional, dead_oil, or black_oil. Auto
+        recognizes DeadOilProperties and BlackOilProperties; other containers
+        use compositional accounting. Override for custom containers.
+    :type accounting_mode: str
+    :param solution_gas_oil_ratio: Rs, required for black oil; zero is allowed.
+    :type solution_gas_oil_ratio: float, optional
+    :param vaporized_oil_gas_ratio: Rv for black oil; defaults to zero.
+    :type vaporized_oil_gas_ratio: float, optional
+    :return: Equal-length columns for DataFrame/CSV storage.
+    :rtype: dict
     """
-    if time_data is None:  # if time data is not passed compute it
-        time_data = self.store_well_time_data(
-            phase_molar_rates=True,
-            phase_mass_rates=True,
-            phase_volumetric_rates=True,
-            component_molar_rates=True,
-            component_mass_rates=True,
-            advective_heat_rates=False,
-            save_output_files=False,
-        )
-    result = _working_frame(time_data, inplace)
-    _, phases = self._fluid_definition()
-    if "oil" not in phases:
-        raise ValueError("Production recovery accounting requires an 'oil' phase.")
-
-    # ---- convert well output to standard a.k.a. surface conditions
-    result = self.convert_rates_to_standard_conditions(
+    for name, value in (
+        ("standard_pressure", standard_pressure),
+        ("standard_temperature", standard_temperature),
+    ):
+        if not np.isscalar(value) or not np.isfinite(value) or value <= 0.0:
+            raise ValueError(f"{name} must be finite and positive")
+    result = _working_frame(time_data, False)
+    _validate_time(result)
+    components, phases = _fluid_definition(output)
+    mode, factors, rs, rv = _accounting_configuration(
+        output,
+        phases,
+        accounting_mode,
+        formation_volume_factors,
+        solution_gas_oil_ratio,
+        vaporized_oil_gas_ratio,
+    )
+    roles = _resolve_well_roles(
+        result, [well.name for well in output.reservoir.wells], components, well_roles
+    )
+    result = _convert_rates_to_standard_conditions(
+        output,
         result,
         standard_pressure,
         standard_temperature,
         well_regions,
         inplace=True,
+        formation_volume_factors=factors if mode != "compositional" else None,
+        solution_gas_oil_ratio=rs or 0.0,
+        vaporized_oil_gas_ratio=rv or 0.0,
     )
-
-    # ---- calculate field totals
-    result = self.calculate_field_totals(
-        result,
-        well_roles=well_roles,
+    oil = next((p for p in phases if _PHASE_TYPES.get(p.lower()) == "oil"), None)
+    gas = next((p for p in phases if _PHASE_TYPES.get(p.lower()) == "gas"), None)
+    inventory = _calculate_reservoir_inventory(
+        output,
         standard_pressure=standard_pressure,
         standard_temperature=standard_temperature,
-        well_regions=well_regions,
-        integration=integration,
-        inplace=True,
+        oil_phase=oil if mode == "compositional" else None,
     )
+    result["initial_pore_volume"] = inventory["pore_volume"]
+    for component, mass in inventory["component_masses"].items():
+        result[f"initial_mass_{component}"] = mass
+    for phase, volume in inventory["phase_volumes_reservoir"].items():
+        result[f"initial_volume_{phase}_rc"] = volume
+    molecular_weights = output.physics.property_containers[0].Mw
+    for index, component in enumerate(components):
+        result[f"molecular_weight_{component}"] = float(molecular_weights[index])
+    for well, role in roles.items():
+        result[f"well_{well}_role"] = role
+    result["standard_pressure"] = standard_pressure
+    result["standard_temperature"] = standard_temperature
+    result["accounting_mode"] = mode
+    for phase, factor in factors.items():
+        result[f"formation_volume_factor_{phase}"] = factor
+    if mode == "black_oil":
+        result["solution_gas_oil_ratio"] = rs
+        result["vaporized_oil_gas_ratio"] = rv
+    if oil is not None:
+        if mode == "compositional":
+            result["STOIIP"] = inventory["oil_volume_standard"]
+        else:
+            result["STOIIP"] = inventory["phase_volumes_reservoir"][oil] / factors[oil]
+            if mode == "black_oil" and rv:
+                result["STOIIP"] += (
+                    rv * inventory["phase_volumes_reservoir"][gas] / factors[gas]
+                )
+    return {column: result[column].to_numpy() for column in result}
 
-    # ---- calculate STOIIP, and mass per component
-    inventory_options = {
-        "standard_pressure": standard_pressure,
-        "standard_temperature": standard_temperature,
-        "initial_state_mode": initial_state_mode,  # cst, avg, true values
-        "initial_pressure": initial_pressure,
-        "initial_composition": initial_composition,
-        "initial_state_specification": initial_state_specification,
+
+def _constant_column_value(time_data: pd.DataFrame, column: str):
+    _require_columns(time_data, [column])
+    values = time_data[column].to_numpy()
+    if pd.isna(values).any() or not np.all(values == values[0]):
+        raise ValueError(
+            f"Accounting metadata column {column!r} must be constant and non-null"
+        )
+    return values[0]
+
+
+def calculate_production_accounting(
+    time_data,
+    components: Sequence[str] | None = None,
+    integration: str = "trapezoidal",
+    inplace: bool = False,
+) -> pd.DataFrame:
+    """
+    Calculate a production report from an enriched well table without model objects.
+
+    Generate inputs with ``Output.store_well_time_data(production_accounting=True)``.
+    Required metadata includes ``initial_pore_volume``, ``initial_mass_{component}``,
+    ``initial_volume_{phase}_rc``, ``well_{well}_role``, ``standard_pressure`` and
+    ``standard_temperature`` and ``accounting_mode``. Metadata must remain constant
+    throughout the table. FVF modes also require their saved conversion constants.
+    Well phase volumetric rates at reservoir and standard conditions and component
+    mass rates must be present; this function does not perform flashes.
+
+    Returns the input columns plus field rates/cumulative volumes at both conditions,
+    ``VRR``, ``injected_pv``, and gross/net component mass RF. For an ``oil`` phase,
+    adds volume RF using ``STOIIP`` from the selected accounting route.
+    Producer and field GOR are added when
+    both ``gas`` and ``oil`` phases and at least one producer are present.
+    Rate/volume column patterns follow :func:`_calculate_field_totals`.
+    Component RF columns are ``RF_mass_gross_{component}`` and
+    ``RF_mass_net_{component}``; volume RF columns are ``RF_volume_gross``
+    and ``RF_volume_net``. Legacy simple/compositional column variants require
+    regeneration with the current input-preparation API.
+    All RFs, VRR and injected PV are dimensionless; GOR is reported in m3/m3 and scf/bbl.
+    Cumulatives start at zero at the first reporting time. File writing and plotting
+    are left to the caller.
+
+    :param time_data: Enriched well data or a path to a CSV containing those columns.
+    :type time_data: pandas.DataFrame or Mapping or str or os.PathLike
+    :param components: Components for mass recovery, or None to select the heaviest
+        using saved ``molecular_weight_{component}`` columns.
+    :type components: Sequence[str], optional
+    :param integration: ``trapezoidal``, ``left``, or ``right`` integration.
+    :type integration: str
+    :param inplace: Modify an input DataFrame when True; otherwise return a copy.
+    :type inplace: bool
+    :return: Production accounting table suitable for pandas plotting or CSV export.
+    :rtype: pandas.DataFrame
+    """
+    if isinstance(time_data, str | PathLike):
+        time_data = pd.read_csv(time_data)
+    result = _working_frame(time_data, inplace)
+    _validate_time(result)
+    phases = [
+        column.removeprefix("initial_volume_").removesuffix("_rc")
+        for column in result
+        if column.startswith("initial_volume_") and column.endswith("_rc")
+    ]
+    fluid_components = [
+        column.removeprefix("initial_mass_")
+        for column in result
+        if column.startswith("initial_mass_")
+    ]
+    role_columns = [
+        column
+        for column in result
+        if column.startswith("well_") and column.endswith("_role")
+    ]
+    if not phases or not fluid_components or not role_columns:
+        raise ValueError(
+            "Missing accounting phase, component, or well-role metadata. Generate "
+            "inputs with store_well_time_data(production_accounting=True)."
+        )
+    for column in ("standard_pressure", "standard_temperature"):
+        value = float(_constant_column_value(result, column))
+        if not np.isfinite(value) or value <= 0.0:
+            raise ValueError(f"{column} must be finite and positive")
+    legacy = [
+        column
+        for column in result
+        if column in {"STOIIP_simple", "STOIIP_compositional"}
+        or column.startswith(("RF_volume_gross_", "RF_volume_net_"))
+    ]
+    if legacy:
+        raise ValueError(
+            "Legacy STOIIP/RF columns found; regenerate accounting inputs with the current API"
+        )
+    mode = str(_constant_column_value(result, "accounting_mode"))
+    if mode == "auto":
+        raise ValueError("Saved accounting_mode must be resolved, not 'auto'")
+    if mode == "black_oil":
+        _require_columns(result, ["solution_gas_oil_ratio", "vaporized_oil_gas_ratio"])
+    factors = {
+        column.removeprefix("formation_volume_factor_"): _constant_column_value(
+            result, column
+        )
+        for column in result
+        if column.startswith("formation_volume_factor_")
     }
-    inventory = self.calculate_initial_inventory(**inventory_options)
-
-    # ---- pore volumes injected
-    result = self.calculate_injected_pore_volumes(
+    _accounting_configuration(
+        None,
+        phases,
+        mode,
+        factors,
+        _constant_column_value(result, "solution_gas_oil_ratio")
+        if "solution_gas_oil_ratio" in result
+        else None,
+        _constant_column_value(result, "vaporized_oil_gas_ratio")
+        if "vaporized_oil_gas_ratio" in result
+        else None,
+    )
+    roles = {
+        column.removeprefix("well_").removesuffix("_role"): str(
+            _constant_column_value(result, column)
+        )
+        for column in role_columns
+    }
+    if components is None:
+        weights = np.asarray(
+            [
+                _constant_column_value(result, f"molecular_weight_{component}")
+                for component in fluid_components
+            ],
+            dtype=float,
+        )
+        if not np.all(np.isfinite(weights)) or np.any(weights <= 0.0):
+            raise ValueError("Saved molecular weights must be finite and positive")
+        selected = [fluid_components[int(np.argmax(weights))]]
+    else:
+        selected = list(components)
+    unknown = sorted(set(selected) - set(fluid_components))
+    if unknown:
+        raise ValueError(f"Unknown fluid components: {unknown}")
+    masses = {
+        component: float(_constant_column_value(result, f"initial_mass_{component}"))
+        for component in selected
+    }
+    result = _calculate_field_totals(result, roles, phases, integration, inplace=True)
+    result = _calculate_injected_pore_volumes(
         result,
-        initial_inventory=inventory,
-        well_roles=well_roles,
-        standard_pressure=standard_pressure,
-        standard_temperature=standard_temperature,
-        well_regions=well_regions,
-        integration=integration,
+        float(_constant_column_value(result, "initial_pore_volume")),
+        phases,
         inplace=True,
     )
-    # ---- compute volume-based recovery factors
-    result = self.calculate_volume_recovery_factors(
-        result,
-        simple_stoiip=simple_stoiip,
-        oil_formation_volume_factor=oil_formation_volume_factor,
-        initial_inventory=inventory,
-        well_roles=well_roles,
-        standard_pressure=standard_pressure,
-        standard_temperature=standard_temperature,
-        well_regions=well_regions,
-        integration=integration,
-        inplace=True,
+    mass = _calculate_mass_recovery_factors(
+        result, masses, roles, selected, integration
     )
-
-    # ---- compute mass-based recovery factors
-    result = self.compute_component_rf(
-        result,
-        well_roles=well_roles,
-        initial_inventory=inventory,
-        integration=integration,
-        inplace=True,
-    )
-
-    # ---- compute gas oil ratio at standard conditions
-    if "gas" in phases:
-        result = self.calculate_gor(
+    for column in mass:
+        if column != "time":
+            result[column] = mass[column].to_numpy()
+    oil = next((p for p in phases if _PHASE_TYPES.get(p.lower()) == "oil"), None)
+    gas = next((p for p in phases if _PHASE_TYPES.get(p.lower()) == "gas"), None)
+    if oil is not None:
+        result = _calculate_volume_recovery_factors(
             result,
-            well_roles=well_roles,
-            producer_wells=producer_wells,
-            standard_pressure=standard_pressure,
-            standard_temperature=standard_temperature,
-            well_regions=well_regions,
+            float(_constant_column_value(result, "STOIIP")),
+            oil_phase=oil,
             inplace=True,
         )
-
+        producers = [well for well, role in roles.items() if role == "producer"]
+        if gas is not None and producers:
+            result = _calculate_production_gor(
+                result, producers, gas_phase=gas, oil_phase=oil, inplace=True
+            )
     return result

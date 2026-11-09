@@ -17,6 +17,10 @@ void pybind_engine_base (py::module &m)
 	   .def("test_assembly", &engine_base::test_assembly)  \
 	   .def("test_spmv", &engine_base::test_spmv)  \
 	   .def("assemble_linear_system", &engine_base::assemble_linear_system, py::call_guard<py::gil_scoped_release>())  \
+	   .def("prepare_assembly", &engine_base::prepare_assembly, py::arg("deltat"), py::call_guard<py::gil_scoped_release>(), \
+			"Check well constraints, update injector wellheads and evaluate all operators; returns -1 if an interpolation failed")  \
+	   .def("finish_assembly", &engine_base::finish_assembly, py::arg("deltat"), py::call_guard<py::gil_scoped_release>(), \
+			"Assemble the Jacobian and residual from the operators of the last prepare_assembly call")  \
 	   .def("calc_newton_residual", &engine_base::calc_newton_residual, py::call_guard<py::gil_scoped_release>())  \
 	   .def("calc_well_residual", &engine_base::calc_well_residual, py::call_guard<py::gil_scoped_release>())  \
 	   .def("calc_coupled_well_reservoir_residual", &engine_base::calc_coupled_well_reservoir_residual, py::arg("method"), py::call_guard<py::gil_scoped_release>())  \

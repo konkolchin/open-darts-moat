@@ -221,15 +221,20 @@ int engine_base_gpu::post_newtonloop(value_t deltat, value_t time, index_t conve
 	return converged;
 }
 
+void engine_base_gpu::copy_wellhead_state_to_device(ms_well& well)
+{
+	const index_t wellhead_index = well.well_head_idx * well.n_block_size + well.P_VAR;
+	copy_data_to_device(X.data() + wellhead_index, X_d + wellhead_index, well.n_vars);
+	copy_data_to_device(Xn.data() + wellhead_index, Xn_d + wellhead_index, well.n_vars);
+}
+
 int engine_base_gpu::assemble_linear_system(value_t deltat)
 {
-	// switch constraints if needed
+	// Check well constraints.
+	// Update injector wellhead states only when the prescribed injection compositions change.
 	timer->node["jacobian assembly"].start_gpu();
 
-	for (ms_well *w : wells)
-	{
-		w->check_constraints(deltat, X);
-	}
+	check_constraints_and_update_wellhead_states(deltat);
 
 	// evaluate all operators and their derivatives
 	timer->node["jacobian assembly"].node["interpolation"].start_gpu();
@@ -341,6 +346,9 @@ int engine_base_gpu::solve_linear_equation()
 		std::cout << buffer << std::flush;
 		return 1;
 	}
+
+	// dX_d is the solver's initial guess as well as its output: start from zero
+	cudaMemset(dX_d, 0, sizeof(value_t) * (size_t)dX.size());
 
 	timer->node["linear solver solve"].start_gpu();
 	r_code = linear_solver->solve(RHS_d, dX_d);
@@ -472,12 +480,10 @@ int engine_base_gpu::test_assembly(int n_times, int kernel_number, int dump_jaco
   timer->node["jacobian assembly"].node["kernel"].timer = 0;
   timer->node["jacobian assembly"].node["interpolation"].timer = 0;
 
-  // switch constraints if needed
+  // Check well constraints.
+  // Update injector wellhead states only when the prescribed injection compositions change.
 
-  for (ms_well *w : wells)
-  {
-    w->check_constraints(deltat, X);
-  }
+  check_constraints_and_update_wellhead_states(deltat);
   // reset Jacobian and RHS values for correct dump result
 #ifdef OPENDARTS_LINEAR_SOLVERS
   cudaMemset(Jacobian->get_values_d(), 0, sizeof(double) * Jacobian->n_row_size * Jacobian->n_row_size * Jacobian->get_rows_ptr()[mesh->n_blocks]);

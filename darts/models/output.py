@@ -15,31 +15,14 @@ from darts.engines import (
     well_control_iface,
 )
 from darts.physics.base.operator_evaluator import PropertyOperators
-from darts.physics.base.physics import PhysicsBase
 from darts.tools.hdf5_tools import load_hdf5_to_dict
-from darts.tools.production_accounting import (
-    _containers,
-    _evaluate_standard_phase_state,
-    _fluid_definition,
-    _initial_states,
-    _pore_volumes,
-    _region_ids,
-    _resolve_well_regions,
-    _standard_phase_state,
-    _well_names,
-    calculate,
-    calculate_compositional_recovery_factor,
-    calculate_compositional_stoiip,
-    calculate_field_totals,
-    calculate_gor,
-    calculate_initial_inventory,
-    calculate_injected_pore_volumes,
-    calculate_volume_recovery_factors,
-    compute_component_rf,
-    convert_rates_to_standard_conditions,
-    resolve_well_roles,
-)
+from darts.tools.production_accounting import _prepare_accounting_data
 from darts.tools.vtk_io import write_lines_vtp, write_pvd
+
+ENERGY_RATE_TYPES = (
+    "energy_rate",
+    "energy_rate_relative_to_ref_state",
+)
 
 # ── Picklable accessors for output-property dicts ─────────────────────────────
 # Replace the per-region lambdas used by set_phase_properties / filter_phase_props
@@ -181,27 +164,6 @@ class Output:
       found `here <https://open-darts.gitlab.io/open-darts/technical_reference/wells.html>`_.
     """
 
-    _containers = _containers
-    _fluid_definition = _fluid_definition
-    _well_names = _well_names
-    _pore_volumes = _pore_volumes
-    _region_ids = _region_ids
-    _resolve_well_regions = _resolve_well_regions
-    _standard_phase_state = staticmethod(_standard_phase_state)
-    _evaluate_standard_phase_state = staticmethod(_evaluate_standard_phase_state)
-    _initial_states = _initial_states
-    resolve_well_roles = resolve_well_roles
-    convert_rates_to_standard_conditions = convert_rates_to_standard_conditions
-    calculate_field_totals = calculate_field_totals
-    calculate_injected_pore_volumes = calculate_injected_pore_volumes
-    calculate_volume_recovery_factors = calculate_volume_recovery_factors
-    calculate_initial_inventory = calculate_initial_inventory
-    calculate_compositional_stoiip = calculate_compositional_stoiip
-    calculate_compositional_recovery_factor = calculate_compositional_recovery_factor
-    calculate_gor = calculate_gor
-    compute_component_rf = compute_component_rf
-    calculate = calculate
-
     def __init__(
         self,
         timer: timer_node,
@@ -270,7 +232,7 @@ class Output:
         self.compression_level = compression_level
         self.precision_map = {"d": np.float64, "s": np.float32}
 
-        self.thermal = self.physics.state_spec >= PhysicsBase.StateSpecification.PT
+        self.thermal = self.physics.state_spec >= self.physics.StateSpecification.PT
         self.properties = list(self.physics.property_containers[0].output_props.keys())
         if len(self.properties) < self.physics.n_ops:
             self.n_ops = self.physics.n_ops
@@ -340,7 +302,7 @@ class Output:
           also benefit from parallel batch evaluation.
         """
 
-        if not isinstance(self.physics, PhysicsBase):
+        if not hasattr(self.physics, "property_containers"):
             return
 
         descriptor = OutputPropertyDescriptor(
@@ -943,7 +905,8 @@ class Output:
                 "time",
                 shape=(0,),
                 maxshape=(None,),
-                dtype=self.precision_map[self.precision],
+                # Keep exact engine times for property matching and restart ordering.
+                dtype=np.float64,
             )
 
             # add CFL_max dataset, maximum taken over all cells
@@ -1081,9 +1044,15 @@ class Output:
                         (self.reservoir.mesh.n_blocks, dataset_width)
                     )[cell_id]
                 else:
-                    reshaped = np.asarray(self.physics.engine.X).reshape(
-                        (self.reservoir.mesh.n_blocks, self.physics.n_vars)
-                    )[cell_id]
+                    engine_state = np.asarray(self.physics.engine.X)
+                    engine_width = engine_state.size // self.reservoir.mesh.n_blocks
+                    reshaped = engine_state.reshape(
+                        (self.reservoir.mesh.n_blocks, engine_width)
+                    )
+                    if engine_width != dataset_width:
+                        flow_start = getattr(self.physics.engine, "P_VAR", 0)
+                        reshaped = reshaped[:, flow_start : flow_start + dataset_width]
+                    reshaped = reshaped[cell_id]
                 data_array = np.expand_dims(
                     reshaped, axis=0
                 )  # shape (1, n_cells, n_state)
@@ -1287,6 +1256,65 @@ class Output:
 
         return mass_components, mass_vapor, mass_oil, mass_water
 
+    def _property_itor_stride(self) -> int:
+        """Operator slots per cell in the property interpolator evaluated below.
+
+        ``self.n_ops`` sizes the RESERVOIR operator set, which is also what the
+        compositional physics builds its ``property_itor`` from -- but not the
+        chemistry physics, which sizes that interpolator by its own property
+        list (``n_property_itor_ops``). Striding by ``self.n_ops`` there reads
+        the wrong slots and returns numbers from unrelated operators. When
+        output-only property interpolators exist, ``set_phase_properties`` has
+        already set ``self.n_ops`` to match them.
+        """
+        if getattr(self.physics, 'output_property_itor', None):
+            return self.n_ops
+        return int(getattr(self.physics, 'n_property_itor_ops', 0) or self.n_ops)
+
+    def _secondary_property_indices(self, secondary_props: list) -> dict:
+        """Map each secondary property name onto its slot in the operator values.
+
+        Resolved against the property OPERATORS that will actually be evaluated,
+        not against ``physics.property_containers``. An operator's ``props_idx``
+        is built from whatever container it was handed, and the chemistry physics
+        (:class:`~darts.physics.chemistry.physics.ElementBasedReactiveFlow`) hands
+        its property operators a SEPARATE ``output_property_containers[region]``
+        -- so porosity, mineral saturation ratios and reaction rates never appear
+        on ``property_containers`` and could not be requested at all. Falls back
+        to the containers for a physics that exposes no usable operators (for
+        instance when they are wrapped for parallel evaluation, in which case
+        ``set_phase_properties`` has already mirrored the names onto them).
+
+        :raises KeyError: if a name is produced by no region's operators
+        """
+        operators = (
+            self.physics.output_property_operators
+            if getattr(self.physics, 'output_property_itor', None)
+            else getattr(self.physics, 'property_operators', None)
+        )
+        sources = [
+            op.props_idx
+            for op in (operators or {}).values()
+            if getattr(op, 'props_idx', None)
+        ]
+        if not sources:
+            sources = [
+                {name: j for j, name in enumerate(container.output_props)}
+                for container in self.physics.property_containers.values()
+            ]
+
+        indices = {}
+        for prop in secondary_props:
+            for source in sources:
+                if prop in source:
+                    indices[prop] = source[prop]
+                    break
+            else:
+                raise KeyError(
+                    f"Secondary property '{prop}' not found in any property container."
+                )
+        return indices
+
     def output_properties(
         self,
         sol_filepath: str = None,
@@ -1372,18 +1400,7 @@ class Output:
 
         # List of secondary properties
         secondary_props = [prop for prop in output_properties if prop not in var_names]
-        secondary_prop_idxs = {}
-        for prop in secondary_props:
-            for container in self.physics.property_containers.values():
-                if prop in container.output_props:
-                    secondary_prop_idxs[prop] = list(
-                        container.output_props.keys()
-                    ).index(prop)
-                    break
-            else:
-                raise KeyError(
-                    f"Secondary property '{prop}' not found in any property container."
-                )
+        secondary_prop_idxs = self._secondary_property_indices(secondary_props)
 
         # define property array dictionary
         property_array = {
@@ -1413,9 +1430,10 @@ class Output:
                         np.stack([X[j::n_vars] for j in range(n_vars)]).T.flatten()
                     )
 
-                values = value_vector(np.zeros(self.n_ops * nb))
+                n_prop_ops = self._property_itor_stride()
+                values = value_vector(np.zeros(n_prop_ops * nb))
                 values_numpy = np.array(values, copy=False)
-                dvalues = value_vector(np.zeros(self.n_ops * nb * n_vars))
+                dvalues = value_vector(np.zeros(n_prop_ops * nb * n_vars))
 
                 # Prefer the output-only property interpolators (built by
                 # set_phase_properties/filter_phase_props) when they exist.
@@ -1425,13 +1443,15 @@ class Output:
                     else self.physics.property_itor
                 )
                 for region, prop_itor in prop_itor_dict.items():
-                    block_idx = np.where(self.op_num == region)[0].astype(np.int32)
+                    # op_num also contains well blocks, while the state and output
+                    # buffers passed here contain reservoir blocks only.
+                    block_idx = np.where(self.op_num[:nb] == region)[0].astype(np.int32)
                     prop_itor.evaluate_with_derivatives(
                         state, index_vector(block_idx), values, dvalues
                     )
 
                     for prop_name, prop_idx in secondary_prop_idxs.items():
-                        temp = values_numpy[prop_idx :: self.n_ops]
+                        temp = values_numpy[prop_idx::n_prop_ops]
                         property_array[prop_name][k][block_idx] = temp[block_idx]
 
         return timesteps, property_array
@@ -2070,18 +2090,7 @@ class Output:
 
         # List of secondary properties
         secondary_props = [prop for prop in output_properties if prop not in var_names]
-        secondary_prop_idxs = {}
-        for prop in secondary_props:
-            for container in self.physics.property_containers.values():
-                if prop in container.output_props:
-                    secondary_prop_idxs[prop] = list(
-                        container.output_props.keys()
-                    ).index(prop)
-                    break
-            else:
-                raise KeyError(
-                    f"Secondary property '{prop}' not found in any property container."
-                )
+        secondary_prop_idxs = self._secondary_property_indices(secondary_props)
 
         # Define property array dictionary
         property_array = {
@@ -2098,9 +2107,10 @@ class Output:
                 np.stack([X[j::n_vars] for j in range(n_vars)]).T.flatten()
             )
 
-            values = value_vector(np.zeros(self.n_ops * nb))
+            n_prop_ops = self._property_itor_stride()
+            values = value_vector(np.zeros(n_prop_ops * nb))
             values_numpy = np.array(values, copy=False)
-            dvalues = value_vector(np.zeros(self.n_ops * nb * n_vars))
+            dvalues = value_vector(np.zeros(n_prop_ops * nb * n_vars))
 
             # Prefer the output-only property interpolators (built by
             # set_phase_properties/filter_phase_props) when they exist.
@@ -2116,7 +2126,7 @@ class Output:
                 )
 
                 for prop_name, prop_idx in secondary_prop_idxs.items():
-                    temp = values_numpy[prop_idx :: self.n_ops]
+                    temp = values_numpy[prop_idx::n_prop_ops]
                     property_array[prop_name][0][block_idx] = temp[block_idx]
 
         return time, property_array
@@ -2151,13 +2161,26 @@ class Output:
 
     def store_well_time_data(
         self,
-        phase_molar_rates: bool = True,
-        phase_mass_rates: bool = True,
-        phase_volumetric_rates: bool = True,
-        component_molar_rates: bool = True,
-        component_mass_rates: bool = True,
-        advective_heat_rates: bool = True,
+        phase_molar_rate: bool = True,
+        phase_mass_rate: bool = True,
+        phase_volumetric_rate: bool = True,
+        component_molar_rate: bool = True,
+        component_mass_rate: bool = True,
+        energy_rate: bool = True,
+        energy_rate_relative_to_ref_state: bool = False,
         save_output_files: bool = False,
+        ref_pressure: float = 1.01325,
+        ref_temperature: float = 288.15,
+        *,
+        production_accounting: bool = False,
+        standard_pressure: float = 1.01325,
+        standard_temperature: float = 288.15,
+        well_roles: dict[str, str] | None = None,
+        well_regions: dict[str, int] | None = None,
+        formation_volume_factors: dict[str, float] | None = None,
+        accounting_mode: str = "auto",
+        solution_gas_oil_ratio: float | None = None,
+        vaporized_oil_gas_ratio: float | None = None,
     ):
         """
         Compute and store well time data including rates and bottom-hole pressure and temperature (BHT and BHP)
@@ -2167,20 +2190,71 @@ class Output:
         1- summing up the rates of perforations
         2- calculating the rates directly at the wellhead connection
 
-        :param phase_molar_rates: Compute phase molar rates
-        :type phase_molar_rates: bool
-        :param phase_mass_rates: Compute phase mass rates
-        :type phase_mass_rates:bool
-        :param phase_volumetric_rates: Compute phase volumetric rates
-        :type phase_volumetric_rates:bool
-        :param component_molar_rates: Compute component molar rates
-        :type component_molar_rates: bool
-        :param component_mass_rates: Compute component mass rates
-        :type component_mass_rates: bool
-        :param advective_heat_rates: Compute advective heat rates for thermal scenarios
-        :type advective_heat_rates: bool
+        :param phase_molar_rate: Compute phase molar rates
+        :type phase_molar_rate: bool
+        :param phase_mass_rate: Compute phase mass rates
+        :type phase_mass_rate:bool
+        :param phase_volumetric_rate: Compute phase volumetric rates
+        :type phase_volumetric_rate:bool
+        :param component_molar_rate: Compute component molar rates
+        :type component_molar_rate: bool
+        :param component_mass_rate: Compute component mass rates
+        :type component_mass_rate: bool
+        :param energy_rate: Compute energy rates for thermal scenarios,
+            i.e., molar rate * molar enthalpy
+        :type energy_rate: bool
+        :param energy_rate_relative_to_ref_state: Compute energy rates for thermal
+            scenarios as molar rate times the enthalpy difference from the reference state.
+        :type energy_rate_relative_to_ref_state: bool
         :param save_output_files: Flag to save time_data as a .pkl and .xlsx file in the output folder
         :type save_output_files: bool
+        :param ref_pressure: Reference pressure [bar] used when
+            energy_rate_relative_to_ref_state=True, default is 1.01325 (1 atm).
+        :type ref_pressure: float
+        :param ref_temperature: Reference temperature [K] used when
+            energy_rate_relative_to_ref_state=True, default is 288.15 (15 deg C).
+        :type ref_temperature: float
+        :param production_accounting: Include standard-condition phase rates and
+            reporting inputs. Enables phase volumetric and component molar/mass
+            rates regardless of their individual flags. Constant inputs repeat
+            at every reporting time: ``initial_pore_volume`` [m3],
+            ``initial_mass_{component}`` [kg], ``initial_volume_{phase}_rc`` [m3],
+            ``molecular_weight_{component}`` [kg/kmol], ``well_{well}_role``,
+            ``standard_pressure`` [bar], and ``standard_temperature`` [K].
+            Adds ``STOIIP`` [standard m3] for an oil phase using the selected route.
+            Saves ``accounting_mode`` and supplied conversion constants as metadata.
+            Initial inventory uses the saved cellwise initial state.
+        :type production_accounting: bool
+        :param standard_pressure: Standard pressure for accounting [bar].
+        :type standard_pressure: float
+        :param standard_temperature: Standard temperature for accounting [K].
+        :type standard_temperature: float
+        :param well_roles: Optional producer/injector roles; otherwise inferred
+            from signed component rates. Required for zero-rate or reversing wells.
+        :type well_roles: dict[str, str], optional
+        :param well_regions: Optional property-container region for each well flash.
+        :type well_regions: dict[str, int], optional
+        :param formation_volume_factors: Constant FVFs [reservoir m3/standard m3]
+            keyed by the exact phase names defined in physics, e.g.
+            {"oil": 1.2, "wat": 1.01}. Required for every phase in dead-oil/black-oil
+            accounting; missing or extra keys are rejected. Used for rates and
+            STOIIP, and saved as formation_volume_factor_{phase} columns.
+            Omit for compositional accounting.
+        :type formation_volume_factors: dict[str, float], optional
+        :param accounting_mode: auto (detect known property containers),
+            compositional (standard-condition flashes), dead_oil (fixed phases),
+            or black_oil (FVFs plus dissolved gas and optional vaporized oil).
+            Compositional is the automatic route for other/custom containers;
+            use an explicit mode if the container type does not identify the fluid.
+        :type accounting_mode: str
+        :param solution_gas_oil_ratio: Nonnegative Rs [standard gas m3/stock-tank oil m3],
+            required for black-oil accounting. Producing GOR is calculated separately.
+        :type solution_gas_oil_ratio: float, optional
+        :param vaporized_oil_gas_ratio: Nonnegative Rv [stock-tank oil m3/standard gas m3]
+            for black-oil accounting; defaults to zero.
+        :type vaporized_oil_gas_ratio: float, optional
+        :return: Time-series columns, including accounting inputs when requested.
+        :rtype: dict
         """
         # Start timer for storing well time data
         self.timer.start()
@@ -2201,15 +2275,23 @@ class Output:
         # Store BHP and BHT
         self.store_bhp_bht(h5_well_data, time_data_dict)
 
+        if production_accounting:
+            phase_volumetric_rate = True
+            component_molar_rate = True
+            component_mass_rate = True
+
         # Store types of well rates in a list to be calculated
         rate_types = []
-        rate_types += ["phase_molar_rates"] if phase_molar_rates else []
-        rate_types += ["phase_mass_rates"] if phase_mass_rates else []
-        rate_types += ["phase_volumetric_rates"] if phase_volumetric_rates else []
-        rate_types += ["component_molar_rates"] if component_molar_rates else []
-        rate_types += ["component_mass_rates"] if component_mass_rates else []
+        rate_types += ["phase_molar_rate"] if phase_molar_rate else []
+        rate_types += ["phase_mass_rate"] if phase_mass_rate else []
+        rate_types += ["phase_volumetric_rate"] if phase_volumetric_rate else []
+        rate_types += ["component_molar_rate"] if component_molar_rate else []
+        rate_types += ["component_mass_rate"] if component_mass_rate else []
+        rate_types += ["energy_rate"] if energy_rate and self.thermal else []
         rate_types += (
-            ["advective_heat_rates"] if advective_heat_rates and self.thermal else []
+            ["energy_rate_relative_to_ref_state"]
+            if energy_rate_relative_to_ref_state and self.thermal
+            else []
         )
 
         for rate_type in rate_types:
@@ -2220,6 +2302,8 @@ class Output:
                 geometric_WI,
                 self.thermal,
                 rate_type,
+                ref_pressure=ref_pressure,
+                ref_temperature=ref_temperature,
             )
             # Store perforation rates
             self.store_perf_rates(time_data_dict, rates_perfs, rate_type)
@@ -2233,9 +2317,25 @@ class Output:
                 well_head_conn_trans,
                 self.thermal,
                 rate_type,
+                ref_pressure=ref_pressure,
+                ref_temperature=ref_temperature,
             )
             # Store wellhead rates
             self.store_wellhead_rates(time_data_dict, rates_wellhead, rate_type)
+
+        if production_accounting:
+            time_data_dict = _prepare_accounting_data(
+                self,
+                time_data_dict,
+                standard_pressure=standard_pressure,
+                standard_temperature=standard_temperature,
+                well_roles=well_roles,
+                well_regions=well_regions,
+                formation_volume_factors=formation_volume_factors,
+                accounting_mode=accounting_mode,
+                solution_gas_oil_ratio=solution_gas_oil_ratio,
+                vaporized_oil_gas_ratio=vaporized_oil_gas_ratio,
+            )
 
         # Export the dict
         if save_output_files:
@@ -2263,23 +2363,38 @@ class Output:
         for well in self.reservoir.wells:
             res_cell_idxs = [perf[1] for perf in well.perforations]
 
-            # Find indices of perforations in the connection list (those connections
-            # which 1. block_m is in the desired well and 2. block_p is in res_cell_idxs)
+            # Use the standard well-segment range first.
             mask = np.logical_and(
                 np.isin(block_p, res_cell_idxs),
                 np.logical_and(
-                    block_m >= well.well_head_idx, block_m <= well.well_bottom_idx
+                    block_m >= well.well_head_idx,
+                    block_m <= well.well_bottom_idx,
                 ),
             )
+            conn_idxs = np.flatnonzero(mask)
 
-            conn_idxs = np.nonzero(mask)
-            well_perf_conn_idxs[well.name] = conn_idxs[0]
-            assert well_perf_conn_idxs[well.name].size == len(
-                well.perforations
-            ) and np.all(
-                block_m[well_perf_conn_idxs[well.name]]
-                > self.reservoir.mesh.n_res_blocks
+            # MPFA mechanics wells can leave well_bottom_idx undefined
+            # and store both connection directions. For those simple EPM wells,
+            # each perforation connects directly from well_body_idx.
+            standard_lookup_ok = conn_idxs.size == len(well.perforations) and np.all(
+                block_m[conn_idxs] >= self.reservoir.mesh.n_res_blocks
             )
+            if not standard_lookup_ok:
+                fallback_conn_idxs = []
+                for perf in well.perforations:
+                    matches = np.flatnonzero(
+                        (block_m == well.well_body_idx) & (block_p == perf[1])
+                    )
+                    if matches.size != 1:
+                        raise RuntimeError(
+                            f"Expected one perforation connection for well "
+                            f"{well.name!r} and reservoir cell {perf[1]}, "
+                            f"found {matches.size}"
+                        )
+                    fallback_conn_idxs.append(int(matches[0]))
+                conn_idxs = np.asarray(fallback_conn_idxs, dtype=np.intp)
+
+            well_perf_conn_idxs[well.name] = conn_idxs
 
             # Find idx of well_head-well_body connection in the connection list
             wh_conn_idx = np.where(
@@ -2342,10 +2457,10 @@ class Output:
                         time_data_dict[
                             f'{tag}_{rate_type.split("_")[1]}_rate_{pc.components_name[c_idx]}'
                         ] = arr
-                elif rate_type.startswith("advective_heat_"):
+                elif rate_type in ENERGY_RATE_TYPES:
                     for phase_idx, phase_name in enumerate(pc.phases_name):
                         arr = rates_perfs[:, total_perf_idx, phase_idx]
-                        time_data_dict[f"{tag}_advective_heat_rate_{phase_name}"] = arr
+                        time_data_dict[f"{tag}_{rate_type}_{phase_name}"] = arr
                 total_perf_idx += 1
 
     def store_perf_rate_sums(
@@ -2391,15 +2506,15 @@ class Output:
                         f'{tag}_{rate_type.split("_")[1]}_rate_{pc.components_name[c_idx]}_by_sum_perfs'
                     ] = total
                 total_perf_idx += len(well.perforations)
-            elif rate_type.startswith("advective_heat_"):
+            elif rate_type in ENERGY_RATE_TYPES:
                 for phase_idx, phase_name in enumerate(pc.phases_name):
                     total = sum(
                         rates_perfs[:, total_perf_idx + j, phase_idx]
                         for j in range(len(well.perforations))
                     )
-                    time_data_dict[
-                        f"{tag}_advective_heat_rate_{phase_name}_by_sum_perfs"
-                    ] = total
+                    time_data_dict[f"{tag}_{rate_type}_{phase_name}_by_sum_perfs"] = (
+                        total
+                    )
                 total_perf_idx += len(well.perforations)
 
     def store_wellhead_rates(
@@ -2432,11 +2547,11 @@ class Output:
                     time_data_dict[
                         f'{tag}_{rate_type.split("_")[1]}_rate_{c_name}_at_wh'
                     ] = arr
-            elif rate_type.startswith("advective_heat_"):
+            elif rate_type in ENERGY_RATE_TYPES:
                 for phase_idx, phase_name in enumerate(pc.phases_name):
-                    time_data_dict[f"{tag}_advective_heat_rate_{phase_name}_at_wh"] = (
-                        wh_rates[:, well_idx, phase_idx]
-                    )
+                    time_data_dict[f"{tag}_{rate_type}_{phase_name}_at_wh"] = wh_rates[
+                        :, well_idx, phase_idx
+                    ]
 
     def store_bhp_bht(self, h5_well_data: dict, time_data_dict: dict):
         """
@@ -2503,6 +2618,48 @@ class Output:
             "Reservoir operators must expose GRAV_OP/PC_OP for rate calculation."
         )
 
+    def _calc_ref_enthalpies(
+        self,
+        phase_flux_ops: np.ndarray,
+        molar_ops: np.ndarray,
+        ref_pressure: float,
+        ref_temperature: float,
+    ) -> np.ndarray:
+        """
+        Calculate the enthalpy of the phase at reference pressure and temperature.
+
+        :param phase_flux_ops: Upwinded component flux operators, shaped
+            (batch, phases, fluid components), proportional to phase mole fractions.
+        :param molar_ops: Upwind phase molar-flow coefficients.
+        :param ref_pressure: Reference pressure [bar].
+        :type ref_pressure: float
+        :param ref_temperature: Reference temperature [K].
+        :type ref_temperature: float
+        :return: Reference enthalpies [kJ/kmol].
+        :rtype: np.ndarray
+        """
+        pc = self.physics.property_containers[0]
+        enthalpies = np.zeros_like(molar_ops)
+        reference_cache = {}
+        for row, phase in np.argwhere(molar_ops):
+            components = phase_flux_ops[row, phase]
+            total = components.sum()
+            if not np.isfinite(total) or total <= 0:
+                raise ValueError("The phase has invalid component flux operators")
+            composition = components / total
+            key = tuple(composition)
+            if key not in reference_cache:
+                # A PT state of the phase's composition, with no solids.
+                reference_state = np.zeros(pc.nc + 1)
+                reference_state[0] = ref_pressure
+                full_composition = np.zeros(pc.nc)
+                full_composition[: pc.nc_fl] = composition
+                reference_state[1 : pc.nc] = full_composition[:-1]
+                reference_state[pc.nc] = ref_temperature
+                reference_cache[key] = pc.compute_total_enthalpy(reference_state)
+            enthalpies[row, phase] = reference_cache[key]
+        return enthalpies
+
     def calc_rates_at_conns(
         self,
         h5_well_data: dict,
@@ -2510,13 +2667,16 @@ class Output:
         trans: np.ndarray,
         thermal: bool,
         rate_type: str,
+        ref_pressure: float = 1.01325,
+        ref_temperature: float = 288.15,
     ):
         """
         Calculate different types of rates at perforations or wellhead connections of wells.
         This function is used in the method store_well_time_data of the current class.
 
         To calculate connection rates, gravity is included, while capillary pressure is ignored in this
-        postprocessing calculation.
+        postprocessing calculation. Operator evaluation uses bounded time batches;
+        the returned array still contains every saved reporting time.
 
         :param h5_well_data: Well data stored in the HDF5 file
         :type h5_well_data: dict
@@ -2528,6 +2688,12 @@ class Output:
         :type thermal: bool
         :param rate_type: Type of well rate to calculate
         :type rate_type: str
+        :param ref_pressure: Reference pressure [bar] used when rate_type is
+            "energy_rate_relative_to_ref_state", default is 1.01325 (1 atm).
+        :type ref_pressure: float
+        :param ref_temperature: Reference temperature [K] used when rate_type is
+            "energy_rate_relative_to_ref_state", default is 288.15 (15 deg C).
+        :type ref_temperature: float
         """
         # Evaluate position of block_m, block_p in stored data for every connection
         block_m = h5_well_data["static"]["block_m"]
@@ -2550,28 +2716,31 @@ class Output:
         p_idx = h5_well_data["dynamic"]["variable_names"].index("pressure")
         if thermal:
             if physics.state_spec == physics.StateSpecification.PT:
-                t_idx = h5_well_data["dynamic"]["variable_names"].index("temperature")
+                thermal_variable = "temperature"
             elif physics.state_spec == physics.StateSpecification.PH:
-                t_idx = h5_well_data["dynamic"]["variable_names"].index("enthalpy")
+                thermal_variable = "enthalpy"
             else:
                 raise Exception(
                     "Neither temperature nor enthalpy exists in the list of variables!"
                 )
-        elif not thermal and rate_type == "advective_heat_rates":
+            if thermal_variable not in h5_well_data["dynamic"]["variable_names"]:
+                raise ValueError(f"Missing thermal variable: {thermal_variable}")
+        elif not thermal and rate_type in ENERGY_RATE_TYPES:
             raise Exception(
                 "The model is isothermal, so advective heat rate cannot be calculated for it!"
             )
 
-        # This adds a new axis, turning a 1D array into a 2D column vector
-        time_idx = np.arange(n_ts)[:, None]
-
-        batch_size = n_ts * n_conns
         # Use the actual interpolator size because fallback interpolators can pad the logical well ctrl operators.
         n_well_ctrl_ops = getattr(
             physics, "n_well_ctrl_itor_ops", physics.well_ctrl_operators.n_ops
         )
         n_reservoir_ops = physics.reservoir_operators[0].n_ops
+        # Mechanics engines store displacement unknowns in addition to the
+        # flow variables consumed by the property interpolators. Use the
+        # engine width to identify that stored layout, but keep n_vars as the
+        # flow-state width used below for interpolation.
         n_vars = physics.n_vars
+        engine_n_vars = physics.engine.get_n_vars()
         # The reservoir / well-control interpolators consume the full OBL state
         # [primary | history] (n_state axes), but the well H5 stores only the primary
         # Newton state (n_vars-wide). Pad the missing history columns with each field's
@@ -2586,244 +2755,226 @@ class Output:
             [h.default for h in physics.history.fields],
             dtype=float,
         )
-        block_idx = index_vector(np.arange(batch_size).astype(np.int32))
-
-        states_m = h5_well_data["dynamic"]["X"][time_idx, cell_m]
-        states_p = h5_well_data["dynamic"]["X"][time_idx, cell_p]
-
-        # State clipping to the OBL window has been removed — adaptive interpolators
-        # cache cells on demand wherever the solver lands.
-
-        states_m_2d = states_m.reshape(batch_size, n_vars)
-        states_p_2d = states_p.reshape(batch_size, n_vars)
-        if n_state > n_vars:
-            history_pad = np.tile(history_defaults, (batch_size, 1))
-            states_m_2d = np.concatenate([states_m_2d, history_pad], axis=1)
-            states_p_2d = np.concatenate([states_p_2d, history_pad], axis=1)
+        n_rate_columns = pc.nph
+        if rate_type in ["component_molar_rate", "component_mass_rate"]:
+            n_rate_columns *= pc.nc_fl
+        rates = np.empty((n_ts, n_conns, n_rate_columns))
+        if n_conns == 0:
+            return rates
 
         def evaluate_ops(states_2d, n_ops, evaluator):
-            values = value_vector(np.zeros(batch_size * n_ops))
-            dvalues = value_vector(np.zeros((batch_size * n_ops) * n_state))
+            n_points = len(states_2d)
+            block_idx = index_vector(np.arange(n_points, dtype=np.int32))
+            values = value_vector(np.zeros(n_points * n_ops))
+            dvalues = value_vector(np.zeros((n_points * n_ops) * n_state))
             evaluator.evaluate_with_derivatives(
-                value_vector(states_2d.ravel()), block_idx, values, dvalues
+                value_vector(np.asarray(states_2d, dtype=np.float64).ravel()),
+                block_idx,
+                values,
+                dvalues,
             )
-            return np.asarray(values).reshape(batch_size, n_ops)
+            return np.asarray(values).reshape(n_points, n_ops)
 
-        reservoir_ops_m = evaluate_ops(
-            states_m_2d, n_reservoir_ops, physics.acc_flux_itor[0]
-        )
-        reservoir_ops_p = evaluate_ops(
-            states_p_2d, n_reservoir_ops, physics.acc_flux_itor[0]
-        )
+        # Bound state/operator/derivative buffers while retaining all reporting times.
+        times_per_batch = max(1, 4096 // n_conns)
+        for first in range(0, n_ts, times_per_batch):
+            stop = min(first + times_per_batch, n_ts)
+            n_batch_ts = stop - first
+            time_idx = np.arange(first, stop)[:, None]
+            batch_size = n_batch_ts * n_conns
 
-        p = h5_well_data["dynamic"]["X"][:, :, p_idx]
-        dp = p[:, cell_p] - p[:, cell_m]
-
-        reservoir_operator = physics.reservoir_operators[0]
-        grav_m, _ = self.get_gravity_and_capillary_pressure_ops(
-            physics, reservoir_operator, reservoir_ops_m
-        )
-        grav_p, _ = self.get_gravity_and_capillary_pressure_ops(
-            physics, reservoir_operator, reservoir_ops_p
-        )
-        grav_m = grav_m.reshape(n_ts, n_conns, pc.nph)
-        grav_p = grav_p.reshape(n_ts, n_conns, pc.nph)
-
-        grav_coef = h5_well_data["static"]["grav_coef"]
-        grav_coef = np.asarray(grav_coef)[conn_idxs][None, :, None]
-
-        phase_p_diff = dp[:, :, None] + 0.5 * (grav_m + grav_p) * grav_coef
-        upwind_m = phase_p_diff.reshape(batch_size, pc.nph) < 0
-
-        if rate_type in [
-            "phase_molar_rates",
-            "phase_mass_rates",
-            "phase_volumetric_rates",
-            "advective_heat_rates",
-        ]:
-            well_ops_m = evaluate_ops(
-                states_m_2d, n_well_ctrl_ops, physics.well_ctrl_itor
-            )
-            well_ops_p = evaluate_ops(
-                states_p_2d, n_well_ctrl_ops, physics.well_ctrl_itor
-            )
-        elif rate_type not in ["component_molar_rates", "component_mass_rates"]:
-            raise Exception(
-                "The rate type is not entered correctly or is not supported!"
-            )
-
-        if rate_type == "phase_molar_rates":
-            start = int(well_control_iface.MOLAR_RATE) * pc.nph
-            ops = np.where(
-                upwind_m,
-                well_ops_m[:, start : start + pc.nph],
-                well_ops_p[:, start : start + pc.nph],
-            )
-        elif rate_type == "phase_mass_rates":
-            start = int(well_control_iface.MASS_RATE) * pc.nph
-            ops = np.where(
-                upwind_m,
-                well_ops_m[:, start : start + pc.nph],
-                well_ops_p[:, start : start + pc.nph],
-            )
-        elif rate_type == "phase_volumetric_rates":
-            op_start = int(well_control_iface.VOLUMETRIC_RATE) * pc.nph
-            ops = np.where(
-                upwind_m,
-                well_ops_m[:, op_start : op_start + pc.nph],
-                well_ops_p[:, op_start : op_start + pc.nph],
-            )
-        elif rate_type == "component_molar_rates":
-            op_start = reservoir_operator.FLUX_OP
-            flux_ops_m = reservoir_ops_m[:, op_start : op_start + ne * pc.nph]
-            flux_ops_p = reservoir_ops_p[:, op_start : op_start + ne * pc.nph]
-            flux_ops_m = flux_ops_m.reshape(batch_size, pc.nph, ne)
-            flux_ops_p = flux_ops_p.reshape(batch_size, pc.nph, ne)
-            flux_ops = np.where(upwind_m[:, :, None], flux_ops_m, flux_ops_p)
-
-            op_start = reservoir_operator.LAMBDA_OP
-            lambda_op_m = reservoir_ops_m[:, op_start : op_start + pc.nph]
-            lambda_op_p = reservoir_ops_p[:, op_start : op_start + pc.nph]
-            lambda_op = np.where(upwind_m, lambda_op_m, lambda_op_p)
-            lambda_op = lambda_op[:, :, np.newaxis]
-
-            molar_ops = flux_ops[:, :, : pc.nc_fl] * lambda_op
-            molar_ops = molar_ops.reshape(batch_size, pc.nph * pc.nc_fl)
-
-            ops = molar_ops
-        elif rate_type == "component_mass_rates":
-            op_start = reservoir_operator.FLUX_OP
-            flux_ops_m = reservoir_ops_m[:, op_start : op_start + ne * pc.nph]
-            flux_ops_p = reservoir_ops_p[:, op_start : op_start + ne * pc.nph]
-            flux_ops_m = flux_ops_m.reshape(batch_size, pc.nph, ne)
-            flux_ops_p = flux_ops_p.reshape(batch_size, pc.nph, ne)
-            flux_ops = np.where(upwind_m[:, :, None], flux_ops_m, flux_ops_p)
-
-            op_start = reservoir_operator.LAMBDA_OP
-            lambda_op_m = reservoir_ops_m[:, op_start : op_start + pc.nph]
-            lambda_op_p = reservoir_ops_p[:, op_start : op_start + pc.nph]
-            lambda_op = np.where(upwind_m, lambda_op_m, lambda_op_p)
-            lambda_op = lambda_op[:, :, np.newaxis]
-
-            molar_ops = flux_ops[:, :, : pc.nc_fl] * lambda_op
-            molar_ops = molar_ops.reshape(batch_size, pc.nph * pc.nc_fl)
-
-            mw = np.array(pc.Mw[: pc.nc_fl])
-            mw_tiled = np.tile(mw, pc.nph)
-            ops = molar_ops * mw_tiled
-        elif rate_type == "advective_heat_rates":
-            op_start = int(well_control_iface.ADVECTIVE_HEAT_RATE) * pc.nph
-            ops = np.where(
-                upwind_m,
-                well_ops_m[:, op_start : op_start + pc.nph],
-                well_ops_p[:, op_start : op_start + pc.nph],
-            )
-
-            # Calculate dead operators at standard surface conditions
-            p_dead = 1.01325  # Dead pressure (1 atm)
-            T_dead = 273.15 + 15  # Dead temperature (15 deg C)
-            # The legacy PT-window bounds check was removed — adaptive interpolators
-            # cache the dead state on demand wherever it falls in state space.
-
-            states_m_dead = states_m_2d.copy()
-            states_p_dead = states_p_2d.copy()
-            states_m_dead[:, p_idx] = p_dead
-            states_p_dead[:, p_idx] = p_dead
-            states_m_dead[:, t_idx] = T_dead
-            states_p_dead[:, t_idx] = T_dead
-
-            # Calculate heat operators at the dead state (1 atm and 15 deg C)
-            if physics.state_spec == physics.StateSpecification.PT:
-                values_dead_m = evaluate_ops(
-                    states_m_dead, n_well_ctrl_ops, physics.well_ctrl_itor
+            states_m = h5_well_data["dynamic"]["X"][time_idx, cell_m]
+            states_p = h5_well_data["dynamic"]["X"][time_idx, cell_p]
+            if states_m.shape[-1] == engine_n_vars and engine_n_vars != n_vars:
+                # Mechanics engines also store displacement unknowns. Select the
+                # contiguous flow state consumed by the property interpolators.
+                flow_start = getattr(physics.engine, "P_VAR", 0)
+                flow_vars = slice(flow_start, flow_start + n_vars)
+                states_m = states_m[..., flow_vars]
+                states_p = states_p[..., flow_vars]
+            elif states_m.shape[-1] != n_vars:
+                raise ValueError(
+                    f'Well-state width {states_m.shape[-1]} matches neither the '
+                    f'engine width {engine_n_vars} nor flow width {n_vars}'
                 )
-                values_dead_p = evaluate_ops(
-                    states_p_dead, n_well_ctrl_ops, physics.well_ctrl_itor
+
+            # State clipping to the OBL window has been removed — adaptive interpolators
+            # cache cells on demand wherever the solver lands.
+
+            states_m_2d = states_m.reshape(batch_size, n_vars)
+            states_p_2d = states_p.reshape(batch_size, n_vars)
+            if n_state > n_vars:
+                history_pad = np.tile(history_defaults, (batch_size, 1))
+                states_m_2d = np.concatenate([states_m_2d, history_pad], axis=1)
+                states_p_2d = np.concatenate([states_p_2d, history_pad], axis=1)
+
+            reservoir_ops_m = evaluate_ops(
+                states_m_2d, n_reservoir_ops, physics.acc_flux_itor[0]
+            )
+            reservoir_ops_p = evaluate_ops(
+                states_p_2d, n_reservoir_ops, physics.acc_flux_itor[0]
+            )
+
+            p = h5_well_data["dynamic"]["X"][first:stop, :, p_idx]
+            dp = p[:, cell_p] - p[:, cell_m]
+
+            reservoir_operator = physics.reservoir_operators[0]
+            grav_m, _ = self.get_gravity_and_capillary_pressure_ops(
+                physics, reservoir_operator, reservoir_ops_m
+            )
+            grav_p, _ = self.get_gravity_and_capillary_pressure_ops(
+                physics, reservoir_operator, reservoir_ops_p
+            )
+            grav_m = grav_m.reshape(n_batch_ts, n_conns, pc.nph)
+            grav_p = grav_p.reshape(n_batch_ts, n_conns, pc.nph)
+
+            grav_coef = h5_well_data["static"]["grav_coef"]
+            grav_coef = np.asarray(grav_coef)[conn_idxs][None, :, None]
+
+            phase_p_diff = dp[:, :, None] + 0.5 * (grav_m + grav_p) * grav_coef
+            upwind_m = phase_p_diff.reshape(batch_size, pc.nph) < 0
+
+            if rate_type in [
+                "phase_molar_rate",
+                "phase_mass_rate",
+                "phase_volumetric_rate",
+                *ENERGY_RATE_TYPES,
+            ]:
+                well_ops_m = evaluate_ops(
+                    states_m_2d, n_well_ctrl_ops, physics.well_ctrl_itor
                 )
-                op_start = int(well_control_iface.ADVECTIVE_HEAT_RATE) * pc.nph
-                ops_dead = np.where(
+                well_ops_p = evaluate_ops(
+                    states_p_2d, n_well_ctrl_ops, physics.well_ctrl_itor
+                )
+            elif rate_type not in ["component_molar_rate", "component_mass_rate"]:
+                raise Exception(
+                    "The rate type is not entered correctly or is not supported!"
+                )
+
+            if rate_type == "phase_molar_rate":
+                start = int(well_control_iface.MOLAR_RATE) * pc.nph
+                ops = np.where(
                     upwind_m,
-                    values_dead_m[:, op_start : op_start + pc.nph],
-                    values_dead_p[:, op_start : op_start + pc.nph],
+                    well_ops_m[:, start : start + pc.nph],
+                    well_ops_p[:, start : start + pc.nph],
                 )
-            elif physics.state_spec == physics.StateSpecification.PH:
-                # Calculate enthalpy for the dead state with temperature as the thermal variable
-                n_thermal_var_op = physics.thermal_var_operator.n_ops
-
-                enthalpies_dead_m = value_vector(
-                    np.zeros(batch_size * n_thermal_var_op)
-                )
-                denthalpies_dead_m = value_vector(
-                    np.zeros((batch_size * n_thermal_var_op) * n_vars)
-                )
-                physics.thermal_var_itor.evaluate_with_derivatives(
-                    value_vector(states_m_dead.ravel()),
-                    block_idx,
-                    enthalpies_dead_m,
-                    denthalpies_dead_m,
-                )
-                enthalpies_dead_p = value_vector(
-                    np.zeros(batch_size * n_thermal_var_op)
-                )
-                denthalpies_dead_p = value_vector(
-                    np.zeros((batch_size * n_thermal_var_op) * n_vars)
-                )
-                physics.thermal_var_itor.evaluate_with_derivatives(
-                    value_vector(states_p_dead.ravel()),
-                    block_idx,
-                    enthalpies_dead_p,
-                    denthalpies_dead_p,
-                )
-
-                # Update the dead state array (containing temperatures) with calculated enthalpies
-                states_m_dead[:, t_idx] = np.asarray(enthalpies_dead_m)
-                states_p_dead[:, t_idx] = np.asarray(enthalpies_dead_p)
-
-                # Now pass the dead state array with enthalpies to the well control interpolator
-                values_dead_m = evaluate_ops(
-                    states_m_dead, n_well_ctrl_ops, physics.well_ctrl_itor
-                )
-                values_dead_p = evaluate_ops(
-                    states_p_dead, n_well_ctrl_ops, physics.well_ctrl_itor
-                )
-                op_start = int(well_control_iface.ADVECTIVE_HEAT_RATE) * pc.nph
-                ops_dead = np.where(
+            elif rate_type == "phase_mass_rate":
+                start = int(well_control_iface.MASS_RATE) * pc.nph
+                ops = np.where(
                     upwind_m,
-                    values_dead_m[:, op_start : op_start + pc.nph],
-                    values_dead_p[:, op_start : op_start + pc.nph],
+                    well_ops_m[:, start : start + pc.nph],
+                    well_ops_p[:, start : start + pc.nph],
+                )
+            elif rate_type == "phase_volumetric_rate":
+                op_start = int(well_control_iface.VOLUMETRIC_RATE) * pc.nph
+                ops = np.where(
+                    upwind_m,
+                    well_ops_m[:, op_start : op_start + pc.nph],
+                    well_ops_p[:, op_start : op_start + pc.nph],
+                )
+            elif rate_type == "component_molar_rate":
+                op_start = reservoir_operator.FLUX_OP
+                flux_ops_m = reservoir_ops_m[:, op_start : op_start + ne * pc.nph]
+                flux_ops_p = reservoir_ops_p[:, op_start : op_start + ne * pc.nph]
+                flux_ops_m = flux_ops_m.reshape(batch_size, pc.nph, ne)
+                flux_ops_p = flux_ops_p.reshape(batch_size, pc.nph, ne)
+                flux_ops = np.where(upwind_m[:, :, None], flux_ops_m, flux_ops_p)
+
+                op_start = reservoir_operator.LAMBDA_OP
+                lambda_op_m = reservoir_ops_m[:, op_start : op_start + pc.nph]
+                lambda_op_p = reservoir_ops_p[:, op_start : op_start + pc.nph]
+                lambda_op = np.where(upwind_m, lambda_op_m, lambda_op_p)
+                lambda_op = lambda_op[:, :, np.newaxis]
+
+                molar_ops = flux_ops[:, :, : pc.nc_fl] * lambda_op
+                molar_ops = molar_ops.reshape(batch_size, pc.nph * pc.nc_fl)
+
+                ops = molar_ops
+            elif rate_type == "component_mass_rate":
+                op_start = reservoir_operator.FLUX_OP
+                flux_ops_m = reservoir_ops_m[:, op_start : op_start + ne * pc.nph]
+                flux_ops_p = reservoir_ops_p[:, op_start : op_start + ne * pc.nph]
+                flux_ops_m = flux_ops_m.reshape(batch_size, pc.nph, ne)
+                flux_ops_p = flux_ops_p.reshape(batch_size, pc.nph, ne)
+                flux_ops = np.where(upwind_m[:, :, None], flux_ops_m, flux_ops_p)
+
+                op_start = reservoir_operator.LAMBDA_OP
+                lambda_op_m = reservoir_ops_m[:, op_start : op_start + pc.nph]
+                lambda_op_p = reservoir_ops_p[:, op_start : op_start + pc.nph]
+                lambda_op = np.where(upwind_m, lambda_op_m, lambda_op_p)
+                lambda_op = lambda_op[:, :, np.newaxis]
+
+                molar_ops = flux_ops[:, :, : pc.nc_fl] * lambda_op
+                molar_ops = molar_ops.reshape(batch_size, pc.nph * pc.nc_fl)
+
+                mw = np.array(pc.Mw[: pc.nc_fl])
+                mw_tiled = np.tile(mw, pc.nph)
+                ops = molar_ops * mw_tiled
+            elif rate_type in ENERGY_RATE_TYPES:
+                op_start = int(well_control_iface.ADVECTIVE_HEAT_RATE) * pc.nph
+                ops = np.where(
+                    upwind_m,
+                    well_ops_m[:, op_start : op_start + pc.nph],
+                    well_ops_p[:, op_start : op_start + pc.nph],
                 )
 
-            ops = ops - ops_dead
+                if rate_type == "energy_rate_relative_to_ref_state":
+                    molar_rate_start = int(well_control_iface.MOLAR_RATE) * pc.nph
+                    molar_ops = np.where(
+                        upwind_m,
+                        well_ops_m[:, molar_rate_start : molar_rate_start + pc.nph],
+                        well_ops_p[:, molar_rate_start : molar_rate_start + pc.nph],
+                    )
 
-        # Reshape arrays
-        if rate_type in [
-            "phase_molar_rates",
-            "phase_mass_rates",
-            "phase_volumetric_rates",
-        ]:
-            ops_reshaped = ops.reshape(n_ts, n_conns, pc.nph)
-        elif rate_type in ["component_molar_rates", "component_mass_rates"]:
-            ops_reshaped = ops.reshape(n_ts, n_conns, -1)
-        elif rate_type == "advective_heat_rates":
-            ops_reshaped = ops.reshape(n_ts, n_conns, pc.nph)
+                    # Get flux operators to get phase composition from them later in _calc_ref_enthalpies
+                    flux_start = reservoir_operator.FLUX_OP
+                    flux_ops_m = reservoir_ops_m[
+                        :, flux_start : flux_start + ne * pc.nph
+                    ].reshape(batch_size, pc.nph, ne)
+                    flux_ops_p = reservoir_ops_p[
+                        :, flux_start : flux_start + ne * pc.nph
+                    ].reshape(batch_size, pc.nph, ne)
+                    phase_flux_ops = np.where(
+                        upwind_m[:, :, None], flux_ops_m, flux_ops_p
+                    )
+                    ref_enthalpies = self._calc_ref_enthalpies(
+                        phase_flux_ops[:, :, : pc.nc_fl],
+                        molar_ops,
+                        ref_pressure=ref_pressure,
+                        ref_temperature=ref_temperature,
+                    )
+                    ops = ops - molar_ops * ref_enthalpies
 
-        tran = trans[None, :, None]
-        if rate_type in ["component_molar_rates", "component_mass_rates"]:
-            pressure_term = np.repeat(phase_p_diff, pc.nc_fl, axis=2)
-        else:
-            pressure_term = phase_p_diff
-        rates = -ops_reshaped * tran * pressure_term
+            # Reshape arrays
+            if rate_type in [
+                "phase_molar_rate",
+                "phase_mass_rate",
+                "phase_volumetric_rate",
+            ]:
+                ops_reshaped = ops.reshape(n_batch_ts, n_conns, pc.nph)
+            elif rate_type in ["component_molar_rate", "component_mass_rate"]:
+                ops_reshaped = ops.reshape(n_batch_ts, n_conns, -1)
+            elif rate_type in ENERGY_RATE_TYPES:
+                ops_reshaped = ops.reshape(n_batch_ts, n_conns, pc.nph)
+
+            tran = trans[None, :, None]
+            if rate_type in ["component_molar_rate", "component_mass_rate"]:
+                pressure_term = np.repeat(phase_p_diff, pc.nc_fl, axis=2)
+            else:
+                pressure_term = phase_p_diff
+            rates[first:stop] = -ops_reshaped * tran * pressure_term
 
         return rates
 
     def plot_well_time_data(
         self,
-        phase_molar_rates: bool = True,
-        phase_mass_rates: bool = True,
-        phase_volumetric_rates: bool = True,
-        component_molar_rates: bool = True,
-        component_mass_rates: bool = True,
-        advective_heat_rates: bool = True,
+        phase_molar_rate: bool = True,
+        phase_mass_rate: bool = True,
+        phase_volumetric_rate: bool = True,
+        component_molar_rate: bool = True,
+        component_mass_rate: bool = True,
+        energy_rate: bool = True,
+        energy_rate_relative_to_ref_state: bool = False,
     ):
         """
         Plot well time data.
@@ -2832,18 +2983,21 @@ class Output:
         always included in the plots. Additional well rate categories can
         be enabled or disabled using the corresponding boolean input arguments.
 
-        :param phase_molar_rates: Plot phase molar rates, default is True
-        :type phase_molar_rates: bool
-        :param phase_mass_rates: Plot phase mass rates, default is True
-        :type phase_mass_rates:bool
-        :param phase_volumetric_rates: Plot phase volumetric rates, default is True
-        :type phase_volumetric_rates:bool
-        :param component_molar_rates: Plot component molar rates, default is True
-        :type component_molar_rates: bool
-        :param component_mass_rates: Plot component mass rates, default is True
-        :type component_mass_rates: bool
-        :param advective_heat_rates: Plot advective heat rates for thermal scenarios, default is True
-        :type advective_heat_rates: bool
+        :param phase_molar_rate: Plot phase molar rates, default is True
+        :type phase_molar_rate: bool
+        :param phase_mass_rate: Plot phase mass rates, default is True
+        :type phase_mass_rate:bool
+        :param phase_volumetric_rate: Plot phase volumetric rates, default is True
+        :type phase_volumetric_rate:bool
+        :param component_molar_rate: Plot component molar rates, default is True
+        :type component_molar_rate: bool
+        :param component_mass_rate: Plot component mass rates, default is True
+        :type component_mass_rate: bool
+        :param energy_rate: Plot energy rates for thermal scenarios, default is True
+        :type energy_rate: bool
+        :param energy_rate_relative_to_ref_state: Plot energy rates relative to the
+            reference state for thermal scenarios, default is False
+        :type energy_rate_relative_to_ref_state: bool
         """
         main_dir = os.path.join(self.output_folder, "figures/well_time_plots")
 
@@ -2859,20 +3013,22 @@ class Output:
 
         # Store types of well rates in a list to be plotted
         rate_types = []
-        rate_types += ["phase_molar_rates"] if phase_molar_rates else []
-        rate_types += ["phase_mass_rates"] if phase_mass_rates else []
-        rate_types += ["phase_volumetric_rates"] if phase_volumetric_rates else []
-        rate_types += ["component_molar_rates"] if component_molar_rates else []
-        rate_types += ["component_mass_rates"] if component_mass_rates else []
+        rate_types += ["phase_molar_rate"] if phase_molar_rate else []
+        rate_types += ["phase_mass_rate"] if phase_mass_rate else []
+        rate_types += ["phase_volumetric_rate"] if phase_volumetric_rate else []
+        rate_types += ["component_molar_rate"] if component_molar_rate else []
+        rate_types += ["component_mass_rate"] if component_mass_rate else []
+        rate_types += ["energy_rate"] if energy_rate and self.thermal else []
         rate_types += (
-            ["advective_heat_rates"] if advective_heat_rates and self.thermal else []
+            ["energy_rate_relative_to_ref_state"]
+            if energy_rate_relative_to_ref_state and self.thermal
+            else []
         )
 
         self.unit_dict = {
             "molar": "kmol/day",
             "mass": "kg/day",
             "volumetric": "m^3/day",
-            "heat": "kJ/day",
         }
 
         for rtype in rate_types:
@@ -2964,6 +3120,16 @@ class Output:
         pc = self.physics.property_containers[0]
         keys = []
         tag = f"well_{well_name}_perf_{perf_idx}_"
+        if rtype in ENERGY_RATE_TYPES:
+            label = rtype.replace("_", " ")
+            for phase_name in pc.phases_name:
+                keys.append(
+                    (
+                        f"{tag}{rtype}_{phase_name}",
+                        f"{phase_name} {label} [kJ/day]",
+                    )
+                )
+            return keys
         rate_type = rtype.split("_")[1]
         unit = self.unit_dict[rate_type]
         if rtype.startswith("phase_"):
@@ -2975,11 +3141,6 @@ class Output:
             for component_name in pc.components_name:
                 key = f"{tag}{rate_type}_rate_{component_name}"
                 ylabel = f"{component_name} {rate_type} rate [{unit}]"
-                keys.append((key, ylabel))
-        elif rtype.startswith("advective_heat_"):
-            for phase_name in pc.phases_name:
-                key = f"{tag}advective_heat_rate_{phase_name}"
-                ylabel = f"{phase_name} advective {rate_type} rate [{unit}]"
                 keys.append((key, ylabel))
         return keys
 
@@ -2996,6 +3157,22 @@ class Output:
         pc = self.physics.property_containers[0]
         keys = []
         base = f"well_{well_name}_"
+        if rtype in ENERGY_RATE_TYPES:
+            label = rtype.replace("_", " ")
+            for phase_name in pc.phases_name:
+                keys.extend(
+                    [
+                        (
+                            f"{base}{rtype}_{phase_name}_by_sum_perfs",
+                            f"{phase_name} {label} [kJ/day]",
+                        ),
+                        (
+                            f"{base}{rtype}_{phase_name}_at_wh",
+                            f"{phase_name} {label} [kJ/day]",
+                        ),
+                    ]
+                )
+            return keys
         rate_type = rtype.split("_")[1]
         unit = self.unit_dict[rate_type]
         if rtype.startswith("phase_"):
@@ -3023,20 +3200,6 @@ class Output:
                         (
                             f"{base}{rate_type}_rate_{component_name}_at_wh",
                             f"{component_name} {rate_type} rate [{unit}]",
-                        ),
-                    ]
-                )
-        elif rtype.startswith("advective_heat_"):
-            for phase_name in pc.phases_name:
-                keys.extend(
-                    [
-                        (
-                            f"{base}advective_heat_rate_{phase_name}_by_sum_perfs",
-                            f"{phase_name} advective {rate_type} rate [{unit}]",
-                        ),
-                        (
-                            f"{base}advective_heat_rate_{phase_name}_at_wh",
-                            f"{phase_name} advective {rate_type} rate [{unit}]",
                         ),
                     ]
                 )
