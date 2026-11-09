@@ -1124,6 +1124,7 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
   weno_geometry_fallback_count += weno_geometry_fallback_local;
   weno_bound_fallback_count += weno_bound_fallback_local;
 #endif
+  CFL_max *= dt;  // the rates above are per unit time: the Courant number of the step length
 
   for (ms_well *w : wells)
   {
