@@ -41,7 +41,7 @@ def main():
     for index, target in enumerate(report_times, start=1):
         elapsed = model.physics.engine.t
         if elapsed >= 30.0:
-            maximum_step = 12 / 24
+            maximum_step = 1
         elif elapsed >= 1.0:
             maximum_step = 4 / 24
         elif elapsed >= 1 / 24:
@@ -54,6 +54,7 @@ def main():
             raise RuntimeError(f'Simulation stopped before report time {target} day')
         write_output(index)
     print(f'Completed {model.ts_control.runtime:g} days.')
+    model.print_timers()
 
 
 if __name__ == '__main__':

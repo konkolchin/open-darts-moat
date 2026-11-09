@@ -272,8 +272,10 @@ void pipe_runtime::current(const std::vector<double>& states, bool differentiate
         const double rg = at(current_faces_, 2, i, nf), rl = at(current_faces_, 3, i, nf);
         const auto rho = mixture(sg, sl, rg, rl, profile_[i]);
         const double gravity = config_.drift_flux.gravity * std::cos(config_.inclinations[i]);
-        double flux = mixture_mass_flux(states[i * nv + config_.pressure_variable] * 1e5,
-            states[(i + 1) * nv + config_.pressure_variable] * 1e5, config_.distances[i], gravity,
+        // Difference the stored bar pressures before conversion to avoid rounding each absolute pressure in Pa.
+        const double pressure_difference = (states[(i + 1) * nv + config_.pressure_variable]
+            - states[i * nv + config_.pressure_variable]) * 1e5;
+        double flux = mixture_mass_flux(pressure_difference, config_.distances[i], gravity,
             rho.density, weight_[i], previous_.density[i], previous_.mixture_velocity[i],
             left_transport_[i], right_transport_[i], config_.area, attempt_dt_);
         pump_connection_result machine{};

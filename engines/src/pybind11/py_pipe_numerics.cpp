@@ -83,7 +83,7 @@ py::tuple momentum(const std::array<numerical_array, 10>& fields,
             const double dx = fields[2].data()[i], g = fields[3].data()[i], rho = fields[4].data()[i];
             const double w = fields[5].data()[i];
             if (!std::isfinite(dx) || dx <= 0) throw std::invalid_argument("Pipe connection length must be positive and finite");
-            const double value = darts_pipe::mixture_mass_flux(fields[0].data()[i], fields[1].data()[i],
+            const double value = darts_pipe::mixture_mass_flux(fields[1].data()[i] - fields[0].data()[i],
                 dx, g, rho, w, fields[6].data()[i], fields[7].data()[i], fields[8].data()[i],
                 fields[9].data()[i], area, timestep);
             flux.mutable_data()[i] = value;

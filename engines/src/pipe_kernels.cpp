@@ -66,11 +66,11 @@ mixture_properties mixture_derivative(
 }
 
 double mixture_mass_flux(
-    double left_pressure, double right_pressure, double distance, double gravity_projection,
+    double pressure_difference, double distance, double gravity_projection,
     double density, double weight, double previous_density, double previous_velocity,
     double left_transport, double right_transport, double area, double timestep)
 {
-    return -weight * (right_pressure - left_pressure) / distance
+    return -weight * pressure_difference / distance
            + weight * gravity_projection * density
            - weight * ((right_transport - left_transport) / (area * distance)
                        - previous_density * previous_velocity / timestep);

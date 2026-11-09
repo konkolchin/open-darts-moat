@@ -43,10 +43,10 @@ mixture_properties mixture_derivative(
     double sg, double sl, double rg, double rl, double c0,
     double dsg, double dsl, double drg, double drl);
 
-// Pressures are Pa, distances m and timestep s; output is kg/m2/s.
+// Pressure difference is right minus left in Pa; distances m, timestep s, output kg/m2/s.
 // Convective transport and previous momentum are accepted-state quantities.
 double mixture_mass_flux(
-    double left_pressure, double right_pressure, double distance, double gravity_projection,
+    double pressure_difference, double distance, double gravity_projection,
     double density, double weight, double previous_density, double previous_velocity,
     double left_transport, double right_transport, double area, double timestep);
 
