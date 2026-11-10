@@ -17,7 +17,7 @@ from darts.physics.base.initialize import Initialize
 
 class Model(DartsModel):
     def __init__(self, obl_points, reservoir_type, nx: int = None, components: list = [], itor_type: str = 'multilinear',
-                 itor_mode: str = 'adaptive', is_barycentric: bool = False):
+                 is_barycentric: bool = False):
         # Call base class constructor
         super().__init__()
 
@@ -27,7 +27,6 @@ class Model(DartsModel):
         self.reservoir_type = reservoir_type
         self.components = components
         self.itor_type = itor_type
-        self.itor_mode = itor_mode
         self.is_barycentric = is_barycentric
         self.well_controls = {'INJ': 'rate', 'PRD': 'pressure'}
 
@@ -37,15 +36,8 @@ class Model(DartsModel):
         self.set_reservoir()
         self.set_physics()
 
-        if len(self.components) > 14:
-            max_ts_mult = 1.
-        else:
-            max_ts_mult = 5.
-        max_ts = min(4., max_ts_mult * 1000 / self.nx)
-        self.nonlinear_solver = NewtonSolver(tolerance=1e-2, max_iterations=10, chop=ChopSpec(mode='local'))
-        self.set_sim_params(first_ts=0.001, mult_ts=2, max_ts=max_ts, runtime=1000, tol_linear=1e-3,
-                            it_linear=50)
-        # self.params.linear_type = sim_params.cpu_superlu
+        # Time-stepping / Newton / linear-solver configuration moved to set_solver()
+        # (called from DartsModel.reset() before engine.init).
 
         self.timer.node["initialization"].stop()
 
@@ -55,6 +47,23 @@ class Model(DartsModel):
 
         self.inj_composition = self.inj_comp[:self.physics.nc-1]
         self.physics.components = self.components
+
+    def set_solver(self):
+        if len(self.components) > 14:
+            max_ts_mult = 1.
+        else:
+            max_ts_mult = 5.
+        max_ts = min(4., max_ts_mult * 1000 / self.nx)
+        self.ts_control.dt_first = 0.001
+        self.ts_control.dt_min = 1e-15
+        self.ts_control.dt_mult = 2
+        self.ts_control.dt_max = max_ts
+        self.ts_control.runtime = 1000
+        super().set_solver()  # platform default nonlinear + linear solvers
+        self.nonlinear_solver = NewtonSolver(tolerance=1e-2, max_iterations=10, chop=ChopSpec(mode='local'))
+        self.linear_solver.spec.tolerance = 1e-3
+        self.linear_solver.spec.max_iterations = 50
+        # self.params.linear_type = sim_params.cpu_superlu
 
     def set_reservoir(self):
         if self.reservoir_type == '1D':
@@ -159,6 +168,8 @@ class Model(DartsModel):
                 # initial pressures needed for pressure well controls
                 if np.isscalar(self.p_init):
                     self.p_init_well[well_name].append(self.p_init)
+                elif self.p_init.ndim == 1:
+                    self.p_init_well[well_name].append(self.p_init[idx])
                 elif self.p_init.ndim == 2:
                     self.p_init_well[well_name].append(self.p_init[i,j])
                 elif self.p_init.ndim == 3:
@@ -277,22 +288,10 @@ class Model(DartsModel):
         max_p = 500.
         thermal = False
         state_spec = PhysicsBase.StateSpecification.PT if thermal else PhysicsBase.StateSpecification.P
-        if n_comps != 20:
-            comp_axes_max = [1. - (n_comps - 1) * epsilon, 0.9]
-            if n_comps > 3:
-                comp_axes_max += [0.7]
-            if n_comps > 4:
-                comp_axes_max += [0.5]
-            if n_comps > 5:
-                comp_axes_max += (n_comps - 5) * [0.4]
-        else:
-            comp_axes_max = [1. - (n_comps - 1) * epsilon]
-            comp_axes_max += [2. * m for m in [0.240, 0.120, 0.090, 0.070, 0.070, 0.060, 0.060, 0.050, 0.045,
-                                               0.040, 0.035, 0.030, 0.025, 0.020, 0.015, 0.010, 0.007, 0.005]]
-        assert len(comp_axes_max) == n_comps - 1
-        p_step = (max_p - 40.0) / max(self.obl_points - 1, 1)
-        z_denom = max(self.obl_points - 1, 1)
-        axes_step = [p_step] + [m / z_denom for m in comp_axes_max]
+        grid_intervals = max(self.obl_points - 1, 1)
+        p_step = (max_p - 40.0) / grid_intervals
+        z_step = (1.0 - (n_comps - 1) * epsilon) / grid_intervals
+        axes_step = [p_step] + [z_step] * (n_comps - 1)
         axes_origin = [40.0] + [epsilon] * (n_comps - 1)
         self.physics = PhysicsBase(self.components, phases, self.timer, state_spec=state_spec,
                                      axes_step=axes_step, axes_origin=axes_origin,
@@ -313,7 +312,7 @@ class Model(DartsModel):
         else:
             # run initialization over depth with specified GOC, pure liquid above, pure vapour under
             from darts.physics.base.initialize import Initialize
-            init = Initialize(physics=self.physics, algorithm=self.itor_type, mode=self.itor_mode,
+            init = Initialize(physics=self.physics, algorithm=self.itor_type,
                               is_barycentric=self.is_barycentric)
 
             # top boundary: calculate phase equilibrium for given uniform composition
@@ -365,14 +364,14 @@ class Model(DartsModel):
 
         zero = self.physics.axes_origin[1]
         if self.reservoir_type == '1D':
-            self.physics.set_well_controls(wctrl=injector.control, is_control=True, control_type=well_control_iface.MOLAR_RATE,
+            self.physics.set_well_controls(wctrl=injector.control, control_type=well_control_iface.MOLAR_RATE,
                                            is_inj=True, target=1., phase_name='gas', inj_composition=self.inj_composition)
-            self.physics.set_well_controls(wctrl=producer.control, is_control=True, control_type=well_control_iface.BHP,
+            self.physics.set_well_controls(wctrl=producer.control, control_type=well_control_iface.BHP,
                                            is_inj=False, target=50.)
         elif self.reservoir_type == '2D':
-            self.physics.set_well_controls(wctrl=injector.control, is_control=True, control_type=well_control_iface.MOLAR_RATE,
+            self.physics.set_well_controls(wctrl=injector.control, control_type=well_control_iface.MOLAR_RATE,
                                            is_inj=True, target=300., phase_name='gas', inj_composition=self.inj_composition)
-            self.physics.set_well_controls(wctrl=producer.control, is_control=True, control_type=well_control_iface.BHP,
+            self.physics.set_well_controls(wctrl=producer.control, control_type=well_control_iface.BHP,
                                            is_inj=False, target=50.)
 
     def set_rhs_flux(self, t: float = None, dt: float = None):
@@ -459,12 +458,13 @@ class ModelProperties(PropertyContainer):
         # Mw = np.ones(self.nph)
         super().__init__(phases_name=phases_name, components_name=components_name, Mw=Mw, eps_z=eps_z, temperature=1.)
 
-    def evaluate(self, state: value_vector):
+    def evaluate(self, state: value_vector, state_spec=None):
         """
         Class methods which evaluates the state operators for the element based physics
 
         :param state: state variables [pres, comp_0, ..., comp_N-1, temperature (optional)]
         :type state: value_vector
+        :param state_spec: Unused argument, added to conform to PropertyOperators API
 
         :return: updated value for operators, stored in values
         """
@@ -486,7 +486,7 @@ class ModelProperties(PropertyContainer):
             ##########################################################
 
             self.mu[j] = self.viscosity_ev[self.phases_name[j]].evaluate(pressure, temperature, self.x[j, :], self.dens[j])  # output in [cp]
-        self.compute_saturation(self.ph)
+        self.compute_saturation()
 
         self.pc = np.array(self.capillary_pressure_ev.evaluate(self.sat))
 

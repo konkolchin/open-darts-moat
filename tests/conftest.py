@@ -9,6 +9,7 @@ linear-solve return codes -- no compiled simulator needed for the control flow.
 
 from collections import defaultdict
 
+import numpy as np
 import pytest
 
 
@@ -31,7 +32,8 @@ class FakeEngine:
     Scripted inputs:
       * ``res_seq``   -- reservoir residuals returned per Newton iteration
       * ``well_seq``  -- well residuals returned per iteration
-      * ``solve_rcs`` -- linear-solve return codes returned per solve (0/1/2)
+      * ``solve_rcs`` -- linear-solve return codes returned per solve
+        (0 ok / 1 setup fail / 2 solve fail / 3 not-converged-usable)
       * ``dev_seq``   -- deviatoric per-component residual tuples for the
                          mechanics driver: ``(dev_p, dev_u)`` or
                          ``(dev_p, dev_u, dev_third)`` per iteration
@@ -54,6 +56,10 @@ class FakeEngine:
         self.log_transform = 0
         self.newton_update_coefficient = 1.0
         self.opt_history_matching = False
+        # host state / proposed update the divergence guard reads (set by tests
+        # that exercise NewtonSpec.max_update_ratio / max_hypercube_jump)
+        self.X = np.zeros(0)
+        self.dX = np.zeros(0)
         self._res_i = 0
         self._well_i = 0
         self._solve_i = 0
@@ -150,9 +156,6 @@ class FakeModel:
         self.platform = "cpu"
         self.timer = _FakeTimer()
         self._linear_solver_rc_last = 0
-        self.time = []
-        self.n_newton_iters = []
-        self.time_step_size = []
         self.reservoir = _Reservoir()
 
         class _Physics:
@@ -161,19 +164,32 @@ class FakeModel:
         self.physics = _Physics()
         self.physics.engine = engine
         self.physics.n_vars = n_vars
+        # OBL grid of the fake physics (unit steps from 0) -- tests override
+        self.physics.axes_origin = [0.0] * n_vars
+        self.physics.axes_step = [1.0] * n_vars
 
-        class _DataTS:
-            linear_type = None
+        class _TimestepControl:
+            def __init__(self):
+                self.time = []
+                self.time_step_size = []
+                self.eta = 1e20 * np.ones(n_vars)  # unconstrained, as TimestepControl
 
-        self.data_ts = _DataTS()
+        self.ts_control = _TimestepControl()
+
+        class _LinearSolver:
+            def _solve_linear_equation(inner_self):
+                engine = self.physics.engine
+                rc = engine.solve_linear_equation()
+                return (
+                    rc,
+                    engine.get_last_linear_iters(),
+                    engine.get_last_linear_residual(),
+                )
+
+        self.linear_solver = _LinearSolver()
 
     def apply_rhs_flux(self, dt, t):
         pass
-
-    def _solve_linear_equation(self):
-        engine = self.physics.engine
-        rc = engine.solve_linear_equation()
-        return rc, engine.get_last_linear_iters(), engine.get_last_linear_residual()
 
 
 @pytest.fixture

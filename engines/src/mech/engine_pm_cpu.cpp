@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -46,6 +47,9 @@ int engine_pm_cpu::init(conn_mesh *mesh_, std::vector<ms_well *> &well_list_,
 	active_linear_solver_id = 0;
 
 	init_base(mesh_, well_list_, acc_flux_op_set_list_, thermal_var_etor_, params_, timer_);
+	// publish the assembled Jacobian to Python (as engine_super_elastic_cpu does),
+	// so the Python-resident solvers (PETSc / Pardiso) can read the block-CSR arrays
+	this->expose_jacobian();
 	return 0;
 }
 
@@ -68,8 +72,12 @@ int engine_pm_cpu::init_base(conn_mesh* mesh_, std::vector<ms_well*>& well_list_
   // Instantiate Jacobian
   if (!Jacobian)
   {
+#ifdef OPENDARTS_LINEAR_SOLVERS
+	Jacobian = new block_csr_matrix; // unified block-CSR matrix (section 12)
+#else
 	Jacobian = new csr_matrix<N_VARS>;
 	Jacobian->type = MATRIX_TYPE_CSR_FIXED_STRUCTURE;
+#endif
   }
 
   // figure out if this is GPU engine from its name.
@@ -79,7 +87,12 @@ int engine_pm_cpu::init_base(conn_mesh* mesh_, std::vector<ms_well*>& well_list_
   // if (!is_gpu_engine)
   {
 	// for CPU engines we need full init
+#ifdef OPENDARTS_LINEAR_SOLVERS
+	(static_cast<block_csr_matrix *>(Jacobian))->init(mesh_->n_blocks, mesh_->n_blocks, N_VARS, mesh_->n_links);
+	Jacobian->type = MATRIX_TYPE_CSR_FIXED_STRUCTURE; // set after init() (init resets type)
+#else
 	(static_cast<csr_matrix<N_VARS> *>(Jacobian))->init(mesh_->n_blocks, mesh_->n_blocks, N_VARS, mesh_->n_links);
+#endif
   }
   // else
   // {
@@ -90,7 +103,11 @@ int engine_pm_cpu::init_base(conn_mesh* mesh_, std::vector<ms_well*>& well_list_
 #ifdef WITH_GPU
   if (params->linear_type >= params->GPU_GMRES_CPR_AMGX_ILU)
   {
+#ifndef OPENDARTS_LINEAR_SOLVERS
 	(static_cast<csr_matrix<N_VARS> *>(Jacobian))->init_device(mesh_->n_blocks, mesh_->n_links);
+#endif
+	// block_csr_matrix allocates device storage lazily via dual_array; no
+	// explicit init_device call.
   }
 #endif
 
@@ -99,6 +116,7 @@ int engine_pm_cpu::init_base(conn_mesh* mesh_, std::vector<ms_well*>& well_list_
   {
 	switch (param.linear_type)
 	{
+#ifndef OPENDARTS_LINEAR_SOLVERS
 	  case sim_params::CPU_GMRES_CPR_AMG:
 	  {
 		linear_solvers.push_back(new linsolv_bos_gmres<N_VARS>);
@@ -113,7 +131,6 @@ int engine_pm_cpu::init_base(conn_mesh* mesh_, std::vector<ms_well*>& well_list_
 		linear_solvers.back()->set_prec(new linsolv_bos_bilu0<N_VARS>);
 		break;
 	  }
-#ifndef OPENDARTS_LINEAR_SOLVERS
 	  case sim_params::CPU_GMRES_FS_CPR:
 	  {
 		linear_solvers.push_back(new linsolv_bos_gmres<N_VARS>);
@@ -140,25 +157,28 @@ int engine_pm_cpu::init_base(conn_mesh* mesh_, std::vector<ms_well*>& well_list_
 		break;
 	  }
 
-#ifdef WITH_GPU
+// The GPU BOS-enum cases use the proprietary linsolv_bos_* solvers; the open-source
+// GPU build injects its solver through the registry, not this factory.
+#if defined(WITH_GPU) && !defined(OPENDARTS_LINEAR_SOLVERS)
 	  case sim_params::GPU_GMRES_CPR_AMG:
 	  {
 		linear_solvers.push_back(new linsolv_bos_gmres<N_VARS>(1));
-		linsolv_iface* cpr = new linsolv_bos_cpr_gpu<N_VARS>;
-		((linsolv_bos_cpr_gpu<N_VARS> *)cpr)->p_solver_setup_gpu = 0;
-		((linsolv_bos_cpr_gpu<N_VARS> *)cpr)->p_solver_solve_gpu = 0;
-		((linsolv_bos_cpr_gpu<N_VARS> *)cpr)->p_solver_requires_diag_first = 1;
+		linsolv_iface* cpr = new linsolv_cpr_gpu<N_VARS>;
+		((linsolv_cpr_gpu<N_VARS> *)cpr)->p_solver_setup_gpu = 0;
+		((linsolv_cpr_gpu<N_VARS> *)cpr)->p_solver_solve_gpu = 0;
+		((linsolv_cpr_gpu<N_VARS> *)cpr)->p_solver_requires_diag_first = 1;
 		cpr->set_prec(new linsolv_bos_amg<1>);
 		linear_solvers.back()->set_prec(cpr);
 		break;
 	  }
+#ifdef OPENDARTS_GPU_HAS_AMGX
 	  case sim_params::GPU_GMRES_CPR_AMGX_ILU:
 	  {
 		linear_solvers.push_back(new linsolv_bos_gmres<N_VARS>(1));
-		linsolv_iface* cpr = new linsolv_bos_cpr_gpu<N_VARS>;
-		((linsolv_bos_cpr_gpu<N_VARS> *)cpr)->p_solver_setup_gpu = 1;
-		((linsolv_bos_cpr_gpu<N_VARS> *)cpr)->p_solver_solve_gpu = 1;
-		((linsolv_bos_cpr_gpu<N_VARS> *)cpr)->p_solver_requires_diag_first = 0;
+		linsolv_iface* cpr = new linsolv_cpr_gpu<N_VARS>;
+		((linsolv_cpr_gpu<N_VARS> *)cpr)->p_solver_setup_gpu = 1;
+		((linsolv_cpr_gpu<N_VARS> *)cpr)->p_solver_solve_gpu = 1;
+		((linsolv_cpr_gpu<N_VARS> *)cpr)->p_solver_requires_diag_first = 0;
 
 		int n_json = 0;
 
@@ -170,6 +190,7 @@ int engine_pm_cpu::init_base(conn_mesh* mesh_, std::vector<ms_well*>& well_list_
 		linear_solvers.back()->set_prec(cpr);
 		break;
 	  }
+#endif // OPENDARTS_GPU_HAS_AMGX
 	  case sim_params::GPU_GMRES_ILU0:
 	  {
 		linear_solvers.push_back(new linsolv_bos_gmres<N_VARS>(1));
@@ -177,9 +198,21 @@ int engine_pm_cpu::init_base(conn_mesh* mesh_, std::vector<ms_well*>& well_list_
 	  }
 #endif
 	  default:
-		break;
+		// Do not fall through silently: an unserviceable entry would leave
+		// linear_solvers shorter than ls_params, and the init loop below indexes
+		// the bank by the ls_params position -- an out-of-bounds read, or worse a
+		// silent mis-pairing of solver and settings.
+		throw std::runtime_error(
+			"engine_pm_cpu: linear solver type " +
+			std::to_string(static_cast<int>(param.linear_type)) +
+			" is not available in this build; use sim_params::CPU_SUPERLU or inject "
+			"a solver from Python via set_linear_solver().");
 	}
   }
+  if (linear_solvers.size() != ls_params.size())
+	throw std::runtime_error(
+		"engine_pm_cpu: built " + std::to_string(linear_solvers.size()) +
+		" linear solvers for " + std::to_string(ls_params.size()) + " ls_params entries");
 
   n_vars = get_n_vars();
   n_ops = get_n_ops();
@@ -268,6 +301,18 @@ int engine_pm_cpu::init_base(conn_mesh* mesh_, std::vector<ms_well*>& well_list_
 	ls->init_timer_nodes(&timer->node["linear solver setup"], &timer->node["linear solver solve"]);
 	// initialize linear solver
 	ls->init(Jacobian, param.max_i_linear, param.tolerance_linear);
+  }
+
+  // An externally injected solver (a LinearSolverSpec built through the
+  // darts.solvers registry and set via set_linear_solver before engine.init)
+  // must be initialised against the Jacobian too. Previously it was stored
+  // but never initialised nor selected here, so the open-source spec path
+  // silently ran the ls_params placeholder instead of the requested solver.
+  if (linear_solver_external)
+  {
+	linear_solver_external->init_timer_nodes(&timer->node["linear solver setup"],
+	                                         &timer->node["linear solver solve"]);
+	linear_solver_external->init(Jacobian, params->max_i_linear, params->tolerance_linear);
   }
 
   RHS.resize(n_vars * mesh->n_blocks);
@@ -693,7 +738,10 @@ int engine_pm_cpu::assemble_jacobian_array_time_dependent_discr(value_t _dt, std
 		for (uint8_t d = 0; d < ND_; d++)
 		{
 			Jac[N_VARS_SQ * diag_ind[w->well_head_idx] + (U_VAR + d) * N_VARS + U_VAR + d] = 1.0;
-			Jac[N_VARS_SQ * diag_ind[w->well_body_idx] + (U_VAR + d) * N_VARS + U_VAR + d] = 1.0;
+			for (index_t p = 0; p < w->n_segments; p++)
+			{
+				Jac[N_VARS_SQ * diag_ind[w->well_body_idx + p] + (U_VAR + d) * N_VARS + U_VAR + d] = 1.0;
+			}
 		}
 	}
 	return 0;
@@ -1024,7 +1072,12 @@ int engine_pm_cpu::assemble_jacobian_array(value_t _dt, std::vector<value_t> &X,
 		for (uint8_t d = 0; d < ND_; d++)
 		{
 			Jac[N_VARS_SQ * diag_ind[w->well_head_idx] + (U_VAR + d) * N_VARS + U_VAR + d] = 1.0;
-			Jac[N_VARS_SQ * diag_ind[w->well_body_idx] + (U_VAR + d) * N_VARS + U_VAR + d] = 1.0;
+			RHS[N_VARS * w->well_head_idx + U_VAR + d] = X[N_VARS * w->well_head_idx + U_VAR + d];
+			for (index_t p = 0; p < w->n_segments; p++)
+			{
+				Jac[N_VARS_SQ * diag_ind[w->well_body_idx + p] + (U_VAR + d) * N_VARS + U_VAR + d] = 1.0;
+				RHS[N_VARS * (w->well_body_idx + p) + U_VAR + d] = X[N_VARS * (w->well_body_idx + p) + U_VAR + d];
+			}
 		}
 	}
 	return 0;
@@ -1473,7 +1526,7 @@ engine_pm_cpu::calc_newton_dev_L2()
 	two_dev[0] = 0.0;
 	for (int c = 0; c < NC_; c++)
 	{
-		two_dev[0] = std::max(two_dev[0], sqrt(dev[P_VAR + c] / norm[P_VAR + c]));
+		two_dev[0] = max_keep_nan(two_dev[0], sqrt(dev[P_VAR + c] / safe_denominator(norm[P_VAR + c])));
 	}
 	dev_p_prev = dev_p;
 	dev_p = two_dev[0];
@@ -1481,7 +1534,7 @@ engine_pm_cpu::calc_newton_dev_L2()
 	two_dev[1] = 0.0;
 	for (int c = 0; c < ND_; c++)
 	{
-		two_dev[1] = std::max(two_dev[1], sqrt(dev[U_VAR + c] / norm[U_VAR + c]));
+		two_dev[1] = max_keep_nan(two_dev[1], sqrt(dev[U_VAR + c] / safe_denominator(norm[U_VAR + c])));
 	}
 	dev_u_prev = dev_u;
 	dev_u = two_dev[1];
@@ -1529,7 +1582,7 @@ engine_pm_cpu::calc_well_residual_L2()
 
 	for (int v = 0; v < n_vars; v++)
 	{
-		residual = std::max(residual, sqrt(res[v] / norm[v]));
+		residual = max_keep_nan(residual, sqrt(res[v] / safe_denominator(norm[v])));
 	}
 
 	well_residual_prev_dt = well_residual_last_dt;
@@ -1541,12 +1594,10 @@ engine_pm_cpu::calc_well_residual_L2()
 int engine_pm_cpu::assemble_linear_system(value_t deltat)
 {
 	newton_update_coefficient = 1.0;
-	// switch constraints if needed
+	// Check well constraints.
+	// Update injector wellhead states only when the prescribed injection compositions change.
 	timer->node["jacobian assembly"].start();
-	for (ms_well *w : wells)
-	{
-		w->check_constraints(deltat, X);
-	}
+	check_constraints_and_update_wellhead_states(deltat);
 
 	// evaluate all operators and their derivatives
 	timer->node["jacobian assembly"].node["interpolation"].start();
@@ -1628,7 +1679,20 @@ int engine_pm_cpu::solve_linear_equation()
 	char buffer[1024];
 	last_linear_iters = 0;
 
-	linear_solver = linear_solvers[active_linear_solver_id];
+	// Externally injected solver (spec path) takes precedence; the
+	// ls_params-built bank remains reachable through the legacy
+	// active_linear_solver_id switch (> 0), used by the proprietary
+	// dynamic-mode flow. On the spec path, mid-run changes go through
+	// DartsModel.update_solver (live reconfigure / re-injection).
+	if (linear_solver_external && active_linear_solver_id == 0)
+	  linear_solver = linear_solver_external.get();
+	else if (active_linear_solver_id >= 0 &&
+	         static_cast<size_t>(active_linear_solver_id) < linear_solvers.size())
+	  linear_solver = linear_solvers[active_linear_solver_id];
+	else
+	  throw std::runtime_error(
+		  "engine_pm_cpu: active_linear_solver_id=" + std::to_string(active_linear_solver_id) +
+		  " is out of range (" + std::to_string(linear_solvers.size()) + " solvers built)");
 
 	/*if (1) //changed this to write jacobian to file!
 	{
@@ -1669,6 +1733,7 @@ int engine_pm_cpu::solve_linear_equation()
 	timer->node["linear solver solve"].start();
 	r_code = linear_solver->solve(&RHS[0], &dX[0]);
 	timer->node["linear solver solve"].stop();
+	r_code = check_linear_solution(r_code);
 
 	if (print_linear_system) // changed this to write jacobian to file!
 	{
@@ -1729,6 +1794,10 @@ int engine_pm_cpu::solve_linear_equation()
 	  }
 	}*/
 
+	// Unified solve() convention: a POSITIVE code is "budget exhausted, iterate
+	// usable" -- reported as engine status 3 for the nonlinear policy to act on.
+	if (const int nc = classify_linear_solve_status(r_code); nc == 3)
+		return 3;
 	if (r_code)
 	{
 		sprintf(buffer, "ERROR: Linear solver solve returned %d \n", r_code);
@@ -1905,7 +1974,11 @@ int engine_pm_cpu::post_explicit(value_t deltat, value_t time)
 
 void engine_pm_cpu::update_uu_jacobian()
 {
+#ifndef OPENDARTS_LINEAR_SOLVERS
+	// The uu-block refresh lives on the proprietary FS-CPR preconditioner; in the
+	// open-source build the FS-CPR solver is not available and this is a no-op.
 	static_cast<linsolv_bos_fs_cpr<N_VARS>*>(static_cast<linsolv_bos_gmres<N_VARS>*>(linear_solver)->prec)->do_update_uu();
+#endif // OPENDARTS_LINEAR_SOLVERS
 }
 
 void engine_pm_cpu::scale_rows()

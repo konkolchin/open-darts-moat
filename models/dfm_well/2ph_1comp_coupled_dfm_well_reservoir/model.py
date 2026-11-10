@@ -1,13 +1,14 @@
 import numpy as np
 
-from darts.models.cicd_model import CICDModel
+from darts.models.dfm_pipe_model import DFMPipeModel
 from darts.pipes.viz.plot_live import DartsModelWithLivePlots
-from darts.engines import sim_params, ms_well, value_vector, well_control_iface
+from darts.engines import ms_well, value_vector, well_control_iface
 from darts.nonlinear_solvers import NewtonSolver, ChopSpec
 
 from darts.reservoirs.struct_radial_reservoir import StructRadialReservoir
 
 from darts.physics.base.physics import PhysicsBase
+from darts.physics.eos_physics import EoSPhysics
 from darts.physics.base.property_container import PropertyContainer
 
 from darts.physics.properties.basic import PhaseRelPerm, ConstFunc
@@ -20,13 +21,13 @@ from darts.pipes.ramp_up_rate import RampUpRate
 from darts.pipes.pipe import Pipe
 from darts.pipes.interfacial_tension import IFT_multicomponent_MCM
 
-# class Model(DartsModelWithLivePlots):
-class Model(CICDModel):
+# class Model(DartsModelWithLivePlots, DFMPipeModel):
+class Model(DFMPipeModel):
     def __init__(self):
         # Call base class constructor
         super().__init__()
 
-        # Use DartsModelWithLivePlots as the super class and enable plots below for live plotting
+        # Add DartsModelWithLivePlots as the first base class and enable plots below for live plotting
         # self.live_plot_config.enable_solver_props = True
 
         # self.live_plot_config.enable_ph_diagram = True
@@ -44,28 +45,41 @@ class Model(CICDModel):
         self.set_physics()
 
         # For isenthalpic injection and injection at a constant gas rate
-        self.nonlinear_solver = NewtonSolver(tolerance=1e-3, max_iterations=10,
-                                           chop=ChopSpec(mode='local'),
-                                           coupled_well_res_norm_method=2)
-        self.set_sim_params(first_ts=0.0001/(24*60*60), mult_ts=2, max_ts=2/(24*60*60), tol_linear=1e-4,
-                            it_linear=10,
-                            runtime=1/24/60, # This runtime will be used when CI test is conducted without the main file
-                            )
+        # NOTE: set_sim_params stays in __init__ (not moved to set_solver): set_wells()
+        # builds RampUpRate from self.ts_control.dt_first and runs during init() before
+        # reset()/set_solver(). dfm_well is the documented set_solver exception.
+        self.ts_control.dt_first = 0.0001/(24*60*60)
+        self.ts_control.dt_min = 1e-15
+        self.ts_control.dt_mult = 2
+        self.ts_control.dt_max = 2/(24*60*60)
+        self.ts_control.runtime = 1/24/60  # This runtime will be used when CI test is conducted without the main file
 
         # # For injection at a constant WHP
-        # self.set_sim_params(first_ts=0.0001/(24*60*60), mult_ts=2, max_ts=0.1/(24*60*60), tol_newton=1e-3, tol_linear=1e-4,
-        #                     it_newton=10, it_linear=10, newton_type=sim_params.newton_local_chop,
-        #                     coupled_well_res_norm_method=2,
+        # self.linear_solver.set_sim_params(first_ts=0.0001/(24*60*60), mult_ts=2, max_ts=0.1/(24*60*60),  tol_linear=1e-4,
+        #                      it_linear=10,
+        #
         #                     )
 
         # # For injection at a constant total mass rate
         # # Use 0.001 as the first time-step size because 0.0001 did not converge
-        # self.set_sim_params(first_ts=0.001/(24*60*60), mult_ts=2, max_ts=2/(24*60*60), tol_newton=1e-3, tol_linear=1e-4,
-        #                     it_newton=10, it_linear=10, newton_type=sim_params.newton_local_chop,
-        #                     coupled_well_res_norm_method=2,
+        # self.linear_solver.set_sim_params(first_ts=0.001/(24*60*60), mult_ts=2, max_ts=2/(24*60*60),  tol_linear=1e-4,
+        #                      it_linear=10,
+        #
         #                     )
 
         self.timer.node["initialization"].stop()
+
+    def set_solver(self):
+        # Linear-solver settings live on self.linear_solver (the LinearSolverSpec).
+        super().set_solver()  # platform default nonlinear + linear solvers
+        self.nonlinear_solver = NewtonSolver(tolerance=1e-3, max_iterations=10,
+            chop=ChopSpec(mode='local'),
+            coupled_well_res_norm_method=2)
+
+        from darts.linear_solvers import SuperLUSolverSpec
+        self.linear_solver.spec = SuperLUSolverSpec()
+        self.linear_solver.spec.tolerance = 1e-4
+        self.linear_solver.spec.max_iterations = 10
 
     def set_reservoir(self):
         (nr, nz) = (1000, 1)
@@ -100,9 +114,9 @@ class Model(CICDModel):
         return
 
     def set_physics(self):
-        from dartsflash.libflash import CubicEoS, FlashParams, EoS
+        from dartsflash.libflash import EoS
         from dartsflash.components import CompData
-        from dartsflash.mixtures import DARTSFlash, VL
+        from dartsflash.mixtures import DARTSFlash, Mixture
         components_names = ['CO2']
         phases_names = ['G', 'L']   # G is the gaseous-CO2 phase and L is the liquid-CO2 phase
         comp_data = CompData(components_names, setprops=True)
@@ -112,28 +126,33 @@ class Model(CICDModel):
         ph = True
         state_spec = PhysicsBase.StateSpecification.PH if ph else PhysicsBase.StateSpecification.PT
         # state_spec=PH for 1-comp thermal → axes [p, h]
-        self.physics = PhysicsBase(components_names, phases_names, self.timer, state_spec=state_spec,
-                                     axes_step=[0.05, 0.035],  # p [bar], h
-                                     axes_origin=[1.0, 150.0],
-                                     epsilon_z=epsilon)
+        self.physics = EoSPhysics(components_names, phases_names, self.timer, state_spec=state_spec,
+                                  axes_step=[0.05, 0.035],  # p [bar], h
+                                  axes_origin=[1.0, 150.0],
+                                  epsilon_z=epsilon)
 
         """ PropertyContainer object and correlations """
         property_container = PropertyContainer(phases_names, components_names, Mw=comp_data.Mw, eps_z=epsilon,
                                                temperature=None, rock_comp=0)
 
         """ Define flash """
-        flash_ev = VL(comp_data)
-        flash_ev.set_vl_eos("PR", root_order=[EoS.MAX, EoS.MIN])
-        flash_ev.init_flash(flash_type=DARTSFlash.FlashType.PHFlash if ph else DARTSFlash.FlashType.PTFlash)
-        property_container.flash_ev = flash_ev
+        mixture = Mixture(comp_data)
+        mixture.set_vl_eos("PR", root_order=[EoS.MAX, EoS.MIN])
+        self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PHFlash if ph else DARTSFlash.FlashType.PTFlash,
+                                 t_min=200.0)
+        property_container.flash_ev = self.physics.get_flash_ev()
 
         """ Define phase properties """
-        pr = flash_ev.eos["VL"]
-        property_container.density_ev = dict([('G', EoSDensity(eos=pr, Mw=comp_data.Mw, root_flag=EoS.RootFlag.MAX)),
-                                              ('L', EoSDensity(eos=pr, Mw=comp_data.Mw, root_flag=EoS.RootFlag.MIN)),
+        pr = mixture.eos["PR"]
+        property_container.density_ev = dict([('G', EoSDensity(eos=pr, root_flag=EoS.RootFlag.MAX)),
+                                              ('L', EoSDensity(eos=pr, root_flag=EoS.RootFlag.MIN)),
+        # property_container.density_ev = dict([('G', self.physics.get_density_ev_from_flash(phase_idx=0)),
+        #                                       ('L', self.physics.get_density_ev_from_flash(phase_idx=1)),
                                               ])
         property_container.enthalpy_ev = dict([('G', EoSEnthalpy(eos=pr, root_flag=EoS.RootFlag.MAX)),
                                                ('L', EoSEnthalpy(eos=pr, root_flag=EoS.RootFlag.MIN)),
+        # property_container.enthalpy_ev = dict([('G', self.physics.get_enthalpy_ev_from_flash(phase_idx=0)),
+        #                                        ('L', self.physics.get_enthalpy_ev_from_flash(phase_idx=1)),
                                                ])
         property_container.viscosity_ev = dict([('G', Fenghour1998()),
                                                 ('L', Fenghour1998()),
@@ -164,7 +183,7 @@ class Model(CICDModel):
         for j, ph in enumerate(phases_names):
             property_container.output_props['s' + ph] = lambda jj=j: property_container.sat[jj]
             property_container.output_props['rho' + ph] = lambda jj=j: property_container.dens[jj]
-            property_container.output_props['miu' + ph] = lambda jj=j: property_container.mu[jj]
+            property_container.output_props['mu' + ph] = lambda jj=j: property_container.mu[jj]
             for i, comp in enumerate(components_names):
                 property_container.output_props[f'x{comp}_in_{ph}_mass'] = lambda jj=j, ii=i: property_container.x_mass[jj, ii]
 
@@ -212,7 +231,7 @@ class Model(CICDModel):
         inj_fluid_props = {"composition": inj_phase_comp, "phase_name": inj_phase_name,
                            "pressure": injected_fluid_pressure,"temperature": injected_fluid_temperature}
 
-        ramp_up_rate = RampUpRate(well_1_name, well_1_geometry, self.physics, self.data_ts.dt_first, inj_segment_idx,
+        ramp_up_rate = RampUpRate(well_1_name, well_1_geometry, self.physics, self.ts_control.dt_first, inj_segment_idx,
                                   inflow_or_outflow, target_inj_rate, ramp_up_period, inj_fluid_props,
                                   verbose=verbose)
         # The following dict will be used in set_rhs_flux and pipe velocity evaluation

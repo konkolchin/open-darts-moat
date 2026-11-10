@@ -10,7 +10,6 @@ class Initialize:
         self,
         physics,
         algorithm: str = 'multilinear',
-        mode: str = 'adaptive',
         is_barycentric: bool = False,
         aq_idx: int = None,
         h2o_idx: int = None,
@@ -20,7 +19,6 @@ class Initialize:
 
         :param physics: Physics object
         :param algorithm: Type of interpolation (multilinear/linear), default is multilinear
-        :param mode: Interpolation mode (static/adaptive), default is adaptive
         :param is_barycentric: Bool for barycentric interpolation, default is False
         :param aq_idx: Index of Aq phase
         :param h2o_idx: Index of H2O-component
@@ -108,21 +106,24 @@ class Initialize:
         self.primary_specs = {}
         self.secondary_specs = {}
 
-        # If PH-formulation, evaluate_PT method must be called in the evaluate() during Initialize
-        self.evaluate_PT_bool = physics.state_spec > PhysicsBase.StateSpecification.PT
-
-        # Create PropertyOperators and interpolators
+        # Create PropertyOperators and interpolators, solving in the PT-domain
         self.etor = PropertyOperators(
             pc,
             self.thermal,
             self.props,
             extrapolation_flag=self.physics.extrapolation_flag,
             dz=self.physics.dz,
+            state_spec=(
+                PhysicsBase.StateSpecification.P
+                if physics.state_spec == PhysicsBase.StateSpecification.P
+                else PhysicsBase.StateSpecification.PT
+            ),
         )
-        # PT-parametrization for the initialization itor: use the main grid by default,
-        # but with a thermal-var override (T in [273.15, 273.15 + 300] step ~1 K) for
-        # geothermal-derived physics. Defaults to physics.axes_step / physics.axes_origin
-        # when no override is set.
+        # PT-parametrization for the initialization itor: it evaluates properties from a
+        # PT state, so it rides the physics' thermal-var grid -- the main grid for P/PT,
+        # and the main grid with a temperature trailing axis (273.15 K origin, 1 K cells
+        # by default) for PH/PS. Falls back to physics.axes_step / physics.axes_origin
+        # when neither thermal_var_axes_* attribute is set.
         thermal_step = getattr(self.physics, 'thermal_var_axes_step', None)
         thermal_origin = getattr(self.physics, 'thermal_var_axes_origin', None)
         self.itor, n_ops = physics.create_interpolator(
@@ -132,7 +133,6 @@ class Initialize:
             axes_origin=thermal_origin,
             timer_name='initialization itor',
             algorithm=algorithm,
-            mode=mode,
             is_barycentric=is_barycentric,
             include_history=False,
         )
@@ -149,10 +149,6 @@ class Initialize:
         :returns: property_array
         :rtype: np.ndarray
         """
-        # Set flag to evaluate_PT in case of PH/PS-formulation
-        pc = self.physics.property_containers[region_idx]
-        pc.evaluate_PT_bool = self.evaluate_PT_bool
-
         # Interpolate values and derivatives in property_itor
         state_idxs = index_vector([0])
         values = value_vector(np.zeros(self.n_ops))
@@ -161,9 +157,6 @@ class Initialize:
         self.itor.evaluate_with_derivatives(
             value_vector(Xi), state_idxs, values, derivs
         )
-
-        # Switch evaluate_PT boolean off to flash.evaluate() during simulation again
-        pc.evaluate_PT_bool = False
 
         return values, derivs
 

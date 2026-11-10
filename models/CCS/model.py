@@ -3,12 +3,12 @@ from darts.models.darts_model import DartsModel
 from darts.engines import ms_well
 
 from darts.physics.base.physics import PhysicsBase
+from darts.physics.eos_physics import EoSPhysics
 from darts.physics.base.property_container import PropertyContainer
 
 from darts.physics.properties.basic import PhaseRelPerm, ConstFunc
 from darts.physics.properties.density import Garcia2001
 from darts.physics.properties.viscosity import Fenghour1998, Islam2012
-from darts.physics.properties.eos_properties import EoSDensity, EoSEnthalpy
 from darts.nonlinear_solvers import NewtonSolver
 
 
@@ -78,9 +78,24 @@ class Model(DartsModel):
         self.set_physics(zero, temperature=None, ph=False, vl_phases=False)
         self.inj_stream = [0.001] if self.components[0] == "H2O" else [0.999]
 
+        # Solver/time-stepping configuration moved to set_solver() (called from base reset()).
+
+    def set_solver(self):
+        self.ts_control.dt_first = 1e-7
+        self.ts_control.dt_min = 1e-15
+        self.ts_control.dt_mult = 2
+        self.ts_control.dt_max = 20.
+        self.ts_control.runtime = 1  #   # Type of newton method (related to chopping strategy?) #   # Probably chop-criteria(?)
+        super().set_solver()  # platform default nonlinear + linear solvers
         self.nonlinear_solver = NewtonSolver(tolerance=1e-6, max_iterations=8)
-        self.set_sim_params(first_ts=1e-7, mult_ts=2, max_ts=20., tol_linear=1e-6,
-                            it_linear=50, runtime=1)
+        if self.physics.is_ph:
+            # Enthalpy-change target for timestep adaptation [kJ/kmol].
+            self.ts_control.eta[-1] = 100.
+            # Reject a timestep attempt if any block's proposed Newton enthalpy
+            # update exceeds 10 times this target (1000 kJ/kmol), before OBL evaluation.
+            self.nonlinear_solver.spec.max_update_ratio = [None, None, 10.]
+        self.linear_solver.spec.tolerance = 1e-6
+        self.linear_solver.spec.max_iterations = 50
         # self.params.nonlinear_norm_type = self.params.L1
         # self.params.linear_type = self.params.cpu_superlu
 
@@ -105,9 +120,9 @@ class Model(DartsModel):
         self.zero = zero
         epsilon = zero/10
 
-        from dartsflash.libflash import EoS
+        from dartsflash.libflash import EoSParams, EoS
         from dartsflash.components import CompData
-        from dartsflash.mixtures import DARTSFlash, VLAq
+        from dartsflash.mixtures import DARTSFlash, Mixture
         # Fluid components, ions and solid
         components = ["H2O", "CO2"]
         self.components = components
@@ -115,27 +130,50 @@ class Model(DartsModel):
         comp_data = CompData(components, setprops=True)
         nc = len(components)
 
-        """ Define flash """
-        flash_ev = VLAq(comp_data, hybrid=True)
-        flash_ev.set_vl_eos("PR", root_order=[EoS.MAX, EoS.MIN] if vl_phases else [EoS.STABLE],
-                            trial_comps=[i for i in range(nc)],
-                            stability_tol=1e-20, switch_tol=1e-2, max_iter=50, use_gmix=False
-                            )
-        flash_ev.set_aq_eos("Aq", stability_tol=1e-20, max_iter=10, use_gmix=True)
+        """ Define state specification and initialize Physics object """
+        if temperature is None:  # if None, then thermal=True
+            state_spec = PhysicsBase.StateSpecification.PH if ph else PhysicsBase.StateSpecification.PT
+        else:
+            state_spec = PhysicsBase.StateSpecification.P
 
-        flash_ev.init_flash(flash_type=DARTSFlash.FlashType.PHFlash if ph else DARTSFlash.FlashType.PTFlash,
-                            eos_order=["Aq", "VL"],
-                            t_min=270., t_max=500., t_init=300.,
-                            # pxflash_switch_ttol=1e-3, near_zero_px=1e-2,
-                            )
+        # [p, z_1, ..., z_{nc-1}, T?]
+        nz = len(components) - 1
+        ax_step = [0.399] + [1e-3] * nz
+        ax_origin = [1.0] + [epsilon] * nz
+        if state_spec == PhysicsBase.StateSpecification.PT:
+            ax_step.append(0.1)
+            ax_origin.append(0.0)
+        elif state_spec == PhysicsBase.StateSpecification.PH:
+            ax_step.append(10.)  # Enthalpy cell size [kJ/kmol].
+            ax_origin.append(0.0)
+        self.physics = EoSPhysics(components, phases, self.timer,
+                                  axes_step=ax_step, axes_origin=ax_origin,
+                                  epsilon_z=epsilon, state_spec=state_spec, cache=False,
+                                  extrapolation_flag=True)
+
+        """ Define flash """
+        mixture = Mixture(comp_data)
+        mixture.set_vl_eos(vl_eos_name="VL", hybrid_aq_eos_name="Aq",
+                           root_order=[EoS.MAX, EoS.MIN] if vl_phases else [EoS.STABLE],
+                           trial_comps=[EoSParams.Yi.Wilson, 1],
+                           stability_tol=1e-20, switch_tol=1e-2, max_iter=50, use_gmix=False
+                           )
+        mixture.set_aq_eos(aq_eos_name="Aq", stability_tol=1e-20, max_iter=10, use_gmix=True)
+
+        self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PHFlash if ph else DARTSFlash.FlashType.PTFlash,
+                                 eos_order=["Aq", "VL"],
+                                 t_min=270., t_max=500., t_init=300.,
+                                 # pxflash_switch_ttol=1e-3, near_zero_px=1e-2,
+                                 )
 
         """ properties correlations """
         property_container = PropertyContainer(phases_name=phases, components_name=components, Mw=comp_data.Mw,
                                                temperature=temperature, eps_z=epsilon)
+        self.physics.add_property_region(property_container)
 
-        property_container.flash_ev = flash_ev
-        property_container.density_ev = dict([('V', EoSDensity(eos=flash_ev.eos["VL"], Mw=comp_data.Mw, root_flag=EoS.RootFlag.MAX)),
-                                              ('L', EoSDensity(eos=flash_ev.eos["VL"], Mw=comp_data.Mw, root_flag=EoS.RootFlag.MIN)),
+        property_container.flash_ev = self.physics.get_flash_ev()
+        property_container.density_ev = dict([('V', self.physics.get_density_ev_from_flash(phase_idx=1)),
+                                              ('L', self.physics.get_density_ev_from_flash(phase_idx=2)),
                                               ('Aq', Garcia2001(components, ions=None, combined_ions=None)), ])
         property_container.viscosity_ev = dict([('V', Fenghour1998()),
                                                 ('L', Fenghour1998()),
@@ -145,9 +183,12 @@ class Model(DartsModel):
                                                 ('L', ConstFunc(np.ones(nc) * diff)),
                                                 ('Aq', ConstFunc(np.ones(nc) * diff * 1e-3))])
 
-        property_container.enthalpy_ev = dict([('V', EoSEnthalpy(eos=flash_ev.eos["VL"], root_flag=EoS.RootFlag.MAX)),
-                                               ('L', EoSEnthalpy(eos=flash_ev.eos["VL"], root_flag=EoS.RootFlag.MIN)),
-                                               ('Aq', EoSEnthalpy(eos=flash_ev.eos["Aq"])), ])
+        # property_container.enthalpy_ev = dict([('V', EoSEnthalpy(eos=mixture.eos["VL"], root_flag=EoS.MAX if vl_phases else EoS.STABLE)),
+        #                                        ('L', EoSEnthalpy(eos=mixture.eos["VL"], root_flag=EoS.MIN)),
+        #                                        ('Aq', EoSEnthalpy(eos=mixture.eos["Aq"])), ])
+        property_container.enthalpy_ev = dict([('V', self.physics.get_enthalpy_ev_from_flash(phase_idx=1)),
+                                               ('L', self.physics.get_enthalpy_ev_from_flash(phase_idx=2)),
+                                               ('Aq', self.physics.get_enthalpy_ev_from_flash(phase_idx=0)), ])
 
         property_container.conductivity_ev = dict([('V', ConstFunc(10.)),
                                                    ('L', ConstFunc(10.)),
@@ -164,25 +205,6 @@ class Model(DartsModel):
                                            'rho_a': lambda: property_container.dens[phases.index("Aq")],
                                            'rho_g': lambda: property_container.dens[phases.index("V")],
                                            }
-
-        """ Define state specification and initialize Physics object """
-        if temperature is None:  # if None, then thermal=True
-            state_spec = PhysicsBase.StateSpecification.PH if ph else PhysicsBase.StateSpecification.PT
-        else:
-            state_spec = PhysicsBase.StateSpecification.P
-
-        # [p, z_1, ..., z_{nc-1}, T?]
-        nz = len(components) - 1
-        ax_step = [0.399] + [1e-3] * nz
-        ax_origin = [1.0] + [epsilon] * nz
-        if state_spec >= PhysicsBase.StateSpecification.PT:
-            ax_step.append(0.1)
-            ax_origin.append(273.15)
-        self.physics = PhysicsBase(components, phases, self.timer,
-                                     axes_step=ax_step, axes_origin=ax_origin,
-                                     epsilon_z=epsilon, state_spec=state_spec, cache=False,
-                                     extrapolation_flag=True)
-        self.physics.add_property_region(property_container)
 
         return
 
@@ -218,7 +240,7 @@ class Model(DartsModel):
             # assign initial condition with evaluated initialized properties
             self.physics.set_initial_conditions_from_depth_table(mesh=self.reservoir.mesh, input_depth=init.depths,
                                                                  input_distribution={var: X[:, i] for i, var in
-                                                                                     enumerate(self.physics.vars)})
+                                                                                     enumerate(init.vars)})
         else:
             input_distribution = {self.physics.vars[0]: 100.,
                                   self.physics.vars[1]: 0.99995,

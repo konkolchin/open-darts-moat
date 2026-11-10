@@ -1,6 +1,6 @@
 import numpy as np
 from darts.reservoirs.struct_reservoir import StructReservoir
-from darts.models.cicd_model import CICDModel
+from darts.models.darts_model import DartsModel
 from darts.engines import sim_params
 from darts.nonlinear_solvers import NewtonSolver, ChopSpec
 
@@ -14,7 +14,7 @@ from darts.physics.properties.density import DensityBasic, DensityBrineCO2
 
 import numpy as np
 
-class Model(CICDModel):
+class Model(DartsModel):
     def __init__(self):
         # Call base class constructor
         super().__init__()
@@ -25,12 +25,21 @@ class Model(CICDModel):
         self.set_reservoir()
         self.set_physics()
 
-        self.nonlinear_solver = NewtonSolver(tolerance=1e-2, max_iterations=10,
-                                           chop=ChopSpec(mode='local'))
-        self.set_sim_params(first_ts=0.001, mult_ts=2, max_ts=10, runtime=100, tol_linear=1e-3,
-                            it_linear=50)
+        # Solver configuration moved to set_solver() (called from base reset())
 
         self.timer.node["initialization"].stop()
+
+    def set_solver(self):
+        self.ts_control.dt_first = 0.001
+        self.ts_control.dt_min = 1e-15
+        self.ts_control.dt_mult = 2
+        self.ts_control.dt_max = 10
+        self.ts_control.runtime = 100
+        super().set_solver()  # platform default nonlinear + linear solvers
+        self.nonlinear_solver = NewtonSolver(tolerance=1e-2, max_iterations=10,
+            chop=ChopSpec(mode='local'))
+        self.linear_solver.spec.tolerance = 1e-3
+        self.linear_solver.spec.max_iterations = 50
 
     def set_reservoir(self):
         nx = 1000
@@ -109,13 +118,14 @@ class ModelProperties(PropertyContainer):
         # Call base class constructor
         super().__init__(phases_name, components_name, Mw, min_z=min_z, temperature=1.)
 
-    def run_flash(self, pressure, temperature, zc, evaluate_PT: bool = None):
-        # evaluate_PT argument is required in PropertyContainer but is not needed in this model
+    def run_flash(self, pressure, temperature, zc, state_spec=None):
+        flash_key = self.state_spec if state_spec is None else state_spec
+        flash_ev = self.flash_ev[flash_key]
 
         zc_r = zc[:-1] / (1 - zc[-1])
-        self.flash_ev.evaluate(pressure, temperature, zc_r)
+        flash_ev.evaluate(pressure, temperature, zc_r)
         self.temperature = temperature
-        flash_results = self.flash_ev.get_flash_results()
+        flash_results = flash_ev.get_flash_results()
         nu = np.array(flash_results.nu)
         xr = np.array(flash_results.X).reshape(self.nph-1, self.nc-1)
         V = nu[0]

@@ -1,8 +1,18 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import numpy as np
 
 from darts.physics.base.property_container import (
     PropertyContainer as BasePropertyContainer,
 )
+
+if TYPE_CHECKING:
+    # Only for static analysis/type hints: darts.physics.base.physics imports (via
+    # operator_evaluator.py) this module's base class, so importing it here for
+    # real would be circular.
+    from darts.physics.base.physics import PhysicsBase
 
 
 class PropertyContainer(BasePropertyContainer):
@@ -20,7 +30,6 @@ class PropertyContainer(BasePropertyContainer):
         nc_sol=0,
         np_sol=0,
         eps_z=1e-11,
-        rate_ann_mat=None,
         temperature=None,
         fc_mask=None,
     ):
@@ -40,8 +49,6 @@ class PropertyContainer(BasePropertyContainer):
         :type np_sol: int
         :param eps_z: Minimum composition value
         :type eps_z: float
-        :param rate_ann_mat: Rate annihilation matrix, optional
-        :type rate_ann_mat: np.ndarray
         :param temperature: Temperature, for isothermal simulation
         :type temperature: float | None
         :param fc_mask: Fluid component mask
@@ -60,7 +67,6 @@ class PropertyContainer(BasePropertyContainer):
             nc_sol=nc_sol,
             np_sol=np_sol,
             eps_z=eps_z,
-            rate_ann_mat=rate_ann_mat,
             temperature=temperature,
         )
         self.components_name = np.array(self.components_name)
@@ -99,6 +105,9 @@ class PropertyContainer(BasePropertyContainer):
         self.rock_density_ev = {}
         self.rock_compr_ev = {}
 
+    def check_properties(self, state_spec: PhysicsBase.StateSpecification = None):
+        pass
+
     @staticmethod
     def _build_phase_index(phases: dict[str, int]) -> dict:
         """
@@ -136,12 +145,13 @@ class PropertyContainer(BasePropertyContainer):
 
         return role_to_idx
 
-    def evaluate(self, state):
+    def evaluate(self, state, state_spec=None):
         """
         Class methods which evaluates the state operators for the element based physics
 
         :param state: state variables [pres, comp_0, ..., comp_N-1, temperature (optional)]
         :type state: value_vector
+        :param state_spec: Unused argument, added to conform to PropertyOperators API
 
         :return: updated value for operators, stored in values
         """

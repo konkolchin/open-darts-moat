@@ -6,9 +6,9 @@
 #include <string>
 #include <vector>
 
-#include "openDARTS/config/data_types.hpp"
-#include "openDARTS/config/version.hpp"
-#include "openDARTS/linear_solvers/linsolv_superlu.hpp"
+#include "data_types.hpp"
+#include "version.hpp"
+#include "linsolv_superlu.hpp"
 #include "test_common.hpp"
 
 // Tests the opendarts::linear_solvers::linsolv_superlu solver
@@ -111,10 +111,10 @@ int test_linsolv_superlu(std::vector<opendarts::config::mat_float> &solution_ref
   std::cout << "   Time setup:" << time_setup << "s" << std::endl;
   std::cout << "   Time solve:" << time_solve << "s" << std::endl;
 
-  // If the errors are above the tolerance flag that
-  if (error_max > error_tol)
+  // Flag the errors that are not within the tolerance, a NaN error included
+  if (!(error_max <= error_tol))
     error_output += 1;
-  if (error_rms > error_tol)
+  if (!(error_rms <= error_tol))
     error_output += 1;
 
   return error_output;

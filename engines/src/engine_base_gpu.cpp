@@ -9,8 +9,13 @@
 #endif
 
 #include "engine_base_gpu.h"
+#ifdef OPENDARTS_LINEAR_SOLVERS
+#include "csr_matrix.hpp"
+#include "linsolv_iface.hpp"
+#else
 #include "csr_matrix.h"
 #include "linsolv_iface.h"
+#endif
 
 // use efficien reduction routine for future norm calculation
 // template <unsigned int blockSize>
@@ -39,14 +44,100 @@
 // if (tid == 0) g_odata[blockIdx.x] = sdata[0];
 // }
 
+namespace
+{
+constexpr int NORM_MAX_VARS = 16;
+constexpr int NORM_BLOCK = 256;
+
+// per-variable sums over reservoir blocks: acc[c] = sum RHS^2, acc[n_vars+c] = sum (PV*op_vals)^2
+__global__ void newton_residual_l2_kernel(const value_t *RHS, const value_t *PV, const value_t *op_vals,
+                                          const index_t n_res_blocks, const int n_vars, const int n_ops,
+                                          value_t *acc)
+{
+  value_t res2[NORM_MAX_VARS], norm2[NORM_MAX_VARS];
+  for (int c = 0; c < n_vars; c++)
+    res2[c] = norm2[c] = 0;
+
+  for (index_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n_res_blocks;
+       i += (index_t)gridDim.x * blockDim.x)
+  {
+    for (int c = 0; c < n_vars; c++)
+    {
+      const value_t r = RHS[i * n_vars + c];
+      const value_t nm = PV[i] * op_vals[i * n_ops + c];
+      res2[c] += r * r;
+      norm2[c] += nm * nm;
+    }
+  }
+
+  __shared__ value_t sh[NORM_BLOCK];
+  for (int c = 0; c < 2 * n_vars; c++)
+  {
+    sh[threadIdx.x] = (c < n_vars) ? res2[c] : norm2[c - n_vars];
+    __syncthreads();
+    for (int s = blockDim.x / 2; s > 0; s >>= 1)
+    {
+      if (threadIdx.x < s)
+        sh[threadIdx.x] += sh[threadIdx.x + s];
+      __syncthreads();
+    }
+    if (threadIdx.x == 0)
+      atomicAdd(&acc[c], sh[0]);
+    __syncthreads();
+  }
+}
+
+__global__ void average_operator_kernel(const value_t *op_vals, const index_t n_res_blocks, const int n_vars,
+                                        const int n_ops, value_t *acc)
+{
+  value_t sum[NORM_MAX_VARS];
+  for (int c = 0; c < n_vars; c++)
+    sum[c] = 0;
+  for (index_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n_res_blocks;
+       i += (index_t)gridDim.x * blockDim.x)
+    for (int c = 0; c < n_vars; c++)
+      sum[c] += op_vals[i * n_ops + c];
+
+  __shared__ value_t sh[NORM_BLOCK];
+  for (int c = 0; c < n_vars; c++)
+  {
+    sh[threadIdx.x] = sum[c];
+    __syncthreads();
+    for (int s = blockDim.x / 2; s > 0; s >>= 1)
+    {
+      if (threadIdx.x < s)
+        sh[threadIdx.x] += sh[threadIdx.x + s];
+      __syncthreads();
+    }
+    if (threadIdx.x == 0)
+      atomicAdd(&acc[c], sh[0]);
+    __syncthreads();
+  }
+}
+} // namespace
+
 engine_base_gpu::~engine_base_gpu()
 {
+  for (void *p : pinned_host_ptrs)
+  {
+    const cudaError_t unpin_status = cudaHostUnregister(p);
+    if (unpin_status != cudaSuccess)
+    {
+      std::cerr << "WARNING: cudaHostUnregister failed: "
+                << cudaGetErrorString(unpin_status) << " (" << unpin_status
+                << ")" << std::endl;
+      // Do not let a teardown-only failure poison AMGX's subsequent CUDA
+      // last-error check in the engine_base destructor.
+      (void)cudaGetLastError();
+    }
+  }
+  pinned_host_ptrs.clear();
+  free_device_data(residual_scratch_d);
   free_device_data(X_d);
   free_device_data(Xn_d);
   free_device_data(dX_d);
   free_device_data(RHS_d);
   free_device_data(Xop_d);
-  free_device_data(RHS_wells_d);
   free_device_data(PV_d);
   free_device_data(mesh_tran_d);
   free_device_data(jac_wells_d);
@@ -68,6 +159,13 @@ int engine_base_gpu::evaluate_operators_d()
     copy_data_to_device(Xop, Xop_d);
     for (int r = 0; r < acc_flux_op_set_list.size(); r++)
     {
+      // Zero-work op sets are skipped: an operator set with no assigned
+      // blocks (e.g. a host-only customized operator, evaluated through
+      // customize_block_idxs in engine_base) may be a CPU evaluator whose
+      // device entry point is unimplemented. The CPU engine's host loop is
+      // a natural no-op for an empty index list -- mirror that here.
+      if (block_idxs[r].empty())
+        continue;
       int result = acc_flux_op_set_list[r]->evaluate_with_derivatives_d(
           block_idxs[r].size(), Xop_d, block_idxs_d[r], op_vals_arr_d, op_ders_arr_ext_d);
       if (result < 0)
@@ -82,12 +180,23 @@ int engine_base_gpu::evaluate_operators_d()
 
   for (int r = 0; r < acc_flux_op_set_list.size(); r++)
   {
+    if (block_idxs[r].empty())
+      continue; // see the history-loop note: host-only op sets have no blocks
     int result = acc_flux_op_set_list[r]->evaluate_with_derivatives_d(
         block_idxs[r].size(), X_d, block_idxs_d[r], op_vals_arr_d, op_ders_arr_d);
     if (result < 0)
       return result;
   }
   return 0;
+}
+
+void engine_base_gpu::sync_host_data_for_accepted_step()
+{
+	// The accepted-step path consumes host op_vals_arr (ms_well::calc_rates,
+	// FIPS); the per-assembly host mirror is gone, so refresh it here -- the
+	// base calls this hook from inside the converged branch, so the refresh
+	// follows the convergence verdict wherever that logic lives.
+	sync_op_vals_to_host();
 }
 
 int engine_base_gpu::post_newtonloop(value_t deltat, value_t time, index_t converged_in)
@@ -105,15 +214,20 @@ int engine_base_gpu::post_newtonloop(value_t deltat, value_t time, index_t conve
 	return converged;
 }
 
+void engine_base_gpu::copy_wellhead_state_to_device(ms_well& well)
+{
+	const index_t wellhead_index = well.well_head_idx * well.n_block_size + well.P_VAR;
+	copy_data_to_device(X.data() + wellhead_index, X_d + wellhead_index, well.n_vars);
+	copy_data_to_device(Xn.data() + wellhead_index, Xn_d + wellhead_index, well.n_vars);
+}
+
 int engine_base_gpu::assemble_linear_system(value_t deltat)
 {
-	// switch constraints if needed
+	// Check well constraints.
+	// Update injector wellhead states only when the prescribed injection compositions change.
 	timer->node["jacobian assembly"].start_gpu();
 
-	for (ms_well *w : wells)
-	{
-		w->check_constraints(deltat, X);
-	}
+	check_constraints_and_update_wellhead_states(deltat);
 
 	// evaluate all operators and their derivatives
 	timer->node["jacobian assembly"].node["interpolation"].start_gpu();
@@ -129,11 +243,77 @@ int engine_base_gpu::assemble_linear_system(value_t deltat)
 	timer->node["jacobian assembly"].stop_gpu();
 
 	timer->node["host<->device_overhead"].start_gpu();
+	// Host RHS mirror stays (well assembly and apply_rhs_flux contract); the
+	// 260MB-class op_vals_arr mirror is refreshed lazily instead: residual
+	// norms reduce on the device, converged-step consumers trigger
+	// sync_op_vals_to_host() from post_newtonloop.
 	copy_data_to_host(RHS, RHS_d);
-	copy_data_to_host(op_vals_arr, op_vals_arr_d);
 	timer->node["host<->device_overhead"].stop_gpu();
 
 	return 0;
+}
+
+void engine_base_gpu::sync_op_vals_to_host()
+{
+	timer->node["host<->device_overhead"].start_gpu();
+	copy_data_to_host(op_vals_arr, op_vals_arr_d);
+	timer->node["host<->device_overhead"].stop_gpu();
+}
+
+double engine_base_gpu::calc_newton_residual_L2()
+{
+	if (n_vars > NORM_MAX_VARS)
+	{
+		sync_op_vals_to_host();
+		return engine_base::calc_newton_residual_L2();
+	}
+	if (!residual_scratch_d)
+		allocate_device_data(&residual_scratch_d, 2 * NORM_MAX_VARS);
+	cudaMemset(residual_scratch_d, 0, 2 * n_vars * sizeof(value_t));
+	const int n_blocks_launch =
+		std::min<index_t>((mesh->n_res_blocks + NORM_BLOCK - 1) / NORM_BLOCK, 4096);
+	newton_residual_l2_kernel<<<n_blocks_launch, NORM_BLOCK>>>(
+		RHS_d, PV_d, op_vals_arr_d, mesh->n_res_blocks, n_vars, n_ops, residual_scratch_d);
+	std::vector<value_t> acc(2 * n_vars);
+	copy_data_to_host(acc.data(), residual_scratch_d, 2 * n_vars);
+
+	double residual = 0;
+	for (int c = 0; c < n_vars; c++)
+		residual = max_keep_nan(residual, sqrt(acc[c] / safe_denominator(acc[n_vars + c])));
+	return residual;
+}
+
+double engine_base_gpu::calc_newton_residual_L1()
+{
+	sync_op_vals_to_host();
+	return engine_base::calc_newton_residual_L1();
+}
+
+double engine_base_gpu::calc_newton_residual_Linf()
+{
+	sync_op_vals_to_host();
+	return engine_base::calc_newton_residual_Linf();
+}
+
+void engine_base_gpu::average_operator(std::vector<value_t> &av_op)
+{
+	if (n_vars > NORM_MAX_VARS)
+	{
+		sync_op_vals_to_host();
+		engine_base::average_operator(av_op);
+		return;
+	}
+	if (!residual_scratch_d)
+		allocate_device_data(&residual_scratch_d, 2 * NORM_MAX_VARS);
+	cudaMemset(residual_scratch_d, 0, n_vars * sizeof(value_t));
+	const int n_blocks_launch =
+		std::min<index_t>((mesh->n_res_blocks + NORM_BLOCK - 1) / NORM_BLOCK, 4096);
+	average_operator_kernel<<<n_blocks_launch, NORM_BLOCK>>>(
+		op_vals_arr_d, mesh->n_res_blocks, n_vars, n_ops, residual_scratch_d);
+	std::vector<value_t> acc(n_vars);
+	copy_data_to_host(acc.data(), residual_scratch_d, n_vars);
+	for (int c = 0; c < n_vars; c++)
+		av_op[c] = acc[c] / mesh->n_res_blocks;
 }
 
 int engine_base_gpu::solve_linear_equation()
@@ -160,6 +340,9 @@ int engine_base_gpu::solve_linear_equation()
 		return 1;
 	}
 
+	// dX_d is the solver's initial guess as well as its output: start from zero
+	cudaMemset(dX_d, 0, sizeof(value_t) * (size_t)dX.size());
+
 	timer->node["linear solver solve"].start_gpu();
 	r_code = linear_solver->solve(RHS_d, dX_d);
 	timer->node["linear solver solve"].stop_gpu();
@@ -167,11 +350,17 @@ int engine_base_gpu::solve_linear_equation()
 	timer->node["host<->device_overhead"].start_gpu();
 	copy_data_to_host(dX, dX_d);
 	timer->node["host<->device_overhead"].stop_gpu();
+	r_code = check_linear_solution(r_code);
 
   if (print_linear_system) //changed this to write jacobian to file!
   {
     const std::string matrix_filename = "jac_nc_dar_" + std::to_string(output_counter) + ".csr";
+#ifdef OPENDARTS_LINEAR_SOLVERS
+    copy_data_to_host(Jacobian->get_values(), Jacobian->get_values_d(),
+      Jacobian->n_row_size * Jacobian->n_row_size * Jacobian->get_rows_ptr()[mesh->n_blocks]);
+#else
     copy_data_to_host(Jacobian->values, Jacobian->values_d, Jacobian->n_row_size * Jacobian->n_row_size * Jacobian->rows_ptr[mesh->n_blocks]);
+#endif
 #ifdef OPENDARTS_LINEAR_SOLVERS
     Jacobian->export_matrix_to_file(matrix_filename, opendarts::linear_solvers::sparse_matrix_export_format::csr);
 #else
@@ -184,6 +373,10 @@ int engine_base_gpu::solve_linear_equation()
     output_counter++;
   }
 
+	// Unified solve() convention: a POSITIVE code is "budget exhausted, iterate
+	// usable" -- reported as engine status 3 for the nonlinear policy to act on.
+	if (const int nc = classify_linear_solve_status(r_code); nc == 3)
+		return 3;
 	if (r_code)
 	{
 		sprintf(buffer, "ERROR: Linear solver solve returned %d \n", r_code);
@@ -281,14 +474,16 @@ int engine_base_gpu::test_assembly(int n_times, int kernel_number, int dump_jaco
   timer->node["jacobian assembly"].node["kernel"].timer = 0;
   timer->node["jacobian assembly"].node["interpolation"].timer = 0;
 
-  // switch constraints if needed
+  // Check well constraints.
+  // Update injector wellhead states only when the prescribed injection compositions change.
 
-  for (ms_well *w : wells)
-  {
-    w->check_constraints(deltat, X);
-  }
+  check_constraints_and_update_wellhead_states(deltat);
   // reset Jacobian and RHS values for correct dump result
+#ifdef OPENDARTS_LINEAR_SOLVERS
+  cudaMemset(Jacobian->get_values_d(), 0, sizeof(double) * Jacobian->n_row_size * Jacobian->n_row_size * Jacobian->get_rows_ptr()[mesh->n_blocks]);
+#else
   cudaMemset(Jacobian->values_d, 0, sizeof(double) * Jacobian->n_row_size * Jacobian->n_row_size * Jacobian->rows_ptr[mesh->n_blocks]);
+#endif
   cudaMemset(RHS_d, 0, sizeof(double) * Jacobian->n_row_size * mesh->n_blocks);
   //copy_data_to_host(Jacobian->values, Jacobian->values_d, Jacobian->n_row_size * Jacobian->n_row_size * Jacobian->rows_ptr[mesh->n_blocks]);
   timer->node["jacobian assembly"].start_gpu();
@@ -311,7 +506,12 @@ int engine_base_gpu::test_assembly(int n_times, int kernel_number, int dump_jaco
 
   if (dump_jacobian_rhs)
   {
+#ifdef OPENDARTS_LINEAR_SOLVERS
+    copy_data_to_host(Jacobian->get_values(), Jacobian->get_values_d(),
+      Jacobian->n_row_size * Jacobian->n_row_size * Jacobian->get_rows_ptr()[mesh->n_blocks]);
+#else
     copy_data_to_host(Jacobian->values, Jacobian->values_d, Jacobian->n_row_size * Jacobian->n_row_size * Jacobian->rows_ptr[mesh->n_blocks]);
+#endif
     copy_data_to_host(RHS, RHS_d, Jacobian->n_row_size * mesh->n_blocks);
     char filename[1024];
     int status;
@@ -361,9 +561,15 @@ int engine_base_gpu::test_spmv(int n_times, int kernel_number, int dump_result)
     write_vector_to_file(filename, RHS);
   }
 
-  // CSR
+  // CSR / ELL benchmark path -- cuSPARSE removed the HYB/ELL format in
+  // CUDA 11 and the open-source block_csr_matrix does not expose an ELL
+  // variant either (matrix_vector_product_d_ell is a no-op fallback to the
+  // block SpMV; convert_to_ELL is not on csr_matrix_base). Compile the
+  // benchmark only for the legacy csr_matrix<N> path where the ELL hooks
+  // exist; under OPENDARTS_LINEAR_SOLVERS the block SpMV above is the only
+  // measurable kernel anyway.
+#ifndef OPENDARTS_LINEAR_SOLVERS
   Jacobian->convert_to_ELL();
-  // Now ELL
   cudaMemset(RHS_d, 0, sizeof(double) * Jacobian->n_row_size * mesh->n_blocks);
   timer->node["test_spmv"].timer = 0;
   timer->node["test_spmv"].start_gpu();
@@ -386,6 +592,7 @@ int engine_base_gpu::test_spmv(int n_times, int kernel_number, int dump_result)
     copy_data_to_host(RHS, RHS_d, Jacobian->n_row_size * mesh->n_blocks);
     write_vector_to_file(filename, RHS);
   }
+#endif // OPENDARTS_LINEAR_SOLVERS
 
   return 0;
 }

@@ -4,6 +4,7 @@
 #include <vector>
 #include <tuple>
 #include <unordered_map>
+#include <optional>
 
 #include "globals.h"
 #include "well_controls.h"
@@ -82,6 +83,17 @@ public:
 
     int check_constraints(double dt, std::vector<value_t>& X);
 
+    /// @brief Apply a changed EPM or DFM injection stream to the controlled wellhead in X and Xn:
+    /// Apply the complete initialized pressure, composition, and thermal variable.
+    /// Preserve physical well segment and reservoir states.
+    /// @return True if the wellhead state was updated.
+    bool update_injector_wellhead_composition(std::vector<value_t>& X, std::vector<value_t>& Xn);
+    /// @brief Check constraints and keep the wellhead consistent with the active injection stream.
+    /// Update X and Xn before checking constraints and again if the active stream changes.
+    /// State updates are triggered by changes in prescribed injection composition.
+    /// @return True if either state update changed the wellhead.
+    bool check_constraints_and_update_wellhead_state(double dt, std::vector<value_t>& X, std::vector<value_t>& Xn);
+
     int add_to_jacobian(double dt, std::vector<value_t>& X, value_t* jac_well_head, std::vector<value_t>& RHS,
         bool supports_perforation_rate_control = false);
 
@@ -156,6 +168,11 @@ public:
     int n_phases;
     std::vector<std::string> phase_names;
     int thermal;
+
+private:
+    // Store the injection composition last applied to the wellhead.
+    // Compare against this value to update the wellhead only when the prescribed stream changes.
+    std::optional<std::vector<value_t>> last_applied_injection_composition;
 };
 
 #endif /* MS_WELL_H */

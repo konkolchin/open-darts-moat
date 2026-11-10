@@ -1,6 +1,5 @@
 import numpy as np
 
-from darts.physics.base.physics import PhysicsBase
 from darts.pipes.define_pipe_geometry import PipeGeometry
 
 
@@ -28,7 +27,7 @@ class RampUpRate:
         :param pipe_geom: Pipe geometry object of the pipe for which the RampUpRate is going to be defined. It is used for assertion purposes.
         :type pipe_geom: PipeGeometry
         :param physics: physics object is used for assertion purposes and for evaluation of molar enthalpy for thermal scenarios
-        :param first_ts_size: Size of the first time step from the class DataTS in darts_model.py [day]
+        :param first_ts_size: Size of the first time step from the class TimestepControl in darts_model.py [day]
         :type first_ts_size: float
         :param segment_idx: The index of the segment which fluid will be injected into or produced from
         :type segment_idx: int
@@ -179,7 +178,7 @@ class RampUpRate:
             assert inj_fluid_props is None, (
                 "For outflow, inj_fluid_props must not be specified!"
             )
-            assert physics.state_spec == PhysicsBase.StateSpecification.PH, (
+            assert physics.state_spec == physics.StateSpecification.PH, (
                 "Thermal production only work with the PH formulation for multiphase flow accurately!"
             )
 

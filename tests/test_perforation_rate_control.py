@@ -4,7 +4,7 @@ import pytest
 pytest.importorskip("darts.engines")
 
 from darts.engines import value_vector, well_control_iface
-from darts.models.cicd_model import CICDModel
+from darts.models.darts_model import DartsModel
 from darts.physics.base.physics import PhysicsBase
 from darts.physics.base.property_container import PropertyContainer
 from darts.reservoirs.struct_reservoir import StructReservoir
@@ -21,7 +21,14 @@ class _ConstantOnePhaseProperties(PropertyContainer):
         )
         self.x = np.ones((1, 1))
 
-    def evaluate(self, state):
+    def check_properties(self, state_spec=None):
+        """
+        Validate the isothermal specification for directly computed properties.
+        """
+        assert state_spec == PhysicsBase.StateSpecification.P
+        self.state_spec = state_spec
+
+    def evaluate(self, state, state_spec=None):
         state_np = np.asarray(state)
         self.pressure = state_np[0]
         self.ph = np.array([0], dtype=np.intp)
@@ -29,13 +36,13 @@ class _ConstantOnePhaseProperties(PropertyContainer):
         self.dens_m[0] = 1000.0
         self.mu[0] = 1.0
         self.nu[0] = 1.0
-        self.compute_saturation(self.ph)
+        self.compute_saturation()
         self.kr[0] = 1.0
         self.pc[0] = 0.0
         return 0
 
 
-class _PerforationRateModel(CICDModel):
+class _PerforationRateModel(DartsModel):
     def __init__(self, perforated_cells, ms_epm, is_inj):
         super().__init__()
         self.perforated_cells = perforated_cells
