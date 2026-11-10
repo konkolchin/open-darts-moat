@@ -121,7 +121,9 @@ A model that does not choose `self.linear_solver.spec` gets GMRES + FS-CPR (`FSC
 relative tolerance `1e-8`) from `THMCModel.set_solver()`, see [Nonlinear and linear solvers](solvers.md).
 Models with fault contacts or elastodynamics (`enable_dynamic_mode = True`, set before `init()`) keep
 the direct SuperLU solve of `params.linear_type` / `engine.ls_params` unless they choose a spec, e.g.
-an `AdaptiveSolverSpec` that changes the solver for the dynamic stage. Nonlinear iterations run in
+an `AdaptiveSolverSpec` that changes the solver for the dynamic stage. Builds with the proprietary
+linear solvers (no open-source solver registry) use their own FS-CPR (`cpu_gmres_fs_cpr`) in all of
+these cases, as before. Nonlinear iterations run in
 `MechanicsNewtonSolver`. Geomechanical models are CPU-only; MT builds run them with OpenMP threads
 (`OMP_NUM_THREADS` / `darts.engines.set_num_threads()`). With FS-CPR their linear iteration counts and
 results depend on the thread count through the flow-stage smoother, see `p_amg_relax_type` in

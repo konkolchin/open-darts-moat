@@ -95,22 +95,62 @@ class THMCModel(DartsModel):
         # Linear solver: GMRES + the in-tree fixed-stress CPR unless the model chose a
         # spec. Contact mechanics and elastodynamics need a solver set up by the model
         # (e.g. an AdaptiveSolverSpec that follows the dynamic stage), so without one
-        # they keep the direct solve of the engine factory configured below.
+        # they keep the solver of the engine factory configured below.
         if (
             self.linear_solver._solver_is_default()
             and not self.has_contacts_or_dynamics()
         ):
+            mesh = self.reservoir.mesh
+            engine = self.physics.engine
+            # engine_pm_cpu puts displacement first and has no composition variable;
+            # engine_super_elastic_cpu uses the FS-CPR default layout (None).
+            pm = self.discretizer_name == 'pm_discretizer'
             self.linear_solver.spec = GMRESSolverSpec(
-                prec=self.default_fs_cpr_spec(),
                 tolerance=1e-8,  # well above the FGMRES round-off floor of these systems
-                max_iterations=500,
-                restart=50,
+                max_iterations=500,  # max Krylov iterations per solve
+                print_level=0,  # solver verbosity
+                # builds without the solver registry use their own FS-CPR
+                proprietary_linear_type=sim_params.cpu_gmres_fs_cpr,
+                restart=50,  # FGMRES restart (Krylov subspace dimension)
+                prec=FSCPRSolverSpec(
+                    tolerance=1e-5,  # unused: FS-CPR runs as a preconditioner
+                    max_iterations=50,  # unused: single application per solve
+                    print_level=0,  # preconditioner verbosity
+                    proprietary_linear_type=None,
+                    force_amg_asymmetric=True,  # nonsymmetric BoomerAMG settings
+                    # matrix and fracture cells form the reservoir block
+                    n_res=getattr(self.reservoir, 'n_matrix', mesh.n_res_blocks)
+                    + getattr(self.reservoir, 'n_fracs', 0),
+                    n_fracs=0,  # no gap-DOF rows
+                    n_wells=mesh.n_blocks - mesh.n_res_blocks,
+                    p_var=engine.P_VAR if pm else None,
+                    z_var=engine.Z_VAR if pm else None,
+                    u_var=engine.U_VAR if pm else None,
+                    nc=engine.get_n_vars() - 3 if pm else None,
+                    u_amg_max_iters=1,  # AMG V-cycles on the displacement stage
+                    p_amg_max_iters=1,  # AMG V-cycles on the flow stage
+                    p_stage_type=2,  # NE > 1: block-diagonal-decoupled systems AMG
+                    stage_growth_cap=1.0e12,  # divergence guard of a stage
+                    # l1-Jacobi: its convergence does not depend on the thread count
+                    u_amg_relax_type=18,
+                    p_amg_relax_type=None,  # flow-stage default smoother
+                ),
             )
+        # Solver of the engine factory. In the open-source build it serves only the
+        # fallback path above: a direct SuperLU solve. A build without the solver
+        # registry builds no spec, and its engine factory takes the solver from
+        # params.linear_type (engine_super_elastic_cpu) or engine.ls_params
+        # (engine_pm_cpu), so both name the proprietary FS-CPR there.
+        engine_solver = (
+            sim_params.cpu_superlu
+            if self.linear_solver.open_source_solvers_available()
+            else sim_params.cpu_gmres_fs_cpr
+        )
         if self.discretizer_name == 'mech_discretizer':
             self.params.tolerance_linear = (
                 1e-10  # Tolerance for linear solver ||Ax - b||<tol_linslv
             )
-            self.params.linear_type = sim_params.cpu_superlu
+            self.params.linear_type = engine_solver
             self.params.max_i_linear = 5000
         elif self.discretizer_name == 'pm_discretizer':
             # Idempotent: set_solver() runs on every reset(), but ls_params is
@@ -118,7 +158,7 @@ class THMCModel(DartsModel):
             # solves with an injected spec-built solver when there is one.
             if len(self.physics.engine.ls_params) == 0:
                 ls1 = linear_solver_params()
-                ls1.linear_type = sim_params.cpu_superlu
+                ls1.linear_type = engine_solver
                 ls1.tolerance_linear = 1.0e-12
                 ls1.max_i_linear = 500
                 self.physics.engine.ls_params.append(ls1)
@@ -128,27 +168,6 @@ class THMCModel(DartsModel):
         return (
             bool(getattr(self.reservoir, 'contacts', None)) or self.enable_dynamic_mode
         )
-
-    def default_fs_cpr_spec(self) -> FSCPRSolverSpec:
-        """FS-CPR set up for this model's mesh and engine: matrix and fracture cells
-        form the reservoir block, and engine_pm_cpu (pm_discretizer) passes its
-        variable layout (displacement first, no composition variable)."""
-        mesh = self.reservoir.mesh
-        kwargs = dict(
-            n_res=getattr(self.reservoir, 'n_matrix', mesh.n_res_blocks)
-            + getattr(self.reservoir, 'n_fracs', 0),
-            n_fracs=0,
-            n_wells=mesh.n_blocks - mesh.n_res_blocks,
-        )
-        if self.discretizer_name == 'pm_discretizer':
-            engine = self.physics.engine
-            kwargs.update(
-                p_var=engine.P_VAR,
-                z_var=engine.Z_VAR,
-                u_var=engine.U_VAR,
-                nc=engine.get_n_vars() - 3,
-            )
-        return FSCPRSolverSpec(**kwargs)
 
     def set_input_data(self):
         self.idata.check()
