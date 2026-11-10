@@ -53,6 +53,39 @@ int engine_super_cpu<NC, NP, THERMAL>::init(conn_mesh *mesh_, std::vector<ms_wel
   engine_base::init_base<N_VARS>(mesh_, well_list_, acc_flux_op_set_list_, thermal_var_etor_, params_, timer_);
   this->expose_jacobian();
 
+  // Cache the directed reservoir-to-well connection index for every EPM
+  // perforation. The sign convention of grav_coef at that connection is used
+  // directly by the perforation control residual.
+  const index_t* rows = Jacobian->get_rows_ptr();
+  const index_t* cols = Jacobian->get_cols_ind();
+  for (ms_well* w : wells)
+  {
+    w->perforation_connection_indices.clear();
+    if (w->ms_type != ms_well::MS_Type::EPM)
+      continue;
+    const bool needs_perforation_stencil =
+        w->perforation_rate_control_enabled ||
+        w->control.get_rate_control_location() == well_control_iface::RateControlLocation::PERFORATIONS ||
+        w->constraint.get_rate_control_location() == well_control_iface::RateControlLocation::PERFORATIONS;
+    if (!needs_perforation_stencil)
+      continue;
+    for (const auto& perf : w->perforations)
+    {
+      const index_t well_block = w->well_body_idx + std::get<0>(perf);
+      const index_t reservoir_block = std::get<1>(perf);
+      const index_t* first = cols + rows[reservoir_block];
+      const index_t* last = cols + rows[reservoir_block + 1];
+      const index_t* entry = std::lower_bound(first, last, well_block);
+      if (entry == last || *entry != well_block)
+        throw std::runtime_error("Unable to locate EPM perforation in Jacobian structure for well " + w->name);
+      const index_t csr_idx = static_cast<index_t>(entry - cols);
+      const index_t conn_idx = jacobian_connection_idx[csr_idx];
+      if (conn_idx < 0)
+        throw std::runtime_error("EPM perforation has no physical connection for well " + w->name);
+      w->perforation_connection_indices.push_back(conn_idx);
+    }
+  }
+
   // Initialize phase velocities at all connections including DFM wells
   one_way_phase_vels.resize(mesh_->n_conns / 2);
   phase_vels.resize(mesh_->n_conns);
@@ -92,6 +125,181 @@ void engine_super_cpu<NC, NP, THERMAL>::enable_flux_output()
       fourier_fluxes.resize((NP + 1) * mesh->n_conns);
     }
   }
+}
+
+template <uint8_t NC, uint8_t NP, bool THERMAL>
+int engine_super_cpu<NC, NP, THERMAL>::assemble_well_control(
+    value_t dt, ms_well* well, std::vector<value_t>& X,
+    csr_matrix_base* jacobian, std::vector<value_t>& RHS)
+{
+  value_t* jac = jacobian->get_values();
+  const index_t* rows = jacobian->get_rows_ptr();
+  const index_t* cols = jacobian->get_cols_ind();
+  const index_t row_begin = rows[well->well_head_idx];
+  const index_t row_end = rows[well->well_head_idx + 1];
+
+  // Preserve the original two-block assembly byte-for-byte when this well's
+  // control row has not been augmented for a perforation stencil.
+  if (row_end - row_begin == 2 &&
+      well->control.get_rate_control_location() !=
+          well_control_iface::RateControlLocation::PERFORATIONS)
+  {
+    well->add_to_jacobian(dt, X, jac + row_begin * N_VARS_SQ, RHS, true);
+    return 0;
+  }
+
+  std::fill(jac + row_begin * N_VARS_SQ, jac + row_end * N_VARS_SQ, 0.0);
+
+  // Reuse the established two-block implementation for BHP/wellhead rate
+  // control and for all non-control ghost equations, then scatter head/body
+  // blocks into the augmented row.
+  std::vector<value_t> local_jacobian(2 * N_VARS_SQ, 0.0);
+  well->add_to_jacobian(dt, X, local_jacobian.data(), RHS, true);
+  for (index_t csr_idx = row_begin; csr_idx < row_end; ++csr_idx)
+  {
+    if (cols[csr_idx] == well->well_head_idx)
+      std::copy(local_jacobian.begin(), local_jacobian.begin() + N_VARS_SQ,
+                jac + csr_idx * N_VARS_SQ);
+    else if (cols[csr_idx] == well->well_body_idx)
+      std::copy(local_jacobian.begin() + N_VARS_SQ, local_jacobian.end(),
+                jac + csr_idx * N_VARS_SQ);
+  }
+
+  if (well->control.get_rate_control_location() !=
+      well_control_iface::RateControlLocation::PERFORATIONS)
+    return 0;
+
+  if (well->ms_type != ms_well::MS_Type::EPM)
+    throw std::runtime_error("Perforation-rate control is not supported for DFM wells yet.");
+  if (well->control.get_well_control_type() <= well_control_iface::WellControlType::BHP ||
+      well->control.get_well_control_type() >= well_control_iface::WellControlType::NUMBER_OF_RATE_TYPES)
+    throw std::runtime_error("PERFORATIONS is valid only for rate-controlled EPM wells.");
+  if (well->perforation_connection_indices.size() != well->perforations.size())
+    throw std::runtime_error("Incomplete EPM perforation connection map for well " + well->name);
+
+  // Replace only the first ghost equation. Composition/temperature equations
+  // remain those produced by the established well-control implementation.
+  for (index_t csr_idx = row_begin; csr_idx < row_end; ++csr_idx)
+    std::fill(jac + csr_idx * N_VARS_SQ + P_VAR * N_VARS,
+              jac + csr_idx * N_VARS_SQ + (P_VAR + 1) * N_VARS, 0.0);
+
+  value_t& control_residual = RHS[well->well_head_idx * N_VARS + P_VAR];
+  control_residual = -well->control.get_target();
+  const auto control_type = well->control.get_well_control_type();
+  const auto& selected_phase = well->control.get_phase_idx();
+
+  auto rate_factor = [&](index_t block, index_t phase) -> value_t
+  {
+    const value_t mobility = op_vals_arr[block * N_OPS + LAMBDA_OP + phase];
+    if (control_type == well_control_iface::WellControlType::VOLUMETRIC_RATE)
+      return mobility;
+    if (control_type == well_control_iface::WellControlType::MASS_RATE)
+      return mobility * op_vals_arr[block * N_OPS + GRAV_OP + phase];
+    value_t molar_density = 0.0;
+    for (index_t component = 0; component < NC; ++component)
+      molar_density += op_vals_arr[block * N_OPS + FLUX_OP + phase * NE + component];
+    if (control_type == well_control_iface::WellControlType::MOLAR_RATE)
+      return mobility * molar_density;
+    return mobility * molar_density * op_vals_arr[block * N_OPS + ENTH_OP + phase];
+  };
+
+  auto rate_factor_derivative = [&](index_t block, index_t phase, index_t variable) -> value_t
+  {
+    const value_t mobility = op_vals_arr[block * N_OPS + LAMBDA_OP + phase];
+    const value_t d_mobility = op_ders_arr[(block * N_OPS + LAMBDA_OP + phase) * N_VARS + variable];
+    if (control_type == well_control_iface::WellControlType::VOLUMETRIC_RATE)
+      return d_mobility;
+
+    value_t density = 0.0;
+    value_t d_density = 0.0;
+    if (control_type == well_control_iface::WellControlType::MASS_RATE)
+    {
+      density = op_vals_arr[block * N_OPS + GRAV_OP + phase];
+      d_density = op_ders_arr[(block * N_OPS + GRAV_OP + phase) * N_VARS + variable];
+    }
+    else
+    {
+      for (index_t component = 0; component < NC; ++component)
+      {
+        density += op_vals_arr[block * N_OPS + FLUX_OP + phase * NE + component];
+        d_density += op_ders_arr[(block * N_OPS + FLUX_OP + phase * NE + component) * N_VARS + variable];
+      }
+    }
+    value_t derivative = d_mobility * density + mobility * d_density;
+    if (control_type == well_control_iface::WellControlType::ADVECTIVE_HEAT_RATE)
+    {
+      const value_t enthalpy = op_vals_arr[block * N_OPS + ENTH_OP + phase];
+      const value_t d_enthalpy = op_ders_arr[(block * N_OPS + ENTH_OP + phase) * N_VARS + variable];
+      derivative = derivative * enthalpy + mobility * density * d_enthalpy;
+    }
+    return derivative;
+  };
+
+  auto add_derivative = [&](index_t block, index_t variable, value_t derivative)
+  {
+    const index_t* first = cols + row_begin;
+    const index_t* last = cols + row_end;
+    const index_t* entry = std::lower_bound(first, last, block);
+    if (entry == last || *entry != block)
+      throw std::runtime_error("Missing perforation-control Jacobian column for well " + well->name);
+    const index_t csr_idx = static_cast<index_t>(entry - cols);
+    jac[csr_idx * N_VARS_SQ + P_VAR * N_VARS + variable] += derivative;
+  };
+
+  for (index_t perf_idx = 0; perf_idx < static_cast<index_t>(well->perforations.size()); ++perf_idx)
+  {
+    const auto& perf = well->perforations[perf_idx];
+    const index_t well_block = well->well_body_idx + std::get<0>(perf);
+    const index_t reservoir_block = std::get<1>(perf);
+    const value_t well_index = std::get<2>(perf);
+    const value_t gravity_coefficient = mesh->grav_coef[well->perforation_connection_indices[perf_idx]];
+
+    for (index_t phase = 0; phase < NP; ++phase)
+    {
+      if (selected_phase.has_value() && selected_phase.value() != phase)
+        continue;
+
+      const value_t density_well = op_vals_arr[well_block * N_OPS + GRAV_OP + phase];
+      const value_t density_reservoir = op_vals_arr[reservoir_block * N_OPS + GRAV_OP + phase];
+      const value_t phase_potential =
+          X[well_block * N_VARS + P_VAR] - X[reservoir_block * N_VARS + P_VAR]
+          + 0.5 * (density_well + density_reservoir) * gravity_coefficient
+          - op_vals_arr[well_block * N_OPS + PC_OP + phase]
+          + op_vals_arr[reservoir_block * N_OPS + PC_OP + phase];
+      const index_t upstream_block = phase_potential >= 0.0 ? well_block : reservoir_block;
+      const value_t factor = rate_factor(upstream_block, phase);
+      control_residual += well_index * factor * phase_potential;
+
+      for (index_t variable = 0; variable < N_VARS; ++variable)
+      {
+        value_t potential_derivative_well =
+            0.5 * gravity_coefficient
+                * op_ders_arr[(well_block * N_OPS + GRAV_OP + phase) * N_VARS + variable]
+            - op_ders_arr[(well_block * N_OPS + PC_OP + phase) * N_VARS + variable];
+        value_t potential_derivative_reservoir =
+            0.5 * gravity_coefficient
+                * op_ders_arr[(reservoir_block * N_OPS + GRAV_OP + phase) * N_VARS + variable]
+            + op_ders_arr[(reservoir_block * N_OPS + PC_OP + phase) * N_VARS + variable];
+        if (variable == P_VAR)
+        {
+          potential_derivative_well += 1.0;
+          potential_derivative_reservoir -= 1.0;
+        }
+
+        value_t derivative_well = well_index * factor * potential_derivative_well;
+        value_t derivative_reservoir = well_index * factor * potential_derivative_reservoir;
+        if (upstream_block == well_block)
+          derivative_well += well_index * rate_factor_derivative(well_block, phase, variable) * phase_potential;
+        else
+          derivative_reservoir += well_index * rate_factor_derivative(reservoir_block, phase, variable) * phase_potential;
+
+        add_derivative(well_block, variable, derivative_well);
+        add_derivative(reservoir_block, variable, derivative_reservoir);
+      }
+    }
+  }
+
+  return 0;
 }
 
 template <uint8_t NC, uint8_t NP, bool THERMAL>
@@ -244,7 +452,8 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
         index_t csr_idx_start = rows[i];
         // index of last entry for block i in CSR cols array
         index_t csr_idx_end = rows[i + 1];
-        // index of first entry for block i in connection array (has all entries of CSR except diagonals, ordering is identical)
+        // Physical connections are CSR entries with row diagonals omitted.
+        // Keep the established iterator exactly for legacy structures.
         index_t conn_idx = csr_idx_start - i;
 
         jac_idx = N_VARS_SQ * csr_idx_start;
@@ -261,6 +470,13 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
             // skip diagonal
             if (i == j)
                 continue;
+
+            if (!jacobian_connection_idx.empty())
+            {
+                conn_idx = jacobian_connection_idx[csr_idx];
+                if (conn_idx < 0)
+                    continue;  // control-only column in an augmented wellhead row
+            }
 
             bool DFM_conn = mesh->is_dfm_conn[conn_idx];
 
@@ -669,9 +885,8 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                     Jac[diag_idx + NC * N_VARS + v] += op_ders_arr[(i * N_OPS + TEMP_OP) * N_VARS + v] * (gamma_t_i + gamma_t_j) / 2;
                 }
             }
-
-
-            conn_idx++;
+            if (jacobian_connection_idx.empty())
+                conn_idx++;
             if (j < n_res_blocks)
                 cell_conn_idx++;
         }
@@ -731,7 +946,6 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
             index_t csr_idx_start = rows[i];
             // index of last entry for block i in CSR cols array
             index_t csr_idx_end = rows[i + 1];
-            // index of first entry for block i in connection array (has all entries of CSR except diagonals, ordering is identical)
             index_t conn_idx = csr_idx_start - i;
 
             index_t jac_idx = N_VARS_SQ * csr_idx_start;
@@ -742,6 +956,13 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
 
                 if (i == j)
                   continue;
+
+                if (!jacobian_connection_idx.empty())
+                {
+                    conn_idx = jacobian_connection_idx[csr_idx];
+                    if (conn_idx < 0)
+                        continue;
+                }
 
                 if (enabled_flux_output)
                 {
@@ -818,7 +1039,8 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                         }
                     }
                 }
-                conn_idx++;
+                if (jacobian_connection_idx.empty())
+                    conn_idx++;
             }
         }
     }
@@ -827,8 +1049,7 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
   {
       if (w->control.get_well_control_type() > well_control_iface::WellControlType::NONE)
       {
-          value_t* jac_well_head = &(jacobian->get_values()[jacobian->get_rows_ptr()[w->well_head_idx] * n_vars * n_vars]);
-          w->add_to_jacobian(dt, X, jac_well_head, RHS);
+          assemble_well_control(dt, w, X, jacobian, RHS);
       }
   }
 
@@ -838,6 +1059,9 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
 template <uint8_t NC, uint8_t NP, bool THERMAL>
 int engine_super_cpu<NC, NP, THERMAL>::adjoint_gradient_assembly(value_t dt, std::vector<value_t>& X, csr_matrix_base* jacobian, std::vector<value_t>& RHS)
 {
+  if (!jacobian_connection_idx.empty())
+    throw std::runtime_error("Adjoint assembly is not supported with a perforation-rate control stencil yet.");
+
   index_t n_blocks = mesh->n_blocks;
   index_t n_conns = mesh->n_conns;
   std::vector<value_t> &tran = mesh->tran;
@@ -930,7 +1154,7 @@ int engine_super_cpu<NC, NP, THERMAL>::adjoint_gradient_assembly(value_t dt, std
     index_t csr_idx_start = rows[i];
     // index of last entry for block i in CSR cols array
     index_t csr_idx_end = rows[i + 1];
-    // index of first entry for block i in connection array (has all entries of CSR except diagonals, ordering is identical)
+    // index of first entry for block i in connection array (has all entries of CSR except diagonals)
     index_t conn_idx = csr_idx_start - i;
 
     jac_idx = N_VARS_SQ * csr_idx_start;

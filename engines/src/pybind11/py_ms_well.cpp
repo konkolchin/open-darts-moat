@@ -50,6 +50,7 @@ void pybind_ms_well(py::module& m)
         .def_readonly("well_bottom_idx", &ms_well::well_bottom_idx)
 
         .def_readwrite("perforations", &ms_well::perforations)
+        .def_readwrite("perforation_rate_control_enabled", &ms_well::perforation_rate_control_enabled)
         // For lateral heat transfer in DFM wells
         .def_readwrite("with_lateral_heat_transfer", &ms_well::with_lateral_heat_transfer)
         .def_readwrite("connections_for_lateral_heat_transfer", &ms_well::connections_for_lateral_heat_transfer)

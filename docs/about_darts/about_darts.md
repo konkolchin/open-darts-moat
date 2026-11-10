@@ -189,7 +189,7 @@ The discretized energy conservation equation in operator form can be written as:
 
 ```{math}
 \begin{aligned}
-V \phi_0 [\alpha_{ef}(\omega) &- \alpha_{ef}(\omega_n) ] - 
+V \phi_0 [\alpha_{ef}(\omega) &- \alpha_{ef}(\omega_n) ] -
 \Delta{t}\sum_{l\in L(i)} \sum_{j=1}^{n_p}[\Gamma^l\beta_{ej}^l(\omega^{u})\Delta\psi_{j}^l
 + \Gamma_d^l\gamma_{j}(\omega) \Delta \chi_{ej}]
 + \Delta t V \delta_e(\omega) \\
@@ -242,6 +242,13 @@ where
 \zeta_j^{vol}= \frac{\hat{s}_j(\omega) \sum_c\beta_{cj}(\omega)}{\hat{\rho}_t(\omega)},
 ```
 where {math}`Q^{target}` is the target volumetric flow rate at separator conditions {math}`[\mathrm{m^3/day}]`, {math}`\beta_{cj}(\omega)` is the mass flux operator as shown in {eq}`belta`, {math}`\hat{s}_j` and {math}`\hat{\rho}_t(\omega)` are the saturation and total fluid density respectively at separator conditions.
+
+For EPM wells, the rate equation can alternatively be evaluated at the
+perforations. In that mode the ghost control equation constrains the signed sum
+of the phase-potential-upwinded fluxes over all well-segment/reservoir
+connections. The formulation includes each perforation's well index, gravity,
+and capillary pressure, and applies to both injection and production wells. The
+wellhead formulation remains the default.
 
 Any of the described well controls can be coupled with energy boundary conditions, defined by the temperature or enthalpy of the injected fluid at the injection well. Since temperature is the function of the thermodynamic state, it is expressed in operator form and the temperature well control reads:
 

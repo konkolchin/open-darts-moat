@@ -1361,6 +1361,14 @@ class DartsModel:
                 self.idata.well_data.wells_next_control_idx[w.name] = 0
 
         for w in self.reservoir.wells:
+            # Matrix sparsity is fixed during engine.init(). Predeclare a
+            # perforation-control stencil when any InputData schedule entry for
+            # this well will need it, even if the initial control is at wellhead.
+            w.perforation_rate_control_enabled = any(
+                getattr(control, "rate_control_location", None)
+                == well_control_iface.PERFORATIONS
+                for _, control in self.idata.well_data.wells[w.name].controls
+            )
             # find next well control in controls list for different timesteps
             wctrl = None
             start_idx = self.idata.well_data.wells_next_control_idx[w.name]
@@ -1384,6 +1392,11 @@ class DartsModel:
                         phase_name=wctrl.phase_name,
                         inj_composition=wctrl.inj_composition,
                         inj_temp=inj_temp,
+                        rate_control_location=(
+                            wctrl.rate_control_location
+                            if wctrl.rate_control_location is not None
+                            else well_control_iface.WELLHEAD
+                        ),
                     )
                     # Constraint
                     if wctrl.bhp_constraint is not None:
@@ -1416,6 +1429,11 @@ class DartsModel:
                         is_inj=False,
                         target=-np.abs(wctrl.rate),
                         phase_name=wctrl.phase_name,
+                        rate_control_location=(
+                            wctrl.rate_control_location
+                            if wctrl.rate_control_location is not None
+                            else well_control_iface.WELLHEAD
+                        ),
                     )
                     # Constraint
                     if wctrl.bhp_constraint is not None:

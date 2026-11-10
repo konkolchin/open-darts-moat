@@ -103,6 +103,44 @@ Examples:
   * P = 1 atm;
   * T = 15 deg C.
 
+## Rate-control location
+
+Rate-controlled EPM injectors and producers can enforce their target at either
+the wellhead connection or the perforation connections. Wellhead control is the
+default and preserves the existing ghost/body formulation. Perforation control
+uses the signed sum over all well-segment/reservoir connections, so individual
+perforations can crossflow while the total meets the target.
+
+```python
+from darts.engines import well_control_iface
+
+self.physics.set_well_controls(
+    wctrl=well.control,
+    control_type=well_control_iface.MOLAR_RATE,
+    is_inj=True,
+    target=1000.0,
+    phase_name="water",
+    rate_control_location=well_control_iface.PERFORATIONS,
+)
+```
+
+The option is also accepted by `WellControl.inj_rate_control`,
+`WellControl.prod_rate_control`, `WellData.add_inj_rate_control`, and
+`WellData.add_prd_rate_control`, including scheduled controls. Use
+`well_control_iface.WELLHEAD` explicitly when desired; omitting the argument has
+the same effect.
+
+`InputData` schedules preallocate the required perforation-control row when any
+scheduled entry selects `PERFORATIONS`. For a custom schedule that starts at
+the wellhead and switches location only after initialization, set
+`well.perforation_rate_control_enabled = True` before `model.init()`.
+
+Perforation-rate control currently supports EPM wells with the TPFA super CPU
+engine. DFM wells and other engine backends report a clear unsupported-mode
+error. Adjoint assembly with the augmented perforation-control stencil is not
+yet supported. Perforation-rate constraints, including the reverse constraint
+check after switching from perforation-rate control to BHP, are also deferred.
+
 ## Multi-segment wells
 
 There is a `ms_epm` argument in `add_perforation` function.

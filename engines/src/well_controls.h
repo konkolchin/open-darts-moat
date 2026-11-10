@@ -39,6 +39,12 @@ public:
         NUMBER_OF_RATE_TYPES
     };
 
+    enum class RateControlLocation : int
+    {
+        WELLHEAD,
+        PERFORATIONS
+    };
+
     static const int n_state_ctrls = 2;  // pressure and temperature operators
     static const int n_well_ctrl_models = 2;  // EPM and DFM rate ctrl operator families
 
@@ -49,6 +55,7 @@ public:
 
 protected:
     WellControlType control_type = WellControlType::NONE;
+    RateControlLocation rate_control_location = RateControlLocation::WELLHEAD;
     std::optional<index_t> phase_idx = std::nullopt;
     index_t n_phases, n_comps, thermal, n_vars, n_well_ctrl_ops, well_state_offset;
     value_t target, inj_temp;
@@ -88,9 +95,13 @@ public:
 
     virtual int set_bhp_control(bool is_inj, value_t target_, std::vector<value_t>& inj_comp_, value_t inj_temp_);
     virtual int set_rate_control(bool is_inj, well_control_iface::WellControlType control_type_, std::optional<index_t> phase_idx_,
-        value_t target_, std::vector<value_t>& inj_comp_, value_t inj_temp_);
+        value_t target_, std::vector<value_t>& inj_comp_, value_t inj_temp_,
+        RateControlLocation rate_control_location_ = RateControlLocation::WELLHEAD);
 
     WellControlType get_well_control_type() { return this->control_type; }
+    RateControlLocation get_rate_control_location() const { return this->rate_control_location; }
+    value_t get_target() const { return this->target; }
+    const std::optional<index_t>& get_phase_idx() const { return this->phase_idx; }
     std::string get_well_control_type_str();
     std::string get_well_control_target_str();
 

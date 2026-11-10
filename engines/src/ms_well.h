@@ -82,7 +82,8 @@ public:
 
     int check_constraints(double dt, std::vector<value_t>& X);
 
-    int add_to_jacobian(double dt, std::vector<value_t>& X, value_t* jac_well_head, std::vector<value_t>& RHS);
+    int add_to_jacobian(double dt, std::vector<value_t>& X, value_t* jac_well_head, std::vector<value_t>& RHS,
+        bool supports_perforation_rate_control = false);
 
     int calc_rates(std::vector<value_t>& X, std::vector<value_t>& op_vals_arr, std::unordered_map<std::string, std::vector<value_t>>& time_data);
 
@@ -120,6 +121,12 @@ public:
     index_t well_head_conn_idx;   // index of the connection between the two well segments at the top of the well (for EPM wells, connection is between the ghost segment and the lower segment)
 
     std::vector<std::tuple<index_t, index_t, value_t, value_t>> perforations;
+    // Set before engine initialization when a later custom schedule will switch
+    // this well from wellhead to perforation-rate control.
+    bool perforation_rate_control_enabled = false;
+    // Physical mesh-connection index for each perforation, populated by engines
+    // that support perforation-rate control after CSR construction.
+    std::vector<index_t> perforation_connection_indices;
     bool with_lateral_heat_transfer = false;   // only used for a DFM well. If true, lateral heat transfer between the DFM well segments and reservoir blocks is considered.
     std::vector<std::tuple<index_t, index_t, value_t>> connections_for_lateral_heat_transfer; // tuple of (dfm_segment_index, reservoir_block_index, geometric_part_of_the_heat_transfer_equation)
 

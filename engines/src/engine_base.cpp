@@ -7,6 +7,7 @@
 #include <iostream>
 #include <functional>  // adjoint method -- function 'bind1st'
 #include <limits>
+#include <set>
 #ifdef __GNUC__
 #include <cxxabi.h>
 #endif
@@ -46,6 +47,35 @@ int engine_base::print_header()
 	return 0;
 }
 
+index_t engine_base::get_jacobian_nnz() const
+{
+	index_t nnz = mesh->n_conns + mesh->n_blocks;
+	if (!supports_perforation_rate_control())
+		return nnz;
+
+	for (const ms_well* w : wells)
+	{
+		if (w->ms_type != ms_well::MS_Type::EPM)
+			continue;
+		const bool needs_perforation_stencil =
+			w->perforation_rate_control_enabled ||
+			w->control.get_rate_control_location() == well_control_iface::RateControlLocation::PERFORATIONS ||
+			w->constraint.get_rate_control_location() == well_control_iface::RateControlLocation::PERFORATIONS;
+		if (!needs_perforation_stencil)
+			continue;
+
+		std::set<index_t> control_cols{w->well_head_idx, w->well_body_idx};
+		for (const auto& perf : w->perforations)
+		{
+			control_cols.insert(w->well_body_idx + std::get<0>(perf));
+			control_cols.insert(std::get<1>(perf));
+		}
+		// The original EPM wellhead row already contains head and body.
+		nnz += static_cast<index_t>(control_cols.size()) - 2;
+	}
+	return nnz;
+}
+
 int engine_base::init_jacobian_structure(csr_matrix_base *jacobian)
 {
 	const char n_vars = get_n_vars();
@@ -60,6 +90,69 @@ int engine_base::init_jacobian_structure(csr_matrix_base *jacobian)
 	index_t n_conns = mesh->n_conns;
 	std::vector<index_t> &block_m = mesh->block_m;
 	std::vector<index_t> &block_p = mesh->block_p;
+
+	if (supports_perforation_rate_control() && get_jacobian_nnz() > n_conns + n_blocks)
+	{
+		std::vector<std::vector<index_t>> row_cols(n_blocks);
+		for (index_t i = 0; i < n_blocks; ++i)
+			row_cols[i].push_back(i);
+		for (index_t conn_idx = 0; conn_idx < n_conns; ++conn_idx)
+			row_cols[block_m[conn_idx]].push_back(block_p[conn_idx]);
+
+		for (const ms_well* w : wells)
+		{
+			if (w->ms_type != ms_well::MS_Type::EPM)
+				continue;
+			const bool needs_perforation_stencil =
+				w->perforation_rate_control_enabled ||
+				w->control.get_rate_control_location() == well_control_iface::RateControlLocation::PERFORATIONS ||
+				w->constraint.get_rate_control_location() == well_control_iface::RateControlLocation::PERFORATIONS;
+			if (!needs_perforation_stencil)
+				continue;
+			auto& cols = row_cols[w->well_head_idx];
+			cols.push_back(w->well_body_idx);
+			for (const auto& perf : w->perforations)
+			{
+				cols.push_back(w->well_body_idx + std::get<0>(perf));
+				cols.push_back(std::get<1>(perf));
+			}
+		}
+
+		rows_ptr[0] = 0;
+		for (index_t i = 0; i < n_blocks; ++i)
+		{
+			auto& cols = row_cols[i];
+			std::sort(cols.begin(), cols.end());
+			cols.erase(std::unique(cols.begin(), cols.end()), cols.end());
+			rows_ptr[i + 1] = rows_ptr[i] + static_cast<index_t>(cols.size());
+		}
+
+		jacobian_connection_idx.assign(rows_ptr[n_blocks], -1);
+		index_t physical_conn = 0;
+		for (index_t i = 0; i < n_blocks; ++i)
+		{
+			for (index_t local = 0; local < static_cast<index_t>(row_cols[i].size()); ++local)
+			{
+				const index_t csr_idx = rows_ptr[i] + local;
+				const index_t col = row_cols[i][local];
+				cols_ind[csr_idx] = col;
+				if (col == i)
+				{
+					diag_ind[i] = csr_idx;
+					continue;
+				}
+				while (physical_conn < n_conns &&
+				       (block_m[physical_conn] < i ||
+				        (block_m[physical_conn] == i && block_p[physical_conn] < col)))
+					++physical_conn;
+				if (physical_conn < n_conns && block_m[physical_conn] == i && block_p[physical_conn] == col)
+					jacobian_connection_idx[csr_idx] = physical_conn;
+			}
+		}
+		return 0;
+	}
+
+	jacobian_connection_idx.clear();
 
 #ifdef _OPENMP
 #pragma omp parallel

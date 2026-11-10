@@ -1004,6 +1004,7 @@ class PhysicsBase:
         phase_name: str | None = None,
         inj_composition: list | None = None,
         inj_temp: float | None = None,
+        rate_control_location: well_control_iface.RateControlLocation = well_control_iface.WELLHEAD,
     ) -> None:
         """
         Set a well control or constraint on the target :class:`well_control_iface`.
@@ -1024,6 +1025,9 @@ class PhysicsBase:
                            controlled.
         :param inj_composition: Composition of the injected phase. This input is required if it is an injection well.
         :param inj_temp: Temperature of the injected phase. This input is required if it is an injection well.
+        :param rate_control_location: Connection set where a rate target is enforced. The default
+                                      ``WELLHEAD`` preserves the ghost/body control; ``PERFORATIONS``
+                                      controls the sum over EPM well/reservoir perforation connections.
         """
         # Define well controls specification: BHP/rate, injected fluid composition, and injected fluid temperature
         inj_composition = (
@@ -1053,7 +1057,13 @@ class PhysicsBase:
             )  # + for inj, - for prod
             # If phase_idx is None, total rate is controlled
             wctrl.set_rate_control(
-                is_inj, control_type, phase_idx, target, inj_composition, inj_temp
+                is_inj,
+                control_type,
+                phase_idx,
+                target,
+                inj_composition,
+                inj_temp,
+                rate_control_location,
             )
 
         return

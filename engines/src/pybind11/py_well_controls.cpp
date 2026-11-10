@@ -87,12 +87,21 @@ public:
 void pybind_well_controls(py::module &m)
 {
   py::class_<well_control_iface, py_well_control_iface /* <--- trampoline*/> well_control_iface(m, "well_control_iface");
+  py::enum_<well_control_iface::RateControlLocation>(well_control_iface, "RateControlLocation")
+    .value("WELLHEAD", well_control_iface::RateControlLocation::WELLHEAD)
+    .value("PERFORATIONS", well_control_iface::RateControlLocation::PERFORATIONS)
+    .export_values();
+
   well_control_iface
     .def(py::init<index_t, index_t, bool, operator_set_gradient_evaluator_iface*, operator_set_gradient_evaluator_iface*>())
       .def("set_bhp_control", &well_control_iface::set_bhp_control)
-      .def("set_rate_control", &well_control_iface::set_rate_control)
+      .def("set_rate_control", &well_control_iface::set_rate_control,
+           py::arg("is_inj"), py::arg("control_type"), py::arg("phase_idx"),
+           py::arg("target"), py::arg("inj_comp"), py::arg("inj_temp"),
+           py::arg("rate_control_location") = well_control_iface::RateControlLocation::WELLHEAD)
       .def("get_well_control_type", &well_control_iface::get_well_control_type)
       .def("get_well_control_type_str", &well_control_iface::get_well_control_type_str)
+      .def("get_rate_control_location", &well_control_iface::get_rate_control_location)
       .def("get_n_well_ctrl_ops", &well_control_iface::get_n_well_ctrl_ops)
       .def("get_rate_ctrl_op_idx", &well_control_iface::get_rate_ctrl_op_idx)
       .def("get_pres_ctrl_op_idx", &well_control_iface::get_pres_ctrl_op_idx)

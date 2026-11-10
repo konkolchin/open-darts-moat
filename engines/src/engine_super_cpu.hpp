@@ -94,6 +94,7 @@ public:
   uint16_t get_n_ops() const override { return N_OPS; };
   uint8_t get_n_comps() const override { return NC; };
   uint8_t get_z_var_idx() const override { return Z_VAR; };
+  bool supports_perforation_rate_control() const override { return true; };
 
   // If enthalpy is the primary var, the following axis bounds are also used
   value_t min_axis_temp;  // OBL axis min for temperature
@@ -117,6 +118,9 @@ public:
            sim_params *params_, timer_node *timer_);
 
   int assemble_jacobian_array(value_t dt, std::vector<value_t> &X, csr_matrix_base *jacobian, std::vector<value_t> &RHS);
+
+  int assemble_well_control(value_t dt, ms_well* well, std::vector<value_t>& X,
+                            csr_matrix_base* jacobian, std::vector<value_t>& RHS);
 
   //double calc_newton_residual();
 

@@ -132,6 +132,8 @@ int ms_well::check_constraints(double dt, std::vector<value_t>& X)
     {
         if (ms_type == ms_well::MS_Type::DFM)
             throw std::runtime_error("DFM wells do not support well constraints yet!");
+        if (constraint.get_rate_control_location() == well_control_iface::RateControlLocation::PERFORATIONS)
+            throw std::runtime_error("Perforation-rate constraints are not supported yet; use a perforation-rate control with a BHP constraint.");
 
         if (constraint.check_constraint_violation(dt, well_head_idx, well_transmissibility, n_block_size, P_VAR, X))
         {
@@ -145,8 +147,16 @@ int ms_well::check_constraints(double dt, std::vector<value_t>& X)
     return 0;
 }
 
-int ms_well::add_to_jacobian(double dt, std::vector<value_t>& X, value_t* jac_well_head, std::vector<value_t>& RHS)
+int ms_well::add_to_jacobian(double dt, std::vector<value_t>& X, value_t* jac_well_head, std::vector<value_t>& RHS,
+    bool supports_perforation_rate_control)
 {
+    if (control.get_rate_control_location() == well_control_iface::RateControlLocation::PERFORATIONS &&
+        !supports_perforation_rate_control)
+    {
+        if (ms_type == ms_well::MS_Type::DFM)
+            throw std::runtime_error("Perforation-rate control is not supported for DFM wells yet.");
+        throw std::runtime_error("Perforation-rate control is not supported by the selected engine backend yet.");
+    }
     const bool is_dfm_well = ms_type == ms_well::MS_Type::DFM;
     control.add_to_jacobian(dt, well_head_idx, well_transmissibility, n_block_size, P_VAR, X, jac_well_head, RHS,
         phases_vels, phases_vels_ders, is_dfm_well);

@@ -112,13 +112,21 @@ class WellControl:
         self.bhp = None  # bars
         # rate control
         self.rate = None  # kmol/day for compositional physics
+        self.rate_control_location = None
         self.bhp_constraint = None  # lower limit for bhp, bars
         # if thermal
         self.inj_bht = None  # K
         # if compositional
         self.phase_name = None  # phase name for well control, [str]
 
-    def prod_rate_control(self, rate, rate_type, bhp_constraint=None, phase_name=None):
+    def prod_rate_control(
+        self,
+        rate,
+        rate_type,
+        bhp_constraint=None,
+        phase_name=None,
+        rate_control_location=None,
+    ):
         self.reset()
         self.type = 'prod'
         self.mode = 'rate'
@@ -127,6 +135,7 @@ class WellControl:
         self.bhp_constraint = bhp_constraint
         # if compositional
         self.phase_name = phase_name  # produced phase name, [str]
+        self.rate_control_location = rate_control_location
 
     def prod_bhp_control(self, bhp):
         self.reset()
@@ -142,6 +151,7 @@ class WellControl:
         temperature=None,
         phase_name=None,
         inj_composition=None,
+        rate_control_location=None,
     ):
         self.reset()
         self.type = 'inj'
@@ -154,6 +164,7 @@ class WellControl:
         # if compositional
         self.phase_name = phase_name  # injected phase name, [str]
         self.inj_composition = inj_composition  # 0 < injected composition < 1
+        self.rate_control_location = rate_control_location
 
     def inj_bhp_control(
         self, bhp, temperature=None, phase_name=None, inj_composition=None
@@ -390,7 +401,14 @@ class WellData:
         )
 
     def add_prd_rate_control(
-        self, name, rate, rate_type, bhp_constraint=None, phase_name=None, time=0
+        self,
+        name,
+        rate,
+        rate_type,
+        bhp_constraint=None,
+        phase_name=None,
+        time=0,
+        rate_control_location=None,
     ):
         wctrl = WellControl()
         wctrl.prod_rate_control(
@@ -398,6 +416,7 @@ class WellData:
             rate_type=rate_type,
             bhp_constraint=bhp_constraint,
             phase_name=phase_name,
+            rate_control_location=rate_control_location,
         )
         self.wells[name].controls.append((time, wctrl))
 
@@ -416,6 +435,7 @@ class WellData:
         phase_name=None,
         inj_composition=None,
         time=0,
+        rate_control_location=None,
     ):
         if inj_composition is None:
             inj_composition = []
@@ -426,6 +446,8 @@ class WellData:
             bhp_constraint=bhp_constraint,
             temperature=temperature,
             phase_name=phase_name,
+            inj_composition=inj_composition,
+            rate_control_location=rate_control_location,
         )
         self.wells[name].controls.append((time, wctrl))
 

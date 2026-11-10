@@ -139,6 +139,12 @@ public:
 	// get the index of Z variable
 	virtual uint8_t get_z_var_idx() const = 0;
 
+	// Perforation-rate control needs additional columns in the ghost control row.
+	// Engines opt in only after their assembly loops can distinguish those columns
+	// from physical mesh connections.
+	virtual bool supports_perforation_rate_control() const { return false; }
+	index_t get_jacobian_nnz() const;
+
 	// get the number of solid/mineral species
 	virtual uint8_t get_n_solid() const { return n_solid; };
 
@@ -453,6 +459,9 @@ public:
 
 	// linear system
 	csr_matrix_base *Jacobian;
+	// Maps block-CSR entries to physical mesh connections. A value of -1 marks
+	// the diagonal or a control-only column in an augmented wellhead row.
+	std::vector<index_t> jacobian_connection_idx;
 	std::vector<value_t> X0, RHS, dX;
 
 	value_t dt, prev_usual_dt, stop_time;
@@ -746,7 +755,8 @@ int engine_base::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_list_,
 	// if (!is_gpu_engine)
 	{
 		// for CPU engines we need full init
-		(static_cast<csr_matrix<N_VARS> *>(Jacobian))->init(mesh_->n_blocks, mesh_->n_blocks, N_VARS, mesh_->n_conns + mesh_->n_blocks);
+		const index_t jacobian_nnz = get_jacobian_nnz();
+		(static_cast<csr_matrix<N_VARS> *>(Jacobian))->init(mesh_->n_blocks, mesh_->n_blocks, N_VARS, jacobian_nnz);
 	}
 	// else
 	// {
@@ -757,7 +767,7 @@ int engine_base::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_list_,
 #ifdef WITH_GPU
 	if (params->linear_type >= params->GPU_GMRES_CPR_AMG)
 	{
-		(static_cast<csr_matrix<N_VARS> *>(Jacobian))->init_device(mesh_->n_blocks, mesh_->n_conns + mesh_->n_blocks);
+		(static_cast<csr_matrix<N_VARS> *>(Jacobian))->init_device(mesh_->n_blocks, get_jacobian_nnz());
 	}
 #endif
 
