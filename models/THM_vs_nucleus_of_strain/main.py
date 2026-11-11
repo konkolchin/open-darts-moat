@@ -925,7 +925,7 @@ if __name__ == '__main__':
     #cases += ['rect_41x41x66']
     #cases += ['rect_71x71x66']
     #cases += ['rect_83x83x90']  # for isothermal (single well)
-    cases += ['thm_rect_97x97x90'] # for thermal (doublet)
+    #cases += ['thm_rect_97x97x90'] # for thermal (doublet)
     #cases += ['thm_rect_41x41x66']  # the doublet on the coarse mesh, for quick checks
     #cases += ['rect_71x1x66']  # 1 layer by Y; it is not correct to use this as it corresponds to plane-strain solution
 
@@ -949,6 +949,8 @@ if __name__ == '__main__':
     # initial stress: equilibration under gravity vs the prescribed K0 state with the mechanics gravity off
     #cases += ['heter_equilibrium', 'heter_k0', 'homog_k0']
     #cases += ['heter_k0']
+    # homog and heter, both with one K0 for the whole domain
+    cases += ['homog_k0', 'heter_k0']
     # same as homog but with the mechanics->flow coupling on
     #cases += ['homog_coupled']
     # vertical fault, hexahedral mesh (gen_fault_msh_vertical_hex)

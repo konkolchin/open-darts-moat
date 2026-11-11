@@ -140,7 +140,11 @@ def homog_wells_west_x():
     # homog with both wells west of the fault on one line along x at the middle of the domain in y:
     # producer farthest west, then the injector well_offset from the fault, then the fault (where homog has it).
     # Both are perforated over the west reservoir block (z ~ 2450..2750 m).
-    idata = homog()
+    return _set_wells_west_x(homog())
+
+
+def _set_wells_west_x(idata):
+    # the homog_wells_west_x well layout on any homog-geometry case; returns idata
     x_fault, y_mid = idata.other.domain_w / 2., idata.other.domain_h / 2.
     well_offset = 500.    # [m] horizontal distance of the injector from the fault at mid-depth
     well_spacing = 1000.  # [m] producer - injector distance along x
@@ -155,6 +159,12 @@ def homog_wells_west_x():
 def homog_wells_west_x_2D():
     # homog_wells_west_x on a single y layer (quasi plane strain); the wells stay at their x
     return set_single_y_layer(homog_wells_west_x())
+
+
+def homog_k0_2D():
+    # homog_k0 on a single y layer; the wells go on one line along x (homog_wells_west_x),
+    # since the homog doublet, 1 km apart along y, would collapse into one column
+    return set_single_y_layer(_set_wells_west_x(homog_k0()))
 
 
 def homog_zero_rate():

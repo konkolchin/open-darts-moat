@@ -1,5 +1,6 @@
 import numpy as np
 from cases.homog import *
+from cases.homog import _set_wells_west_x
 from cases.base import recompute_rock_derived, set_single_y_layer, set_zero_rate
 
 
@@ -34,9 +35,13 @@ def heter():
 
     # the equilibration under gravity shears the fault where the sand and shale columns face each
     # other, since each wants its own uniaxial-strain state (notes/initial_stresses_heter.md); start
-    # from the prescribed K0 state instead, one K and biot from the reservoir, with the mechanics
-    # gravity off (main.set_k0_initial_force)
+    # from the prescribed K0 state instead, one K for the whole domain and the biot of the
+    # reservoir, with the mechanics gravity off (main.set_k0_initial_force)
     idata.other.initial_stress = 'k0'
+    # K0 = nu/(1-nu) with nu = 0.25, the homog value, rather than the sand's nu = 0.20 (K0 = 0.25),
+    # which leaves the 80-degree fault critically stressed before any injection
+    k0 = 0.25 / (1. - 0.25)
+    idata.other.geostatic = dict(idata.other.geostatic, kx=k0, ky=k0)
     # the engine stress is the change from the prescribed state, see homog_k0
     idata.other.check_equil = False
 
@@ -56,6 +61,11 @@ def heter_k0():
     # heter itself, the prescribed K0 stress with one K for the whole domain, under the name the
     # initial-stress comparison uses next to heter_equilibrium, homog_k0 and heter_k0_layers
     return heter()
+
+
+def heter_k0_2D():
+    # heter_k0 on a single y layer, with the wells on one line along x as in homog_k0_2D
+    return set_single_y_layer(_set_wells_west_x(heter_k0()))
 
 
 def heter_k0_layers():
