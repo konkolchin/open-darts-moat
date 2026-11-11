@@ -470,8 +470,11 @@ def set_k0_initial_force(m, dt):
     instead of switching gravity on. The engine has no initial-stress term, so it solves for the
     change from that state: the mechanical body force is off (engine.gravity; the flow keeps its
     gravity through discr.grav_vec), and the momentum residual at u = 0 with the initial p and T
-    (their Biot and thermal forces, and the boundary loads) is cancelled by a constant force in
-    reservoir.f. The prescribed stress balances these loads together with gravity, which is
+    is cancelled by a constant force in reservoir.f, in every matrix cell. That residual is the
+    Biot and thermal force alone: the engine takes the absolute p and T on interior faces, so the
+    depth gradient of p and T leaves a net force in each cell, and the mechanical boundary
+    conditions (rollers, a free top, a fixed bottom) apply no load. The prescribed stress
+    balances these loads together with gravity, which is
     assumed rather than checked: where it does not (the porosity contrast across the fault offset
     in the depth-only Sv), the imbalance is dropped instead of deforming the model.
     A K0 per lithology (idata.other.geostatic['k_tags']) is not in balance where the lithologies
