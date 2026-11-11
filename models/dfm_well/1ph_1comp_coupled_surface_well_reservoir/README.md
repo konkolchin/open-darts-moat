@@ -37,10 +37,10 @@ No extra storage volume is introduced at those links.
 ## Pumps
 
 The fixed-speed pumps use **synthetic design curves**, not manufacturer
-data. Their common actual volume-rate knots are `[0, 0.03, 0.08, 0.15]` m3/s,
-with efficiencies `[0.55, 0.80, 0.72, 0.50]`, at 3000 rpm.
+data. Their common actual volume-rate curve points are `[0, 0.03, 0.08, 0.15]` m3/s,
+with efficiencies `[0.55, 0.80, 0.72, 0.50]`, at 3000 rpm. Both pump configurations use Suter interpolation with a rated flow of 0.03 m3/s. Head and torque-equivalent power are interpolated in Suter coordinates; efficiency defines power at the supplied curve points rather than being interpolated separately.
 
-| Pump | Head at the four flow knots [m] |
+| Pump | Head at the four flow curve points [m] |
 | --- | --- |
 | Surface booster | 250, 200, 80, 0 |
 | Submersible producer pump | 450, 350, 140, 0 |

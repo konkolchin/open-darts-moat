@@ -88,10 +88,12 @@ def make_model(layout='series', controlled=False, reverse=False, bridge_pump=Fal
                 link.add_pump(
                     0,
                     IncompressibleLiquidPump(
-                        EquipmentCurve([0.0, 0.1], [1.0, 0.0]),
-                        EquipmentCurve([0.0, 0.1], [0.8, 0.8]),
+                        EquipmentCurve([0.0, 0.05, 0.1], [1.0, 0.5, 0.0]),
+                        EquipmentCurve([0.0, 0.05, 0.1], [0.8, 0.8, 0.8]),
                         3000,
                         9.80665,
+                        rated_flow=0.05,
+                        interpolation='suter',
                     ),
                     3000,
                 )

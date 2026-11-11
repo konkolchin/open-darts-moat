@@ -1,5 +1,5 @@
 """
-Run the 40-year doublet, or use the configured duration for the CPU test suite.
+Run the 40-year geothermal doublet, or use the configured duration for the CPU test suite.
 """
 
 import argparse

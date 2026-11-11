@@ -76,6 +76,8 @@ class pipe_runtime {
     std::vector<double> pressure_corrections_;
     double external_momentum_[2] = {0, 0}, external_distance_[2] = {0, 0};
     bool has_external_momentum_[2] = {false, false};
+    // A controlled endpoint extrapolates outgoing phase momentum; -1 disables it.
+    int outflow_boundary_segment_ = -1;
     std::vector<bool> plenum_segments_;
     bool attempt_ready_ = false;
     double attempt_dt_ = 0, attempt_time_ = 0;
@@ -141,6 +143,8 @@ public:
     void set_plenum_segment(int segment);
 
     void set_external_momentum(int side, double momentum, double distance);
+
+    void set_outflow_boundary(int segment);
 
     void clear_sources();
 

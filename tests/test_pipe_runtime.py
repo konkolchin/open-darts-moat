@@ -11,9 +11,11 @@ import pytest
 from darts.engines import (
     index_vector,
     operator_set_evaluator_iface,
+    pipe_colebrook_fanning,
     pipe_runtime,
     pipe_runtime_config,
     value_vector,
+    well_control_iface,
 )
 
 
@@ -53,6 +55,106 @@ def configuration(numerical: bool = False) -> pipe_runtime_config:
 def make_runtime(numerical: bool = False):
     provider = ConstantProperties([0, 0, 0, 0, 1, 1000, 1, 1])
     return pipe_runtime(configuration(numerical), provider), provider
+
+
+def outflow_runtime(side):
+    cfg = configuration()
+    cfg.distances = value_vector([25.0, 25.0])
+    cfg.transport_distances = value_vector([25.0] * 4)
+    cfg.area, cfg.perimeter = np.pi * 0.1**2 / 4.0, np.pi * 0.1
+    parameters = cfg.drift_flux
+    parameters.diameter, parameters.relative_roughness = 0.1, 0.001
+    cfg.drift_flux = parameters
+    provider = ConstantProperties([0.0, 0.0, 0.0, 0.0, 1.0, 1000.0, 1.0, 1.0])
+    runtime = pipe_runtime(cfg, provider)
+    runtime.set_outflow_boundary(2 * side)
+    states = [1.0, 1.5, 2.0] if side == 0 else [2.0, 1.5, 1.0]
+    evaluate(runtime, states, states)
+    runtime.accept()
+    return runtime, provider, cfg, states
+
+
+@pytest.mark.parametrize('side', [0, 1])
+def test_outflow_pressure_balance_has_no_artificial_momentum_recovery(side):
+    runtime, _, cfg, old = outflow_runtime(side)
+    friction = pipe_colebrook_fanning(np.array([200000.0]), 0.001)[0]
+    pressure_drop = 2.0 * friction * 1000.0 * 2.0**2 * 25.0 / 0.1 / 1e5
+    state = [1.0, 1.0 + pressure_drop, 1.0 + 2.0 * pressure_drop]
+    if side == 1:
+        state.reverse()
+    velocity = evaluate(runtime, old, state, time=1 / 86400).reshape(2, 2)[1] / 86400
+    edge = 0 if side == 0 else -1
+    assert velocity[edge] == pytest.approx(-2.0 if side == 0 else 2.0, rel=1e-12)
+    momentum = cfg.area * 1000.0 * 2.0**2
+    assert runtime.diagnostic('left_transport')[edge] == pytest.approx(momentum)
+    assert runtime.diagnostic('right_transport')[edge] == pytest.approx(momentum)
+    # A failed trial and retry continue to use the same accepted outflow.
+    evaluate(runtime, old, list(reversed(state)), dt=2 / 86400, time=1 / 86400)
+    evaluate(runtime, old, state, time=1 / 86400)
+    assert runtime.diagnostic('left_transport')[edge] == pytest.approx(momentum)
+    runtime.reset()
+    evaluate(runtime, old, old)
+    np.testing.assert_array_equal(runtime.diagnostic('left_transport'), np.zeros(2))
+    np.testing.assert_array_equal(runtime.diagnostic('right_transport'), np.zeros(2))
+
+
+@pytest.mark.parametrize('side', [0, 1])
+def test_explicit_boundary_source_takes_priority_over_outflow(side):
+    runtime, _, cfg, old = outflow_runtime(side)
+    momentum = cfg.area * 1000.0 * 2.0**2
+    runtime.add_source(2 * side, 1.0, 0.0, 1.0, True, 0.25 * momentum, False)
+    evaluate(runtime, old, old, time=1 / 86400)
+    transport = runtime.diagnostic('left_transport' if side == 0 else 'right_transport')
+    assert transport[0 if side == 0 else -1] == pytest.approx(0.625 * momentum)
+
+
+@pytest.mark.parametrize('side', [0, 1])
+def test_outflow_does_not_extrapolate_incoming_momentum(side):
+    runtime, _, cfg, old = outflow_runtime(1 - side)
+    runtime.set_outflow_boundary(2 * side)
+    evaluate(runtime, old, old, time=1 / 86400)
+    transport = runtime.diagnostic('left_transport' if side == 0 else 'right_transport')
+    assert transport[0 if side == 0 else -1] == pytest.approx(
+        0.5 * cfg.area * 1000.0 * 2.0**2
+    )
+    runtime.set_outflow_boundary(-1)
+    with pytest.raises(ValueError, match='endpoint'):
+        runtime.set_outflow_boundary(1)
+
+
+def test_controlled_wellhead_is_configured_for_native_replay():
+    root = Path(__file__).resolve().parents[1]
+    path = root / 'models/dfm_well/1ph_1comp_thermal_dfm_well_vs_olga/model.py'
+    spec = importlib.util.spec_from_file_location('pipe_outflow_model', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    model = module.Model()
+    model.init()
+    well = model.reservoir.wells[0]
+    model.physics.set_well_controls(
+        well.control, well_control_iface.BHP, is_inj=False, target=100.0
+    )
+    pipe = model.wells[well.name]
+    pipe.source_sinks = {}
+    pipe.configure_native()
+    thermal = value_vector([0.0])
+    model.physics.thermal_var_operator.evaluate(value_vector([100.0, 280.0]), thermal)
+    state = np.tile([100.0, thermal[0]], (well.num_segments, 1))
+    state[:, 0] += 10.0 * np.arange(well.num_segments)
+    evaluate(pipe.native, state.ravel(), state.ravel())
+    assert pipe.native.diagnostic('vL')[0] < 0
+    faces = well.num_segments - 1
+    properties = pipe.native.diagnostic('face_properties').reshape(4, faces)
+    velocity = pipe.native.diagnostic('vL')[0]
+    momentum = (
+        pipe.geometry.pipe_internal_A
+        * properties[1, 0]
+        * properties[3, 0]
+        * velocity**2
+    )
+    pipe.native.accept()
+    evaluate(pipe.native, state.ravel(), state.ravel(), time=1 / 86400)
+    assert pipe.native.diagnostic('left_transport')[0] == pytest.approx(momentum)
 
 
 def evaluate(pipe, old, state, dt=1 / 86400, time=0, derivatives=False, operators=None):

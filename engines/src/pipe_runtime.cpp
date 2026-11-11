@@ -190,10 +190,24 @@ void pipe_runtime::prepare_attempt(const std::vector<double>& old_states, double
         interface_momentum[i + 1] = config_.area * (rg * sg * std::pow(previous_.gas_velocity[i], 2)
             + rl * sl * std::pow(previous_.liquid_velocity[i], 2));
     }
-    for (const auto& source : sources_)
+    bool prescribed_boundary[2] = {false, false};
+    for (const auto& source : sources_) {
         interface_momentum[source.segment == 0 ? 0 : nf + 1] = boundary_momentum(source, time);
-    for (size_t side = 0; side < 2; ++side)
+        prescribed_boundary[source.segment == 0 ? 0 : 1] = true;
+    }
+    for (size_t side = 0; side < 2; ++side) {
         if (has_external_momentum_[side]) interface_momentum[side == 0 ? 0 : nf + 1] = external_momentum_[side];
+        else if (!prescribed_boundary[side] && outflow_boundary_segment_ == int(side == 0 ? 0 : nf)) {
+            // A controlled outlet convects outgoing phase momentum through its
+            // boundary. Inflow still uses its prescribed boundary specification.
+            const size_t edge = side == 0 ? 0 : nf - 1;
+            const double direction = side == 0 ? -1 : 1;
+            const double gas = previous_.gas_velocity[edge], liquid = previous_.liquid_velocity[edge];
+            interface_momentum[side == 0 ? 0 : nf + 1] = config_.area * (
+                (direction * gas > 0 ? at(previous_faces_, 2, edge, nf) * at(previous_faces_, 0, edge, nf) * gas * gas : 0)
+                + (direction * liquid > 0 ? at(previous_faces_, 3, edge, nf) * at(previous_faces_, 1, edge, nf) * liquid * liquid : 0));
+        }
+    }
     // Interpolate accepted convective momentum to cell centers. An upwind
     // transport scheme is a possible stability extension (A transient
     // geothermal wellbore simulator, 2023), not the discretization used here.
@@ -444,6 +458,13 @@ void pipe_runtime::set_plenum_segment(int segment)
     if (segment < 0 || size_t(segment) >= segments() || attempt_ready_ || accepted_steps_)
         throw std::invalid_argument("Configure plenum boundaries before pipe evaluation");
     plenum_segments_[segment] = true;
+}
+
+void pipe_runtime::set_outflow_boundary(int segment)
+{
+    if (segment != -1 && segment != 0 && segment != int(segments() - 1))
+        throw std::invalid_argument("An outflow boundary must be a pipe endpoint or -1");
+    outflow_boundary_segment_ = segment;
 }
 
 void pipe_runtime::set_external_momentum(int side, double momentum, double distance)

@@ -18,6 +18,8 @@ def synthetic_pump() -> IncompressibleLiquidPump:
         EquipmentCurve([0, 0.02, 0.04], [0.4, 0.8, 0.5]),
         3000,
         9.80665,
+        rated_flow=0.02,
+        interpolation='suter',
     )
 
 

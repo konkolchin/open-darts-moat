@@ -362,6 +362,8 @@ class Pipe:
                 )
             cfg.property_indices = index_vector([slots[key] for key in required])
         native = pipe_runtime(cfg, self.property_operators)
+        if well is not None:
+            native.configure_well_boundary(well)
         if self.ift_operators is not None:
             native.set_interfacial_tension(self.ift_operators)
         for edge, pump, speed in self.pumps:

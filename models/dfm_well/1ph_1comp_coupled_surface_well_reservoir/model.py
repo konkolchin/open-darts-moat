@@ -4,10 +4,10 @@ Thermal water injection/production through surface lines, pumps and an aquifer.
 
 import numpy as np
 from coupled_reservoir import CoupledReservoir
-from surrounding_grids import surface_pipe_surrounding_grid, well_surrounding_grid
-from scipy.integrate import solve_ivp
-
 from darts.engines import ms_well, value_vector, well_control_iface
+from scipy.integrate import solve_ivp
+from surrounding_grids import surface_pipe_surrounding_grid, well_surrounding_grid
+
 from darts.linear_solvers import SuperLUSolverSpec
 from darts.models.dfm_pipe_model import DFMPipeModel
 from darts.nonlinear_solvers import ChopSpec, NewtonSolver
@@ -16,8 +16,8 @@ from darts.physics.base.property_container import PropertyContainer
 from darts.physics.iapws_physics import IAPWSPhysics
 from darts.physics.properties.basic import ConstFunc, PhaseRelPerm
 from darts.physics.properties.eos_properties import EoSDensity, EoSEnthalpy
-from darts.physics.properties.viscosity import MaoDuan2009
 from darts.physics.properties.interfacial_tension import IFT_multicomponent_MCM
+from darts.physics.properties.viscosity import MaoDuan2009
 from darts.pipes.add_lateral_heat_exchange import add_numerical_well_lateral_heat_transfer
 from darts.pipes.define_pipe_geometry import PipeGeometry
 from darts.pipes.equipment import EquipmentCurve, IncompressibleLiquidPump
@@ -164,7 +164,7 @@ class Model(DFMPipeModel):
             if name == 'INLET' and not self.surface_booster_enabled:
                 continue
             pump = IncompressibleLiquidPump(EquipmentCurve([0.0, 0.03, 0.08, 0.15], heads),
-                EquipmentCurve([0.0, 0.03, 0.08, 0.15], [0.55, 0.80, 0.72, 0.50]), 3000.0, 9.80665)
+                EquipmentCurve([0.0, 0.03, 0.08, 0.15], [0.55, 0.80, 0.72, 0.50]), 3000.0, 9.80665, rated_flow=0.03, interpolation='suter')
             self.wells[name].add_pump(self.pump_interfaces[name], pump, 3000.0)
 
     def _hydrostatic(self, reference):

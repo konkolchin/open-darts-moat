@@ -7,17 +7,20 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from scipy.optimize import brentq
 
 from darts.engines import pipe_solve_pump_connection, value_vector
 from darts.pipes.equipment import EquipmentCurve, IncompressibleLiquidPump
 
 
-def pump() -> IncompressibleLiquidPump:
+def pump(interpolation='suter') -> IncompressibleLiquidPump:
     return IncompressibleLiquidPump(
-        EquipmentCurve([0, 1], [80, 0]),
-        EquipmentCurve([0, 1], [0.8, 0.8]),
+        EquipmentCurve([0, 0.5, 1], [80, 40, 0]),
+        EquipmentCurve([0, 0.5, 1], [0.8, 0.8, 0.8]),
         3000,
         9.80665,
+        rated_flow=1.0,
+        interpolation=interpolation,
     )
 
 
@@ -29,13 +32,35 @@ def test_implicit_pump_operating_point_and_partials() -> None:
         return pipe_solve_pump_connection(machine, *x, 0.01, 0.1, 3000)
 
     result = solve(point)
-    expected_q = (point[0] + 0.1 * point[2] * 9.80665 * 80) / (
-        point[1] / 0.01 + 0.1 * point[2] * 9.80665 * 80
+    flow_curve_points = np.array([0.0, 0.5, 1.0])
+    head_curve_points = np.array([80.0, 40.0, 0.0])
+    angles = np.arctan(flow_curve_points)
+
+    def head(q):
+        return (1 + q**2) * np.interp(
+            np.arctan(q), angles, head_curve_points / (1 + flow_curve_points**2)
+        )
+
+    expected_q = brentq(
+        lambda q: point[1] * q / 0.01 - point[0] - 0.1 * point[2] * 9.80665 * head(q),
+        0.0,
+        1.0,
+        xtol=1e-15,
     )
     np.testing.assert_allclose(result.volume_rate, expected_q, rtol=1e-14)
     np.testing.assert_allclose(result.mass_flux, point[0] + 0.1 * result.pressure_rise)
     np.testing.assert_allclose(
-        result.fluid_power, result.volume_rate * result.pressure_rise / 0.8
+        result.fluid_power,
+        point[2]
+        * (1 + expected_q**2)
+        * np.interp(
+            np.arctan(expected_q),
+            angles,
+            9.80665
+            * flow_curve_points
+            * head_curve_points
+            / (0.8 * (1 + flow_curve_points**2)),
+        ),
     )
     for j in range(3):
         delta = np.zeros(3)
@@ -61,6 +86,8 @@ def test_implicit_pump_rejects_unsupported_operating_ranges() -> None:
         EquipmentCurve([0, 1], [0.8, 0.8]),
         3000,
         9.80665,
+        rated_flow=0.5,
+        interpolation='suter',
     )
     with pytest.raises(ValueError, match='nonincreasing'):
         pipe_solve_pump_connection(rising, 100, 1000, 997, 0.01, 0.1, 3000)
@@ -68,10 +95,12 @@ def test_implicit_pump_rejects_unsupported_operating_ranges() -> None:
 
 def test_affinity_scaled_curve_endpoint_does_not_extrapolate_from_roundoff() -> None:
     machine = IncompressibleLiquidPump(
-        EquipmentCurve([0, 0.04], [80, 0]),
-        EquipmentCurve([0, 0.04], [0.8, 0.8]),
+        EquipmentCurve([0, 0.02, 0.04], [80, 40, 0]),
+        EquipmentCurve([0, 0.02, 0.04], [0.8, 0.8, 0.8]),
         3000,
         9.80665,
+        rated_flow=0.02,
+        interpolation='suter',
     )
     speed = 2501.0
     maximum = speed / 3000 * 0.04
@@ -83,7 +112,7 @@ def test_affinity_scaled_curve_endpoint_does_not_extrapolate_from_roundoff() -> 
     assert 0 < result.volume_rate < maximum
 
 
-def liquid_model():
+def liquid_model(interpolation='suter'):
     root = Path(__file__).resolve().parents[1]
     path = root / 'models/dfm_well/1ph_1comp_thermal_dfm_well_vs_olga/model.py'
     spec = importlib.util.spec_from_file_location('pump_liquid_ph_model', path)
@@ -96,7 +125,7 @@ def liquid_model():
         original_set_wells()
         well = model.reservoir.wells[0]
         well.segment_volumes[0] = well.segment_volumes[-1] = 1e4
-        model.wells['I1'].add_pump(2, pump(), 3000)
+        model.wells['I1'].add_pump(2, pump(interpolation), 3000)
 
     def initial_conditions():
         physics = model.physics
@@ -122,8 +151,11 @@ def liquid_model():
 
 
 @pytest.mark.parametrize('differentiation', ['OBL', 'numerical'])
-def test_pump_work_is_added_once_with_both_endpoint_jacobians(differentiation) -> None:
-    model, pipe = liquid_model()
+@pytest.mark.parametrize('interpolation', ['linear', 'suter'])
+def test_pump_work_is_added_once_with_both_endpoint_jacobians(
+    differentiation, interpolation
+) -> None:
+    model, pipe = liquid_model(interpolation)
     pipe.diff_method = differentiation
     pipe.eps_p = pipe.eps_temp = 1e-5
     engine, well = model.physics.engine, model.reservoir.wells[0]
@@ -200,8 +232,9 @@ def test_invalid_pump_configuration_cannot_leave_a_partial_runtime() -> None:
     assert pipe.native.diagnostic('equipment_power')[2] > 0
 
 
-def test_pumped_liquid_transient_converges(tmp_path) -> None:
-    model, pipe = liquid_model()
+@pytest.mark.parametrize('interpolation', ['linear', 'suter'])
+def test_pumped_liquid_transient_converges(tmp_path, interpolation) -> None:
+    model, pipe = liquid_model(interpolation)
     model.ts_control.dt_first = 0.001 / 86400
     model.ts_control.dt_max = 0.01 / 86400
     model.set_output(output_folder=str(tmp_path))

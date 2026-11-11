@@ -420,10 +420,32 @@ from darts.pipes.equipment import EquipmentCurve, IncompressibleLiquidPump
 pump = IncompressibleLiquidPump(
     EquipmentCurve(flow_m3_per_s, head_m),
     EquipmentCurve(flow_m3_per_s, efficiency),
-    reference_speed, 9.80665,
+    reference_speed, 9.80665, rated_flow=rated_flow_m3_per_s,
 )
 pipe.add_pump(interface=2, pump=pump, speed=reference_speed)
 ```
+
+Controlled DFM wellhead endpoints extrapolate the convective momentum of each
+outgoing phase from the adjacent accepted face. Incoming phases retain their
+existing boundary specification. Explicit momentum sources and network
+continuations take priority over this outflow closure. The native well adapter
+refreshes the controlled endpoint, and native configuration preserves the same
+rule for velocity replay. Momentum remains fixed within each Newton attempt,
+consistent with the interior convective discretization. Uncontrolled closed
+endpoints retain zero external momentum; plenum storage retains its zero
+cell-center momentum rule.
+
+
+Liquid pumps default to Suter interpolation of head and torque-equivalent power
+against `atan(Q/rated_flow)` after division by `1 + (Q/rated_flow)^2`. Rated head,
+torque, and density factors cancel in this fixed-speed transformation. Input
+power per density is derived from `g*Q*head/efficiency`; speed scaling gives
+head proportional to speed squared and power proportional to speed cubed.
+Analytical derivatives include both the transform and affinity scaling. The
+head is checked for local rises between curve points before use in implicit coupling.
+Sparse curves can imply nonphysical efficiency between input points; no
+efficiency clipping or extrapolation is applied. `interpolation='linear'`
+retains direct head/efficiency interpolation and does not require `rated_flow`.
 
 Synthetic checks cover an analytical linear-head operating point, local
 finite-difference partials, out-of-range/rising-head rejection, real-fluid PH

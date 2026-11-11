@@ -91,9 +91,22 @@ void evaluate_states(pipe_runtime& pipe, engine_base& engine, double dt, double 
     pipe.evaluate(old, states, dt, time, iteration, true, true, engine.op_ders_arr, pressure_corrections);
 }
 
+void configure_well_boundary(pipe_runtime& pipe, ms_well& well)
+{
+    int segment = -1;
+    if (well.control.get_well_control_type() != well_control_iface::NONE) {
+        const auto& blocks = pipe.config().block_ids;
+        const auto head = std::find(blocks.begin(), blocks.end(), well.well_head_idx);
+        if (head == blocks.end()) throw std::invalid_argument("Controlled wellhead is outside the pipe layout");
+        segment = int(head - blocks.begin());
+    }
+    pipe.set_outflow_boundary(segment);
+}
+
 void evaluate_engine(pipe_runtime& pipe, engine_base& engine, ms_well& well,
                      double dt, double time, int iteration)
 {
+    configure_well_boundary(pipe, well);
     evaluate_states(pipe, engine, dt, time, iteration);
     publish(pipe, engine, well);
 }
@@ -373,6 +386,8 @@ void pybind_pipe_runtime(py::module_& m)
         .def("evaluate_engine", &evaluate_engine, py::call_guard<py::gil_scoped_release>())
         .def("evaluate_network", &evaluate_states, py::call_guard<py::gil_scoped_release>())
         .def("set_plenum_segment", &pipe_runtime::set_plenum_segment)
+        .def("set_outflow_boundary", &pipe_runtime::set_outflow_boundary)
+        .def("configure_well_boundary", &configure_well_boundary)
         .def_property_readonly("block_ids", [](const pipe_runtime& pipe) { return pipe.config().block_ids; })
         .def("publish", &publish)
         .def("phase_velocities", [](const pipe_runtime& pipe) { return copy_array(pipe.phase_velocities()); })

@@ -73,6 +73,7 @@
 #include <pybind11/pybind11.h>
 #include <array>
 #include <stdexcept>
+#include <string>
 #include "pipe_kernels.h"
 #include "pipe_equipment.h"
 
@@ -194,7 +195,14 @@ void pybind_pipe_kernels(py::module_& m)
         .def_readonly("power_derivatives", &liquid_pump_result::power_derivatives)
         .def_readonly("enthalpy_derivatives", &liquid_pump_result::enthalpy_derivatives);
     py::class_<incompressible_liquid_pump>(m, "pipe_incompressible_liquid_pump")
-        .def(py::init<tabulated_curve, tabulated_curve, double, double>())
+        .def(py::init([](tabulated_curve head, tabulated_curve efficiency, double reference_speed,
+                        double gravity, double rated_flow, const std::string& interpolation) {
+            if (interpolation != "suter" && interpolation != "linear")
+                throw std::invalid_argument("Pump interpolation must be 'suter' or 'linear'");
+            return incompressible_liquid_pump(std::move(head), std::move(efficiency), reference_speed,
+                gravity, rated_flow, interpolation == "suter" ? pump_curve_interpolation::SUTER : pump_curve_interpolation::LINEAR);
+        }), py::arg("head"), py::arg("efficiency"), py::arg("reference_speed"), py::arg("gravity"),
+            py::arg("rated_flow") = 0.0, py::arg("interpolation") = "suter")
         .def("evaluate", &incompressible_liquid_pump::evaluate);
     py::class_<compressor_work_result>(m, "pipe_compressor_work_result")
         .def_readonly("outlet_enthalpy", &compressor_work_result::outlet_enthalpy)

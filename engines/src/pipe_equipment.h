@@ -2,13 +2,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 
 namespace darts_pipe {
 
-// Curves reject extrapolation; slopes at interior knots use the right interval.
+// Curves reject extrapolation; slopes at interior curve points use the right interval.
 class tabulated_curve {
 public:
     std::vector<double> abscissa, ordinate;
@@ -24,12 +25,18 @@ struct liquid_pump_result {
     std::vector<double> pressure_derivatives, power_derivatives, enthalpy_derivatives;
 };
 
+enum class pump_curve_interpolation { LINEAR, SUTER };
+
 // Incompressible liquid approximation. All shaft losses represented by eta
 // enter the fluid; external motor losses require an independent heat model.
 class incompressible_liquid_pump {
     tabulated_curve head_, efficiency_;
-    double reference_speed_, gravity_;
+    std::optional<tabulated_curve> suter_head_, suter_power_per_density_;
+    double reference_speed_, gravity_, rated_flow_;
+    pump_curve_interpolation interpolation_;
+    bool head_nonincreasing_;
     static double reduced_flow(const tabulated_curve& curve, double q, double ratio);
+    double suter_reduced_flow(double q, double ratio) const;
 public:
     std::pair<double, double> flow_interval(double speed) const;
 
@@ -38,7 +45,8 @@ public:
     std::pair<double, double> pressure_rise(double q, double density, double speed) const;
 
     incompressible_liquid_pump(tabulated_curve head, tabulated_curve efficiency,
-                              double reference_speed, double gravity);
+                              double reference_speed, double gravity, double rated_flow = 0,
+                              pump_curve_interpolation interpolation = pump_curve_interpolation::SUTER);
 
     liquid_pump_result evaluate(double q, double density, double speed) const;
 };

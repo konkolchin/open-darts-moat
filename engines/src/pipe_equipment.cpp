@@ -1,6 +1,51 @@
 #include "pipe_equipment.h"
+#include <limits>
 
 namespace darts_pipe {
+
+namespace {
+
+std::pair<double, double> evaluate_suter(const tabulated_curve& curve, double q, double rated_flow)
+{
+    const double v = q / rated_flow;
+    const double angle = std::atan(v);
+    auto value = curve.evaluate(angle);
+    if (angle == curve.abscissa.front()) value.first = curve.ordinate.front();
+    if (angle == curve.abscissa.back()) value.first = curve.ordinate.back();
+    return {value.first * (1 + v * v), (2 * v * value.first + value.second) / rated_flow};
+}
+
+bool suter_head_nonincreasing(const tabulated_curve& curve, double rated_flow, double lower, double upper)
+{
+    for (size_t i = 1; i < curve.abscissa.size(); ++i) {
+        const double left = std::max(lower / rated_flow, std::tan(curve.abscissa[i - 1]));
+        const double right = std::min(upper / rated_flow, std::tan(curve.abscissa[i]));
+        if (right <= left) continue;
+        const double slope = (curve.ordinate[i] - curve.ordinate[i - 1])
+            / (curve.abscissa[i] - curve.abscissa[i - 1]);
+        auto ordinate = [&](double v) {
+            return curve.ordinate[i - 1] + slope * (std::atan(v) - curve.abscissa[i - 1]);
+        };
+        auto derivative = [&](double v) { return 2 * v * ordinate(v) + slope; };
+        const double tolerance = 64 * std::numeric_limits<double>::epsilon()
+            * std::max(1.0, std::max(std::fabs(curve.ordinate[i - 1]), std::fabs(curve.ordinate[i])));
+        if (std::max(derivative(left), derivative(right)) > tolerance) return false;
+        if (slope >= 0) continue;
+        // For a decreasing Suter ordinate, the head derivative is concave in v.
+        auto curvature = [&](double v) { return 2 * ordinate(v) + 2 * v * slope / (1 + v * v); };
+        if (curvature(left) <= 0 || curvature(right) >= 0) continue;
+        double lo = left, hi = right;
+        for (int iteration = 0; iteration < 60; ++iteration) {
+            const double mid = lo + (hi - lo) / 2;
+            if (curvature(mid) > 0) lo = mid;
+            else hi = mid;
+        }
+        if (derivative(lo + (hi - lo) / 2) > tolerance) return false;
+    }
+    return true;
+}
+
+} // namespace
 
 tabulated_curve::tabulated_curve(std::vector<double> x, std::vector<double> y)
     : abscissa(std::move(x)), ordinate(std::move(y))
@@ -41,23 +86,34 @@ std::pair<double, double> incompressible_liquid_pump::flow_interval(double speed
 
 bool incompressible_liquid_pump::nonincreasing_head() const
 {
-    for (size_t i = 1; i < head_.ordinate.size(); ++i)
-        if (head_.ordinate[i] > head_.ordinate[i - 1]) return false;
-    return true;
+    return head_nonincreasing_;
+}
+
+double incompressible_liquid_pump::suter_reduced_flow(double q, double ratio) const
+{
+    const auto bounds = flow_interval(reference_speed_);
+    if (q < ratio * bounds.first || q > ratio * bounds.second)
+        throw std::out_of_range("Operating point is outside the equipment curve");
+    if (q == ratio * bounds.first) return bounds.first;
+    if (q == ratio * bounds.second) return bounds.second;
+    return q / ratio;
 }
 
 std::pair<double, double> incompressible_liquid_pump::pressure_rise(double q, double density, double speed) const
 {
     const double ratio = speed / reference_speed_;
-    const auto head = head_.evaluate(reduced_flow(head_, q, ratio));
+    const auto head = interpolation_ == pump_curve_interpolation::SUTER
+        ? evaluate_suter(*suter_head_, suter_reduced_flow(q, ratio), rated_flow_)
+        : head_.evaluate(reduced_flow(head_, q, ratio));
     return {density * gravity_ * ratio * ratio * head.first,
             density * gravity_ * ratio * head.second};
 }
 
 incompressible_liquid_pump::incompressible_liquid_pump(tabulated_curve head, tabulated_curve efficiency,
-                          double reference_speed, double gravity)
+                          double reference_speed, double gravity, double rated_flow, pump_curve_interpolation interpolation)
     : head_(std::move(head)), efficiency_(std::move(efficiency)),
-      reference_speed_(reference_speed), gravity_(gravity)
+      reference_speed_(reference_speed), gravity_(gravity), rated_flow_(rated_flow),
+      interpolation_(interpolation), head_nonincreasing_(true)
 {
     if (!std::isfinite(reference_speed) || reference_speed <= 0
         || !std::isfinite(gravity) || gravity <= 0)
@@ -66,6 +122,52 @@ incompressible_liquid_pump::incompressible_liquid_pump(tabulated_curve head, tab
         if (h < 0) throw std::invalid_argument("Pump head must be nonnegative");
     for (double eta : efficiency_.ordinate)
         if (eta <= 0 || eta > 1) throw std::invalid_argument("Pump efficiency must be in (0, 1]");
+    if (!std::isfinite(rated_flow_) || rated_flow_ < 0
+        || (interpolation_ == pump_curve_interpolation::SUTER && rated_flow_ == 0))
+        throw std::invalid_argument("Suter pump interpolation requires a positive finite rated_flow [m3/s]");
+    const auto bounds = flow_interval(reference_speed_);
+    if (bounds.first >= bounds.second)
+        throw std::invalid_argument("Pump curves require a common forward-flow interval");
+    if (interpolation_ == pump_curve_interpolation::LINEAR) {
+        for (size_t i = 1; i < head_.ordinate.size(); ++i)
+            if (head_.ordinate[i] > head_.ordinate[i - 1]) head_nonincreasing_ = false;
+        return;
+    }
+    for (double q : head_.abscissa)
+        if (q < 0) throw std::invalid_argument("Suter pump curves require nonnegative flow points");
+    for (double q : efficiency_.abscissa)
+        if (q < 0) throw std::invalid_argument("Suter pump curves require nonnegative flow points");
+    std::vector<double> angles, values;
+    for (size_t i = 0; i < head_.abscissa.size(); ++i) {
+        const double v = head_.abscissa[i] / rated_flow_;
+        if (!std::isfinite(v * v))
+            throw std::invalid_argument("Suter rated_flow normalization exceeds the finite numeric range");
+        angles.push_back(std::atan(v));
+        values.push_back(head_.ordinate[i] / (1 + v * v));
+    }
+    suter_head_.emplace(std::move(angles), std::move(values));
+    // At fixed reference speed, torque and power differ by a constant factor.
+    // Interpolate power per density to avoid introducing an arbitrary rated density.
+    std::vector<double> flow = {bounds.first, bounds.second};
+    for (const auto* curve : {&head_, &efficiency_})
+        for (double q : curve->abscissa)
+            if (q > bounds.first && q < bounds.second) flow.push_back(q);
+    std::sort(flow.begin(), flow.end());
+    flow.erase(std::unique(flow.begin(), flow.end()), flow.end());
+    angles.clear(); values.clear();
+    bool has_head = false, has_power = false;
+    for (double q : flow) {
+        const double v = q / rated_flow_;
+        const double h = evaluate_suter(*suter_head_, q, rated_flow_).first;
+        has_head = has_head || h > 0;
+        has_power = has_power || (q > 0 && h > 0);
+        angles.push_back(std::atan(v));
+        values.push_back(gravity_ * q * h / (efficiency_.evaluate(q).first * (1 + v * v)));
+    }
+    if (has_head && !has_power)
+        throw std::invalid_argument("Suter power requires a positive-flow point with positive head");
+    suter_power_per_density_.emplace(std::move(angles), std::move(values));
+    head_nonincreasing_ = suter_head_nonincreasing(*suter_head_, rated_flow_, bounds.first, bounds.second);
 }
 
 liquid_pump_result incompressible_liquid_pump::evaluate(double q, double density, double speed) const
@@ -74,6 +176,30 @@ liquid_pump_result incompressible_liquid_pump::evaluate(double q, double density
         || !std::isfinite(speed) || speed <= 0)
         throw std::invalid_argument("Pump requires forward flow, positive liquid density and running speed");
     const double a = speed / reference_speed_;
+    if (interpolation_ == pump_curve_interpolation::SUTER) {
+        const double flow = suter_reduced_flow(q, a);
+        const auto h = evaluate_suter(*suter_head_, flow, rated_flow_);
+        const auto power = evaluate_suter(*suter_power_per_density_, flow, rated_flow_);
+        // The zero-flow energy limit is finite for the head/efficiency input curves.
+        const double work = flow == 0 ? power.second : power.first / flow;
+        double work_q = flow == 0 ? 0 : (power.second - work) / flow;
+        const double v = flow / rated_flow_;
+        if (suter_power_per_density_->abscissa.front() == 0 && v < 1e-3
+            && std::atan(v) < suter_power_per_density_->abscissa[1]) {
+            // Differentiate (1 + v^2) atan(v) / v without cancellation near zero.
+            const double slope = suter_power_per_density_->ordinate[1] / suter_power_per_density_->abscissa[1];
+            const double square = v * v;
+            work_q = slope / (rated_flow_ * rated_flow_) * v
+                * (4.0 / 3 + square * (-8.0 / 15 + square * (12.0 / 35 - square * 16.0 / 63)));
+        }
+        const double dp = density * gravity_ * a * a * h.first;
+        return {dp, density * a * a * a * power.first, a * a * work,
+            {density * gravity_ * a * h.second, gravity_ * a * a * h.first,
+                density * gravity_ * a * (2 * h.first - flow * h.second) / reference_speed_},
+            {density * a * a * power.second, a * a * a * power.first,
+                density * a * a * (3 * power.first - flow * power.second) / reference_speed_},
+            {a * work_q, 0, a * (2 * work - flow * work_q) / reference_speed_}};
+    }
     const auto h = head_.evaluate(reduced_flow(head_, q, a));
     const auto eta = efficiency_.evaluate(reduced_flow(efficiency_, q, a));
     const double head = a * a * h.first;
