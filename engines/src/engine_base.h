@@ -127,6 +127,10 @@ struct source_well
 
 	/// @brief prescribed bottom-hole pressure [bar]
 	value_t bhp = 0;
+
+	/// @brief wellbore pressure of each perforation relative to `bhp` [bar] (the hydrostatic head between the
+	/// perforation and the depth `bhp` refers to); empty means zero for every perforation
+	std::vector<value_t> bhp_offset;
 };
 
 /// This class defines infrastructure for simulation
@@ -592,6 +596,9 @@ public:
 	/// @brief set the bottom-hole pressure of every source well, in definition order
 	void set_source_well_bhp(const std::vector<value_t> &bhp);
 
+	/// @brief per-perforation wellbore pressure offsets of source well `w` relative to its bhp [bar]
+	void set_source_well_bhp_offsets(index_t w, const std::vector<value_t> &offsets);
+
 	/// @brief set which source wells currently inject, in definition order; a schedule that
 	/// converts producers to injectors has to keep this in step with the bottom-hole
 	/// pressures, and the backward sweep restores both
@@ -746,9 +753,10 @@ public:
 		index_t region;	///< operator set the stream was evaluated against
 		index_t op;		///< operator index within n_ops
 		value_t coef;	///< dg[row] / d(op value at the stream state)
+		index_t perf;	///< perforation of the well: its stream is at bhp + bhp_offset[perf]
 
-		inj_op_grad_entry(index_t row_, index_t well_, index_t region_, index_t op_, value_t coef_)
-			: row(row_), well(well_), region(region_), op(op_), coef(coef_) {}
+		inj_op_grad_entry(index_t row_, index_t well_, index_t region_, index_t op_, value_t coef_, index_t perf_)
+			: row(row_), well(well_), region(region_), op(op_), coef(coef_), perf(perf_) {}
 	};
 	std::vector<inj_op_grad_entry> inj_op_grad_entries;
 
@@ -780,9 +788,10 @@ public:
 		index_t region;
 		index_t op;
 		value_t coef;
+		index_t perf;
 
-		inj_op_dj_entry(index_t well_, index_t region_, index_t op_, value_t coef_)
-			: well(well_), region(region_), op(op_), coef(coef_) {}
+		inj_op_dj_entry(index_t well_, index_t region_, index_t op_, value_t coef_, index_t perf_)
+			: well(well_), region(region_), op(op_), coef(coef_), perf(perf_) {}
 	};
 	std::vector<inj_op_dj_entry> inj_op_dj_entries;
 

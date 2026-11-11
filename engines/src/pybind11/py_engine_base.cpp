@@ -67,6 +67,10 @@ void pybind_engine_base (py::module &m)
 	   .def("set_source_well_bhp", &engine_base::set_source_well_bhp, \
 	        "Set the bottom-hole pressure of every source well, in definition order.", \
 	        py::arg("bhp")) \
+	   .def("set_source_well_bhp_offsets", &engine_base::set_source_well_bhp_offsets, \
+	        "Set the wellbore pressure of each perforation of source well w relative to its bhp [bar] " \
+	        "(hydrostatic head); an empty list removes the offsets.", \
+	        py::arg("w"), py::arg("offsets")) \
 	   .def("set_source_well_injecting", &engine_base::set_source_well_injecting, \
 	        "Set which source wells currently inject, in definition order. A schedule that " \
 	        "converts producers to injectors must keep this in step with the bhp.", \

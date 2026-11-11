@@ -966,7 +966,9 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_source_wells(value_t dt, std::ve
         {
             const index_t i = sw.blocks[k];
             const value_t wi = sw.well_indices[k];
-            const value_t dp = X[i * N_VARS + P_VAR] - sw.bhp;
+            // wellbore pressure at this perforation: the well's bhp plus its head offset (if any)
+            const value_t bhp_k = sw.bhp + (sw.bhp_offset.empty() ? 0.0 : sw.bhp_offset[k]);
+            const value_t dp = X[i * N_VARS + P_VAR] - bhp_k;
 
             // A well whose drawdown has reversed is shut for this iterate: no flow, and no
             // derivative either. That is the physical closure -- an injector must not
@@ -1031,7 +1033,7 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_source_wells(value_t dt, std::ve
                 // ---- injection: the stream is prescribed, so the operators do not depend
                 // on the block state and the only derivative is through dp ----
                 inj_state = sw.inj_state;
-                inj_state[P_VAR] = sw.bhp;
+                inj_state[P_VAR] = bhp_k;
                 inj_block_idx[0] = 0;
                 acc_flux_op_set_list[op_num[i]]->evaluate_with_derivatives(inj_state, inj_block_idx, inj_vals, inj_ders);
 
@@ -1062,7 +1064,8 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_source_wells(value_t dt, std::ve
                         const value_t dg_dlambda = wi * dp * flux_op * dt;
                         if (this->record_op_gradient && dg_dlambda != 0.0)
                             this->inj_op_grad_entries.emplace_back(i * N_VARS + c, (index_t)w,
-                                                                   op_num[i], LAMBDA_OP + p, dg_dlambda);
+                                                                   op_num[i], LAMBDA_OP + p, dg_dlambda,
+                                                                   (index_t)k);
                     }
                 }
             }

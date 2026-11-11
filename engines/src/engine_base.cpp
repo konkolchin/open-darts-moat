@@ -7,7 +7,8 @@
 #include <iostream>
 #include <functional>  // adjoint method -- function 'bind1st'
 #include <limits>
-#include <map>     // adjoint method -- grouping injected streams by (well, region)
+#include <map>     // adjoint method -- grouping injected streams by (well, region, perforation)
+#include <tuple>
 #include <utility>
 #ifdef __GNUC__
 #include <cxxabi.h>
@@ -578,6 +579,18 @@ engine_base::set_source_well_bhp(const std::vector<value_t> &bhp)
 }
 
 void
+engine_base::set_source_well_bhp_offsets(index_t w, const std::vector<value_t> &offsets)
+{
+	if (w < 0 || w >= (index_t)source_wells.size())
+		throw std::runtime_error("source well index " + std::to_string(w) + " out of range");
+	if (!offsets.empty() && offsets.size() != source_wells[w].blocks.size())
+		throw std::runtime_error("source well '" + source_wells[w].name + "': " + std::to_string(offsets.size())
+		                         + " offsets against " + std::to_string(source_wells[w].blocks.size())
+		                         + " perforations");
+	source_wells[w].bhp_offset = offsets;
+}
+
+void
 engine_base::set_source_well_injecting(const std::vector<index_t> &is_injector)
 {
 	if (is_injector.size() != source_wells.size())
@@ -701,7 +714,7 @@ engine_base::add_source_well_dj_dx(const std::string &name,
 					const value_t coef = -sign * lam_ders[k * n_phases + p] * dj_dq[obs];
 					const index_t op = lambda_op_index + (index_t)p;
 					if (sw.is_injector)
-						inj_op_dj_entries.emplace_back(idx, mesh->op_num[i], op, coef);
+						inj_op_dj_entries.emplace_back(idx, mesh->op_num[i], op, coef, (index_t)k);
 					else
 						op_dj_entries.emplace_back(i, op, coef);
 				}
@@ -742,34 +755,40 @@ engine_base::accumulate_operator_gradient(const std::vector<value_t> &lambda,
 			acc_flux_op_set_list[r]->accumulate_operator_gradient(states, block_idxs[r], op_grad_arr);
 	}
 
-	// Injected streams sit at their own point of the table, one per (well, region), so each
-	// is scattered as a one-state batch at the state the assembly evaluated it at. `bhp` is
-	// the value `restore_source_well_bhp` put back for this timestep, so rebuilding the
-	// state here reproduces the one the residual was assembled with.
+	// Injected streams sit at their own point of the table, one per (well, region, perforation):
+	// a perforation's stream is at bhp + bhp_offset[perforation] (its wellbore head), so each is
+	// scattered as a one-state batch at the state the assembly evaluated it at. `bhp` is the
+	// value `restore_source_well_bhp` put back for this timestep, so rebuilding the state here
+	// reproduces the one the residual was assembled with.
 	if (!inj_op_grad_entries.empty() || !inj_op_dj_entries.empty())
 	{
-		std::map<std::pair<index_t, index_t>, std::vector<value_t>> streams;
-		auto bucket = [&](index_t well, index_t region) -> std::vector<value_t> & {
-			auto key = std::make_pair(well, region);
+		std::map<std::tuple<index_t, index_t, index_t>, std::vector<value_t>> streams;
+		auto bucket = [&](index_t well, index_t region, index_t perf) -> std::vector<value_t> & {
+			// without offsets every perforation of a well shares one state: keep one bucket
+			if (source_wells[well].bhp_offset.empty())
+				perf = 0;
+			auto key = std::make_tuple(well, region, perf);
 			auto item = streams.find(key);
 			if (item == streams.end())
 				item = streams.emplace(key, std::vector<value_t>(n_ops, 0)).first;
 			return item->second;
 		};
 		for (const inj_op_grad_entry &e : inj_op_grad_entries)
-			bucket(e.well, e.region)[e.op] += lambda[e.row] * e.coef;
+			bucket(e.well, e.region, e.perf)[e.op] += lambda[e.row] * e.coef;
 		for (const inj_op_dj_entry &e : inj_op_dj_entries)
-			bucket(e.well, e.region)[e.op] += e.coef;
+			bucket(e.well, e.region, e.perf)[e.op] += e.coef;
 
 		std::vector<int> one_state_idx(1, 0);
 		for (const auto &kv : streams)
 		{
-			const source_well &sw = source_wells[kv.first.first];
+			const source_well &sw = source_wells[std::get<0>(kv.first)];
 			std::vector<value_t> state = sw.inj_state;
 			if (state.empty())
 				continue;
-			state[0] = sw.bhp;   // pressure is the first entry of the state vector
-			acc_flux_op_set_list[kv.first.second]->accumulate_operator_gradient(
+			const index_t perf = std::get<2>(kv.first);
+			// pressure is the first entry of the state vector
+			state[0] = sw.bhp + (sw.bhp_offset.empty() ? 0.0 : sw.bhp_offset[perf]);
+			acc_flux_op_set_list[std::get<1>(kv.first)]->accumulate_operator_gradient(
 				state, one_state_idx, kv.second);
 		}
 	}
