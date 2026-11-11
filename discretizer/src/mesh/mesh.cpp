@@ -115,7 +115,11 @@ void Mesh::gmsh_mesh_reading(string filename, const PhysicalTags& tags)
 	for (size_t b = 0; b < block_tags.size(); b++)
 	{
 		const auto& block = spec.elements.entity_blocks[b];
-		if (block.entity_dim > 3) continue;
+		if (block.entity_dim < 0 || block.entity_dim > 3)
+		{
+			printf("Element block %zu: invalid entity dimension %d\n", b, static_cast<int>(block.entity_dim));
+			continue;
+		}
 		const auto& map = physical_of_dim[block.entity_dim];
 		const auto it = map.find(block.entity_tag);
 		if (it == map.end())

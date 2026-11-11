@@ -2,16 +2,18 @@
   "creators": [
     {
       "affiliation": "TU Delft",
-      "name": "Denis Voskov, Denis",
+      "name": "Voskov, Denis",
       "orcid": "0000-0002-5399-1755"
     },
     {
       "affiliation": "TU Delft",
-      "name": "Saifullin, Ilshat "
+      "name": "Saifullin, Ilshat ",
+      "orcid": "0009-0001-0089-8629"
     },
     {
       "affiliation": "TU Delft",
-      "name": "Wapperom, Michiel"
+      "name": "Wapperom, Michiel",
+      "orcid": "0000-0003-3432-4233"
     },
     {
       "affiliation": "TU Delft",
@@ -29,7 +31,8 @@
     },
     {
       "affiliation": "TU Delft",
-      "name": "Novikov, Aleks"
+      "name": "Novikov, Aleksei",
+      "orcid": "0000-0003-4590-1323"
     },
     {
       "affiliation": "TU Delft",
@@ -37,11 +40,18 @@
     },
     {
       "affiliation": "TU Delft",
-      "name": "Moslehi, Sajjad"
+      "name": "Moslehi, Sajjad",
+      "orcid": "0000-0003-4150-6238"
     },
     {
       "affiliation": "TU Delft",
-      "name": "Lu, Jianxin"
+      "name": "Lu, Jianxin",
+      "orcid": "0009-0004-4214-7737"
+    },
+    {
+      "affiliation": "TU Delft",
+      "name": "Mohammad Taghinejad Esfahani, Sadegh",
+      "orcid": "0009-0007-3243-5251"
     }
   ],
   "description": "Subsurface reservoirs are used for various applications that are part of the energy transition toward zero-carbon energy sources. They can serve as a direct source of energy (geothermal production), cyclic energy storage required by renewable energy production technologies (sun and wind) and sequestration of “energy waste” (carbon dioxide sequestration). Making optimal use of subsurface reservoirs is a great challenge for both academia and society. Open-DARTS is a numerical framework capable of modeling and optimizing energy transition applications relevant to subsurface reservoirs. DARTS modeling results can be directly used for more efficient energy production, risk assessment in energy transition applications and various legislative initiatives.",

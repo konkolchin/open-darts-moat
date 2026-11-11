@@ -49,10 +49,10 @@ int main()
   std::cout << "   Error rms    :" << error_rms << std::endl;
   std::cout << "   Error max    :" << error_max << std::endl;
 
-  // If the errors are above the tolerance flag that
-  if (error_max > error_tol)
+  // Flag the errors that are not within the tolerance, a NaN error included
+  if (!(error_max <= error_tol))
     error_output += 1;
-  if (error_rms > error_tol)
+  if (!(error_rms <= error_tol))
     error_output += 1;
 
   // Block size N_BLOCK_SIZE > 1 should return -1

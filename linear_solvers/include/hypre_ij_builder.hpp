@@ -38,6 +38,7 @@
 #include "HYPRE.h"
 #include "HYPRE_parcsr_ls.h"
 #include "HYPRE_parcsr_mv.h"
+#include "_hypre_parcsr_mv.h"
 
 #include "data_types.hpp"
 
@@ -145,6 +146,90 @@ namespace opendarts
         if (A_parcsr)
           check(HYPRE_IJMatrixGetObject(A_ij, (void **) A_parcsr),
               "IJMatrixGetObject(refresh)");
+      }
+      /** dst[0, n) = src[0, n), in parallel. */
+      inline void copy_parallel(const opendarts::config::mat_float *src, HYPRE_Complex *dst,
+          opendarts::config::index_t n)
+      {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (opendarts::config::index_t k = 0; k < n; ++k)
+          dst[k] = src[k];
+      }
+
+      /** How the diag block of @p A_parcsr stores the CSR pattern (row_ptr,
+          col_ind) of a one-process matrix (empty offd block): 1 identically, 2
+          with each row's diagonal entry moved to the front (the ParCSR
+          convention) and the other entries in the same order, 0 otherwise. For
+          1 and 2, copy_values() writes new values straight into HYPRE's storage:
+          IJMatrixSetValues on an assembled matrix scans the row for every entry,
+          a serial O(row length^2) per row. */
+      inline int layout(HYPRE_ParCSRMatrix A_parcsr, opendarts::config::index_t n_rows,
+          const opendarts::config::index_t *row_ptr, const opendarts::config::index_t *col_ind)
+      {
+        if (A_parcsr == nullptr)
+          return 0;
+        hypre_CSRMatrix *diag = hypre_ParCSRMatrixDiag(A_parcsr);
+        if (hypre_CSRMatrixNumRows(diag) != n_rows
+            || hypre_CSRMatrixNumNonzeros(hypre_ParCSRMatrixOffd(A_parcsr)) != 0
+            || hypre_CSRMatrixNumNonzeros(diag) != row_ptr[n_rows])
+          return 0;
+        const HYPRE_Int *di = hypre_CSRMatrixI(diag);
+        const HYPRE_Int *dj = hypre_CSRMatrixJ(diag);
+        int not_same = 0, not_diag_first = 0;
+#ifdef _OPENMP
+#pragma omp parallel for reduction(| : not_same, not_diag_first) schedule(static)
+#endif
+        for (opendarts::config::index_t i = 0; i < n_rows; ++i)
+        {
+          const opendarts::config::index_t r0 = row_ptr[i], r1 = row_ptr[i + 1];
+          int n_diag = 0;  // HYPRE moves the last of repeated diagonal entries to the front
+          for (opendarts::config::index_t k = r0; k < r1; ++k)
+            n_diag += col_ind[k] == i;
+          if (di[i] != r0 || n_diag > 1)
+          {
+            not_same = not_diag_first = 1;
+            continue;
+          }
+          for (opendarts::config::index_t k = r0; k < r1 && !not_same; ++k)
+            not_same = dj[k] != col_ind[k];
+          // diagonal first, then the remaining entries in order
+          not_diag_first |= r1 > r0 && (n_diag == 0 || dj[r0] != i);
+          opendarts::config::index_t h = r0 + 1;
+          for (opendarts::config::index_t k = r0; k < r1 && !not_diag_first; ++k)
+            if (col_ind[k] != i)
+              not_diag_first = dj[h++] != col_ind[k];
+        }
+        return !not_same ? 1 : !not_diag_first ? 2 : 0;
+      }
+
+      /** Writes the CSR values into A_parcsr's diag storage, laid out as
+          layout() reported (1 or 2), in parallel. */
+      inline void copy_values(HYPRE_ParCSRMatrix A_parcsr, int mode, opendarts::config::index_t n_rows,
+          const opendarts::config::index_t *row_ptr, const opendarts::config::index_t *col_ind,
+          const opendarts::config::mat_float *values)
+      {
+        HYPRE_Complex *d = hypre_CSRMatrixData(hypre_ParCSRMatrixDiag(A_parcsr));
+        if (mode == 1)
+        {
+          copy_parallel(values, d, row_ptr[n_rows]);
+          return;
+        }
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (opendarts::config::index_t i = 0; i < n_rows; ++i)
+        {
+          opendarts::config::index_t h = row_ptr[i] + 1;
+          for (opendarts::config::index_t k = row_ptr[i]; k < row_ptr[i + 1]; ++k)
+            d[col_ind[k] == i ? row_ptr[i] : h++] = values[k];
+        }
+      }
+
+      inline HYPRE_Complex *vector_values(HYPRE_ParVector v)
+      {
+        return hypre_VectorData(hypre_ParVectorLocalVector(v));
       }
     } // namespace hypre_ij
   } // namespace linear_solvers

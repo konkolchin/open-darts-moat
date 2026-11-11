@@ -387,6 +387,7 @@ namespace opendarts
         /** Declare the wrapped BoomerAMG as a SYSTEM of @p n unknowns per node.
          *  Used for the FS-CPR displacement block (see below). */
         void set_num_functions(int n) { inner_->set_num_functions(n); }
+        void set_relax_type(int t) { inner_->set_relax_type(t); }
 
         int set_prec(opendarts::linear_solvers::linsolv_iface *prec_in) override
         {
@@ -480,6 +481,7 @@ namespace opendarts
         // costs a large factor in outer iterations on unstructured meshes.
         // ND is fixed at 3 in linsolv_fs_cpr (3D mechanics).
         u_prec->set_num_functions(3);
+        u_prec->set_relax_type(config.u_amg_relax_type);
 
         auto solver = std::make_shared<opendarts::linear_solvers::linsolv_fs_cpr<N_BLOCK_SIZE>>(
             P_VAR, Z_VAR, U_VAR, NC);
@@ -521,6 +523,8 @@ namespace opendarts
             // taken from the FS-CPR spec's p_amg_max_iters.
             opendarts::linear_solvers::cpr_solver_config cpr_cfg;
             cpr_cfg.amg_max_iters = config.p_amg_max_iters;
+            if (config.p_amg_relax_type >= 0)
+              cpr_cfg.amg_relax_type = config.p_amg_relax_type;
             cpr->reconfigure(cpr_cfg);
             p_prec = cpr;
             solver->set_p_prec_takes_block(true);
@@ -535,6 +539,7 @@ namespace opendarts
           // block is first decoupled by its per-cell diagonal (p_stage_type 2)
           // unless the raw-block fallback (0) was asked for.
           auto amg = std::make_shared<hypre_amg_adapter<1>>();
+          amg->set_relax_type(config.p_amg_relax_type);
           if constexpr (NE_FS > 1)
           {
             amg->set_num_functions(NE_FS);

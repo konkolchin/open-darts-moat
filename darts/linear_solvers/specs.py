@@ -630,6 +630,17 @@ class FSCPRSolverSpec(LinearSolverSpec):
         engine_super_elastic_cpu default (``NE``). engine_pm_cpu uses ``0``.
     :param nc: explicit composition count (``NE - THERMAL``); ``None`` ->
         engine_super_elastic_cpu default (``NE``). engine_pm_cpu uses ``1``.
+    :param u_amg_relax_type: BoomerAMG smoother (HYPRE relax type) of the U stage's down
+        and up cycles. The default ``18`` (l1-Jacobi) makes one pass over the matrix per
+        relaxation, where symmetric Gauss-Seidel makes two, and its convergence does not depend
+        on the thread count. ``None`` keeps BoomerAMG's ``6``, hybrid symmetric Gauss-Seidel:
+        Gauss-Seidel inside each OpenMP thread's block of rows and Jacobi between the blocks, so
+        its convergence depends on the thread count and degrades when the blocks get thin (many
+        threads). ``16`` (Chebyshev) is not bitwise reproducible run to run with more than 2
+        threads.
+    :param p_amg_relax_type: the same for the flow stage, where ``None`` keeps the stage
+        default; with ``p_stage_type=1`` it is the relax type of the nested CPR's stage-1 AMG
+        (default ``3``).
     """
 
     registry_name: ClassVar[str] = "fs_cpr"
@@ -646,6 +657,8 @@ class FSCPRSolverSpec(LinearSolverSpec):
     z_var: int | None = None
     u_var: int | None = None
     nc: int | None = None
+    u_amg_relax_type: int | None = 18
+    p_amg_relax_type: int | None = None
 
     def _make_config(self) -> linear_solvers.FSCPRSolverConfig:
         config = linear_solvers.FSCPRSolverConfig()
@@ -666,6 +679,12 @@ class FSCPRSolverSpec(LinearSolverSpec):
         config.z_var = -1 if self.z_var is None else self.z_var
         config.u_var = -1 if self.u_var is None else self.u_var
         config.nc = -1 if self.nc is None else self.nc
+        config.u_amg_relax_type = (
+            -1 if self.u_amg_relax_type is None else self.u_amg_relax_type
+        )
+        config.p_amg_relax_type = (
+            -1 if self.p_amg_relax_type is None else self.p_amg_relax_type
+        )
         return config
 
 

@@ -61,7 +61,7 @@ See [Reservoir](../technical_reference/reservoir.md) for details.
 
 * Wells with BHP and molar, mass, volumetric or advective-heat rate controls and
   constraints, which may change in time.
-* **Drift-flux wellbore model** (`DFMWellModel`, `darts.pipes`) for multiphase flow in the
+* **Drift-flux pipe model** (`DFMPipeModel`, `darts.pipes`) for multiphase flow in the
   wellbore coupled to the reservoir (`dfm_well`).
 
 See [Wells](../technical_reference/wells.md) for details.
@@ -136,5 +136,3 @@ history matching and optimization (`Adjoint_super_engine`, `Adjoint_mpfa`,
 
 * `load_restart_data(filepath, ts_idx=-1)` restarts a model from a saved reservoir solution
   (`reservoir_solution.h5`), by default from its last saved state; `ts_idx` selects another one.
-
-

@@ -94,9 +94,9 @@ default) for user procedures around each nonlinear iteration.
 Every linear solver reports one of three outcomes per solve (the unified
 `linear_solver::solve()` convention): **converged**, **not converged but usable** (the
 iteration budget ran out on a finite, non-regressing residual), or **hard failure**
-(non-finite or growing residual, backend error). A hard failure always aborts the Newton
-iteration and cuts the timestep. What happens on a *usable but non-converged* solve is a
-nonlinear-solver policy, not the linear solver's decision:
+(non-finite or growing residual, non-finite solution, backend error). A hard failure always
+aborts the Newton iteration and cuts the timestep. What happens on a *usable but
+non-converged* solve is a nonlinear-solver policy, not the linear solver's decision:
 
 ```python
 self.nonlinear_solver.spec.on_linear_nonconvergence = 'cut'      # default
@@ -194,7 +194,7 @@ All specs inherit `tolerance` (`1e-5`), `max_iterations` (`50`) and `print_level
 | `GMRESSolverSpec` | solver | open-DARTS | restarted FGMRES, right-preconditioned | `restart` (Krylov subspace dimension, dataclass default `30`; the model default passes `50`), `prec` (a preconditioner spec, e.g. `CPRSolverSpec()`) |
 | `CPRSolverSpec` | preconditioner | open-DARTS + HYPRE | two-stage CPR | `weight_scheme` (`1` = True-IMPES), `amg_max_iters` (V-cycles on the pressure stage), `stage2_type` (`1` = in-tree block ILU(0), the default; `0` = HYPRE scalar ILU(k)), `ilu_fill_level` (fill level for the `stage2_type=0` path only — inert at the default), plus the full BoomerAMG configuration (`amg_coarsen_type=8` PMIS, `amg_interp_type=8` extended+i, `amg_relax_type=3`, `amg_strong_threshold=0.75`, `amg_max_coarse_size=100`, …) and hierarchy reuse (`reuse_amg_hierarchy`, `adaptive_amg_rebuild`, `adaptive_iter_threshold`, `adaptive_consecutive_bad`) |
 | `MGRSolverSpec` | preconditioner, assigned as a solver | HYPRE | MGR multigrid reduction + its own FlexGMRES/GMRES | `kdim` (Krylov dimension, `30`), `use_flex_gmres`, `use_physics_scaling`, level controls (`enable_well_level`, `enable_composition_level`, `pressure_level`, `custom_levels`), `use_bcsr_cpr`, `bilu0`, `local_correction`, `pressure_amg` |
-| `FSCPRSolverSpec` | preconditioner | HYPRE | FS-CPR poromechanics preconditioner | `u_amg_max_iters`, `p_amg_max_iters`, `stage_growth_cap` (divergence guard, default `1e12` -- see *FS-CPR flow stage* below), `p_stage_type` (flow-block strategy when `NE = N_VARS - 3 > 1`: `2` = block-diagonal-decoupled systems AMG, the default; `1` = nested block CPR; `0` = raw systems AMG, diagnostic only — see *FS-CPR flow stage* below), `force_amg_asymmetric`, and the problem layout `n_res` / `n_fracs` / `n_wells` / `p_var` / `z_var` / `u_var` / `nc` |
+| `FSCPRSolverSpec` | preconditioner | HYPRE | FS-CPR poromechanics preconditioner | `u_amg_max_iters`, `p_amg_max_iters`, `stage_growth_cap` (divergence guard, default `1e12` -- see *FS-CPR flow stage* below), `p_stage_type` (flow-block strategy when `NE = N_VARS - 3 > 1`: `2` = block-diagonal-decoupled systems AMG, the default; `1` = nested block CPR; `0` = raw systems AMG, diagnostic only — see *FS-CPR flow stage* below), `force_amg_asymmetric`, the problem layout `n_res` / `n_fracs` / `n_wells` / `p_var` / `z_var` / `u_var` / `nc`, and `u_amg_relax_type` / `p_amg_relax_type` (BoomerAMG smoother of the U / flow stage; the U stage defaults to `18`, l1-Jacobi; `None` keeps the stage default, hybrid symmetric Gauss-Seidel `6` (`3` in the nested CPR of `p_stage_type=1`), whose convergence depends on the thread count; `13`/`14` (l1-Gauss-Seidel) and `18` keep converging with many threads) |
 | `SuperLUSolverSpec` | solver / preconditioner | SuperLU | sparse direct | none beyond the inherited fields (a direct solve takes no tolerance) |
 | `PETScSolverSpec` | solver | PETSc | Krylov, Python-resident | `variant` (default `'cpr'`); builds a scalar PETSc `AIJ` matrix |
 | `PardisoSolverSpec` | solver | Pardiso | direct, Python-resident | none beyond the inherited fields |

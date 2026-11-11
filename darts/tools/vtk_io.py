@@ -334,6 +334,7 @@ def compare_vtk_with_ref(
     Compare a computed vtk solution with the reference one, property by property.
 
     Cell centers and points are compared as well, so a changed mesh is reported too.
+    A NaN or inf in a compared value of either file fails the comparison.
 
     :param vtk_cur_fname: computed solution.
     :param vtk_ref_fname: reference solution.
@@ -401,7 +402,11 @@ def compare_vtk_with_ref(
                 continue
             abs_diff = np.fabs(r1 - c1)  # absolute difference
             rel_diff = abs_diff / (np.fabs(r1) + eps_div)  # relative difference
-            ok = np.isclose(r1, c1, rtol=rel_tolerance, atol=abs_tolerance)
+            # isclose is false for any NaN but true for inf == inf, so non-finite current
+            # values are rejected explicitly: a NaN or inf in either file fails
+            ok = np.isfinite(c1) & np.isclose(
+                r1, c1, rtol=rel_tolerance, atol=abs_tolerance
+            )
             # how many values exceed each tolerance on its own
             n_abs = int((abs_diff > abs_tolerance).sum())
             n_rel = int((rel_diff > rel_tolerance).sum())

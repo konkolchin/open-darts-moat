@@ -52,6 +52,7 @@ namespace
   {
 	std::ostream& os = cout;
 	const auto flags = os.flags();
+	const auto precision = os.precision();
 	os << "\n==== " << what << " gradient least-squares failed ====\n";
 	os << "  cell id      : " << cell_id << '\n';
 	if (msh && cell_id >= 0 && static_cast<size_t>(cell_id) < msh->centroids.size())
@@ -85,6 +86,7 @@ namespace
 	os << "================================================\n";
 	os.flush();
 	os.flags(flags);
+	os.precision(precision);
   }
 }
 
@@ -526,8 +528,8 @@ void Discretizer::reconstruct_pressure_gradients_per_cell(const BoundaryConditio
 				// transmissibilities unnoticed) and pops a modal dialog on Windows.
 				if (!all_finite(to_invert))
 				{
-					report_gradient_lsq_failure("pressure", i, mesh, A, to_invert, temp_stencil, stencil_size);
-					par_err.set("Matrix is not invertible");
+					if (par_err.set("Matrix is not invertible"))
+					  report_gradient_lsq_failure("pressure", i, mesh, A, to_invert, temp_stencil, stencil_size);
 					continue;
 				}
 
@@ -989,8 +991,8 @@ void Discretizer::reconstruct_pressure_temperature_gradients_per_cell(const Boun
 		// transmissibilities unnoticed) and pops a modal dialog on Windows.
 		if (!all_finite(to_invert))
 		{
-		  report_gradient_lsq_failure("pressure", i, mesh, A_p, to_invert, temp_stencil, stencil_size);
-		  par_err.set("Pressure gradient matrix is not invertible");
+		  if (par_err.set("Pressure gradient matrix is not invertible"))
+		    report_gradient_lsq_failure("pressure", i, mesh, A_p, to_invert, temp_stencil, stencil_size);
 		  continue;
 		}
 
@@ -1017,8 +1019,8 @@ void Discretizer::reconstruct_pressure_temperature_gradients_per_cell(const Boun
 		// transmissibilities unnoticed) and pops a modal dialog on Windows.
 		if (!all_finite(to_invert))
 		{
-		  report_gradient_lsq_failure("temperature", i, mesh, A_th, to_invert, temp_stencil, stencil_size);
-		  par_err.set("Temperature gradient matrix is not invertible");
+		  if (par_err.set("Temperature gradient matrix is not invertible"))
+		    report_gradient_lsq_failure("temperature", i, mesh, A_th, to_invert, temp_stencil, stencil_size);
 		  continue;
 		}
 

@@ -127,6 +127,9 @@ def run_python(m, days=0, restart_dt=0, log_3d_body_path=0, init_step = False):
             new_time -= dt
             dt /= mult_dt
             print("Cut timestep to %.5e" % dt)
+            if dt <= m.ts_control.dt_min:
+                raise RuntimeError('Stop simulation. Reason: reached min. timestep '
+                                   + str(m.ts_control.dt_min) + ' dt=' + str(dt))
     # update current engine time
     m.e.t = runtime
 
