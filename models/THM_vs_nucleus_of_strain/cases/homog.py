@@ -167,6 +167,19 @@ def homog_k0_2D():
     return set_single_y_layer(_set_wells_west_x(homog_k0()))
 
 
+def _swap_wells(idata):
+    # the injector takes the producer's place and the other way round; returns idata
+    o = idata.other
+    o.inj_well_coords, o.prod_well_coords = o.prod_well_coords, o.inj_well_coords
+    return idata
+
+
+def homog_k0_2D_swap():
+    # homog_k0_2D with the wells swapped: the producer 500 m from the fault, the injector 1 km
+    # further west
+    return _swap_wells(homog_k0_2D())
+
+
 def homog_zero_rate():
     # homog with the wells shut in (rate 0): checks the initial state, nothing should change
     return set_zero_rate(homog())

@@ -1,6 +1,6 @@
 import numpy as np
 from cases.homog import *
-from cases.homog import _set_wells_west_x
+from cases.homog import _set_wells_west_x, _swap_wells
 from cases.base import recompute_rock_derived, set_single_y_layer, set_zero_rate
 
 
@@ -63,9 +63,26 @@ def heter_k0():
     return heter()
 
 
+def heter_k0_expan():
+    # heter_k0 with the shale's linear thermal expansion half the sand's, so the cooled sand
+    # contracts against shale that resists less; thermal conductivity and heat capacity already
+    # differ per tag in homog
+    idata = heter_k0()
+    th_exp_sand = 1e-5  # [1/K]
+    th_exp_shale = 0.5e-5  # [1/K]
+    idata.rock.th_expn_orig = np.array([th_exp_sand, th_exp_shale, th_exp_shale])
+    recompute_rock_derived(idata)
+    return idata
+
+
 def heter_k0_2D():
     # heter_k0 on a single y layer, with the wells on one line along x as in homog_k0_2D
     return set_single_y_layer(_set_wells_west_x(heter_k0()))
+
+
+def heter_k0_2D_swap():
+    # heter_k0_2D with the wells swapped, as in homog_k0_2D_swap
+    return _swap_wells(heter_k0_2D())
 
 
 def heter_k0_layers():
