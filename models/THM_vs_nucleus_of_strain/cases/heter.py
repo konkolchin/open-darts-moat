@@ -1,7 +1,7 @@
 import numpy as np
 from cases.homog import *
 from cases.homog import _set_wells_west_x, _swap_wells
-from cases.base import recompute_rock_derived, set_single_y_layer, set_zero_rate
+from cases.base import recompute_rock_derived, set_single_y_layer, set_zero_rate, _set_mesh_tags
 
 
 def heter():
@@ -73,6 +73,48 @@ def heter_k0_expan():
     idata.rock.th_expn_orig = np.array([th_exp_sand, th_exp_shale, th_exp_shale])
     recompute_rock_derived(idata)
     return idata
+
+
+def heter_k0_no_th_stress():
+    # heter_k0 without thermal stress (thermal expansion 0): the flow and the temperature are the same
+    # (the flow does not see the mechanics) and the mechanics are linear, so heter_k0 minus this case is
+    # the stress change caused by the temperature alone
+    idata = heter_k0()
+    idata.rock.th_expn_orig = np.zeros(len(idata.other.matrix_tags))
+    recompute_rock_derived(idata)
+    return idata
+
+
+def _split_reservoir_layers(idata, thicknesses, perms):
+    # the reservoir split into horizontal layers from the top (gen_fault_msh_layered), each with its own
+    # tag and horizontal permeability [mD]; the other rock properties of every layer are the reservoir's.
+    # The first three tags keep their meaning (top layer, overburden, underburden), the layers below the
+    # top one take new tags after them. Returns idata.
+    n = len(thicknesses)
+    n_tags = len(idata.other.matrix_tags)
+    new_tags = tuple(99994 + i for i in range(n - 1))
+    rock = idata.rock
+    for name, value in list(vars(rock).items()):
+        if isinstance(value, np.ndarray) and value.shape == (n_tags,):
+            setattr(rock, name, np.concatenate([value, np.full(n - 1, value[0])]))
+    rsv_slots = [0] + list(range(n_tags, n_tags + n - 1))
+    perm = np.array(rock.permx, dtype=float)
+    perm[rsv_slots] = perms
+    rock.permx = rock.permy = perm
+    rock.permz = perm * 0.1  # vertical perm is 10x lower, as in homog
+    recompute_rock_derived(idata)
+
+    idata.other.matrix_tags = tuple(idata.other.matrix_tags) + new_tags
+    idata.other.well_perforation_tags = (idata.other.matrix_tags[0],) + new_tags
+    idata.other.mesh_generator = 'layered'
+    idata.other.rsv_layer_thicknesses = list(thicknesses)
+    _set_mesh_tags(idata)
+    return idata
+
+
+def heter_k0_rsv_layers():
+    # heter_k0 with the reservoir split into four 75 m layers of 5, 10, 20 and 5 mD from the top
+    return _split_reservoir_layers(heter_k0(), thicknesses=[75., 75., 75., 75.], perms=[5., 10., 20., 5.])
 
 
 def heter_k0_2D():

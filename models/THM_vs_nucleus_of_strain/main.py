@@ -81,10 +81,14 @@ def generate_unstructured_mesh(case, idata=None, bulk_mesh_size=None, force=Fals
 
     if not is_damage_zone_case(base):
         # idata.other.mesh_generator = 'vertical_hex': hexahedra and a vertical fault
-        # (gen_fault_msh_vertical_hex); otherwise tetrahedra and a dipping fault
+        # (gen_fault_msh_vertical_hex); 'layered': the dipping-fault mesh with the reservoir split
+        # into layers (gen_fault_msh_layered); otherwise tetrahedra and a dipping fault
         vertical_hex = getattr(idata.other, 'mesh_generator', None) == 'vertical_hex'
+        layered = getattr(idata.other, 'mesh_generator', None) == 'layered'
         if vertical_hex:
             import gen_fault_msh_vertical_hex as generator
+        elif layered:
+            import gen_fault_msh_layered as generator
         else:
             import gen_fault_msh_no_damage_zone as generator
         # the fault-tagged twin is what fault.py reads when post-processing
@@ -117,6 +121,10 @@ def generate_unstructured_mesh(case, idata=None, bulk_mesh_size=None, force=Fals
                       'z_refine': float(getattr(idata.other, 'mesh_z_refine', 1.0)),
                       'y_refine': float(getattr(idata.other, 'mesh_y_refine', 1.0))}
         refine.update({k: None if v is None else [float(x) for x in v] for k, v in ranges.items()})
+        if layered:
+            if any(v is not None for v in ranges.values()):
+                raise ValueError('gen_fault_msh_layered has no lateral reservoir limits (rsv_x_range, rsv_y_range)')
+            refine = {'rsv_layer_thicknesses': [float(t) for t in idata.other.rsv_layer_thicknesses]}
         key.update(refine)
         if not force and mesh_up_to_date(mesh_files, key):
             print(f'Mesh of {mesh_dir} is up to date, not regenerated')
@@ -131,6 +139,8 @@ def generate_unstructured_mesh(case, idata=None, bulk_mesh_size=None, force=Fals
         for fault_mesh in (False, True):
             if vertical_hex:
                 generator.gen_fault_msh_vertical_hex(fault=fault_mesh, **args, **refine)
+            elif layered:
+                generator.gen_fault_msh_layered(fault=fault_mesh, dip_degrees=dip_degrees, **args, **refine)
             else:
                 generator.gen_fault_msh_no_damage_zone(fault=fault_mesh, dip_degrees=dip_degrees, **args, **refine)
         store_mesh_key(mesh_files, key)
