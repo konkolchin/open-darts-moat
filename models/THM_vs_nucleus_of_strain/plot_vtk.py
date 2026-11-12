@@ -274,7 +274,7 @@ def plot_slice_matplotlib(slice_plane, arr_name, tensor, component_index, scale,
     # horizontal reference lines at reservoir top and bottom
     for z_ref in rsv_lines_z:
         ax.axhline(z_ref, color='white', linewidth=1.0)
-    # vertical lines at the wells (prod=red, inj=cyan); top a bit above the visualized block
+    # vertical lines at the wells (prod=red, inj=dark blue); top a bit above the visualized block
     z_well_top = zmin_blk - 0.1 * (zmax_blk - zmin_blk)
     for x_well, clr in well_markers:
         ax.vlines(x_well, z_well_top, rsv_bottom, color=clr, linewidth=2)
@@ -484,7 +484,7 @@ def plot_vtk_pyvista(output_dir, idata, contour=False, tstep_to_plot=-1, use_mes
                 well_markers.append((well[0], 'red'))
         if inj_well:
             for well in getattr(idata.other, 'inj_wells_coords', None) or [inj_well]:
-                well_markers.append((well[0], 'cyan'))
+                well_markers.append((well[0], '#1D4E89'))
     # domain center = midpoint between wells (used for the central reference line and 1D 'center' profile)
     well_xs = [w[0] for w in (prod_well, inj_well) if w]
     center_x = float(np.mean(well_xs)) if well_xs else 0.0
@@ -602,7 +602,7 @@ def plot_vtk_pyvista(output_dir, idata, contour=False, tstep_to_plot=-1, use_mes
                 plotter.add_mesh(pv.Line(pointa=(xmin_blk, y_slice, z_ref),
                                          pointb=(xmax_blk, y_slice, z_ref)),
                                  color='#ffffff', line_width=1.2 * image_scale)
-            # vertical lines at the wells (prod=red, inj=cyan) + black reference lines at idata.other.points_xy (if set)
+            # vertical lines at the wells (prod=red, inj=dark blue) + black reference lines at idata.other.points_xy (if set)
             # well-line top: a bit above the visualized block top (10% of the visualized depth)
             z_well_top = zmin_blk - 0.1 * (zmax_blk - zmin_blk)
             well_lines = [(x_well, rsv_bottom, z_well_top, clr, 2) for x_well, clr in well_markers]
