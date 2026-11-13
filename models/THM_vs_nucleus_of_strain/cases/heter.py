@@ -1,6 +1,6 @@
 import numpy as np
 from cases.homog import *
-from cases.homog import _set_wells_west_x, _swap_wells
+from cases.homog import _set_wells_west_x, _swap_wells, refine_mesh, refine_mesh_along_strike
 from cases.base import recompute_rock_derived, set_single_y_layer, set_zero_rate, _set_mesh_tags
 
 
@@ -121,6 +121,21 @@ def heter_k0_rsv_layers():
 def heter_k0_2D():
     # heter_k0 on a single y layer, with the wells on one line along x as in homog_k0_2D
     return set_single_y_layer(_set_wells_west_x(heter_k0()))
+
+
+def heter_k0_2D_lc200():
+    # heter_k0_2D on a mesh twice as fine in the cross-section
+    return refine_mesh(heter_k0_2D(), 200.)
+
+
+def heter_k0_2D_lc100():
+    # heter_k0_2D on a mesh four times as fine in the cross-section
+    return refine_mesh(heter_k0_2D(), 100.)
+
+
+def heter_k0_lc200_y250():
+    # heter_k0 on a mesh twice as fine in the cross-section, with 250 m y layers over y 4 to 6 km
+    return refine_mesh_along_strike(refine_mesh(heter_k0(), 200.))
 
 
 def heter_k0_2D_swap():

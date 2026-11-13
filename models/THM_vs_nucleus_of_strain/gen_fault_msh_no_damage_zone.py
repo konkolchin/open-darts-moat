@@ -22,8 +22,8 @@ def gen_fault_msh_no_damage_zone(fault=False, mesh_dir='no_damage_zone', mesh_ro
                                  dip_degrees=DIP_DEGREES,
                                  domain_w=DOMAIN_W, domain_h=DOMAIN_H, layer_dy=LAYER_DY,
                                  reservoir_thickness=RESERVOIR_THICKNESS, fault_offset=FAULT_OFFSET,
-                                 depth_shift=DEPTH_SHIFT, mesh_lc=MESH_LC, rsv_x_range=None, rsv_y_range=None, *,
-                                 bnd_tags, matrix_tags, fault_tag):
+                                 depth_shift=DEPTH_SHIFT, mesh_lc=MESH_LC, rsv_x_range=None, rsv_y_range=None,
+                                 y_fine=None, *, bnd_tags, matrix_tags, fault_tag):
     """
     Generate the simulation mesh (fault=False) or its fault-tagged twin (fault=True).
 
@@ -56,6 +56,9 @@ def gen_fault_msh_no_damage_zone(fault=False, mesh_dir='no_damage_zone', mesh_ro
         conforms to them; both must lie off the fault. None: the whole width.
     :param rsv_y_range: (y1, y2) [m], the same along y: the extrusion is split at y1 and y2, which
         must lie on the layer_dy layers. Both ranges together make a reservoir block.
+    :param y_fine: (y1, y2, dy) [m], shorter extrusion layers of dy between y1 and y2 (on the layer_dy
+        layers), layer_dy outside; it refines the fault along strike over that range only. None: layer_dy
+        everywhere.
     """
     gmsh.initialize()
     # redirect gmsh's own Info:/Warning: output to a .log file (written below) instead of
@@ -199,18 +202,23 @@ def gen_fault_msh_no_damage_zone(fault=False, mesh_dir='no_damage_zone', mesh_ro
 
     geo.synchronize()
 
-    # --------- Extrude the section in +y with layers of layer_dy ----------
+    # --------- Extrude the section in +y with layers of layer_dy (of y_fine[2] within y_fine) ----------
     # in segments split at the lateral reservoir ends along y, each starting from the y = y0 face of
     # the last, so neighbouring segments share their faces
     y_breaks = [0.0, H] if rsv_y_range is None else [0.0] + [float(y) for y in rsv_y_range] + [H]
+    if y_fine is not None:
+        fine_y0, fine_y1, fine_dy = (float(v) for v in y_fine)
+        y_breaks = sorted(set(y_breaks) | {fine_y0, fine_y1})
     surfaces_to_extrude = [s1] + reservoir_surfaces + [s4] + seal_surfaces  # the original order without the ranges
     # volumes of every section surface, per y segment, and whether the segment is inside rsv_y_range
     surface_volumes = {surf: [] for surf in surfaces_to_extrude}
     start = {surf: surf for surf in surfaces_to_extrude}
     for y0, y1 in zip(y_breaks[:-1], y_breaks[1:]):
-        n_layers = (y1 - y0) / layer_dy
+        dy = fine_dy if y_fine is not None and y0 >= fine_y0 - tol and y1 <= fine_y1 + tol else layer_dy
+        n_layers = (y1 - y0) / dy
         if not 0 < y1 - y0 or abs(n_layers - round(n_layers)) > 1e-6:
-            raise ValueError(f'rsv_y_range {rsv_y_range} must lie inside (0, {H:g}) on the {layer_dy:g} m layers')
+            raise ValueError(f'rsv_y_range {rsv_y_range} and y_fine {y_fine} must lie inside (0, {H:g}) on the '
+                             f'{dy:g} m layers')
         inside = rsv_y_range is None or (y0 >= rsv_y_range[0] - tol and y1 <= rsv_y_range[1] + tol)
         for surf in surfaces_to_extrude:
             extruded = geo.extrude([(2, start[surf])], 0, y1 - y0, 0, [int(round(n_layers))], recombine=True)
@@ -219,6 +227,8 @@ def gen_fault_msh_no_damage_zone(fault=False, mesh_dir='no_damage_zone', mesh_ro
     geo.synchronize()
     if rsv_y_range is not None:
         print(f"reservoir laterally limited to y = {rsv_y_range[0]:g} .. {rsv_y_range[1]:g} m")
+    if y_fine is not None:
+        print(f"extrusion layers of {fine_dy:g} m at y = {fine_y0:g} .. {fine_y1:g} m, {layer_dy:g} m elsewhere")
 
     all_surfaces = gmsh.model.getEntities(2)
 

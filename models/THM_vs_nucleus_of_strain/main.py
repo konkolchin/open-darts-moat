@@ -121,6 +121,13 @@ def generate_unstructured_mesh(case, idata=None, bulk_mesh_size=None, force=Fals
                       'z_refine': float(getattr(idata.other, 'mesh_z_refine', 1.0)),
                       'y_refine': float(getattr(idata.other, 'mesh_y_refine', 1.0))}
         refine.update({k: None if v is None else [float(x) for x in v] for k, v in ranges.items()})
+        # shorter extrusion layers over a y range (gen_fault_msh_no_damage_zone: y_fine); passed only when
+        # set, so the key and the call of every other mesh stay as they were
+        y_fine = getattr(idata.other, 'mesh_y_fine', None)
+        if y_fine is not None:
+            if vertical_hex or layered:
+                raise ValueError('mesh_y_fine is an option of gen_fault_msh_no_damage_zone only')
+            refine['y_fine'] = [float(x) for x in y_fine]
         if layered:
             if any(v is not None for v in ranges.values()):
                 raise ValueError('gen_fault_msh_layered has no lateral reservoir limits (rsv_x_range, rsv_y_range)')
@@ -578,8 +585,11 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     # available to the run is the free memory plus what this process holds
     used_gb = psutil.Process().memory_info().rss / 1024**3 if psutil else 0.
     free_gb = psutil.virtual_memory().available / 1024**3 + used_gb if psutil else float('inf')
-    if est_mem_gb > 0.8 * free_gb:
-        print(f"WARNING: estimated memory {est_mem_gb:.2f} GB exceeds 80% of the memory available to the run "
+    # the share of the available memory a run may take; a case raises it when its estimate is known to be
+    # close to the measured peak and the run would otherwise not start on this machine
+    mem_fraction = getattr(m.idata.other, 'max_memory_fraction', 0.8)
+    if est_mem_gb > mem_fraction * free_gb:
+        print(f"WARNING: estimated memory {est_mem_gb:.2f} GB exceeds {100 * mem_fraction:.0f}% of the memory available to the run "
               f"({free_gb:.2f} GB = free {free_gb - used_gb:.2f} GB + held by this process {used_gb:.2f} GB): "
               f"case {model_folder} is not run")
         return None, None

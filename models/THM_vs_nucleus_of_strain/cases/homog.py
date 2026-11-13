@@ -167,6 +167,39 @@ def homog_k0_2D():
     return set_single_y_layer(_set_wells_west_x(homog_k0()))
 
 
+def refine_mesh(idata, mesh_lc):
+    # the same geometry on a finer mesh: mesh_lc is the far-field size of gen_fault_msh_no_damage_zone
+    # (400 m by default), and the reservoir boundaries (0.5 lc) and the fault trace and wells (0.1 lc)
+    # refine with it. The y layers (layer_dy) stay as they are. Returns idata so it can wrap a case builder.
+    idata.other.mesh_lc = mesh_lc  # [m]
+    return idata
+
+
+def homog_k0_2D_lc200():
+    # homog_k0_2D on a mesh twice as fine in the cross-section
+    return refine_mesh(homog_k0_2D(), 200.)
+
+
+def homog_k0_2D_lc100():
+    # homog_k0_2D on a mesh four times as fine in the cross-section
+    return refine_mesh(homog_k0_2D(), 100.)
+
+
+def refine_mesh_along_strike(idata, y0=4000., y1=6000., dy=250.):
+    # shorter y layers (dy instead of layer_dy) between y0 and y1, where the wells and the cold patch on
+    # the fault are: the fault faces there are dy long along strike. Returns idata.
+    idata.other.mesh_y_fine = (y0, y1, dy)  # [m]
+    # about 400 k cells and a 31 GB estimate on the 200 m section: over the default 80% of what a 64 GB
+    # machine has available, while the estimate is within half a GB of the measured peak
+    idata.other.max_memory_fraction = 0.9
+    return idata
+
+
+def homog_k0_lc200_y250():
+    # homog_k0 on a mesh twice as fine in the cross-section, with 250 m y layers over y 4 to 6 km
+    return refine_mesh_along_strike(refine_mesh(homog_k0(), 200.))
+
+
 def _swap_wells(idata):
     # the injector takes the producer's place and the other way round; returns idata
     o = idata.other
