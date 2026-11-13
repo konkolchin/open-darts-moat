@@ -1,6 +1,6 @@
 import numpy as np
 from cases.homog import *
-from cases.homog import _set_hm_doublet, _set_contact
+from cases.homog import _set_hm_doublet, _set_contact, _set_slip_weakening
 from cases.base import recompute_rock_derived
 
 
@@ -78,6 +78,16 @@ def heter_1layer_biot09_thm():
 
 def heter_1layer_biot09_thm_contact():
     return _set_contact(heter_1layer_biot09_thm())
+
+
+def heter_1layer_biot09_hm_contact_sw():
+    # heter_1layer_biot09_hm_contact with linear slip-weakening friction
+    return _set_slip_weakening(heter_1layer_biot09_hm_contact())
+
+
+def heter_1layer_biot09_thm_contact_sw():
+    # heter_1layer_biot09_thm_contact with linear slip-weakening friction
+    return _set_slip_weakening(heter_1layer_biot09_thm_contact())
 
 
 def _heter_biot09(thermal, n_layers=None):

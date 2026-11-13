@@ -200,9 +200,26 @@ def _set_contact(idata):
     # faces become fracture cells carrying the gap
     idata.other.contact = True
     idata.other.friction = idata.rock.friction  # read by the contact objects
+    # friction law of the contact objects: 'static' (mu = friction) or 'slip_weakening', see
+    # _set_slip_weakening
+    idata.other.friction_law = 'static'
     # [mD] the reservoir value: across the fault the flow is then as without the fracture
     # cells, and along it negligible through the 1e-4 m aperture the mesh gives them
     idata.other.perm_frac = 10.0
+    return idata
+
+
+def _set_slip_weakening(idata, friction_dyn=0.4, dc=0.05):
+    """Linear slip-weakening friction on the fault of a contact case.
+
+    mu falls linearly from the static value idata.other.friction to friction_dyn over the first
+    dc [m] of tangential slip (the norm of the tangential gap, zero after the equilibration) and
+    stays at friction_dyn beyond. The fault post-processing (fault.py) still evaluates the slip
+    criterion with the static friction.
+    """
+    idata.other.friction_law = 'slip_weakening'
+    idata.other.friction_dyn = friction_dyn  # [-]
+    idata.other.slip_weakening_dc = dc  # [m]
     return idata
 
 

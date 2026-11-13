@@ -6,7 +6,7 @@ from darts.physics.properties.density import DensityBasic
 from darts.engines import well_control_iface
 from darts.models.thmc_model import THMCModel
 from darts.engines import sim_params
-from darts.engines import contact_solver, contact_state, friction, critical_stress, normal_condition, value_vector
+from darts.engines import contact_solver, contact_state, friction, critical_stress, normal_condition, value_vector, sd_props
 from darts.nonlinear_solvers import MechanicsNewtonSolver
 from darts.physics.base.initialize import Initialize
 from darts.physics.properties.viscosity import MaoDuan2009
@@ -243,7 +243,18 @@ class Model(THMCModel):
         engine.contact_newton_damping = float(os.environ.get('CONTACT_DAMPING', '0.5'))
         for con in engine.contacts:
             con.set_state(contact_state.SLIP)  # free to slip wherever the criterion allows it
-            con.friction_model = friction.STATIC
+            friction_law = getattr(self.idata.other, 'friction_law', 'static')
+            if friction_law == 'static':
+                con.friction_model = friction.STATIC
+            elif friction_law == 'slip_weakening':
+                # linear: mu = mu0 + (mu_dyn - mu0) |slip| / crit_distance up to crit_distance
+                con.friction_model = friction.SLIP_DEPENDENT
+                sd = sd_props()
+                sd.mu_dyn = self.idata.other.friction_dyn
+                sd.crit_distance = self.idata.other.slip_weakening_dc
+                con.sd_props = sd
+            else:
+                raise ValueError('unknown idata.other.friction_law %r' % friction_law)
             con.friction_criterion = critical_stress.TERZAGHI
             con.normal_condition = normal_condition.ZERO_GAP_CHANGE
             # a single y layer is plane strain: no slip along strike (y). Left free, the strike
@@ -255,7 +266,9 @@ class Model(THMCModel):
             if eps_t_scale != 1.0:
                 con.eps_t = value_vector(np.asarray(con.eps_t) * eps_t_scale)
             print('contact on fault tag %d: %d cells, friction %g'
-                  % (con.fault_tag, len(con.cell_ids), self.idata.other.friction))
+                  % (con.fault_tag, len(con.cell_ids), self.idata.other.friction)
+                  + ('' if friction_law == 'static' else ', slip weakening to %g over %g m'
+                     % (self.idata.other.friction_dyn, self.idata.other.slip_weakening_dc)))
 
     def release_contact(self):
         """Let the fault slip after the equilibration step.
