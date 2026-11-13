@@ -114,6 +114,16 @@ def heter_biot09_thm_contact():
     return _set_contact(heter_biot09_thm())
 
 
+def heter_biot09_hm_contact_sw():
+    # heter_biot09_hm_contact with linear slip-weakening friction
+    return _set_slip_weakening(heter_biot09_hm_contact())
+
+
+def heter_biot09_thm_contact_sw():
+    # heter_biot09_thm_contact with linear slip-weakening friction
+    return _set_slip_weakening(heter_biot09_thm_contact())
+
+
 def heter_5layer_biot09_hm():
     return _set_hm_doublet(_heter_biot09(thermal=False, n_layers=5))
 
