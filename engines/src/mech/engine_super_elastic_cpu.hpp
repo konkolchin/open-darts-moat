@@ -211,6 +211,12 @@ public:
   // row equilibration of the Jacobian/RHS (essential for contact: the fault penalty rows ~1e13 dwarf
   // the matrix stiffness rows ~1e5, so without scaling the linear solve produces garbage updates)
   bool SCALE_ROWS;
+  // with SCALE_ROWS, equilibrate only the displacement rows of the fault cells (the gap equations).
+  // Those are the rows that need it, and a block preconditioner that eliminates the gap unknowns
+  // through their diagonal blocks (FS-CPR with n_fracs > 0) is invariant to their row scaling. The
+  // flow and momentum rows keep their physical scale: a cell-varying left scaling of them weakens
+  // the Galerkin coarse grids of the AMG stages.
+  bool SCALE_ROWS_FAULT_ONLY;
   std::vector<value_t> max_row_values;
   void scale_rows(csr_matrix_base* jacobian);
 

@@ -38,6 +38,7 @@ struct engine_super_elastic_exposer
 			.def("eval_stresses_and_velocities", &engine_super_elastic_cpu<NC, NP, THERMAL>::eval_stresses_and_velocities) \
 			.def_readwrite("find_equilibrium", &engine_super_elastic_cpu<NC, NP, THERMAL>::FIND_EQUILIBRIUM) \
 			.def_readwrite("scale_rows", &engine_super_elastic_cpu<NC, NP, THERMAL>::SCALE_ROWS) \
+			.def_readwrite("scale_rows_fault_only", &engine_super_elastic_cpu<NC, NP, THERMAL>::SCALE_ROWS_FAULT_ONLY) \
 			.def_readwrite("contact_newton_damping", &engine_super_elastic_cpu<NC, NP, THERMAL>::contact_newton_damping) \
 			.def_readwrite("geomechanics_mode", &engine_super_elastic_cpu<NC, NP, THERMAL>::geomechanics_mode) \
 			.def_readwrite("dev_u", &engine_super_elastic_cpu<NC, NP, THERMAL>::dev_u) \

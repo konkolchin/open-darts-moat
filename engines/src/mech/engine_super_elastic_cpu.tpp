@@ -52,6 +52,7 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::init(conn_mesh *mesh_, std::vecto
   gravity = {0.0, 0.0, 0.0};
   discr = nullptr;
   SCALE_ROWS = false;
+  SCALE_ROWS_FAULT_ONLY = false;
   max_row_values.resize(mesh_->n_blocks * N_VARS, 0.0);
   contact_newton_damping = 0.0;  // disabled by default; set >0 (e.g. 0.2) for bi-material contact
 
@@ -1281,7 +1282,8 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 }
 
 // Row equilibration: divide each Jacobian row and the matching RHS entry by the largest absolute
-// value in that row. Mirrors engine_pm_cpu::scale_rows. Essential with contact mechanics, where the
+// value in that row (only the fault cells' displacement rows with SCALE_ROWS_FAULT_ONLY). Mirrors
+// engine_pm_cpu::scale_rows. Essential with contact mechanics, where the
 // fault penalty rows (eps_t ~ f_scale * mu ~ 1e13) are ~1e8 larger than the matrix stiffness rows;
 // without equilibration the linear solver returns a meaningless update and Newton diverges.
 template <uint8_t NC, uint8_t NP, bool THERMAL>
@@ -1292,15 +1294,20 @@ void engine_super_elastic_cpu<NC, NP, THERMAL>::scale_rows(csr_matrix_base* jaco
   const index_t* rows = jacobian->get_rows_ptr();
   index_t csr_idx_start, csr_idx_end;
   value_t tmp;
+  // rows left out keep max_row_values == 0, which the division below skips
+  const index_t i_begin = SCALE_ROWS_FAULT_ONLY ? mesh->n_matrix : 0;
+  const index_t i_end = SCALE_ROWS_FAULT_ONLY ? mesh->n_res_blocks : n_blocks;
+  const uint8_t c_begin = SCALE_ROWS_FAULT_ONLY ? U_VAR : 0;
+  const uint8_t c_end = SCALE_ROWS_FAULT_ONLY ? U_VAR + ND : N_VARS;
 
   // largest |entry| per (block-row, variable-equation)
   std::fill_n(max_row_values.data(), n_blocks * N_VARS, 0.0);
-  for (index_t i = 0; i < n_blocks; i++)
+  for (index_t i = i_begin; i < i_end; i++)
   {
 	csr_idx_start = rows[i];
 	csr_idx_end = rows[i + 1];
 	for (index_t j = csr_idx_start; j < csr_idx_end; j++)
-	  for (uint8_t c = 0; c < N_VARS; c++)
+	  for (uint8_t c = c_begin; c < c_end; c++)
 		for (uint8_t v = 0; v < N_VARS; v++)
 		{
 		  tmp = fabs(Jac[j * N_VARS_SQ + c * N_VARS + v]);

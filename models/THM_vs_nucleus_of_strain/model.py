@@ -233,6 +233,11 @@ class Model(THMCModel):
         engine.contact_solver = contact_solver.RETURN_MAPPING
         # the penalty rows of the gap equations are orders of magnitude above the momentum rows
         engine.scale_rows = True
+        # only the gap rows (fault cells' displacement rows) are equilibrated: FS-CPR eliminates the
+        # gap through its diagonal blocks, so it does not see their scaling, and its AMG stages work
+        # on flow and momentum rows of physical scale. The Newton test (rp, ru) is then on the
+        # physical residual, as in the runs without contact. CONTACT_SCALE_ROWS=all scales every row.
+        engine.scale_rows_fault_only = os.environ.get('CONTACT_SCALE_ROWS', 'fault') != 'all'
         # under-relaxed Newton update: without it the return mapping falls into a period-2 cycle
         # (a large overshooting slip increment and back) once the whole fault slips
         engine.contact_newton_damping = float(os.environ.get('CONTACT_DAMPING', '0.5'))
