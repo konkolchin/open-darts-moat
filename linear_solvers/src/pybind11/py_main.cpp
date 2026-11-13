@@ -508,6 +508,9 @@ void bind_unified_solver_api(py::module &m)
             "the solve is failed (default 1e12; non-positive disables). Catches a "
             "diverging BoomerAMG V-cycle, which otherwise returns a finite but "
             "useless vector and stalls the Newton loop silently.")
+        .def_readwrite("gap_sweeps", &fs_cpr_solver_config::gap_sweeps,
+            "FS_UPG (n_fracs > 0): block-Jacobi sweeps of the gap correction; "
+            "1 (default) uses the diagonal blocks of the gap-gap matrix only.")
         .def_readwrite("p_stage_type", &fs_cpr_solver_config::p_stage_type,
             "Flow-block stage when NE = N_VARS - 3 > 1 (ignored for NE == 1): "
             "2 (default) = systems BoomerAMG on the block-diagonal-decoupled "

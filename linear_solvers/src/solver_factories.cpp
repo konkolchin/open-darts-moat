@@ -548,7 +548,9 @@ namespace opendarts
             static_cast<opendarts::config::mat_float>(config.stage_growth_cap));
         solver->set_block_sizes(config.n_res, config.n_fracs, config.n_wells);
         solver->set_amg_sweeps(config.p_amg_max_iters, config.u_amg_max_iters);
-        // 2-arg set_prec; G-prec is not used in the FS_UP path.
+        solver->set_gap_sweeps(config.gap_sweeps);
+        // 2-arg set_prec; the gap (FS_UPG) is eliminated into the U stage, so
+        // it needs no preconditioner of its own.
         solver->set_prec(p_prec, u_prec);
         return solver;
       }

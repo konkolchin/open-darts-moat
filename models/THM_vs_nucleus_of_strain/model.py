@@ -188,13 +188,29 @@ class Model(THMCModel):
         self.nonlinear_solver.spec.on_linear_nonconvergence = "cut"
 
     def set_solver_contact(self):
-        # direct solve (THMCModel default for mech_discretizer, cpu_superlu): the FS-CPR has no
-        # stage for the gap unknowns. CONTACT_LINEAR=pardiso takes the MKL Pardiso direct solve
-        # instead (optional pypardiso dependency); SuperLU is too slow to factorize the 3D
-        # meshes of this model.
-        if os.environ.get('CONTACT_LINEAR', 'superlu') == 'pardiso':
+        # CONTACT_LINEAR selects the linear solver of the contact runs:
+        #   superlu (default): direct solve, THMCModel default for mech_discretizer;
+        #   pardiso: MKL Pardiso direct solve (optional pypardiso dependency), needed for the 3D
+        #     meshes, which SuperLU is too slow to factorize;
+        #   fs_cpr: GMRES with FS-CPR in its FS_UPG form, which eliminates the gap unknowns of the
+        #     fault cells into the displacement AMG stage.
+        contact_linear = os.environ.get('CONTACT_LINEAR', 'superlu')
+        if contact_linear == 'pardiso':
             from darts.linear_solvers.specs import PardisoSolverSpec
             self.linear_solver.spec = PardisoSolverSpec()
+        elif contact_linear == 'fs_cpr':
+            from darts.linear_solvers.specs import FSCPRSolverSpec, GMRESSolverSpec
+            mesh = self.reservoir.mesh
+            n_fracs = self.reservoir.n_fracs
+            fs_cpr = FSCPRSolverSpec(
+                force_amg_asymmetric=True,
+                n_res=mesh.n_res_blocks - n_fracs,
+                n_fracs=n_fracs,
+                n_wells=mesh.n_blocks - mesh.n_res_blocks,
+                gap_sweeps=int(os.environ.get('CONTACT_GAP_SWEEPS', '1')),
+            )
+            self.linear_solver.spec = GMRESSolverSpec(prec=fs_cpr, tolerance=1e-6, max_iterations=200,
+                                                      restart=50)
         super().set_solver()
         self.ts_control.dt_first = 0.01
         self.ts_control.dt_mult = 8

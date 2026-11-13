@@ -292,7 +292,10 @@ namespace opendarts
      *  are created internally by the factory using these knobs; nested
      *  preconditioner spec injection is not yet supported. Block sizes 4..8
      *  are supported (ND = 3 hard-coded; NE = N_BLOCK_SIZE - 3 in 1..5).
-     *  ``n_fracs > 0`` is NOT YET SUPPORTED (FS_UPG path pending).
+     *  ``n_fracs > 0`` selects FS_UPG (contact mechanics): the fracture
+     *  cells [n_res, n_res + n_fracs) carry gap unknowns in their
+     *  displacement rows / columns, which are eliminated from the
+     *  displacement stage by a block-diagonal Schur complement.
      *
      *  Variable-layout overrides (``p_var`` / ``z_var`` / ``u_var`` / ``nc``):
      *  the engine's variable index convention is normally inferred at factory
@@ -309,7 +312,7 @@ namespace opendarts
     {
       bool force_amg_asymmetric = true;          // BoomerAMG symmetric-detection workaround
       opendarts::config::index_t n_res = 0;      // engine-set partition (can stay 0 here)
-      opendarts::config::index_t n_fracs = 0;    // n_fracs > 0 is currently rejected
+      opendarts::config::index_t n_fracs = 0;    // fracture cells with gap unknowns (FS_UPG)
       opendarts::config::index_t n_wells = 0;
       int u_amg_max_iters = 1;                   // U-block BoomerAMG V-cycle budget (1 = single sweep)
       int p_amg_max_iters = 1;                   // PPSS BoomerAMG V-cycle budget
@@ -343,6 +346,10 @@ namespace opendarts
       // iterate. See linsolv_fs_cpr::stage_diverged_ for why a diverging
       // BoomerAMG V-cycle is otherwise silent. Non-positive disables it.
       double stage_growth_cap = 1.0e12;
+
+      // FS_UPG (n_fracs > 0): block-Jacobi sweeps of the gap correction;
+      // 1 uses the diagonal blocks of A_GG only.
+      int gap_sweeps = 1;
 
       // Variable-index overrides; -1 = "use the engine_super_elastic_cpu
       // convention default". Set explicitly for engine_pm_cpu (which uses

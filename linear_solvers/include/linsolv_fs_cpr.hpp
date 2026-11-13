@@ -33,9 +33,22 @@
 //     - solve for the displacement correction U_X via U-prec
 //     - scatter (P_X, U_X) into X
 //
-// Only the FS_UP path is supported -- FS_UPG (contact-mechanics / gap
-// subsystem) is deprecated and has been removed; init() returns -1 if
-// n_fracs != 0.
+// FS_UPG variant (n_fracs > 0, contact mechanics). The block rows are
+// partitioned as [matrix cells | fracture cells | wells]; in a fracture cell
+// the ND displacement rows / columns hold the gap equations and the gap
+// unknowns (G), its flow rows the fracture flow. The gap is eliminated
+// from the mechanics stage by a block-diagonal Schur complement:
+//   S_U = A_UU - A_UG D_GG^{-1} A_GU,  D_GG = diag-block part of A_GG,
+// which is exact for stuck cells (their gap row is eps_t I) and drops only
+// the gap-to-gap coupling of neighbouring slipping cells. S_U keeps the
+// fill-in that the elimination creates between the matrix cells around a
+// fracture cell, and is solved by the same BoomerAMG as A_UU in FS_UP.
+//   setup(): D_GG^{-1} per fracture cell, S_U values, U-prec, then the same
+//     fixed-stress pressure stage, whose probe runs through the U-G solve.
+//   solve(B, X): P_X as in FS_UP; with b' = B - A_.,flow P_X,
+//     U_X = S_U^{-1} (b'_U - A_UG D_GG^{-1} b'_G),
+//     G_X = D_GG^{-1} (b'_G - A_GU U_X)   (+ optional block-Jacobi sweeps on
+//     the full A_GG, set_gap_sweeps).
 //
 // Sub-preconditioners are injected via set_prec() (shared ownership) -- the
 // canonical choice for both stages is linsolv_hypre_amg<1>; on each Newton
@@ -95,6 +108,10 @@ namespace opendarts
       int set_prec(opendarts::linear_solvers::linsolv_iface *prec_input) override;
 
       // Engine-side partition injection. Must be called BEFORE init().
+      // Block rows: [0, n_res) matrix cells, [n_res, n_res + n_fracs)
+      // fracture cells whose displacement rows are gap equations, then the
+      // n_wells well blocks. n_fracs == 0 is FS_UP (fracture cells without
+      // gap unknowns are counted in n_res); n_fracs > 0 is FS_UPG.
       void set_block_sizes(index_t n_res, index_t n_fracs, index_t n_wells);
 
       // External "U sparsity changed" signal -- forces a full AMG setup
@@ -150,6 +167,11 @@ namespace opendarts
       // max-norm. Non-positive disables the check.
       void set_stage_growth_cap(mat_float cap) { stage_growth_cap_ = cap; }
 
+      // FS_UPG only: number of block-Jacobi sweeps for the gap correction.
+      // 1 uses D_GG alone; every further sweep adds the gap-to-gap coupling
+      // of neighbouring fracture cells (the off-diagonal blocks of A_GG).
+      void set_gap_sweeps(int n) { gap_sweeps_ = n < 1 ? 1 : n; }
+
       // ----------------------------------------------------------------
       // Polymorphic csr_matrix_base entry points. These bypass the UB
       // static_cast in linsolv_iface_bos<N> when A is a block_csr_matrix.
@@ -203,9 +225,9 @@ namespace opendarts
       index_t n_fracs_ = 0;
       index_t n_wells_ = 0;
 
-      // The 9 FS_UP-relevant sub-block slices + the joint PPSS slice.
-      // The G-row/col slices (UG, PG, GU, GP, GG, GS, SG) belonged to
-      // the deprecated FS_UPG path and have been removed.
+      // The 9 FS_UP sub-block slices + the joint PPSS slice. With fractures
+      // (FS_UPG) the U rows / columns are the matrix cells and the wells; the
+      // flow rows / columns cover every block, fracture cells included.
       opendarts::linear_solvers::MatrixSlice UU_, UP_, US_;
       // Joint (P, S) COLUMN slice of the displacement rows: A_U,flow. Needed
       // because the flow correction P_X_ is the JOINT PPSS vector, interleaved
@@ -224,6 +246,45 @@ namespace opendarts
       opendarts::linear_solvers::MatrixSlice PU_, PP_, PS_;
       opendarts::linear_solvers::MatrixSlice SU_, SP_, SS_;
       opendarts::linear_solvers::MatrixSlice PPSS_;
+
+      // FS_UPG gap slices (fracture-cell displacement rows / columns):
+      // UG_ U rows x gap columns, GU_ gap rows x U columns, GG_ gap x gap,
+      // GP_ gap rows x pressure column (Schur probe), GPS_ gap rows x joint
+      // flow columns (back-substitution of P_X), PG_ / SG_ flow rows x gap
+      // columns (Schur probe).
+      opendarts::linear_solvers::MatrixSlice UG_, GU_, GG_, GP_, GPS_, PG_, SG_;
+
+      // FS_UPG mechanics matrix S_U as a block (ND x ND) pattern over the
+      // compact U numbering (matrix cells, then wells): row pointers and
+      // sorted block columns. The scalar U_ is its ND-interleaved expansion.
+      std::vector<index_t> su_row_ptr_;
+      std::vector<index_t> su_cols_;
+
+      // Per fracture cell ND x ND inverse of the diagonal block of A_GG
+      // (row-major), refreshed in every setup().
+      std::vector<mat_float> gg_inv_;
+      int gap_sweeps_ = 1;
+
+      // FS_UPG scratch (ND * n_fracs_ or ND * UU_.n_rows).
+      std::vector<mat_float> G_B_, G_X_, G_T_, G_R_;
+      std::vector<mat_float> x_sch_g_, x_sch_g_inv_;
+      std::vector<mat_float> U_T_;
+
+      bool has_gap_() const { return n_fracs_ > 0; }
+      // Compact U index of block row / column i (not a fracture cell).
+      index_t u_compact_(index_t i) const { return i < n_res_ ? i : i - n_fracs_; }
+      bool is_frac_(index_t i) const { return i >= n_res_ && i < n_res_ + n_fracs_; }
+
+      void build_gap_slices_(const opendarts::linear_solvers::block_csr_matrix &A);
+      void build_su_pattern_(const opendarts::linear_solvers::block_csr_matrix &A);
+      // Fill S_U values from A (Schur elimination of the gap), with the
+      // positive-diagonal row flips and the asymmetric hack of FS_UP.
+      void assemble_su_(const opendarts::linear_solvers::block_csr_matrix &A);
+      void invert_gg_diag_(const opendarts::linear_solvers::block_csr_matrix &A);
+      // Approximate solve of the U-G system for raw (unflipped) right-hand
+      // sides; returns the U-prec code, or -8 when the U stage diverged.
+      int solve_ug_(const mat_float *b_u, const mat_float *b_g,
+          mat_float *x_u, mat_float *x_g, bool check_divergence);
 
       // Block Jacobian (kept as polymorphic pointer; setup() updates per
       // Newton).
@@ -335,6 +396,9 @@ namespace opendarts
       // Per-Newton Schur-complement approximation step.
       void approx_schur_complement_(
           const opendarts::linear_solvers::block_csr_matrix &A);
+      // Extract the flow block, add the probe x_sch_p / x_sch_s to its
+      // diagonal and set up the pressure sub-preconditioner.
+      void setup_p_stage_();
 
       // The FS_UP cascade (the actual preconditioner application).
       int run_FS_UP_solve_(opendarts::config::mat_float *B,

@@ -585,8 +585,11 @@ class FSCPRSolverSpec(LinearSolverSpec):
     .. note::
        The ``(n_res, n_fracs, n_wells)`` partition is normally set by the
        engine at construction time -- setting it on the spec is a manual
-       override. ``n_fracs > 0`` is **not yet supported** (FS_UPG / gap
-       subsystem path is pending).
+       override. ``n_fracs > 0`` selects FS_UPG (contact mechanics): block
+       rows ``[n_res, n_res + n_fracs)`` are fracture cells whose displacement
+       rows / columns hold the gap equations and unknowns; the gap is
+       eliminated from the displacement stage by a block-diagonal Schur
+       complement. Then ``n_res`` counts the matrix cells only.
 
     .. note::
        Variable-layout overrides (``p_var`` / ``z_var`` / ``u_var`` / ``nc``)
@@ -601,7 +604,8 @@ class FSCPRSolverSpec(LinearSolverSpec):
         subsystem extraction. Default ``True`` matches the proprietary code.
     :param n_res: number of reservoir (volumetric) cells in the partition;
         ``0`` keeps whatever the engine sets later via ``set_block_sizes``.
-    :param n_fracs: number of fracture cells; **must be 0** (FS_UPG pending).
+    :param n_fracs: number of fracture cells with gap unknowns (FS_UPG);
+        ``0`` for models without contact.
     :param n_wells: number of well blocks in the partition.
     :param u_amg_max_iters: U-block BoomerAMG V-cycle budget per FS-CPR apply.
     :param p_amg_max_iters: V-cycle budget for the flow (PPSS) stage's
@@ -621,6 +625,10 @@ class FSCPRSolverSpec(LinearSolverSpec):
         applies a systems BoomerAMG to the *raw* block, which is retained only
         as a diagnostic -- its point-wise smoother diverges on advection-
         dominated flow. Ignored when ``NE == 1``.
+    :param gap_sweeps: FS_UPG only -- block-Jacobi sweeps of the gap
+        correction; ``1`` uses the diagonal blocks of the gap-gap matrix only,
+        each further sweep adds the coupling between neighbouring fracture
+        cells.
     :param p_var: explicit pressure-variable block index; ``None`` ->
         engine_super_elastic_cpu default (``0``).
     :param z_var: explicit composition-variable block index; ``None`` ->
@@ -642,6 +650,7 @@ class FSCPRSolverSpec(LinearSolverSpec):
     p_amg_max_iters: int = 1
     p_stage_type: int = 2
     stage_growth_cap: float = 1.0e12
+    gap_sweeps: int = 1
     p_var: int | None = None
     z_var: int | None = None
     u_var: int | None = None
@@ -659,6 +668,7 @@ class FSCPRSolverSpec(LinearSolverSpec):
         config.p_amg_max_iters = self.p_amg_max_iters
         config.p_stage_type = self.p_stage_type
         config.stage_growth_cap = self.stage_growth_cap
+        config.gap_sweeps = self.gap_sweeps
         # None -> -1 sentinel on the C++ side -> fall back to the
         # engine_super_elastic_cpu convention default derived from block_size
         # inside the factory.
