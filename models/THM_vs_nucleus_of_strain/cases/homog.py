@@ -82,7 +82,7 @@ def _homog(idata):
     idata.other.set_props_by_tags = True  # rock props below are per matrix tag, in matrix_tags order
 
     rsv_poro = 0.2
-    rsv_perm = 10.0     # [mD]
+    rsv_perm = 1000.0   # [mD]
 
     non_rsv_poro = 0.001
     non_rsv_perm = 0.001  # [mD]

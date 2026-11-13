@@ -6,16 +6,16 @@ from cases.base import recompute_rock_derived, set_single_y_layer, set_zero_rate
 
 def heter():
     # Inherits `homog` (same mesh, flow/thermal props) but with
-    # HETEROGENEOUS geomechanical properties per tag: a softer, more
-    # compressible sand reservoir sandwiched between stiffer shale burdens.
+    # HETEROGENEOUS geomechanical properties per tag: a softer sand reservoir
+    # sandwiched between stiffer shale burdens.
     #
     # Per-tag array order follows homog / matrix_tags
     # (99991, 99992, 99993) = [reservoir(sand), overburden(shale), underburden(shale)].
     idata = homog()
 
     # Young's modulus
-    E_sand  = 20.0 * 1e4   # [bars]  (1e4: [GPa] -> [bar])
-    E_shale = 10.0 * 1e4  # [bars]
+    E_sand  = 15.0 * 1e4   # [bars]  (1e4: [GPa] -> [bar])
+    E_shale = 25.0 * 1e4  # [bars]
     idata.rock.E = np.array([E_sand, E_shale, E_shale])
 
     # Poisson ratio
@@ -113,8 +113,9 @@ def _split_reservoir_layers(idata, thicknesses, perms):
 
 
 def heter_k0_rsv_layers():
-    # heter_k0 with the reservoir split into four 75 m layers of 5, 10, 20 and 5 mD from the top
-    return _split_reservoir_layers(heter_k0(), thicknesses=[75., 75., 75., 75.], perms=[5., 10., 20., 5.])
+    # heter_k0 with the reservoir split into four 75 m layers of 500, 1000, 2000 and 500 mD from the top, the
+    # thickness-weighted mean equal to the uniform reservoir permeability of heter_k0
+    return _split_reservoir_layers(heter_k0(), thicknesses=[75., 75., 75., 75.], perms=[500., 1000., 2000., 500.])
 
 
 def heter_k0_2D():
