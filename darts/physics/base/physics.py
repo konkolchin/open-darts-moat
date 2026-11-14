@@ -292,15 +292,6 @@ class PhysicsBase:
         # presence of this attribute, which is always set.
         self.history = HistoryStateSupport(history_fields)
 
-    def check_properties(self):
-        """
-        Assert all properties have been specified for each phase in each region
-
-        """
-        for region in self.regions:
-            assert self.property_containers[region].check_properties()
-        return
-
     @property
     def has_history(self) -> bool:
         """
@@ -405,11 +396,6 @@ class PhysicsBase:
         # Set state specification in the engine
         self.set_state_spec(state_spec=self.state_spec)
 
-        # Run checks on Physics and PropertyContainer consistency:
-        # Assert all properties have been specified for each phase in each region
-        for region in self.regions:
-            self.property_containers[region].check_properties()
-
         # Set operators and interpolators
         self.set_operators()
         self.set_interpolators(
@@ -466,12 +452,28 @@ class PhysicsBase:
         self.regions.append(region)
         return
 
+    def check_property_containers(self) -> None:
+        """
+        Run :meth:`PropertyContainer.check_properties` on every region: assert that all properties have been
+        specified for each phase and normalize ``flash_ev`` into a dict keyed by the state specification.
+        Idempotent. Called by :meth:`set_operators` rather than :meth:`init_physics`, since the parallel evaluators
+        rebuild a model with ``set_physics()`` and ``set_operators()`` only (see ``ModelEvaluatorFactory``);
+        subclasses overriding :meth:`set_operators` must call it as well.
+        """
+        for region in self.regions:
+            self.property_containers[region].check_properties(
+                state_spec=self.state_spec
+            )
+
     def set_operators(self) -> None:
         """
         Build :class:`ReservoirOperators` for each region, :class:`WellOperators` for the well cells,
         :class:`WellCtrlOperators` for well controls, :class:`ThermalVarOperator` for the thermal
         state variable, and :class:`PropertyOperators` for property evaluation.
+
         """
+        self.check_property_containers()
+
         for region in self.regions:
             self.reservoir_operators[region] = ReservoirOperators(
                 self.property_containers[region],

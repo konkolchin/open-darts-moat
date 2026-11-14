@@ -65,7 +65,7 @@ class Model(DFMPipeModel):
         self.ts_control.dt_first = 1 / (24 * 60 * 60)
         self.ts_control.dt_min = 1.0e-15
         self.ts_control.dt_mult = 2.0
-        self.ts_control.dt_max = 2.0 / (24 * 60 * 60)
+        self.ts_control.dt_max = 10.0 / (24 * 60 * 60)
         self.ts_control.runtime = 600 / (24 * 60 * 60)  # Default runtime for the model regression test.
 
         self.timer.node["initialization"].stop()

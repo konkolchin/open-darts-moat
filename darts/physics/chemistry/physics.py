@@ -67,6 +67,8 @@ class ElementBasedReactiveFlow(PhysicsBase):
         :class:`WellOperators` for the well segments, :class:`WellCtrlOperators` for well controls
         and a :class:`PropertyOperator` for the evaluation of properties.
         """
+        self.check_property_containers()
+
         for region in self.regions:
             self.reservoir_operators[region] = ReservoirOperators(
                 self.property_containers[region],

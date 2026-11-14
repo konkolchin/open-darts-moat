@@ -3,6 +3,7 @@ import numpy as np
 from darts.input.input_data import InputData
 from darts.physics.base.physics import PhysicsBase
 from darts.physics.base.property_container import PropertyContainer
+from darts.physics.properties.flash import ImmisciblePurePhases
 
 
 class DeadOil(PhysicsBase):
@@ -67,12 +68,18 @@ class DeadOilProperties(PropertyContainer):
             temperature=temperature,
         )
 
-    def run_flash(self, pressure, temperature, zc, evaluate_PT: bool = True):
+        self.flash_ev = ImmisciblePurePhases(self.nc)
+
+    def run_flash(self, pressure, temperature, zc, state_spec=None):
+        flash_key = self.state_spec if state_spec is None else state_spec
+        flash_ev = self.flash_ev[flash_key]
+        flash_ev.evaluate(pressure, temperature, zc)
         self.temperature = temperature
         ph = np.array([j for j in range(self.nph)])
 
         for i in range(self.nc):
             self.x[i][i] = 1
-        self.nu = zc
+        self.flash_results = flash_ev.get_flash_results()
+        self.nu = np.array(self.flash_results.nu)
 
         return ph

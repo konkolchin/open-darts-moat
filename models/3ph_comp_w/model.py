@@ -114,13 +114,14 @@ class ModelProperties(PropertyContainer):
         # Call base class constructor
         super().__init__(phases_name, components_name, Mw, eps_z=eps_z, temperature=1.)
 
-    def run_flash(self, pressure, temperature, zc, evaluate_PT: bool = None):
-        # evaluate_PT is required by PropertyContainer but is not needed in this model
+    def run_flash(self, pressure, temperature, zc, state_spec=None):
+        flash_key = self.state_spec if state_spec is None else state_spec
+        flash_ev = self.flash_ev[flash_key]
 
         zc_r = zc[:-1] / (1 - zc[-1])
-        self.flash_ev.evaluate(pressure, temperature, zc_r)
+        flash_ev.evaluate(pressure, temperature, zc_r)
         self.temperature = temperature
-        flash_results = self.flash_ev.get_flash_results()
+        flash_results = flash_ev.get_flash_results()
         nu = np.array(flash_results.nu)
         xr = np.array(flash_results.X).reshape(self.nph-1, self.nc-1)
         V = nu[0]
