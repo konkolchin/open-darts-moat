@@ -241,6 +241,7 @@ def test_clear_gpu_factory_params_resets_everything(model):
     "kwargs",
     [
         dict(cpr_global_stage="ilu1"),
+        dict(cpr_global_stage="amgx"),
         dict(cpr_global_stage="amgx_bs1"),
         dict(cpr_global_stage="fsai", fsai_pattern_power=3),
         dict(cpr_global_stage="fsai", fsai_filter=-1.0),
@@ -262,5 +263,5 @@ def test_invalid_values_raise(model, kwargs):
 def test_stage_names_are_the_documented_ones():
     from darts.linear_solvers import GPUSolverSpec
 
-    assert GPUSolverSpec.CPR_GLOBAL_STAGES == ("ilu0", "fsai", "mcsgs", "amgx")
+    assert GPUSolverSpec.CPR_GLOBAL_STAGES == ("ilu0", "fsai", "mcsgs")
     assert GPUSolverSpec.SPMV_KERNELS == ("cusparse", "custom")

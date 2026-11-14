@@ -133,7 +133,7 @@ void pybind_globals(py::module &m)
         "with many perforations.")
     .def_readwrite("cpr_global_stage", &sim_params::cpr_global_stage,
         "Full-system (global) stage of the GPU AMGX-CPR chain: '' = engine default (the DARTS_CPR_STAGE2 "
-        "environment hook, else the cuSPARSE block ILU(0)); 'ilu0' | 'fsai' | 'mcsgs' | 'amgx' select it "
+        "environment hook, else the cuSPARSE block ILU(0)); 'ilu0' | 'fsai' | 'mcsgs' select it "
         "explicitly. Also the stage of the Schur-reduced chain (schur_elim_count > 0).")
     .def_readwrite("fsai_pattern_power", &sim_params::fsai_pattern_power,
         "FSAI global stage: sparsity pattern of the factors, the block pattern of A (1) or of A^2 (2)")

@@ -51,7 +51,7 @@
 struct gpu_cpr_stage2_options
 {
   std::string stage;          // "" = DARTS_CPR_STAGE2 environment hook, else "ilu0";
-                              // "ilu0" | "fsai" | "mcsgs" | "amgx"
+                              // "ilu0" | "fsai" | "mcsgs"
   int ilu0_decouple_rows = 0; // block ILU(0): rows with more blocks than this keep only
                               // their diagonal block in the factorised structure (0 = off)
   int fsai_pattern_power = 1; // sparsity of F_L / F_U: block pattern of A (1) or A^2 (2)
@@ -71,6 +71,10 @@ inline opendarts::linear_solvers::linsolv_cusparse_ilu<NV> *make_gpu_cusparse_il
   return ilu;
 }
 
+/// Internal name of the second AMGX on the full system, an experiment that only
+/// the DARTS_CPR_STAGE2 hook selects: no sim_params::cpr_global_stage value does.
+inline constexpr const char *gpu_cpr_stage2_hook_amgx = "DARTS_CPR_STAGE2=amgx";
+
 /// Name of the full-system stage: an explicit sim_params::cpr_global_stage
 /// wins, the DARTS_CPR_STAGE2 environment hook is the fallback, block ILU(0)
 /// the default. An explicit name is validated by make_gpu_cpr_stage2 (an
@@ -84,8 +88,10 @@ inline std::string resolve_gpu_cpr_stage2_name(const std::string &requested)
     if (env[0])
     {
       const std::string name(env);
-      if (name == "ilu0" || name == "fsai" || name == "mcsgs" || name == "amgx" || name == "amgx_bs1")
+      if (name == "ilu0" || name == "fsai" || name == "mcsgs")
         return name;
+      if (name == "amgx" || name == "amgx_bs1")
+        return gpu_cpr_stage2_hook_amgx;
       std::cout << "Warning: DARTS_CPR_STAGE2='" << name
                 << "' is not a GPU CPR global stage (ilu0, fsai, mcsgs, amgx); using ilu0" << std::endl;
     }
@@ -129,18 +135,17 @@ inline opendarts::linear_solvers::linsolv_iface *make_gpu_cpr_stage2(
     stage_tag = "MCSGS";
     return new linsolv_mcsgs<NV>();
   }
-  if (name == "amgx" || name == "amgx_bs1")
+  if (name == gpu_cpr_stage2_hook_amgx)
   {
     // second AMGX instance on the full system, configured via
     // amgx_config_bs<NV>.json in the run directory; scalar-expanded
     // (convert_to_bs1 = 1) so that well-row diagonals become invertible
     // scalars, which D^-1-based smoothers (Jacobi/DILU) require.
-    // "amgx_bs1" is the spelling the DARTS_CPR_STAGE2 hook also accepts.
     stage_tag = "AMGX";
     return new linsolv_amgx<NV>(device_num, 1, amgx_reuse_override);
   }
   throw std::runtime_error("unknown GPU CPR global stage '" + name +
-      "' (sim_params.cpr_global_stage / DARTS_CPR_STAGE2); expected ilu0, fsai, mcsgs or amgx");
+      "' (sim_params.cpr_global_stage); expected ilu0, fsai or mcsgs");
 }
 
 /// Build the in-tree GPU AMGX-CPR chain for block size NV: Krylov outer

@@ -201,7 +201,7 @@ public:
   std::string cpr_global_stage; // Full-system ("global") stage of the GPU AMGX-CPR chain. Empty
                                // (default) honours the DARTS_CPR_STAGE2 environment hook and
                                // otherwise builds the cuSPARSE block ILU(0); "ilu0" | "fsai" |
-                               // "mcsgs" | "amgx" select the stage explicitly (an unknown name
+                               // "mcsgs" select the stage explicitly (an unknown name
                                // fails init). Also the stage of the Schur-reduced chain
                                // (schur_elim_count > 0). Consumed by the GPU engine solver
                                // factory (make_gpu_cpr_stage2 in engine_base_gpu.h).

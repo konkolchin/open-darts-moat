@@ -955,9 +955,9 @@ class GPUSolverSpec(LinearSolverSpec):
     #: names another stage (diagnostic hook). ``'ilu0'`` forces the block ILU(0);
     #: ``'fsai'`` the block factorised sparse approximate inverse (M^-1 = F_U D^-1
     #: F_L applied as two block SpMVs -- no triangular solves), configured by the
-    #: ``fsai_*`` fields; ``'mcsgs'`` the multicolour symmetric block Gauss-Seidel;
-    #: ``'amgx'`` a second AMGX instance on the full system. FSAI needs 1.5-3x the
-    #: iterations of the block ILU(0) on transport-dominated OBL systems.
+    #: ``fsai_*`` fields; ``'mcsgs'`` the multicolour symmetric block Gauss-Seidel.
+    #: FSAI needs 1.5-3x the iterations of the block ILU(0) on transport-dominated
+    #: OBL systems.
     cpr_global_stage: str | None = None
     #: FSAI stage: sparsity pattern of the factors F_L / F_U -- the block pattern
     #: of A (1) or of A^2 (2). The ``fsai_*`` fields are validated whatever the
@@ -984,7 +984,7 @@ class GPUSolverSpec(LinearSolverSpec):
     spmv_kernel: str | None = None
 
     #: names :attr:`cpr_global_stage` accepts (``None`` = engine default)
-    CPR_GLOBAL_STAGES: ClassVar[tuple[str, ...]] = ("ilu0", "fsai", "mcsgs", "amgx")
+    CPR_GLOBAL_STAGES: ClassVar[tuple[str, ...]] = ("ilu0", "fsai", "mcsgs")
     #: names :attr:`spmv_kernel` accepts (``None`` = engine default = cusparse)
     SPMV_KERNELS: ClassVar[tuple[str, ...]] = ("cusparse", "custom")
 

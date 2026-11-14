@@ -361,14 +361,15 @@ chain, also for the Schur-reduced chain: the cuSPARSE block ILU(0) (`'ilu0'`), a
 (`'fsai'`: M^-1 = F_U D^-1 F_L, applied as two block SpMVs without triangular solves;
 `fsai_pattern_power` 1 | 2 = block pattern of A | A^2, `fsai_filter` = value filter relative
 to the diagonal block, `fsai_hub_degree` = rows with more neighbours are hubs that pattern
-paths do not pass through, 0 = derived), the multicolour symmetric block Gauss-Seidel
-(`'mcsgs'`) or a second AMGX instance on the full system (`'amgx'`). With `None` the
-`DARTS_CPR_STAGE2` environment variable still selects a stage (diagnostic hook; an unknown
+paths do not pass through, 0 = derived) or the multicolour symmetric block Gauss-Seidel
+(`'mcsgs'`). With `None` the `DARTS_CPR_STAGE2` environment variable still selects a stage
+(diagnostic hook, which also accepts `amgx`, a second AMGX instance on the full system; an unknown
 value warns and leaves the block ILU(0)), otherwise the block ILU(0) is built; an explicit value
 wins over the variable and an unknown explicit value fails the engine init. The `fsai_*` fields
 are validated whatever the stage and used only by the FSAI stage. FSAI needs 1.5-3x the
 iterations of the block ILU(0) on transport-dominated OBL systems; the tile-ordered ILU(0) is
-the faster choice there.
+the faster choice there. With `'fsai'` and `'mcsgs'` raise `max_iterations` above the default of
+50: a solve that exhausts it cuts the timestep under the default `on_linear_nonconvergence = 'cut'`.
 
 The three options are honoured by the AMGX-CPR chains of the open-source GPU build at block
 sizes > 1 (also with `schur_elim_count`; `ilu0_decouple_rows` also by the BiCGStab + ILU(0)
