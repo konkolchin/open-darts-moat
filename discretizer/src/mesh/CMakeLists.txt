@@ -5,6 +5,7 @@
 set(DISCRETIZER_MESH_SRC_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/elem.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/mesh.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/well_trace.cpp
 )
 
 # Then the public headers
@@ -12,7 +13,11 @@ set(DISCRETIZER_MESH_PUBLIC_HEADER_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/elem.h
   ${CMAKE_CURRENT_SOURCE_DIR}/mesh.h
   ${CMAKE_CURRENT_SOURCE_DIR}/vtksnapshotter.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/well_trace.h
 )
+
+# The tracer's floating-point flags (see shewchuk_predicates in discretizer/CMakeLists.txt)
+set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/well_trace.cpp PROPERTIES COMPILE_OPTIONS "${WELL_TRACE_FP_FLAGS}")
 
 # Define the discretizer_mesh library
 # This is always a static library since we wish to use it internally only
@@ -38,6 +43,7 @@ target_link_libraries(discretizer_mesh
     discretizer_linalg
   PRIVATE
 	  mshio
+	  shewchuk_predicates
 )
 
 # Define the include directories required internally (BUILD_INTERFACE)

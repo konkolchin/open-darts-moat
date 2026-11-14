@@ -52,6 +52,19 @@ get_target_property(MSHIO_INCLUDE_DIRS mshio INTERFACE_INCLUDE_DIRECTORIES)
 message(STATUS "      MshIO_DIR: ${MshIO_DIR}")
 message(STATUS "      MshIO Include directories: ${MSHIO_INCLUDE_DIRS}")
 
+# Shewchuk's exact predicates for the well tracer (thirdparty/predicates/README.md): plain C without the project's
+# C++ flags. They are exact only for IEEE double evaluation without contracted multiply-adds; well_trace.cpp gets
+# the same flags, so that every build computes identical corners, fan centres and decisions.
+if (MSVC)
+  set(WELL_TRACE_FP_FLAGS /fp:strict)
+else()
+  set(WELL_TRACE_FP_FLAGS -ffp-contract=off -fno-fast-math)
+endif()
+add_library(shewchuk_predicates OBJECT "${CMAKE_CURRENT_LIST_DIR}/../thirdparty/predicates/predicates.c")
+set_target_properties(shewchuk_predicates PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
+target_include_directories(shewchuk_predicates PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../thirdparty/predicates")
+target_compile_options(shewchuk_predicates PRIVATE ${WELL_TRACE_FP_FLAGS})
+
 # Finalize reporting and check if all libraries have been added ----------------
 message(CHECK_PASS "done!")
 # ------------------------------------------------------------------------------

@@ -10,6 +10,7 @@ void pybind_discretizer(py::module &m);
 void pybind_mech_discretizer(py::module &m);
 void pybind_linalg(py::module &m);
 void pybind_approximation(py::module& m);
+void pybind_well_trace(py::module& m);
 
 
 void print_build_info()
@@ -48,4 +49,5 @@ PYBIND11_MODULE(discretizer, m)
 	pybind_discretizer(m);
 	pybind_mech_discretizer(m);
 	pybind_approximation(m);
+	pybind_well_trace(m);
 }

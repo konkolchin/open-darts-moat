@@ -43,7 +43,7 @@
         # so `import darts.engines/interpolators` fails during collection. The tests
         # write nothing to CWD, so a shared scratch dir is safe. Mirrors test-linux.yml.
         - cd $env:TEMP
-        - python -m pytest "$env:CI_PROJECT_DIR\tests\interpolators" "$env:CI_PROJECT_DIR\tests\geomechanics_nucleus_of_strain" -v
+        - python -m pytest "$env:CI_PROJECT_DIR\tests\interpolators" "$env:CI_PROJECT_DIR\tests\geomechanics_nucleus_of_strain" "$env:CI_PROJECT_DIR\tests\well_trajectory" -v
         - cd $env:CI_PROJECT_DIR
         # test discretizer
         - cd discretizer\tests\compare_discretizers

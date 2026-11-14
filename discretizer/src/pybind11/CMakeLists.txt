@@ -10,6 +10,7 @@ set(DISCRETIZER_PYBIND11_SRC_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/py_linalg.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/py_main.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/py_mesh.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/py_well_trace.cpp
 )
 
 # Then the public headers
@@ -53,6 +54,8 @@ target_link_libraries(discretizer
     discretizer_mesh
     discretizer_linalg
 )
+# object files of an OBJECT library reach only the targets that link it directly
+target_link_libraries(discretizer PRIVATE shewchuk_predicates)
 
 # Define the include directories required internally (BUILD_INTERFACE)
 # and the ones to propagate when linking to this library (INSTALL_INTERFACE)
