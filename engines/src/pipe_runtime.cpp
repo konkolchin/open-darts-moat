@@ -263,6 +263,9 @@ void pipe_runtime::current(const std::vector<double>& states, bool differentiate
     velocity_derivatives_.assign(config_.n_phases * nf * nd, 0);
     equipment_power_.assign(nf, 0);
     equipment_pressure_.assign(nf, 0);
+    compressor_pressure_ratios_.assign(nf, 0);
+    compressor_temperature_ratios_.assign(nf, 0);
+    compressor_surge_volume_rates_.assign(nf, 0);
     equipment_power_derivatives_.assign(nf * nd, 0);
     for (size_t i = 0; i < nf; ++i) {
         int density_side[2] = {-1, -1};
@@ -316,36 +319,26 @@ void pipe_runtime::current(const std::vector<double>& states, bool differentiate
                     || std::fabs(at(candidate_.properties, 0, i + side, ns) - 1) > 1e-12)
                     throw std::domain_error("Compressor coupling requires single-phase gas at both endpoints");
             auto& compressor = compressors_[compressor_indices_[i]];
-            const auto value = compressor.compressor.solve(flux, rho.density,
-                states[i * nv + config_.pressure_variable] * 1e5, config_.area, weight_[i] / config_.distances[i]);
             std::vector<double> input(states.begin() + i * nv, states.begin() + (i + 1) * nv);
-            input.push_back(value.pressure_rise == 0 ? states[i * nv + config_.pressure_variable]
-                                                    : value.discharge_pressure / 1e5);
             if (input != compressor.cached_input) {
-                std::vector<double> raw(3 + config_.n_components, 0);
-                if (compressor.thermodynamics->evaluate(input, raw) < 0 || raw.size() != size_t(3 + config_.n_components))
-                    throw std::runtime_error("Compressor thermodynamic property evaluation failed");
-                for (double entry : raw)
-                    if (!std::isfinite(entry)) throw std::domain_error("Nonfinite compressor thermodynamic property");
-                if (std::fabs(raw[2] - 1) > 1e-12)
-                    throw std::domain_error("Compressor isentropic discharge must be single-phase gas");
+                std::vector<double> raw(2, 0);
+                if (compressor.inlet_properties->evaluate(input, raw) < 0 || raw.size() != 2)
+                    throw std::runtime_error("Compressor inlet property evaluation failed");
+                if (!std::isfinite(raw[0]) || raw[0] <= 0 || !std::isfinite(raw[1]) || std::fabs(raw[1] - 1) > 1e-12)
+                    throw std::domain_error("Compressor inlet properties require positive temperature and single-phase gas");
                 compressor.cached_input = input;
                 compressor.cached_values = std::move(raw);
             }
-            const auto& raw = compressor.cached_values;
-            double mw = 0, mole_sum = 0;
-            for (size_t component = 0; component < size_t(config_.n_components); ++component) {
-                if (raw[3 + component] < 0) throw std::domain_error("Invalid compressor composition");
-                mw += raw[3 + component] * compressor.molecular_weights[component];
-                mole_sum += raw[3 + component];
-            }
-            if (mw <= 0 || std::fabs(mole_sum - 1) > 1e-10)
-                throw std::domain_error("Compressor mole fractions must sum to one");
-            const auto work = isentropic_compressor_work(at(candidate_.properties, 2, i, ns) * value.volume_rate,
-                raw[0] * 1000 / mw, raw[1] * 1000 / mw, value.efficiency);
+            const auto value = compressor.compressor.solve(flux, rho.density,
+                states[i * nv + config_.pressure_variable] * 1e5, compressor.cached_values[0],
+                at(candidate_.properties, 2, i, ns), config_.area, weight_[i] / config_.distances[i],
+                compressor.speed, compressor.security_factor);
             flux = value.mass_flux;
-            equipment_power_[i] = work.fluid_power;
+            equipment_power_[i] = value.fluid_power;
             equipment_pressure_[i] = value.pressure_rise;
+            compressor_pressure_ratios_[i] = value.pressure_ratio;
+            compressor_temperature_ratios_[i] = value.temperature_ratio;
+            compressor_surge_volume_rates_[i] = value.surge_volume_rate;
         }
         const phase_face face{sg, sl, rg, rl, profile_[i], flux, rho.adjusted_density, drift_[i]};
         auto value = velocity(face);
@@ -443,7 +436,7 @@ std::vector<size_t> pipe_runtime::equipment_edges() const
 {
     std::vector<size_t> edges;
     for (const auto& pump : pumps_) edges.push_back(pump.edge);
-    for (const auto& compressor : compressors_) edges.push_back(compressor.edge);
+    for (const auto& compressor : compressors_) edges.push_back(compressor.interface);
     return edges;
 }
 
@@ -532,20 +525,18 @@ void pipe_runtime::add_pump(int edge, incompressible_liquid_pump pump, double sp
     pumps_.push_back({size_t(edge), std::move(pump), speed});
 }
 
-void pipe_runtime::add_compressor(int edge, fixed_speed_gas_compressor compressor,
-                    operator_set_evaluator_iface* thermodynamics, std::vector<double> molecular_weights)
+void pipe_runtime::add_compressor(int interface, gas_compressor compressor, double speed,
+                    operator_set_evaluator_iface* inlet_properties, double security_factor)
 {
-    if (!config_.thermal || config_.n_vars < 2 || edge < 0 || size_t(edge) >= faces()
-        || pump_indices_[edge] >= 0 || compressor_indices_[edge] >= 0 || !thermodynamics
-        || molecular_weights.size() != size_t(config_.n_components)
+    if (!config_.thermal || config_.n_vars < 2 || interface < 0 || size_t(interface) >= faces()
+        || pump_indices_[interface] >= 0 || compressor_indices_[interface] >= 0 || !inlet_properties
+        || !std::isfinite(speed) || speed <= 0 || !std::isfinite(security_factor) || security_factor < 1
         || config_.perturbations.size() != size_t(config_.n_vars))
-        throw std::invalid_argument("Invalid or duplicate compressor connection or thermodynamic backend");
-    for (double mw : molecular_weights)
-        if (!std::isfinite(mw) || mw <= 0) throw std::invalid_argument("Compressor molecular weights must be positive");
+        throw std::invalid_argument("Invalid or duplicate compressor connection, speed or inlet property backend");
     if (accepted_steps_ || attempt_ready_)
         throw std::logic_error("Configure compressor connections before evaluating the pipe");
-    compressor_indices_[edge] = int(compressors_.size());
-    compressors_.push_back({size_t(edge), std::move(compressor), thermodynamics, std::move(molecular_weights), {}, {}});
+    compressor_indices_[interface] = int(compressors_.size());
+    compressors_.push_back({size_t(interface), std::move(compressor), speed, security_factor, inlet_properties, {}, {}});
 }
 
 void pipe_runtime::add_source(int segment, double target, double duration, double molar_mass,
@@ -563,6 +554,7 @@ void pipe_runtime::reset()
     attempt_ready_ = false; accepted_steps_ = 0;
     velocities_.clear(); velocity_derivatives_.clear();
     equipment_power_.clear(); equipment_power_derivatives_.clear(); equipment_pressure_.clear();
+    compressor_pressure_ratios_.clear(); compressor_temperature_ratios_.clear(); compressor_surge_volume_rates_.clear();
     accepted_momentum_.clear();
     pressure_corrections_.clear();
     for (auto& compressor : compressors_) { compressor.cached_input.clear(); compressor.cached_values.clear(); }

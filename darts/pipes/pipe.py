@@ -368,10 +368,8 @@ class Pipe:
             native.set_interfacial_tension(self.ift_operators)
         for edge, pump, speed in self.pumps:
             native.add_pump(edge, pump, speed)
-        for edge, compressor, thermodynamics in self.compressors:
-            native.add_compressor(
-                edge, compressor, thermodynamics, value_vector(pc.Mw[: pc.nc_fl])
-            )
+        for connection in self.compressors:
+            native.add_compressor(*connection)
         self.native = native
         try:
             self.configure_sources()
@@ -394,14 +392,21 @@ class Pipe:
         if (
             not 0 <= interface < self.geometry.num_interfaces
             or any(edge == interface for edge, _, _ in self.pumps)
-            or any(edge == interface for edge, _, _ in self.compressors)
+            or any(item[0] == interface for item in self.compressors)
         ):
             raise ValueError("Invalid or duplicate pump interface")
         self.pumps.append((interface, pump, speed))
 
-    def add_compressor(self, interface: int, compressor, thermodynamics) -> None:
+    def add_compressor(
+        self,
+        interface: int,
+        compressor,
+        speed: float,
+        inlet_properties,
+        security_factor: float = 1.0,
+    ) -> None:
         """
-        Attach a fixed-speed gas compressor before configuring the native pipe.
+        Attach a gas compressor map at a prescribed running speed.
 
         Compressor connections use native finite differences of the complete
         EOS-backed calculation at configured pressure/composition/thermal steps.
@@ -409,9 +414,10 @@ class Pipe:
         Flash tolerances must resolve those perturbations and the OBL cell sizes.
 
         :param interface: Physical connection from segment i to segment i+1.
-        :param compressor: Actual inlet-volume pressure-ratio/efficiency curves.
-        :param thermodynamics: Evaluator returning inlet/isentropic molar enthalpy,
-                              isentropic gas mole fraction and inlet mole fractions.
+        :param compressor: Corrected mass-flow/speed pressure and temperature maps.
+        :param speed: Actual rotational speed [rpm], strictly positive.
+        :param inlet_properties: Evaluator returning inlet temperature [K] and gas mole fraction.
+        :param security_factor: Multiplier (at least one) for the diagnostic surge flow.
         """
         if self.native is not None:
             raise RuntimeError(
@@ -422,10 +428,12 @@ class Pipe:
                 "Compressor coupling requires thermal physics for shaft work"
             )
         if not 0 <= interface < self.geometry.num_interfaces or any(
-            edge == interface for edge, _, _ in self.pumps + self.compressors
+            item[0] == interface for item in self.pumps + self.compressors
         ):
             raise ValueError("Invalid or duplicate compressor interface")
-        self.compressors.append((interface, compressor, thermodynamics))
+        self.compressors.append(
+            (interface, compressor, speed, inlet_properties, security_factor)
+        )
 
     def apply_equipment_energy(self, engine, well, dt: float) -> None:
         """

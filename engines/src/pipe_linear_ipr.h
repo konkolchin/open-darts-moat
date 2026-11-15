@@ -24,7 +24,7 @@ public:
 
 struct pipe_ipr_connection {
     int well_block = -1, reservoir_block = -1, rate_type = 0;
-    double pi = 0, offset = 0, intercept = 0;
+    double pi = 0.0, offset = 0.0, intercept = 0.0;
 };
 
 class pipe_linear_ipr {

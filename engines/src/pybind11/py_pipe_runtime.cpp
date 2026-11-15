@@ -373,7 +373,8 @@ void pybind_pipe_runtime(py::module_& m)
         .def("apply_prescribed_injections", &apply_prescribed_injections, py::call_guard<py::gil_scoped_release>())
         .def("clear_sources", &pipe_runtime::clear_sources)
         .def("add_pump", &pipe_runtime::add_pump)
-        .def("add_compressor", &pipe_runtime::add_compressor, py::keep_alive<1, 4>())
+        .def("add_compressor", &pipe_runtime::add_compressor, py::arg("interface"), py::arg("compressor"),
+             py::arg("speed"), py::arg("inlet_properties"), py::arg("security_factor") = 1.0, py::keep_alive<1, 5>())
         .def("apply_equipment_energy", &apply_equipment_energy, py::call_guard<py::gil_scoped_release>())
         .def("reset", &pipe_runtime::reset)
         .def("accept", &pipe_runtime::accept)
@@ -414,6 +415,9 @@ void pybind_pipe_runtime(py::module_& m)
             if (name == "right_transport") return copy_array(pipe.right_transport());
             if (name == "equipment_power") return copy_array(pipe.equipment_power());
             if (name == "equipment_pressure") return copy_array(pipe.equipment_pressure());
+            if (name == "compressor_pressure_ratios") return copy_array(pipe.compressor_pressure_ratios());
+            if (name == "compressor_temperature_ratios") return copy_array(pipe.compressor_temperature_ratios());
+            if (name == "compressor_surge_volume_rates") return copy_array(pipe.compressor_surge_volume_rates());
             if (name == "equipment_power_derivatives") return copy_array(pipe.equipment_power_derivatives());
             throw std::invalid_argument("Unknown native pipe diagnostic");
         });

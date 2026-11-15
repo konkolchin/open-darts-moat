@@ -8,7 +8,7 @@ import pytest
 from darts.pipes.equipment import (
     EquipmentCurve,
     IncompressibleLiquidPump,
-    isentropic_compressor_work,
+    polytropic_compressor_work,
 )
 
 
@@ -60,24 +60,19 @@ def test_pump_partials() -> None:
             )
 
 
-def test_compressor_work_and_partials() -> None:
-    point = np.array([2.0, 300000.0, 350000.0, 0.8])
-    result = isentropic_compressor_work(*point)
-    assert result.outlet_enthalpy == 362500
-    assert result.fluid_power == 125000
-    for j, step in enumerate([1e-5, 0.1, 0.1, 1e-6]):
-        delta = np.zeros(4)
-        delta[j] = step
-        plus = isentropic_compressor_work(*(point + delta))
-        minus = isentropic_compressor_work(*(point - delta))
-        for value, derivative in [
-            ('outlet_enthalpy', 'enthalpy_derivatives'),
-            ('fluid_power', 'power_derivatives'),
-        ]:
-            numerical = (getattr(plus, value) - getattr(minus, value)) / (2 * step)
-            np.testing.assert_allclose(
-                getattr(result, derivative)[j], numerical, rtol=1e-7, atol=1e-5
-            )
+def test_polytropic_compressor_work_and_limits() -> None:
+    p, rho, ratio, tau = 5e5, 10.0, 2.0, 1.2
+    exponent = np.log(tau) / np.log(ratio)
+    expected = p / rho / exponent * (ratio**exponent - 1)
+    np.testing.assert_allclose(polytropic_compressor_work(p, rho, ratio, tau), expected)
+    isothermal = p / rho * np.log(ratio)
+    np.testing.assert_allclose(polytropic_compressor_work(p, rho, ratio, 1), isothermal)
+    np.testing.assert_allclose(
+        polytropic_compressor_work(p, rho, ratio, 1 + 1e-12), isothermal, rtol=1e-12
+    )
+    assert polytropic_compressor_work(p, rho, 1, 1) == 0
+    with pytest.raises(ValueError, match='polytropic'):
+        polytropic_compressor_work(p, rho, 1, 1.1)
 
 
 def test_curve_validation_and_limits() -> None:
@@ -90,4 +85,4 @@ def test_curve_validation_and_limits() -> None:
     with pytest.raises(ValueError):
         synthetic_pump().evaluate(0.01, 1000, 0)
     with pytest.raises(ValueError):
-        isentropic_compressor_work(1, 300000, 350000, 0)
+        polytropic_compressor_work(5e5, 0, 2, 1.2)

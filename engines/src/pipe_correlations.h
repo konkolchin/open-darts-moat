@@ -11,7 +11,7 @@ enum class drift_flux_model { shi, tang_olgas, tang_tuffp, bai, bhagwat_ghajar, 
 struct drift_flux_parameters {
     drift_flux_model model = drift_flux_model::shi;
     double diameter = 0.1, relative_roughness = 0.0005, gravity = 9.80665;
-    double profile_max = 1.2, flooding_multiplier = 1;
+    double profile_max = 1.2, flooding_multiplier = 1.0;
 };
 
 struct accepted_face {
@@ -19,7 +19,7 @@ struct accepted_face {
 };
 
 struct drift_flux_coefficients {
-    double profile = 1, drift = 0, kutateladze = 0, capillary_velocity = 0;
+    double profile = 1.0, drift = 0.0, kutateladze = 0.0, capillary_velocity = 0.0;
 };
 
 double clamp(double x, double lo, double hi);

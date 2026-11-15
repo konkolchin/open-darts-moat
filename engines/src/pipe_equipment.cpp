@@ -217,53 +217,117 @@ liquid_pump_result incompressible_liquid_pump::evaluate(double q, double density
         {dhq, 0, dhn}};
 }
 
-fixed_speed_gas_compressor::fixed_speed_gas_compressor(tabulated_curve ratio, tabulated_curve efficiency)
-    : ratio_(std::move(ratio)), efficiency_(std::move(efficiency))
+namespace {
+size_t compressor_interval(const std::vector<double>& axis, double value)
 {
-    for (size_t i = 0; i < ratio_.ordinate.size(); ++i)
-        if (ratio_.ordinate[i] < 1 || (i && ratio_.ordinate[i] > ratio_.ordinate[i - 1]))
-            throw std::invalid_argument("Compressor pressure ratio must be at least one and nonincreasing");
-    for (double eta : efficiency_.ordinate)
-        if (eta <= 0 || eta > 1) throw std::invalid_argument("Compressor efficiency must be in (0, 1]");
-    const auto bounds = flow_interval();
-    if (bounds.first >= bounds.second)
-        throw std::invalid_argument("Compressor curves require a common forward-flow interval");
+    if (!std::isfinite(value) || value < axis.front() || value > axis.back())
+        throw std::domain_error("Compressor operating point outside the supplied map");
+    return std::min(size_t(std::upper_bound(axis.begin(), axis.end(), value) - axis.begin() - 1), axis.size() - 2);
+}
 }
 
-std::pair<double, double> fixed_speed_gas_compressor::flow_interval() const
+gas_compressor::gas_compressor(std::vector<double> mass_rates, std::vector<double> speeds,
+    std::vector<std::vector<double>> pressure_ratios, std::vector<std::vector<double>> temperature_ratios,
+    std::vector<double> surge_mass_rates, double reference_temperature, double reference_pressure)
+    : mass_rates_(std::move(mass_rates)), speeds_(std::move(speeds)),
+      pressure_ratios_(std::move(pressure_ratios)), temperature_ratios_(std::move(temperature_ratios)),
+      surge_(speeds_, std::move(surge_mass_rates)),
+      reference_temperature_(reference_temperature), reference_pressure_(reference_pressure)
 {
-    return {std::max(0.0, std::max(ratio_.abscissa.front(), efficiency_.abscissa.front())),
-            std::min(ratio_.abscissa.back(), efficiency_.abscissa.back())};
+    // Reuse curve validation for finite, strictly increasing axes.
+    tabulated_curve(mass_rates_, mass_rates_);
+    if (mass_rates_.front() < 0 || speeds_.front() <= 0
+        || !std::isfinite(reference_temperature_) || reference_temperature_ <= 0
+        || !std::isfinite(reference_pressure_) || reference_pressure_ <= 0)
+        throw std::invalid_argument("Invalid compressor map axes or reference conditions");
+    for (const auto* table : {&pressure_ratios_, &temperature_ratios_}) {
+        if (table->size() != mass_rates_.size())
+            throw std::invalid_argument("Compressor map rows must match the mass-flow axis");
+        for (const auto& row : *table) {
+            if (row.size() != speeds_.size())
+                throw std::invalid_argument("Compressor map columns must match the speed axis");
+            for (double value : row)
+                if (!std::isfinite(value) || value < 1)
+                    throw std::invalid_argument("Compressor pressure and temperature ratios must be at least one");
+        }
+    }
+    for (size_t i = 1; i < mass_rates_.size(); ++i)
+        for (size_t j = 0; j < speeds_.size(); ++j)
+            if (pressure_ratios_[i][j] > pressure_ratios_[i - 1][j])
+                throw std::invalid_argument("Compressor pressure ratio must be nonincreasing with flow");
+    for (double flow : surge_.ordinate)
+        if (flow < mass_rates_.front() || flow > mass_rates_.back())
+            throw std::invalid_argument("Compressor surge flow must lie inside the map");
 }
 
-std::pair<double, double> fixed_speed_gas_compressor::characteristic(double q) const
-{ return {ratio_.evaluate(q).first, efficiency_.evaluate(q).first}; }
+double gas_compressor::map_speed(double corrected_speed) const
+{
+    const double lookup_speed = std::min(corrected_speed, speeds_.back());
+    compressor_interval(speeds_, lookup_speed);
+    return lookup_speed;
+}
 
-compressor_connection_result fixed_speed_gas_compressor::solve(double base_flux, double face_density,
-                                  double inlet_pressure, double area, double pressure_weight) const
+double gas_compressor::interpolate(const std::vector<std::vector<double>>& table, double flow, double speed) const
+{
+    const auto i = compressor_interval(mass_rates_, flow), j = compressor_interval(speeds_, speed);
+    const double a = (flow - mass_rates_[i]) / (mass_rates_[i + 1] - mass_rates_[i]);
+    const double b = (speed - speeds_[j]) / (speeds_[j + 1] - speeds_[j]);
+    const double lower = (1 - a) * table[i][j] + a * table[i + 1][j];
+    const double upper = (1 - a) * table[i][j + 1] + a * table[i + 1][j + 1];
+    return (1 - b) * lower + b * upper;
+}
+
+std::pair<double, double> gas_compressor::characteristic(double mass_rate, double inlet_pressure,
+                                                        double inlet_temperature, double speed) const
+{
+    if (!std::isfinite(mass_rate) || mass_rate < 0 || !std::isfinite(inlet_pressure) || inlet_pressure <= 0
+        || !std::isfinite(inlet_temperature) || inlet_temperature <= 0 || !std::isfinite(speed) || speed <= 0)
+        throw std::invalid_argument("Invalid forward compressor operating point");
+    const double root_theta = std::sqrt(inlet_temperature / reference_temperature_);
+    const double flow = mass_rate * root_theta * reference_pressure_ / inlet_pressure;
+    const double reduced_speed = map_speed(speed / root_theta);
+    return {interpolate(pressure_ratios_, flow, reduced_speed), interpolate(temperature_ratios_, flow, reduced_speed)};
+}
+
+compressor_connection_result gas_compressor::solve(double base_flux, double face_density, double inlet_pressure,
+    double inlet_temperature, double inlet_density, double area, double pressure_weight,
+    double speed, double security_factor) const
 {
     if (!std::isfinite(base_flux) || !std::isfinite(face_density) || face_density <= 0
-        || !std::isfinite(inlet_pressure) || inlet_pressure <= 0 || !std::isfinite(area) || area <= 0
-        || !std::isfinite(pressure_weight) || pressure_weight <= 0)
-        throw std::invalid_argument("Invalid compressor momentum operating point");
-    auto bounds = flow_interval();
-    double lo = bounds.first, hi = bounds.second;
-    auto residual = [&](double q) {
-        return face_density * q / area - base_flux
-            - pressure_weight * inlet_pressure * (ratio_.evaluate(q).first - 1);
+        || !std::isfinite(inlet_density) || inlet_density <= 0
+        || !std::isfinite(area) || area <= 0 || !std::isfinite(pressure_weight) || pressure_weight <= 0
+        || !std::isfinite(security_factor) || security_factor < 1)
+        throw std::invalid_argument("Invalid compressor momentum operating point or security factor");
+    if (!std::isfinite(inlet_pressure) || inlet_pressure <= 0
+        || !std::isfinite(inlet_temperature) || inlet_temperature <= 0 || !std::isfinite(speed) || speed <= 0)
+        throw std::invalid_argument("Invalid forward compressor operating point");
+    const double root_theta = std::sqrt(inlet_temperature / reference_temperature_);
+    const double scale = inlet_pressure / reference_pressure_ / root_theta;
+    const double lookup_speed = map_speed(speed / root_theta);
+    if (!std::isfinite(scale) || scale <= 0) throw std::domain_error("Invalid compressor map scaling");
+    double lo = mass_rates_.front(), hi = mass_rates_.back();
+    // Momentum uses face density; the map and energy use the transported inlet mass rate.
+    auto residual = [&](double corrected_flow) {
+        const double ratio = interpolate(pressure_ratios_, corrected_flow, lookup_speed);
+        return face_density * corrected_flow * scale / (inlet_density * area)
+            - base_flux - pressure_weight * inlet_pressure * (ratio - 1);
     };
     if (residual(lo) > 0 || residual(hi) < 0)
-        throw std::domain_error("No forward compressor operating point inside the supplied curve range");
+        throw std::domain_error("No forward compressor operating point inside the supplied map");
     for (int iteration = 0; iteration < 80; ++iteration) {
         const double mid = lo + (hi - lo) / 2;
         if (mid == lo || mid == hi) break;
         if (residual(mid) > 0) hi = mid;
         else lo = mid;
     }
-    const double q = lo + (hi - lo) / 2;
-    const auto value = characteristic(q);
-    return {face_density * q / area, q, inlet_pressure * (value.first - 1),
-            inlet_pressure * value.first, value.second};
+    const double corrected_flow = lo + (hi - lo) / 2;
+    const double mass_rate = corrected_flow * scale;
+    const double ratio = interpolate(pressure_ratios_, corrected_flow, lookup_speed);
+    const double temperature_ratio = interpolate(temperature_ratios_, corrected_flow, lookup_speed);
+    const double work = polytropic_compressor_work(inlet_pressure, inlet_density, ratio, temperature_ratio);
+    return {face_density * mass_rate / (inlet_density * area), mass_rate, mass_rate / inlet_density, inlet_pressure * (ratio - 1),
+        inlet_pressure * ratio, ratio, temperature_ratio, work, mass_rate * work,
+        security_factor * surge_.evaluate(lookup_speed).first * scale / inlet_density};
 }
 
 pump_connection_result solve_pump_connection(const incompressible_liquid_pump& pump,
@@ -301,18 +365,20 @@ pump_connection_result solve_pump_connection(const incompressible_liquid_pump& p
     return result;
 }
 
-compressor_work_result isentropic_compressor_work(
-    double mass_rate, double inlet_h, double outlet_h_is, double efficiency)
+double polytropic_compressor_work(double inlet_pressure, double inlet_density,
+                                 double pressure_ratio, double temperature_ratio)
 {
-    if (!std::isfinite(mass_rate) || mass_rate < 0 || !std::isfinite(inlet_h)
-        || !std::isfinite(outlet_h_is) || !std::isfinite(efficiency)
-        || efficiency <= 0 || efficiency > 1 || outlet_h_is < inlet_h)
-        throw std::invalid_argument("Invalid forward compression operating point");
-    const double work = (outlet_h_is - inlet_h) / efficiency;
-    const double d_eta = -work / efficiency;
-    return {inlet_h + work, mass_rate * work,
-        {0, 1 - 1 / efficiency, 1 / efficiency, d_eta},
-        {work, -mass_rate / efficiency, mass_rate / efficiency, mass_rate * d_eta}};
+    if (!std::isfinite(inlet_pressure) || inlet_pressure <= 0 || !std::isfinite(inlet_density) || inlet_density <= 0
+        || !std::isfinite(pressure_ratio) || pressure_ratio < 1
+        || !std::isfinite(temperature_ratio) || temperature_ratio < 1
+        || (pressure_ratio == 1 && temperature_ratio != 1))
+        throw std::invalid_argument("Invalid polytropic compressor work state");
+    const double log_temperature = std::log1p(temperature_ratio - 1);
+    // expm1(x)/x retains the isothermal limit as the mapped temperature ratio tends to one.
+    const double factor = std::fabs(log_temperature) < 1e-6
+        ? 1 + log_temperature / 2 + log_temperature * log_temperature / 6
+        : std::expm1(log_temperature) / log_temperature;
+    return inlet_pressure / inlet_density * std::log1p(pressure_ratio - 1) * factor;
 }
 
 } // namespace darts_pipe

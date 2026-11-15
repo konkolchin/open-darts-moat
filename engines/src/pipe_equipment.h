@@ -45,7 +45,7 @@ public:
     std::pair<double, double> pressure_rise(double q, double density, double speed) const;
 
     incompressible_liquid_pump(tabulated_curve head, tabulated_curve efficiency,
-                              double reference_speed, double gravity, double rated_flow = 0,
+                              double reference_speed, double gravity, double rated_flow = 0.0,
                               pump_curve_interpolation interpolation = pump_curve_interpolation::SUTER);
 
     liquid_pump_result evaluate(double q, double density, double speed) const;
@@ -62,33 +62,39 @@ struct pump_connection_result {
 pump_connection_result solve_pump_connection(const incompressible_liquid_pump& pump,
     double base_flux, double face_density, double inlet_density, double area, double pressure_weight, double speed);
 
-struct compressor_work_result {
-    double outlet_enthalpy, fluid_power;
-    // Partials with respect to mass rate, inlet h, isentropic outlet h, eta.
-    std::vector<double> enthalpy_derivatives, power_derivatives;
-};
-
 struct compressor_connection_result {
-    double mass_flux, volume_rate, pressure_rise, discharge_pressure, efficiency;
+    double mass_flux, mass_rate, volume_rate, pressure_rise, discharge_pressure;
+    double pressure_ratio, temperature_ratio, specific_work, fluid_power, surge_volume_rate;
 };
 
-// Actual inlet-volume curves at one prescribed speed and stated inlet domain.
-// No liquid-pump affinity or ideal-gas correction is implied for gas equipment.
-class fixed_speed_gas_compressor {
-    tabulated_curve ratio_, efficiency_;
+// Rectangular reduced-mass-flow/reduced-speed maps, with SI inlet conditions.
+// Table rows follow mass flow; columns follow speed. Above the highest speed,
+// map values stay on that curve. Lower speeds and out-of-range flows are rejected.
+class gas_compressor {
+    std::vector<double> mass_rates_, speeds_;
+    std::vector<std::vector<double>> pressure_ratios_, temperature_ratios_;
+    tabulated_curve surge_;
+    double reference_temperature_, reference_pressure_;
+    double map_speed(double corrected_speed) const;
+    double interpolate(const std::vector<std::vector<double>>& table, double flow, double speed) const;
 public:
-    fixed_speed_gas_compressor(tabulated_curve ratio, tabulated_curve efficiency);
+    gas_compressor(std::vector<double> mass_rates, std::vector<double> speeds,
+                   std::vector<std::vector<double>> pressure_ratios,
+                   std::vector<std::vector<double>> temperature_ratios,
+                   std::vector<double> surge_mass_rates,
+                   double reference_temperature = 288.0, double reference_pressure = 101300.0);
 
-    std::pair<double, double> flow_interval() const;
+    // Returns pressure and temperature ratios at actual mass rate [kg/s], Pa, K and rpm.
+    std::pair<double, double> characteristic(double mass_rate, double inlet_pressure,
+                                           double inlet_temperature, double speed) const;
 
-    std::pair<double, double> characteristic(double q) const;
-
-    compressor_connection_result solve(double base_flux, double face_density,
-                                      double inlet_pressure, double area, double pressure_weight) const;
+    compressor_connection_result solve(double base_flux, double face_density, double inlet_pressure,
+        double inlet_temperature, double inlet_density, double area, double pressure_weight,
+        double speed, double security_factor = 1.0) const;
 };
 
-// h_is must come from h(p_out, s_in, z) in an EOS, all enthalpies in J/kg.
-compressor_work_result isentropic_compressor_work(
-    double mass_rate, double inlet_h, double outlet_h_is, double efficiency);
+// Polytropic specific work [J/kg], using absolute Pa, kg/m3 and mapped ratios.
+double polytropic_compressor_work(double inlet_pressure, double inlet_density,
+                                 double pressure_ratio, double temperature_ratio);
 
 } // namespace darts_pipe

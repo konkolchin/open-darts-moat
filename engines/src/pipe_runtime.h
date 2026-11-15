@@ -18,7 +18,7 @@ struct pipe_runtime_config {
     int control_property_segment = 0;
     std::vector<int> phase_indices, property_indices, block_ids, connection_ids;
     std::vector<double> distances, transport_distances, inclinations, perturbations;
-    double area = 0, perimeter = 0, constant_ift = 0;
+    double area = 0.0, perimeter = 0.0, constant_ift = 0.0;
     bool enable_profile = true, enable_drift = true;
     bool exclude_control_properties = false, wang_friction = false, numerical_derivatives = false;
     bool thermal = false;
@@ -32,7 +32,7 @@ struct pipe_history {
 
 struct pipe_momentum_source {
     int segment = 0;
-    double target = 0, duration = 0, molar_mass = 0, upstream_momentum = 0;
+    double target = 0.0, duration = 0.0, molar_mass = 0.0, upstream_momentum = 0.0;
     bool upstream = false, injection = true;
 };
 
@@ -49,10 +49,11 @@ struct pipe_prescribed_injection {
 };
 
 struct pipe_compressor_connection {
-    size_t edge;
-    fixed_speed_gas_compressor compressor;
-    operator_set_evaluator_iface* thermodynamics;
-    std::vector<double> molecular_weights, cached_input, cached_values;
+    size_t interface;
+    gas_compressor compressor;
+    double speed, security_factor;
+    operator_set_evaluator_iface* inlet_properties;
+    std::vector<double> cached_input, cached_values;
 };
 
 // The runtime owns candidate, accepted and attempt buffers. Its property backend
@@ -69,6 +70,7 @@ class pipe_runtime {
     std::vector<int> compressor_indices_;
     std::vector<int> pump_indices_;
     std::vector<double> equipment_power_, equipment_power_derivatives_, equipment_pressure_;
+    std::vector<double> compressor_pressure_ratios_, compressor_temperature_ratios_, compressor_surge_volume_rates_;
     std::vector<double> raw_properties_, previous_faces_, current_faces_, segment_derivatives_;
     std::vector<double> profile_, drift_, left_transport_, right_transport_, weight_;
     std::vector<double> velocities_, velocity_derivatives_;
@@ -80,7 +82,7 @@ class pipe_runtime {
     int outflow_boundary_segment_ = -1;
     std::vector<bool> plenum_segments_;
     bool attempt_ready_ = false;
-    double attempt_dt_ = 0, attempt_time_ = 0;
+    double attempt_dt_ = 0.0, attempt_time_ = 0.0;
     size_t accepted_steps_ = 0;
 
     size_t segments() const { return config_.block_ids.size(); }
@@ -130,6 +132,9 @@ public:
     const std::vector<double>& equipment_power() const { return equipment_power_; }
     const std::vector<double>& equipment_power_derivatives() const { return equipment_power_derivatives_; }
     const std::vector<double>& equipment_pressure() const { return equipment_pressure_; }
+    const std::vector<double>& compressor_pressure_ratios() const { return compressor_pressure_ratios_; }
+    const std::vector<double>& compressor_temperature_ratios() const { return compressor_temperature_ratios_; }
+    const std::vector<double>& compressor_surge_volume_rates() const { return compressor_surge_volume_rates_; }
     const std::vector<pipe_pump_connection>& pumps() const { return pumps_; }
     const std::vector<pipe_compressor_connection>& compressors() const { return compressors_; }
     std::vector<size_t> equipment_edges() const;
@@ -157,8 +162,8 @@ public:
 
     void add_pump(int edge, incompressible_liquid_pump pump, double speed);
 
-    void add_compressor(int edge, fixed_speed_gas_compressor compressor,
-                        operator_set_evaluator_iface* thermodynamics, std::vector<double> molecular_weights);
+    void add_compressor(int interface, gas_compressor compressor, double speed,
+                        operator_set_evaluator_iface* inlet_properties, double security_factor = 1.0);
 
     void add_source(int segment, double target, double duration, double molar_mass,
                     bool upstream, double upstream_momentum, bool injection);

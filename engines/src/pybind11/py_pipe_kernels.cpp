@@ -204,22 +204,42 @@ void pybind_pipe_kernels(py::module_& m)
         }), py::arg("head"), py::arg("efficiency"), py::arg("reference_speed"), py::arg("gravity"),
             py::arg("rated_flow") = 0.0, py::arg("interpolation") = "suter")
         .def("evaluate", &incompressible_liquid_pump::evaluate);
-    py::class_<compressor_work_result>(m, "pipe_compressor_work_result")
-        .def_readonly("outlet_enthalpy", &compressor_work_result::outlet_enthalpy)
-        .def_readonly("fluid_power", &compressor_work_result::fluid_power)
-        .def_readonly("enthalpy_derivatives", &compressor_work_result::enthalpy_derivatives)
-        .def_readonly("power_derivatives", &compressor_work_result::power_derivatives);
-    m.def("pipe_isentropic_compressor_work", &isentropic_compressor_work);
+    m.def("pipe_polytropic_compressor_work", &polytropic_compressor_work);
     py::class_<compressor_connection_result>(m, "pipe_compressor_connection_result")
         .def_readonly("mass_flux", &compressor_connection_result::mass_flux)
+        .def_readonly("mass_rate", &compressor_connection_result::mass_rate)
         .def_readonly("volume_rate", &compressor_connection_result::volume_rate)
         .def_readonly("pressure_rise", &compressor_connection_result::pressure_rise)
         .def_readonly("discharge_pressure", &compressor_connection_result::discharge_pressure)
-        .def_readonly("efficiency", &compressor_connection_result::efficiency);
-    py::class_<fixed_speed_gas_compressor>(m, "pipe_fixed_speed_gas_compressor")
-        .def(py::init<tabulated_curve, tabulated_curve>())
-        .def("characteristic", &fixed_speed_gas_compressor::characteristic)
-        .def("solve", &fixed_speed_gas_compressor::solve);
+        .def_readonly("pressure_ratio", &compressor_connection_result::pressure_ratio)
+        .def_readonly("temperature_ratio", &compressor_connection_result::temperature_ratio)
+        .def_readonly("specific_work", &compressor_connection_result::specific_work)
+        .def_readonly("fluid_power", &compressor_connection_result::fluid_power)
+        .def_readonly("surge_volume_rate", &compressor_connection_result::surge_volume_rate);
+    py::class_<gas_compressor>(m, "pipe_gas_compressor")
+        .def(py::init([](py::iterable mass_rates, py::iterable speeds, py::iterable pressure_ratios,
+                        py::iterable temperature_ratios, py::iterable surge_mass_rates,
+                        double reference_temperature, double reference_pressure) {
+            auto values = [](py::iterable input) {
+                std::vector<double> result;
+                for (auto value : input) result.push_back(py::cast<double>(value));
+                return result;
+            };
+            auto table = [&](py::iterable rows) {
+                std::vector<std::vector<double>> result;
+                for (auto row : rows) result.push_back(values(py::reinterpret_borrow<py::iterable>(row)));
+                return result;
+            };
+            return gas_compressor(values(mass_rates), values(speeds), table(pressure_ratios),
+                table(temperature_ratios), values(surge_mass_rates), reference_temperature, reference_pressure);
+        }),
+             py::arg("corrected_mass_rates"), py::arg("corrected_speeds"), py::arg("pressure_ratios"),
+             py::arg("temperature_ratios"), py::arg("surge_mass_rates"),
+             py::arg("reference_temperature") = 288.0, py::arg("reference_pressure") = 101300.0)
+        .def("characteristic", &gas_compressor::characteristic)
+        .def("solve", &gas_compressor::solve, py::arg("base_flux"), py::arg("face_density"), py::arg("inlet_pressure"),
+             py::arg("inlet_temperature"), py::arg("inlet_density"), py::arg("area"),
+             py::arg("pressure_weight"), py::arg("speed"), py::arg("security_factor") = 1.0);
     py::class_<pump_connection_result>(m, "pipe_pump_connection_result")
         .def_readonly("mass_flux", &pump_connection_result::mass_flux)
         .def_readonly("volume_rate", &pump_connection_result::volume_rate)

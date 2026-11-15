@@ -103,23 +103,20 @@ def mixture_network(multiphase=False, compressor=False):
             'JC', ('I1', -1), ('C', 0), 10.0, 0.1, prop_eval_method='OBL'
         )
         if compressor:
-            from darts.pipes.compressor_thermodynamics import CompressorThermodynamics
-            from darts.pipes.equipment import EquipmentCurve, FixedSpeedGasCompressor
+            from darts.pipes.compressor_properties import CompressorInletProperties
+            from darts.pipes.equipment import GasCompressor
 
-            ps = Mixture(CompData(components, setprops=True))
-            ps.set_vl_eos(vl_eos_name='PR', root_order=[EoS.MAX, EoS.MIN])
-            ps.init_pxflash(
-                flash_type=DARTSFlash.FlashType.PSFlash,
-                pxflash_ftol=1e-12,
-                pxflash_ttol=1e-11,
-            )
             link.add_compressor(
                 0,
-                FixedSpeedGasCompressor(
-                    EquipmentCurve([0.0, 1.0], [1.25, 1.0]),
-                    EquipmentCurve([0.0, 1.0], [0.7, 0.8]),
+                GasCompressor(
+                    [0, 1],
+                    [1000, 20000],
+                    [[1.25, 1.25], [1, 1]],
+                    [[1.05, 1.05], [1, 1]],
+                    [0.1, 0.1],
                 ),
-                CompressorThermodynamics(pc, ps.eos['PR'], ps),
+                10000,
+                CompressorInletProperties(pc),
             )
 
     def initial_conditions():

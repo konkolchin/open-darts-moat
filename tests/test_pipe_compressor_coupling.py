@@ -1,5 +1,5 @@
 """
-Synthetic fixed-speed maps and Peng-Robinson compressor coupling checks.
+Corrected-flow/speed maps and Peng-Robinson compressor coupling checks.
 """
 
 import importlib.util
@@ -7,44 +7,132 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from scipy.optimize import brentq
 
 from darts.engines import operator_set_evaluator_iface, value_vector
-from darts.physics.properties.eos_properties import R
-from darts.pipes.compressor_thermodynamics import CompressorThermodynamics
-from darts.pipes.equipment import EquipmentCurve, FixedSpeedGasCompressor
+from darts.pipes.compressor_properties import CompressorInletProperties
+from darts.pipes.equipment import GasCompressor
 
 
-def compressor() -> FixedSpeedGasCompressor:
-    return FixedSpeedGasCompressor(
-        EquipmentCurve([0, 1], [1.5, 1.0]), EquipmentCurve([0, 1], [0.7, 0.8])
+def compressor() -> GasCompressor:
+    return GasCompressor(
+        [0, 1], [1000, 20000], [[1.5, 1.5], [1, 1]], [[1.1, 1.1], [1, 1]], [0.1, 0.1]
     )
 
 
 def test_compressor_implicit_pressure_ratio_characteristic() -> None:
-    result = compressor().solve(100, 10, 5e5, 0.01, 0.1)
-    expected = (100 + 0.1 * 5e5 * 0.5) / (10 / 0.01 + 0.1 * 5e5 * 0.5)
-    np.testing.assert_allclose(result.volume_rate, expected, rtol=1e-14)
+    result = compressor().solve(100, 10, 5e5, 288, 10, 0.01, 0.1, 10000)
+    scale = 5e5 / 101300
+    expected = (100 + 0.1 * 5e5 * 0.5) / (scale / 0.01 + 0.1 * 5e5 * 0.5)
+    np.testing.assert_allclose(result.mass_rate, expected * scale, rtol=1e-14)
     np.testing.assert_allclose(result.mass_flux, 100 + 0.1 * result.pressure_rise)
+    np.testing.assert_allclose(result.mass_rate, 10 * result.volume_rate)
     np.testing.assert_allclose(result.discharge_pressure, 5e5 + result.pressure_rise)
-    np.testing.assert_allclose(result.efficiency, 0.7 + 0.1 * expected)
+    np.testing.assert_allclose(
+        result.fluid_power, result.mass_rate * result.specific_work
+    )
+    np.testing.assert_allclose(result.surge_volume_rate, 0.1 * scale / 10)
+    secured = compressor().solve(100, 10, 5e5, 288, 10, 0.01, 0.1, 10000, 1.2)
+    np.testing.assert_allclose(
+        secured.surge_volume_rate, 1.2 * result.surge_volume_rate
+    )
+    assert secured.mass_rate == result.mass_rate
     for base in [-1e8, 1e8]:
         with pytest.raises(ValueError, match='operating point'):
-            compressor().solve(base, 10, 5e5, 0.01, 0.1)
+            compressor().solve(base, 10, 5e5, 288, 10, 0.01, 0.1, 10000)
 
 
-@pytest.mark.parametrize('ratios', [[0.9, 1], [1, 1.5]])
-def test_invalid_pressure_ratio_curve_is_rejected(ratios) -> None:
-    with pytest.raises(ValueError, match='pressure ratio'):
-        FixedSpeedGasCompressor(
-            EquipmentCurve([0, 1], ratios), EquipmentCurve([0, 1], [0.7, 0.8])
+def test_map_mass_rate_uses_inlet_density_with_face_momentum() -> None:
+    result = compressor().solve(100, 20, 5e5, 288, 10, 0.01, 0.1, 10000)
+    scale = 5e5 / 101300
+    corrected_flow = (100 + 0.1 * 5e5 * 0.5) / (2 * scale / 0.01 + 0.1 * 5e5 * 0.5)
+    np.testing.assert_allclose(result.mass_rate, corrected_flow * scale)
+    np.testing.assert_allclose(result.mass_flux, 100 + 0.1 * result.pressure_rise)
+    np.testing.assert_allclose(result.mass_rate, 10 * 0.01 * result.mass_flux / 20)
+    np.testing.assert_allclose(result.volume_rate, 0.01 * result.mass_flux / 20)
+
+
+def test_bilinear_map_uses_corrected_inlet_conditions() -> None:
+    machine = GasCompressor(
+        [0, 1, 3],
+        [1000, 2000],
+        [[2, 3], [1.8, 2.6], [1, 1.2]],
+        [[1.1, 1.3], [1.05, 1.2], [1, 1]],
+        [0.1, 0.2],
+    )
+    np.testing.assert_allclose(
+        machine.characteristic(0.5, 101300, 288, 1500), [2.35, 1.1625]
+    )
+    # Fourfold temperature and double pressure preserve corrected flow; double speed preserves corrected speed.
+    np.testing.assert_allclose(
+        machine.characteristic(0.5, 202600, 1152, 3000), [2.35, 1.1625]
+    )
+    np.testing.assert_allclose(machine.characteristic(3, 101300, 288, 2000), [1.2, 1])
+    for mass, speed in [(3.01, 1500), (-0.1, 1500), (0.5, 999), (0.5, 0)]:
+        with pytest.raises(ValueError):
+            machine.characteristic(mass, 101300, 288, speed)
+
+
+@pytest.mark.parametrize('temperature', [288.0, 1152.0])
+def test_upper_speed_cap_matches_repeated_highest_curve(temperature) -> None:
+    flows, speeds = [0, 1, 3], [1000, 2000]
+    pressure = [[2, 3], [1.8, 2.6], [1, 1.2]]
+    thermal = [[1.1, 1.3], [1.05, 1.2], [1, 1]]
+    machine = GasCompressor(flows, speeds, pressure, thermal, [0.1, 0.2])
+    repeated = GasCompressor(
+        flows,
+        [*speeds, 10000],
+        [row + [row[-1]] for row in pressure],
+        [row + [row[-1]] for row in thermal],
+        [0.1, 0.2, 0.2],
+    )
+    root_theta = np.sqrt(temperature / 288.0)
+    for corrected_speed in [2000.0, 2001.0, 5000.0, 10000.0]:
+        speed = corrected_speed * root_theta
+        mass = 0.5 * 2 / root_theta
+        np.testing.assert_allclose(
+            machine.characteristic(mass, 202600.0, temperature, speed),
+            machine.characteristic(mass, 202600.0, temperature, 2000.0 * root_theta),
+            rtol=1e-14,
+        )
+        args = (100.0, 20.0, 202600.0, temperature, 10.0, 0.01, 0.001, speed, 1.2)
+        actual, expected = machine.solve(*args), repeated.solve(*args)
+        for field in [
+            'mass_flux',
+            'mass_rate',
+            'volume_rate',
+            'pressure_rise',
+            'discharge_pressure',
+            'pressure_ratio',
+            'temperature_ratio',
+            'specific_work',
+            'fluid_power',
+            'surge_volume_rate',
+        ]:
+            np.testing.assert_allclose(
+                getattr(actual, field), getattr(expected, field), rtol=1e-14
+            )
+    np.testing.assert_allclose(
+        machine.characteristic(0.5, 101300.0, 288.0, 1e6),
+        machine.characteristic(0.5, 101300.0, 288.0, 2000.0),
+    )
+    with pytest.raises(ValueError):
+        machine.solve(
+            100.0, 20.0, 202600.0, temperature, 10.0, 0.01, 0.001, 999.0 * root_theta
+        )
+    with pytest.raises(ValueError):
+        machine.characteristic(
+            6.01 / root_theta, 202600.0, temperature, 5000.0 * root_theta
         )
 
 
+@pytest.mark.parametrize('ratios', [[[0.9, 1], [1, 1]], [[1, 1], [1.5, 1.5]]])
+def test_invalid_pressure_ratio_map_is_rejected(ratios) -> None:
+    with pytest.raises(ValueError, match='ratio'):
+        GasCompressor([0, 1], [1000, 2000], ratios, [[1, 1], [1, 1]], [0.1, 0.1])
+
+
 def gas_model(pressure=5.0, temperature=300.0):
-    from dartsflash.components import CompData
-    from dartsflash.libflash import EoS
-    from dartsflash.mixtures import DARTSFlash, Mixture
+    from dartsflash.mixtures import DARTSFlash
 
     root = Path(__file__).resolve().parents[1]
     path = root / 'models/dfm_well/1ph_1comp_thermal_dfm_well_vs_olga/model.py'
@@ -55,21 +143,14 @@ def gas_model(pressure=5.0, temperature=300.0):
     model.physics.get_flash_ev().init_pxflash(
         flash_type=DARTSFlash.FlashType.PHFlash, pxflash_ftol=1e-12, pxflash_ttol=1e-11
     )
-    ps = Mixture(CompData(['CO2'], setprops=True))
-    ps.set_vl_eos(vl_eos_name='PR', root_order=[EoS.MAX, EoS.MIN])
-    ps.init_pxflash(
-        flash_type=DARTSFlash.FlashType.PSFlash, pxflash_ftol=1e-12, pxflash_ttol=1e-11
-    )
-    backend = CompressorThermodynamics(
-        model.physics.property_containers[0], ps.eos['PR'], ps
-    )
+    backend = CompressorInletProperties(model.physics.property_containers[0])
     original_wells = model.set_wells
 
     def wells():
         original_wells()
         well = model.reservoir.wells[0]
         well.segment_volumes[0] = well.segment_volumes[-1] = 1e4
-        model.wells['I1'].add_compressor(2, compressor(), backend)
+        model.wells['I1'].add_compressor(2, compressor(), 10000, backend)
 
     def initial_conditions():
         physics = model.physics
@@ -96,36 +177,29 @@ def gas_model(pressure=5.0, temperature=300.0):
     return model, pipe, backend
 
 
-def test_pr_isentropic_work_and_global_mass_energy_balance() -> None:
+def test_polytropic_work_and_global_mass_energy_balance() -> None:
     model, pipe, backend = gas_model()
     engine, physics = model.physics.engine, model.physics
     dt = 0.001 / 86400
     model.assemble_dfm_linear_system(dt, 0, 0)
     power = pipe.native.diagnostic('equipment_power')[2]
     dp = pipe.native.diagnostic('equipment_pressure')[2]
-    q = pipe.native.effective_velocities()[2] / 86400 * pipe.geometry.pipe_internal_A
-    ratio, eta = compressor().characteristic(q)
-    np.testing.assert_allclose(dp, 5e5 * (ratio - 1), rtol=1e-10)
-    eos = backend.eos
-    eos.set_root_flag(backend.gas_root)
-    entropy = eos.S(5, 300, [1])
-    discharge = 5 * ratio
-    temperature_is = brentq(
-        lambda t: eos.S(discharge, t, [1]) - entropy, 300, 500, xtol=1e-10
-    )
+    velocity = pipe.native.effective_velocities()[2] / 86400
     backend.property_container.evaluate(
         np.asarray(engine.X).reshape(-1, 2)[model.reservoir.wells[0].well_head_idx + 2]
     )
-    inlet_density = backend.property_container.dens[0]
-    expected = (
-        inlet_density
-        * q
-        * (eos.H(discharge, temperature_is, [1]) - eos.H(5, 300, [1]))
-        * R
-        * 1000
-        / 44.01
-        / eta
+    density = backend.property_container.dens[0]
+    mass_rate = velocity * pipe.geometry.pipe_internal_A * density
+    ratio, tau = compressor().characteristic(mass_rate, 5e5, 300, 10000)
+    np.testing.assert_allclose(dp, 5e5 * (ratio - 1), rtol=1e-10)
+    np.testing.assert_allclose(
+        pipe.native.diagnostic("compressor_pressure_ratios")[2], ratio
     )
+    np.testing.assert_allclose(
+        pipe.native.diagnostic("compressor_temperature_ratios")[2], tau
+    )
+    exponent = np.log(tau) / np.log(ratio)
+    expected = mass_rate * 5e5 / density / exponent * (ratio**exponent - 1)
     np.testing.assert_allclose(power, expected, rtol=2e-6)
     assert power > 0
     np.testing.assert_allclose(
@@ -137,10 +211,22 @@ def test_pr_isentropic_work_and_global_mass_energy_balance() -> None:
 
 
 @pytest.mark.parametrize('differentiation', ['OBL', 'numerical'])
+@pytest.mark.parametrize('speed_factor', [0.75, 1.0, 1.1])
 def test_compressor_work_endpoint_jacobians_match_central_differences(
     differentiation,
+    speed_factor,
 ) -> None:
-    model, pipe, _ = gas_model()
+    model, pipe, backend = gas_model()
+    machine = GasCompressor(
+        [0, 1], [1000, 20000], [[1.2, 1.5], [1, 1]], [[1.05, 1.1], [1, 1]], [0.05, 0.1]
+    )
+    pipe.compressors[0] = (
+        2,
+        machine,
+        speed_factor * 20000 * np.sqrt(300.0 / 288.0),
+        backend,
+        1.0,
+    )
     pipe.diff_method = differentiation
     engine, well = model.physics.engine, model.reservoir.wells[0]
     dt = 0.001 / 86400
@@ -205,30 +291,30 @@ def test_liquid_inlet_is_rejected() -> None:
         pipe.accept_pipe_state()
 
 
-class FailedThermodynamics(operator_set_evaluator_iface):
+class FailedInletProperties(operator_set_evaluator_iface):
     def evaluate(self, state, values):
         return -1
 
 
-class WetThermodynamics(operator_set_evaluator_iface):
+class InvalidInletProperties(operator_set_evaluator_iface):
     def evaluate(self, state, values):
-        np.asarray(values)[:] = [0.0, 1.0, 0.5, 1.0]
+        np.asarray(values)[:] = [300.0, 0.5]
         return 0
 
 
-def test_failed_ps_backend_cannot_produce_an_accepted_candidate() -> None:
+def test_failed_inlet_backend_cannot_produce_an_accepted_candidate() -> None:
     model, pipe, _ = gas_model()
-    pipe.compressors[0] = (2, compressor(), FailedThermodynamics())
-    with pytest.raises(RuntimeError, match='thermodynamic property evaluation failed'):
+    pipe.compressors[0] = (2, compressor(), 10000, FailedInletProperties(), 1.0)
+    with pytest.raises(RuntimeError, match='inlet property evaluation failed'):
         model.assemble_dfm_linear_system(0.001 / 86400, 0, 0)
     with pytest.raises(RuntimeError, match='accept'):
         pipe.accept_pipe_state()
 
 
-def test_wet_isentropic_discharge_is_rejected() -> None:
+def test_invalid_inlet_gas_fraction_is_rejected() -> None:
     model, pipe, _ = gas_model()
-    pipe.compressors[0] = (2, compressor(), WetThermodynamics())
-    with pytest.raises(ValueError, match='isentropic discharge'):
+    pipe.compressors[0] = (2, compressor(), 10000, InvalidInletProperties(), 1.0)
+    with pytest.raises(ValueError, match='single-phase gas'):
         model.assemble_dfm_linear_system(0.001 / 86400, 0, 0)
     with pytest.raises(RuntimeError, match='accept'):
         pipe.accept_pipe_state()
@@ -250,19 +336,16 @@ def test_compressed_gas_transient_converges(tmp_path) -> None:
     assert np.asarray(model.physics.engine.X)[discharge_h] > initial_h
 
 
-def test_unit_pressure_ratio_has_exactly_zero_enthalpy_increment() -> None:
+def test_unit_pressure_and_temperature_ratios_have_zero_work() -> None:
     model, pipe, backend = gas_model()
-    state = np.asarray(model.physics.engine.X).reshape(-1, 2)[0]
-    output = value_vector([0.0] * 4)
-    backend.evaluate(value_vector([*state, state[0]]), output)
-    assert output[0] == output[1]
-    assert output[2] == 1
     pipe.compressors[0] = (
         2,
-        FixedSpeedGasCompressor(
-            EquipmentCurve([0, 1], [1, 1]), EquipmentCurve([0, 1], [0.8, 0.8])
+        GasCompressor(
+            [0, 1], [1000, 20000], [[1, 1], [1, 1]], [[1, 1], [1, 1]], [0.1, 0.1]
         ),
+        10000,
         backend,
+        1.0,
     )
     model.assemble_dfm_linear_system(0.001 / 86400, 0, 0)
     assert pipe.native.diagnostic('equipment_power')[2] == 0

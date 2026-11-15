@@ -29,11 +29,6 @@ the common forward-flow interval for implicit DFM coupling. The zero-flow work
 limit is numerical and does not represent physical shutoff heating.
 Stopped and reverse operation require separate constitutive laws.
 
-isentropic_compressor_work(mass_rate, inlet_h, outlet_h_is, efficiency) takes
-kg/s and J/kg. The caller supplies outlet_h_is from an EOS PS flash at discharge
-pressure and inlet entropy/composition. Result partials are ordered as
-(mass_rate, inlet_h, outlet_h_is, efficiency); chain them with EOS derivatives.
-
 For thermal DFM pipes, Pipe.add_pump(interface, pump, speed) attaches a liquid
 pump before native configuration. The native runtime solves the head curve
 implicitly and deposits shaft work once into the discharge energy equation.
@@ -43,33 +38,41 @@ cavitation, storage and external motor heat require additional models.
 The incompressible approximation must be selected deliberately, especially for
 liquid CO2.
 
-FixedSpeedGasCompressor takes pressure-ratio and isentropic-efficiency curves
-against actual inlet volumetric rate [m3/s] at one specified speed and stated
-inlet-condition domain. It assumes no gas affinity law or corrected-flow law.
-Pressure ratio must be at least one and nonincreasing. Attach it with
-Pipe.add_compressor(interface, compressor, thermodynamics), supplying a matching
-EOS/PS-flash adapter from compressor_thermodynamics. This requires single-phase
-gas at both endpoints and at the isentropic discharge. Native finite differences
-include the implicit operating point and EOS work; choose flash tolerances that
-resolve the configured perturbations and interpolation cell sizes.
+GasCompressor takes corrected mass-flow [kg/s] and speed [rpm] axes, pressure-
+and temperature-ratio tables (rows: flow; columns: speed), and a surge-flow curve.
+Default reference conditions are 288 K and 101300 Pa absolute. Corrected flow
+is mass_rate*sqrt(T/Tref)/(p/pref); corrected speed is rpm/sqrt(T/Tref).
+Maps use bilinear interpolation, holding the highest-speed curve above the
+maximum corrected speed. Lower speeds and out-of-range flows are rejected.
+Actual rpm and corrected flow are unchanged. Pressure ratio must be
+nonincreasing with flow. polytropic_compressor_work(p, rho, ratio_p, ratio_T)
+returns J/kg using Pa and kg/m3, with a continuous isothermal limit.
+Attach with Pipe.add_compressor(interface, compressor, speed, inlet_properties),
+using CompressorInletProperties from compressor_properties. Native code solves
+the mass flow implicitly, adds mass_rate*specific_work once to downstream energy,
+and differentiates the complete connection at the configured endpoint steps.
+There is no extra efficiency divisor or PS flash. Mapped temperature ratio is a
+work input, not an imposed downstream temperature. Single-phase gas is required.
+Surge flow is diagnostic; surge dynamics, recycle, stopped/reverse operation,
+and liquid compression require additional models.
 """
 
 from darts.engines import (
     pipe_equipment_curve as EquipmentCurve,
 )
 from darts.engines import (
-    pipe_fixed_speed_gas_compressor as FixedSpeedGasCompressor,
+    pipe_gas_compressor as GasCompressor,
 )
 from darts.engines import (
     pipe_incompressible_liquid_pump as IncompressibleLiquidPump,
 )
 from darts.engines import (
-    pipe_isentropic_compressor_work as isentropic_compressor_work,
+    pipe_polytropic_compressor_work as polytropic_compressor_work,
 )
 
 __all__ = [
     "EquipmentCurve",
     "IncompressibleLiquidPump",
-    "FixedSpeedGasCompressor",
-    "isentropic_compressor_work",
+    "GasCompressor",
+    "polytropic_compressor_work",
 ]

@@ -25,8 +25,8 @@ configuration and the split assembly lifecycle remain in place. EPM equations
 and assembly are unchanged.
 
 Thermal DFM liquid-pump connections are now implemented, using the explicitly
-incompressible approximation below. Thermal DFM fixed-speed gas compressors
-also couple pressure-ratio curves with EOS/PS-flash work. Equal-area DFM series
+incompressible approximation below. Thermal DFM gas compressors couple corrected
+mass-flow/speed pressure and temperature maps with polytropic fluid work. Equal-area DFM series
 links and finite-volume mixing plenums are implemented. Junction-model
 limitations are described below; DFM GPU execution remains deferred.
 
@@ -130,10 +130,10 @@ not an appropriate universal liquid-CO2 thermodynamic law. The treatment of
 losses dissipated into the fluid must be specified. Motor heat is a separate
 optional source, particularly for an ESP versus a surface motor.
 
-Real-gas compressor: `p_out = ratio * p_in`,
-`h_out = h_in + (h(p_out, s_in, z) - h_in) / eta_is`, and
-`power_fluid = mass_rate * (h_out - h_in)`. Use real-fluid entropy and PS flash
-with consistent mass/molar units. Ideal-gas power must not substitute silently.
+Gas compressor: `delta_p = p_in * (Pi - 1)`, with `Pi` and temperature ratio
+`Tau` from corrected mass-flow/speed maps. Polytropic work follows the mapped
+pressure/temperature relation and uses the configured inlet gas density; see
+[gas-compressor map connections](#gas-compressor-map-connections).
 
 Flow-dependent characteristics require an implicit operating-point solve or an
 additional connection unknown. If momentum is `F(q, x) = 0`, derivatives must
@@ -171,15 +171,14 @@ not defaults and do not represent water/CO2 field performance.
 - `engines/src/pipe_equipment.h`, `darts/pipes/equipment.py`: configurable
   piecewise-linear characteristics with explicit domain checks, an explicitly
   incompressible liquid-pump model with head/efficiency affinity scaling and
-  work, and the EOS-independent isentropic compressor work relation. Pump
-  partials include flow, density and speed; compressor partials include inlet
-  and isentropic outlet enthalpy, mass rate and efficiency. The caller must
-  chain the latter with EOS derivatives. These are standalone evaluators, not
-  attached simulation equipment. Pump losses represented by efficiency enter
+  work, and a polytropic compressor work relation. Pump partials include flow,
+  density and speed; compressor connection derivatives include inlet properties
+  and the implicit map operating point. Equipment attachment and source assembly
+  are described in the continuation sections. Pump losses represented by efficiency enter
   the fluid; external motor heat is not implicit. Stopped/reverse machine
   operation has no default law.
 - `tests/test_pipe_equipment.py`: synthetic water-pump operating point, affinity
-  laws, zero-flow finite work limit, compressor work and numerical partials.
+  laws, zero-flow finite work limit, and polytropic compressor work limits.
 
 The velocity quotient is algebraically regrouped, so roundoff-level differences
 are possible. Phase absence and lagged-coefficient conventions are preserved.
@@ -472,102 +471,125 @@ iteration counts. See `build/pipe_pumpfull_comparison.json`. The U-shaped test
 remained capped at 600 seconds. No EPM assembly changes or tests were needed
 for this DFM-only continuation.
 
-## Continuation: fixed-speed gas-compressor connections
+## Gas-compressor map connections
 
-`Pipe.add_compressor(interface, characteristic, thermodynamics)` attaches a
-fixed-speed compressor before native configuration. Its explicit characteristic
-uses actual inlet volumetric flow [m3/s], pressure ratio (at least one), and
-isentropic efficiency (in (0, 1]). Pressure ratio must be nonincreasing over the
-common forward-flow curve domain so the local operating point is unique.
-These are conditional curves for a specified speed and inlet-condition domain;
-no corrected-flow correlation or liquid-pump affinity scaling is imposed on gas.
-No production map or default curve is supplied.
+`Pipe.add_compressor(interface, compressor, speed, inlet_properties, security_factor=1)`
+attaches a gas compressor at a prescribed positive speed [rpm]. `GasCompressor`
+uses rectangular pressure-ratio and temperature-ratio tables indexed by corrected
+mass flow and corrected speed. Table rows correspond to mass flow; columns to
+speed. Axes may be nonuniform. Reference conditions are exactly 288 K and
+101300 Pa absolute:
 
-C++ solves `J = J_base + b * p_in * (ratio(Q) - 1)` with
-`Q = area * J / rho_face` and `b = weight / distance`. The constitutive
-discharge pressure is `p_is = p_in * ratio(Q)`, immediately after the localized
-machine; the connection's remaining gravity, friction and momentum terms still
-appear in the pressure balance to the downstream segment. Work is
-`W = rho_in * Q * (h(p_is, s_in, z) - h_in) / eta_is`, with specific enthalpy
-in J/kg. Engine upwind density and connection velocity define the same inlet
-mass rate. A single discharge energy source and its endpoint Jacobian blocks
-use the same native assembly as pump work; no extra mass source or enthalpy-jump
-flux is added.
-
-`CompressorThermodynamics` adapts the configured PropertyContainer and a
-separately configured matching DARTS-flash PS flash. It exposes inlet/isentropic
-enthalpies and gas mole fraction, plus inlet mole fractions, through the
-standard evaluator API. EOS objects returning H/R and S/R are converted using
-the same R as the pipe property evaluators. C++ converts J/mol to J/kg with the
-configured molecular weights and computes efficiency and shaft work. At unit
-pressure ratio, identical-state enthalpy is reused exactly. Both pipe endpoints
-and the isentropic discharge must remain single-phase gas. Failed flash,
-nonfinite results, invalid composition or wet isentropic discharge are errors.
-The caller must configure consistent EOS parameters, phase ordering and fluid
-properties; component names/order and EOS ownership by the PS flash are checked.
-
-Compressor connections use native forward finite differences of the full
-connection, including implicit pressure ratio, inlet-density mass flow, entropy,
-PS-flash enthalpy and efficiency. This overrides the Pipe OBL derivative choice
-only on those connections; ordinary pipe/pump connections retain their selected
-derivative method. Only the compressor endpoint states are perturbed unless
-whole-pipe numerical differentiation is explicitly selected.
-Pressure/composition/thermal perturbations remain explicitly configurable.
-Accepted history and attempt closures stay fixed during differentiation.
-Repeated identical EOS inputs are cached during evaluation, reducing PS-flash
-calls for perturbations of unrelated segments. Reconfigure/reset after changing
-fluid-model data; cache/history does not track mutable backend configuration.
-This numerical derivative path is more expensive than the analytic pump path.
-
-Configuration sketch, with user-supplied matching PS-flash and curve data:
-
-```python
-from darts.pipes.equipment import EquipmentCurve, FixedSpeedGasCompressor
-from darts.pipes.compressor_thermodynamics import CompressorThermodynamics
-
-characteristic = FixedSpeedGasCompressor(
-    EquipmentCurve(inlet_flow_m3_per_s, pressure_ratio),
-    EquipmentCurve(inlet_flow_m3_per_s, isentropic_efficiency),
-)
-thermodynamics = CompressorThermodynamics(
-    pipe.physics.property_containers[0], ps_flash.eos[gas_eos_name], ps_flash,
-)
-pipe.add_compressor(interface=2, compressor=characteristic,
-                    thermodynamics=thermodynamics)
+```text
+theta = T_in / 288
+delta = p_in / 101300
+corrected_mass_rate = mass_rate * sqrt(theta) / delta
+corrected_speed = speed / sqrt(theta)
+lookup_speed = min(corrected_speed, highest_map_speed)
 ```
 
-Flash tolerances must resolve both interpolation cells and differentiation
-perturbations. The initial synthetic PH transient fixture was singular even
-without a compressor: its default PH-flash tolerance produced zero thermal
-operator derivatives near the 300 K flash starting point. Tightening PH and PS
-flash tolerances in that fixture resolved the issue. Existing example flash
-settings and physical equations were not changed.
+The formulation follows the OLGA 2022.1 compressor model description and
+compressor-data-file help supplied for this benchmark: reduced-coordinate
+pressure/temperature maps, linear interpolation, and polytropic compression work.
+DARTS uses bilinear interpolation within the rectangular map. Above the highest
+corrected-speed curve, pressure ratio, temperature ratio and surge mass flow
+are held at that curve using the same capped lookup coordinate in the momentum
+solve and diagnostics. Actual rpm and corrected mass flow are unchanged; this
+lookup policy does not establish physical validity above the supplied speeds.
+Speeds below the lowest curve and mass flows outside the map are rejected.
+The inlet state is the upstream cell's static absolute pressure and temperature.
+Manufacturer maps must use compatible inlet conventions and composition; the coordinate
+transform alone does not establish validity for a different gas composition.
 
-Eleven focused compressor checks passed, bringing the final installed-extension
-pipe test total to 72. They cover an analytical ratio-curve operating point, rejected
-maps/domains, real Peng-Robinson CO2 work against an independent entropy root,
-global component/energy conservation, both endpoint work Jacobians against
-central differences, liquid-state rejection, failed-backend acceptance
-protection, wet-PS-discharge rejection, exact unit-ratio enthalpy/work and a
-warming gas transient. Both selected derivative modes are checked, including
-preserved ordinary-connection derivatives. CMake build/install and Python lint
-checks passed in the validation environment. The transient
-completed 8 accepted steps and 8 Newton/linear iterations with no rejected steps.
-These synthetic checks do not validate field performance, surge/choke limits,
-wet compression, variable-speed maps, reverse/stopped operation or GPU execution.
-Coupled transient verification is single-component CO2; multicomponent EOS
-compressor runs have not yet been verified.
+C++ eliminates the compressor mass rate from the local momentum relation:
 
-All five no-equipment DFM examples passed original-baseline final-state,
-saved-well-history and timestamp comparisons at `rtol=1e-10, atol=1e-10`, with
-identical accepted/rejected steps and Newton/linear iteration counts. The
-U-shaped case was capped at 600 seconds. Results are recorded in
-`build/pipe_compressorfull_comparison.json`.
+```text
+velocity = J / rho_face
+mass_rate = rho_in * area * velocity
+J = J_base + (weight / distance) * dp_compressor
+dp_compressor = p_in * (pressure_ratio - 1)
+```
 
-The numerical root, work, derivative and assembly loops are C++. The direct
-thermodynamic adapter still crosses Python to the existing PropertyContainer
-and compiled EOS/flash bindings; this is not a wholly native thermodynamic
-backend or a GPU device path.
+The map and work use the inlet mass rate transported by the engine's upwind
+flux; face density converts that rate to the momentum mass flux `J`.
+Pressure ratio must be at least one and nonincreasing with flow, making the
+scalar solve monotone. Flow extrapolation, reverse flow, and stopped operation
+are rejected. The compressor's pressure ratio is a localized machine relation;
+the adjacent-cell pressure ratio also reflects the represented piping's
+friction, gravity and transient momentum. They are separate validation quantities.
+
+With `Pi` and `Tau` denoting the mapped pressure and temperature ratios, the
+polytropic specific work and fluid power are:
+
+```text
+alpha = log(Tau) / log(Pi)
+w = (p_in / rho_in) * (Pi**alpha - 1) / alpha
+fluid_power = mass_rate * w
+```
+
+The implementation evaluates the equivalent stable expression
+`w = (p_in/rho_in) * log(Pi) * expm1(log(Tau))/log(Tau)` with its continuous
+isothermal limit at `Tau=1`. `Pi=Tau=1` gives zero work. Padded map entries with
+`Pi=1, Tau>1` are accepted as input data but rejected as work states. There is
+no extra efficiency divisor. Pressure is in Pa, density in kg/m3, work in J/kg,
+and fluid power in W. This power is the modeled energy supplied to the fluid;
+electrical and external motor losses are outside this model.
+
+`CompressorInletProperties` exposes temperature and gas mole fraction from the
+pipe's configured property container through the existing evaluator interface.
+PT and PH states are supported without an independent PS flash. Both endpoints
+must be single-phase gas. C++ deposits fluid power exactly once into downstream
+energy, using the same source assembly as pump work. No mass source is added.
+The mapped outlet temperature is diagnostic; the actual downstream temperature
+comes from the energy balance and fluid properties.
+
+Native endpoint finite differences include map interpolation, corrected
+coordinates, inlet density, implicit mass flow, and work. Ordinary connections
+retain their selected differentiation method. Accepted history and attempt
+closures remain fixed during differentiation. Property/flash tolerances must
+resolve the configured perturbations and interpolation cells. Reconfigure/reset
+after changing fluid-model data because cached properties do not track mutations.
+
+The reduced surge-flow curve is linearly interpolated at the capped lookup
+speed and converted to inlet volume flow. `security_factor` (at least one) is applied once
+to this diagnostic, consistent with the documented anti-surge set point.
+This is not a surge controller or a post-surge model. Below-surge operating
+points remain evaluable within the supplied map but are not validated stable
+operating conditions. Recycle, cooling, motor dynamics, wet compression (compression with liquid
+in the gaseous phase) and GPU execution are outside this implementation.
+
+Configuration with an OLGA-format `.cmp` file:
+
+```python
+from darts.pipes.compressor_map import read_compressor_maps
+from darts.pipes.compressor_properties import CompressorInletProperties
+
+compressor = read_compressor_maps("Compressor.cmp")["CMPR-1"]
+inlet = CompressorInletProperties(pipe.physics.property_containers[0])
+pipe.add_compressor(interface=2, compressor=compressor, speed=10000,
+                    inlet_properties=inlet, security_factor=1.2)
+```
+
+Native diagnostics `compressor_pressure_ratios`, `compressor_temperature_ratios`
+and `compressor_surge_volume_rates` expose the mapped ratios and secured inlet
+surge volume rates [m3/s], with zero entries at other connections.
+`equipment_pressure` and `equipment_power` report the applied rise [Pa] and
+fluid energy rate [W]. Diagnostics are restored to the unperturbed candidate
+after Jacobian evaluation.
+
+Focused tests cover corrected coordinates, bilinear interpolation and endpoints,
+map rejection, implicit momentum, stable work limits, failed-property acceptance
+protection, component/energy conservation, endpoint Jacobians and a short PH
+transient. The rebuilt installed extension passes all 169 pipe tests, including
+39 compressor/equipment/mixture checks. The supplied compressor-data file also
+imports successfully and reproduces its checked map point (pressure ratio 2.30,
+temperature ratio 1.267). The complete transient OLGA benchmark remains a separate
+validation step.
+
+The constructor converts Python sequences and NumPy arrays to native map storage
+in the pybind11 binding; the Python equipment module directly exports the native
+class. Installed-extension checks confirm that export and exercise constructor
+inputs supplied as lists, tuples and NumPy arrays.
 
 ## Continuation: DFM series links and finite-volume mixing plenums
 
@@ -656,11 +678,12 @@ inlets and one outlet at a shared plenum: CO2/N2 gas mixing, C1/nC4 two-phase
 mixing, and a gas compressor on the outlet link. Each case checks separate
 component and total energy residual sums, independently reconstructed upwind
 plenum fluxes, and five consecutive converged timesteps with synchronized
-accepted histories. Compressor energy includes shaft work exactly once.
-These fixtures use Peng-Robinson thermodynamics, synthetic constant transport
-properties and a synthetic compressor curve; they are numerical verification,
-not equipment calibration. All 89 focused tests pass in the installed
-validation build; no additional native build was needed. Field-scale networks,
+accepted histories. The calculated compressor power is added exactly once to
+the downstream fluid-energy equation.  These fixtures use Peng-Robinson
+thermodynamics, synthetic constant transport properties and a synthetic
+compressor map; they are numerical verification, not equipment calibration.
+The network checks passed with the earlier validation build; compressor cases
+require rerunning with the map formulation described above. Field-scale networks,
 long-duration mixture behavior and mixture-specific equipment derivative
 benchmarks remain unverified. The equal-area rule for direct series
 connections is a discretization limitation, not a mass-conservation requirement.
@@ -776,7 +799,7 @@ variable; its adapter does not evaluate phase enthalpies.
 
 This does not replace configured fluid models, introduce interpolation, or
 remove all Python property/flash callbacks. Generic PropertyContainer and the
-compressor EOS/PS-flash adapter still coordinate evaluators in Python. The
+compressor inlet-property adapter still coordinate evaluators in Python. The
 global PropertyContainer.compute_total_enthalpy implementation is unchanged.
 
 After rebuilding and installing the extension in the validation environment, all 135 focused
