@@ -10,6 +10,7 @@
 
 #include "engine_super_cpu.hpp"
 #include "ihu_flux.hpp"
+#include "component_flux.hpp"
 #include <stdexcept>
 #include "conn_mesh.h"
 #include "engine_super_adjoint.hpp"
@@ -99,8 +100,14 @@ template <uint8_t NC, uint8_t NP, bool THERMAL>
 int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::vector<value_t>& X, csr_matrix_base* jacobian, std::vector<value_t>& RHS)
 {
     const bool use_ihu = flux_scheme == "ihu";
-    if (flux_scheme != "ppu" && !use_ihu)
-        throw std::invalid_argument("flux_scheme must be 'ppu' or 'ihu'");
+    const int chu_mode = flux_scheme == "chu_t" ? CHU_TOTAL : flux_scheme == "chu_v" ? CHU_VISCOUS : -1;
+    if (flux_scheme != "ppu" && !use_ihu && chu_mode < 0)
+        throw std::invalid_argument("flux_scheme must be 'ppu', 'ihu', 'chu_t' or 'chu_v'");
+    if (chu_mode >= 0 && (mesh->has_dfm_well || opt_history_matching))
+        throw std::invalid_argument("Component hybrid upwinding does not support DFM wells or adjoints");
+    if (chu_mode >= 0 && (!std::isfinite(chu_smoothing) || chu_smoothing < 0
+        || !std::isfinite(ihu_reference_density) || ihu_reference_density <= 0))
+        throw std::invalid_argument("Component hybrid upwinding requires finite nonnegative smoothing and positive reference density");
     if (use_ihu && (NP != 2 || mesh->has_dfm_well || opt_history_matching))
         throw std::invalid_argument("IHU supports two-phase flow without DFM wells or adjoints");
     if (use_ihu && (!std::isfinite(ihu_smoothing) || ihu_smoothing < 0
@@ -218,6 +225,8 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
         grad_energy_seen |= energy_act;
     }
     const bool grad_mass_active = grad_mass_seen, grad_energy_active = grad_energy_seen;
+
+    const int chu_mode = flux_scheme == "chu_t" ? CHU_TOTAL : flux_scheme == "chu_v" ? CHU_VISCOUS : -1;
 
     // IHU fluxes once per face, positive from the smaller block index; the connection loop takes them with the sign of
     // its direction
@@ -407,6 +416,46 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
             // the entry pressure condition of their different capillary pressure curves: the separate gravity and
             // capillary donors of IHU let buoyancy drive the non-wetting phase into a cell it cannot enter.
             bool ppu_connection = true;
+            // Component hybrid upwinding (component_flux.hpp) on the connections that IHU takes: between reservoir
+            // cells of one property region
+            if (chu_mode >= 0 && i < n_res_blocks && j < n_res_blocks && !DFM_conn && op_num[i] == op_num[j])
+            {
+                ppu_connection = false;
+                value_t flux[NP][NE], der_i[NE][N_VARS], der_j[NE][N_VARS], volume_flux[NP];
+                component_face_flux<engine_super_cpu<NC, NP, THERMAL>, GRAV_DENS>(
+                    &op_vals_arr[i * N_OPS], &op_vals_arr[j * N_OPS], &op_ders_arr[i * N_OPS * N_VARS],
+                    &op_ders_arr[j * N_OPS * N_VARS], X[i * N_VARS + P_VAR], X[j * N_VARS + P_VAR], tran[conn_idx],
+                    grav_coef[conn_idx], cell_spe[i], cell_spe[j], chu_mode, chu_smoothing, ihu_reference_density, flux, der_i, der_j,
+                    volume_flux);
+                for (uint8_t p = 0; p < NP; ++p)
+                {
+                    phase_fluxes[p] = trans_mult * volume_flux[p];
+                    if (enabled_flux_output)
+                    {
+                        for (uint8_t c = 0; c < NC; ++c)
+                            cur_darcy_fluxes[p * NC + c] = trans_mult * flux[p][c];
+                        if constexpr (THERMAL)
+                            cur_heat_darcy_advection_fluxes[p] = trans_mult * flux[p][NE - 1];
+                    }
+                }
+                for (uint8_t c = 0; c < NE; ++c)
+                {
+                    value_t flux_sum = 0;
+                    for (uint8_t p = 0; p < NP; ++p)
+                        flux_sum += flux[p][c];
+                    if (c < NC)
+                    {
+                        CFL_out[c] += dt * std::max(trans_mult * flux_sum, value_t(0));
+                        CFL_in[c] -= dt * std::min(trans_mult * flux_sum, value_t(0));
+                    }
+                    RHS[i * N_VARS + c] += dt * trans_mult * flux_sum;
+                    for (uint8_t v = 0; v < N_VARS; ++v)
+                    {
+                        Jac[diag_idx + c * N_VARS + v] += dt * (trans_mult * der_i[c][v] + trans_mult_der_i[v] * flux_sum);
+                        Jac[jac_idx + c * N_VARS + v] += dt * (trans_mult * der_j[c][v] + trans_mult_der_j[v] * flux_sum);
+                    }
+                }
+            }
             if constexpr (IHU)
             {
                 if (ihu_conn_face[conn_idx] >= 0)

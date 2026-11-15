@@ -96,10 +96,12 @@ public:
   uint8_t get_z_var_idx() const override { return Z_VAR; };
 
   // IHU (ihu_flux.hpp) affects connections between reservoir cells of one property region; connections between
-  // regions and well connections retain PPU.
+  // regions and well connections retain PPU. 'chu_t' / 'chu_v': component hybrid upwinding (component_flux.hpp) on the
+  // same connections, any number of phases.
   std::string flux_scheme = "ppu";
   value_t ihu_smoothing = 2.0;
   value_t ihu_reference_density = 1000.0; // kg/m3; fixed normalization, not a gravity density
+  value_t chu_smoothing = 0.0;            // gamma of the 'chu_t' / 'chu_v' weights (0: mean of the two cells)
 
   // A gradient (chi) operator has been seen in a mass row / in the energy row of some reservoir block: the
   // diffusion / conduction block of the assembly is only skipped for rows that never had one (exact zeros).

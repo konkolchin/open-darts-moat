@@ -31,6 +31,7 @@ struct engine_super_exposer
         .def_readwrite("flux_scheme", &engine_super_cpu<NC, NP, THERMAL>::flux_scheme) \
         .def_readwrite("ihu_smoothing", &engine_super_cpu<NC, NP, THERMAL>::ihu_smoothing) \
         .def_readwrite("ihu_reference_density", &engine_super_cpu<NC, NP, THERMAL>::ihu_reference_density) \
+        .def_readwrite("chu_smoothing", &engine_super_cpu<NC, NP, THERMAL>::chu_smoothing) \
         .def("init", (int (engine_super_cpu<NC, NP, THERMAL>::*)(conn_mesh*, std::vector<ms_well*> &, std::vector<operator_set_gradient_evaluator_iface*> &, operator_set_gradient_evaluator_iface*, sim_params*, timer_node*)) & engine_super_cpu<NC, NP, THERMAL>::init, "Initialize simulator by mesh, tables and wells", py::keep_alive<1, 6>());
 	}
 };
@@ -52,6 +53,52 @@ void pybind_engine_super_cpu(py::module &m)
       ihu_face_flux<E, sim_params::GRAV_DENSITY_MEAN>(oi.data(), oj.data(), di.data(), dj.data(), pi, pj, tran,
                                                        gravity, 0.0, 0.0, gamma, reference_density, flux, deri, derj,
                                                        phase_flux);
+      py::array_t<value_t> f({2, 3}), a({3, 3}), b({3, 3});
+      py::array_t<value_t> q(std::vector<py::ssize_t>{2}, std::vector<py::ssize_t>{sizeof(value_t)});
+      std::memcpy(f.mutable_data(), flux, sizeof(flux));
+      std::memcpy(a.mutable_data(), deri, sizeof(deri));
+      std::memcpy(b.mutable_data(), derj, sizeof(derj));
+      std::copy(phase_flux, phase_flux + 2, q.mutable_data());
+      return py::make_tuple(f, a, b, q);
+  });
+  // component hybrid upwinding flux of one face (component_flux.hpp) for tests: 3 components, 2 phases,
+  // isothermal; mode: 0 'chu_t', 1 'chu_v'
+  m.def("_evaluate_component_face", [](py::array_t<value_t, py::array::c_style | py::array::forcecast> oi,
+                                     py::array_t<value_t, py::array::c_style | py::array::forcecast> oj,
+                                     py::array_t<value_t, py::array::c_style | py::array::forcecast> di,
+                                     py::array_t<value_t, py::array::c_style | py::array::forcecast> dj,
+                                     value_t pi, value_t pj, value_t tran, value_t gravity, int mode, value_t gamma) {
+      using E = engine_super_cpu<3, 2, false>;
+      if (oi.size() != E::N_OPS || oj.size() != E::N_OPS
+          || di.size() != E::N_OPS * E::N_VARS || dj.size() != E::N_OPS * E::N_VARS)
+          throw std::invalid_argument("Expected three-component, two-phase super-engine operators and derivatives");
+      value_t flux[2][3], deri[3][3], derj[3][3], phase_flux[2];
+      component_face_flux<E, sim_params::GRAV_DENSITY_MEAN>(oi.data(), oj.data(), di.data(), dj.data(), pi, pj, tran,
+                                                             gravity, 0.0, 0.0, mode, gamma, 1000.0, flux, deri, derj,
+                                                             phase_flux);
+      py::array_t<value_t> f({2, 3}), a({3, 3}), b({3, 3});
+      py::array_t<value_t> q(std::vector<py::ssize_t>{2}, std::vector<py::ssize_t>{sizeof(value_t)});
+      std::memcpy(f.mutable_data(), flux, sizeof(flux));
+      std::memcpy(a.mutable_data(), deri, sizeof(deri));
+      std::memcpy(b.mutable_data(), derj, sizeof(derj));
+      std::copy(phase_flux, phase_flux + 2, q.mutable_data());
+      return py::make_tuple(f, a, b, q);
+  });
+  // the same for the thermal engine: 2 components and the energy row, 2 phases; spe: potential energy factors
+  m.def("_evaluate_component_face_thermal", [](py::array_t<value_t, py::array::c_style | py::array::forcecast> oi,
+                                             py::array_t<value_t, py::array::c_style | py::array::forcecast> oj,
+                                             py::array_t<value_t, py::array::c_style | py::array::forcecast> di,
+                                             py::array_t<value_t, py::array::c_style | py::array::forcecast> dj,
+                                             value_t pi, value_t pj, value_t tran, value_t gravity, int mode, value_t gamma,
+                                             value_t spe_i, value_t spe_j) {
+      using E = engine_super_cpu<2, 2, true>;
+      if (oi.size() != E::N_OPS || oj.size() != E::N_OPS
+          || di.size() != E::N_OPS * E::N_VARS || dj.size() != E::N_OPS * E::N_VARS)
+          throw std::invalid_argument("Expected two-component, two-phase thermal super-engine operators and derivatives");
+      value_t flux[2][3], deri[3][3], derj[3][3], phase_flux[2];
+      component_face_flux<E, sim_params::GRAV_DENSITY_MEAN>(oi.data(), oj.data(), di.data(), dj.data(), pi, pj, tran,
+                                                             gravity, spe_i, spe_j, mode, gamma, 1000.0, flux, deri, derj,
+                                                             phase_flux);
       py::array_t<value_t> f({2, 3}), a({3, 3}), b({3, 3});
       py::array_t<value_t> q(std::vector<py::ssize_t>{2}, std::vector<py::ssize_t>{sizeof(value_t)});
       std::memcpy(f.mutable_data(), flux, sizeof(flux));
