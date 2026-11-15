@@ -241,8 +241,8 @@ def damage_zone_maximum():
 
 
 # Batch helpers are private so set_case.discover_cases only registers case builders.
-_LHS_CSV = Path(__file__).resolve().parents[1] / 'lhs_samples/lhs_parameter_samples.csv'
-_LHS_OUTPUT = Path(__file__).resolve().parents[1] / 'results/single_phase_doublet_damage_zone_thm_nonuniform'
+_LHS_CSV = Path(__file__).resolve().parents[1] / 'lhs_samples/lhs_parameter_samples_repaired.csv'
+_LHS_OUTPUT = Path(__file__).resolve().parents[1] / 'results/damage_zone_thm_nonuniform'
 _MATERIALS = ('res', 'sh', 'dz', 'fc')
 _SCALAR_COLUMNS = {
     'fault_dip_degrees': 'fault_dip',
@@ -331,6 +331,7 @@ class _Realization:
         reservoir.create_vtk_wells = lambda *args, **kwargs: None
 
     def _record_fault(self, reservoir, step, engine, time_days):
+        from check_equil import stress_traction
         from fault import SERIES_COLUMNS, fault_stability
 
         # Refresh fault forces at every report step, independently of VTU output.
@@ -340,16 +341,27 @@ class _Realization:
             reservoir._setup_fault_mapping(str(mesh.with_name(mesh.stem + '_fault' + mesh.suffix)))
         if not reservoir._fault_ok:
             raise RuntimeError('Cannot map fault faces for the slip time series')
-        force = np.zeros((reservoir._fault_conn.size, 3))
-        for name in ('hooke_forces', 'biot_forces', 'thermal_forces'):
-            values = np.asarray(getattr(engine, name))
-            if values.size:
-                force += values.reshape(-1, 3)[reservoir._fault_conn]
+        traction_engine = reservoir._fault_scale * reservoir._engine_forces(engine)[reservoir._fault_conn]
         state = np.asarray(engine.X)
         pressure_index = reservoir.cell_property.index('pressure')
-        pressure = state[reservoir.n_vars * reservoir._fault_cells + pressure_index].mean(axis=1)
+        pressure = (state[reservoir.n_vars * reservoir._fault_cells + pressure_index]
+                    * reservoir._fault_weights).sum(axis=1)
+        normals = reservoir._fault['normals']
+        if reservoir.k0_mode():
+            if step == 0:
+                z = reservoir._fault['centers'][:, 2]
+                cells = reservoir._fault_cells
+                sigma = 0.5 * (
+                    reservoir.geostatic_stress(z, pressure, tags=reservoir.tags[cells[:, 0]])
+                    + reservoir.geostatic_stress(z, pressure, tags=reservoir.tags[cells[:, 1]]))
+                self._traction_geo0 = stress_traction(sigma, normals)
+                self._traction_reference = (reservoir._fault_scale
+                                            * reservoir._k0_force_ref[reservoir._fault_conn])
+            traction = self._traction_geo0 + traction_engine - self._traction_reference
+        else:
+            traction = traction_engine
         fields = fault_stability(
-            reservoir._fault_scale * force, reservoir._fault['normals'], pressure,
+            traction, normals, pressure,
             friction=self.idata.rock.friction, cohesion=self.idata.rock.cohesion)
         fsp = fields['FSP']
         if self.fsp0 is None:
