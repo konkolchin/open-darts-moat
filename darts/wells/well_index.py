@@ -33,8 +33,9 @@ class WIOptions:
         axis (OPM); False: Kh only (ResInsight).
     :param darcy: Darcy constant of the CF units.
     :param fracture_cf: None: the projection CF of fracture pieces; a value: the CF of
-        a fracture record, shared among its completion groups by length, each share
-        times its group's multiplier.
+        a fracture contact (a record, or a fracture visit of a DFM 'per_segment' well,
+        whose records are per CV), shared by length among its records and completion
+        groups, each share times its group's multiplier.
     """
 
     method: str = "projection"
@@ -57,8 +58,8 @@ def projection_cf(
     local axis d, combined in quadrature. Kh_d = sqrt(det K_t,d)·L_d for the transverse
     block K_t,d of k (the axes other than d; NTG multiplies Kh_3); r0_d is Peaceman's
     radius on the diagonal of K_t,d, exact when K_t,d is diagonal, raised to 1.1 rw
-    where it is smaller. An axis whose K_t,d is not positive definite (zero
-    permeability) has CF_d = 0. Multipliers are not applied.
+    where it is smaller. An axis whose K_t,d is singular (zero permeability) has CF_d =
+    0. Multipliers are not applied.
 
     :param L: (n, 3) lengths of the group's pieces along the cell axes [m]
         (projection_lengths).
@@ -71,10 +72,18 @@ def projection_cf(
     :return: cf (n,), Kh = |(Kh_1, Kh_2, Kh_3)| (n,) [mD·m], r0 (n, 3) [m] (NaN on
         axes without permeability) and n_clamped (n,), the number of radii raised on
         axes with length.
-    :raises ValueError: if ln(r0_d/rw) + skin <= 0 on an axis with permeability and
-        length.
+    :raises ValueError: if a tensor k is not finite, symmetric and positive
+        semidefinite (to round-off), or ln(r0_d/rw) + skin <= 0 on an axis with
+        permeability and length.
     """
     L, D, k = np.atleast_2d(L), np.atleast_2d(D), np.reshape(k, (-1, 3, 3))
+    fin = np.isfinite(k).all(axis=(1, 2))
+    kf = np.where(fin[:, None, None], k, 0.0)
+    tol = 1e-12 * np.abs(kf).max(axis=(1, 2))  # the round-off of R K Rᵀ
+    sym = np.abs(kf - kf.transpose(0, 2, 1)).max(axis=(1, 2)) <= tol
+    ok = fin & sym & (np.linalg.eigvalsh(kf)[:, 0] >= -tol)
+    what = "k is not finite, symmetric and positive semidefinite"
+    _check(ok, labels, what, k=k.reshape(-1, 9))
     n = len(L)
     rw, skin, ntg = (np.broadcast_to(np.asarray(v, float), n) for v in (rw, skin, ntg))
     kd, ones = np.diagonal(k, axis1=1, axis2=2), np.ones((n, 2))
@@ -99,7 +108,10 @@ def projection_lengths(dP, k):
     where k has off-diagonal entries by s = sqrt(ΔPᵀ adj(k) ΔP / Σ_d adj(k)_dd ΔP_d²).
     The axis terms Kh_d = sqrt(adj(k)_dd)·L_d then combine to Kh = sqrt(ΔPᵀ adj(k) ΔP)
     = |ΔP|·sqrt(det k tᵀk⁻¹t), the continuum value in any cell frame; without s they
-    would omit the off-diagonal cofactors of k.
+    would omit the off-diagonal cofactors of k. A completion group sums the lengths of
+    its pieces p (the sum rule), so its Kh is frame-invariant only where they are
+    collinear; for a bent group it depends on the cell frame, also for isotropic k,
+    within sqrt(Σ Kh_p²) <= Kh <= Σ Kh_p.
 
     :param dP: (n, 3) pieces in the cell frame [m].
     :param k: (n, 3, 3) permeability tensors in the cell frame [mD].

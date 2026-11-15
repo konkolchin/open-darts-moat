@@ -185,10 +185,10 @@ class _View:
 
         :param ids: Source cell ids (the intervals' cell, >= 0).
         :param perm_axes: 'model': the tensor the discretizer simulates, in the cell
-            frame (S diag(kx, ky, kz); C diag(h1ᵀ K h1, h2ᵀ K h2, Kzz), h1 and h2 the
-            unit horizontal I and J face-centre directions, as the TPFA of I and J faces
-            sees K; U, M the full R K Rᵀ); 'cell': the diagonal of K (PERMX, PERMY,
-            PERMZ) along the frame axes, the ECLIPSE convention.
+            frame (S, C diag(k_I, k_J, k_K), the factors by which K scales the TPFA
+            half transmissibilities of the I, J, K faces over K = 1 (_HexView); U, M
+            the full R K Rᵀ); 'cell': the diagonal of K (PERMX, PERMY, PERMZ) along the
+            frame axes, the ECLIPSE convention.
         :param frame: U, M: 'moments' (None) or 'hex_ecl' (hexahedra only); S, C:
             'hex_ecl'.
         :return: dict of local; depth (engine depth [m], NaN where inactive); residual
@@ -304,15 +304,27 @@ class _View:
 
 
 class _HexView(_View):
-    """Hexahedral grids (S, C): hex_ecl frames (the symmetric ECLIPSE frame and OPM
-    getCellDims sizes) with frame-diagonal tensors."""
+    """
+    Hexahedral grids (S, C): hex_ecl frames (the symmetric ECLIPSE frame and OPM
+    getCellDims sizes) with frame-diagonal tensors. The 'model' entry of a cell
+    direction (I, J, K) is the factor by which K scales the CPG TPFA half
+    transmissibilities A dᵀKn/|d|² of its two faces (discretizer.cpp) over K = 1:
+    Σ_a W_a K_a / Σ_a W_a with the direction's TPFA weights W (WellCellSource.frames),
+    as the cell centre, the corner mean, gives both faces d = ±m/2. It is exact where
+    the faces are planar and unfaulted; on S it is kx, ky, kz.
+    """
 
     def _geometry(self, ids, perm_axes, frame):
         if frame not in (None, "hex_ecl"):
             raise ValueError(f"{self.family} frames are 'hex_ecl', not {frame!r}")
         f, k = self.src.frames(ids, "hex_ecl"), self._k3(ids)
-        if perm_axes == "model":
-            k[:, :2] = (f["H"][:, :, :2] ** 2 * k[:, None, :2]).sum(axis=2)
+        if perm_axes == "model":  # K_d where W_d, about twice the volume, sums to 0
+            w, s = f["W"], f["W"].sum(axis=2, keepdims=True)
+            u = np.divide(w, s, out=np.zeros_like(w) + np.eye(3), where=s != 0)
+            t = (u * k[:, None]).sum(axis=2)
+            # strong skew and anisotropy can make t negative, where the TPFA has no
+            # positive transmissibility; a negative or NaN K stays for projection_cf
+            k = np.where((k >= 0).all(axis=1, keepdims=True), np.maximum(t, 0.0), k)
         k = k[:, :, None] * np.eye(3)
         return {"R": f["R"], "D": f["D"], "k": k, "n_collapsed": f["n_collapsed"]}
 
@@ -797,9 +809,11 @@ def _moment_frames(m6, K):
     """
     Frames and sizes of cells from their central second moments: the eigenvectors of M,
     turned inside each eigenspace whose eigenvalues agree within 1e-9 tr(M) (cubes,
-    regular tetrahedra) to diagonalize K there unless K is isotropic on it, so that the
-    frame does not depend on an arbitrary choice; sizes sqrt(12 λ) from the eigenvalues
-    of M (the edges of a box). Axes are ordered and signed to lie closest to x, y, z.
+    regular tetrahedra) to diagonalize K there. Where K is isotropic on such an
+    eigenspace the eigensolver's basis stays: the CF of a straight piece does not depend
+    on it, that of a bent completion group does (well_index.projection_lengths). Sizes
+    sqrt(12 λ) from the eigenvalues of M (the edges of a box). Axes are ordered and
+    signed to lie closest to x, y, z.
 
     :param m6: Moments (n, 6) as (xx, xy, xz, yy, yz, zz).
     :param K: Permeability tensors (n, 3, 3) in the same frame.

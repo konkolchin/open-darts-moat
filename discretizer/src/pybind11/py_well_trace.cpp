@@ -179,24 +179,26 @@ closure contains the point), and the cells whose closure contains each point (CS
 				need(mode == "hex_ecl" || mode == "moments", "frames: mode 'hex_ecl' or 'moments'");
 				const bool hex = mode == "hex_ecl";
 				const int64_t n = cells.size();
-				std::vector<double> R(hex ? 9 * n : 0), D(hex ? 3 * n : 0), V(n), M(hex ? 0 : 6 * n), H(hex ? 6 * n : 0);
+				std::vector<double> R(hex ? 9 * n : 0), D(hex ? 3 * n : 0), V(n), M(hex ? 0 : 6 * n), W(hex ? 9 * n : 0);
 				int64_t n_collapsed;
 				{
 					py::gil_scoped_release nogil;
 					n_collapsed = mw::cell_frames(*self.src, cells.data(), n, hex ? mw::FrameMode::HEX_ECL : mw::FrameMode::MOMENTS,
 					                             hex ? R.data() : nullptr, hex ? D.data() : nullptr, V.data(),
-					                             hex ? nullptr : M.data(), hex ? H.data() : nullptr);
+					                             hex ? nullptr : M.data(), hex ? W.data() : nullptr);
 				}
 				if (!hex)
 					return py::dict("V"_a = numpy(std::move(V)), "M"_a = numpy(std::move(M), {n, 6}), "n_collapsed"_a = n_collapsed);
 				return py::dict("R"_a = numpy(std::move(R), {n, 3, 3}), "D"_a = numpy(std::move(D), {n, 3}),
-				                "V"_a = numpy(std::move(V)), "H"_a = numpy(std::move(H), {n, 2, 3}), "n_collapsed"_a = n_collapsed);
+				                "V"_a = numpy(std::move(V)), "W"_a = numpy(std::move(W), {n, 3, 3}), "n_collapsed"_a = n_collapsed);
 			},
 			"cells"_a, "mode"_a = "hex_ecl", R"(
 'hex_ecl' (hexahedra): R (n, 3, 3), rows e1, e2, e3 of the symmetric ECLIPSE frame (identity for collapsed cells,
-counted in n_collapsed); D (n, 3) = OPM getCellDims DX, DY, DZ; V (n,) the fan volume; H (n, 2, 3) the unit
-horizontal directions of the +I and +J face-centre differences. 'moments': V and M (n, 6), the central second
-moments (xx, xy, xz, yy, yz, zz) per unit volume (zeros for cells of zero signed volume, counted in n_collapsed).)")
+counted in n_collapsed); D (n, 3) = OPM getCellDims DX, DY, DZ; V (n,) the fan volume; W (n, 3, 3) the TPFA
+weights, row d (I, J, K) m_a s_a per axis a: m the difference of the +d and -d face-corner means, s the vector area
+of the +d face minus that of the -d face (outward on a right-handed cell). 'moments': V and M (n, 6), the central
+second moments (xx, xy, xz, yy, yz, zz) per unit volume (zeros for cells of zero signed volume, counted in
+n_collapsed).)")
 		.def_property_readonly("n_cells", [](const PyCellSource& self) { return self.src->n_cells(); })
 		.def_property_readonly("origin", [](const PyCellSource& self) { return self.src->origin; })
 		.def_static(

@@ -140,13 +140,16 @@ namespace mesh::wells
 		MOMENTS
 	};
 	/// Per cell id: HEX_ECL (hexahedra only) gives the frame R (3 x 3 row-major, rows e1, e2, e3; the identity for a
-	/// collapsed cell), the sizes D (DX, DY, DZ), the volume V and H, the unit horizontal directions of the +I and +J
-	/// face-centre differences (6 values); MOMENTS gives V and the central second moments
+	/// collapsed cell), the sizes D (DX, DY, DZ), the volume V and the TPFA weights W (3 x 3 row-major): row d (I, J,
+	/// K) holds m_a s_a per axis a, with m the difference of the +d and -d face-corner means and s the vector area of
+	/// the +d face minus that of the -d face (outward on a right-handed cell), so that a TPFA with a diagonal K scales
+	/// the half transmissibilities of planar +-d faces by sum_a W_da K_a / sum_a W_da over K = 1;
+	/// MOMENTS gives V and the central second moments
 	/// M = (1/V) int (x - xc)(x - xc)^T dV as (xx, xy, xz, yy, yz, zz) (zero for a cell of zero signed volume).
 	/// Volumes are those of the fan surface, unsigned. Null outputs are skipped. Returns the number of collapsed
 	/// cells (identity frames, or zero signed volumes).
 	int64_t cell_frames(const CellSource& cells, const int64_t* ids, int64_t n, FrameMode mode, double* R, double* D,
-	                    double* V, double* M, double* H);
+	                    double* V, double* M, double* W);
 
 	/// Exact predicate signs for tests: orient2d of (a, b, c) and orient3d of (a, b, c, d) as in predicates.c.
 	int orient2d_sign(const double* a, const double* b, const double* c);

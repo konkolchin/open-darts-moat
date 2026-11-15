@@ -1172,7 +1172,7 @@ PointOwners locate_points(const CellSource& src, const double* xyz, int64_t n)
 }
 
 int64_t cell_frames(const CellSource& src, const int64_t* ids, int64_t n, FrameMode mode, double* R, double* D,
-                    double* V, double* M, double* H)
+                    double* V, double* M, double* W)
 {
 	static const int pairs[6][2] = {{0, 0}, {0, 1}, {0, 2}, {1, 1}, {1, 2}, {2, 2}};  // xx, xy, xz, yy, yz, zz
 	int64_t n_collapsed = 0;
@@ -1220,23 +1220,32 @@ int64_t cell_frames(const CellSource& src, const int64_t* ids, int64_t n, FrameM
 		if (nc != 8)
 			throw std::invalid_argument("cell_frames: hex_ecl needs hexahedra; cell " + std::to_string(c) + " has " +
 			                            std::to_string(nc) + " corners");
-		// face-corner means in VTK order: -I {0, 3, 4, 7}, +I {1, 2, 5, 6}, -J {0, 1, 4, 5}, +J {2, 3, 6, 7}
+		// face-corner means in VTK order: -I {0, 3, 4, 7}, +I {1, 2, 5, 6}, -J {0, 1, 4, 5}, +J {2, 3, 6, 7},
+		// -K {0, 1, 2, 3}, +K {4, 5, 6, 7}
 		const auto fm = [&](int a, int b, int e, int f, int d) { return mean4(x[a][d], x[b][d], x[e][d], x[f][d]); };
-		P I, J;
+		P I, J, K;
 		for (int d = 0; d < 3; ++d) {
 			I[d] = fm(1, 2, 6, 5, d) - fm(0, 3, 7, 4, d);
 			J[d] = fm(2, 3, 7, 6, d) - fm(0, 1, 5, 4, d);
+			K[d] = fm(4, 5, 6, 7, d) - fm(0, 1, 2, 3, d);
 		}
 		const double dx = std::hypot(I[0], I[1]), dy = std::hypot(J[0], J[1]);  // OPM getCellDims
 		if (D) {
 			D[3 * r] = dx;
 			D[3 * r + 1] = dy;
-			D[3 * r + 2] = fm(4, 5, 6, 7, 2) - fm(0, 1, 2, 3, 2);
+			D[3 * r + 2] = K[2];
 		}
-		if (H) {
-			const double h[6] = {dx > 0 ? I[0] / dx : 0.0, dx > 0 ? I[1] / dx : 0.0, 0.0, dy > 0 ? J[0] / dy : 0.0,
-			                     dy > 0 ? J[1] / dy : 0.0, 0.0};
-			std::copy(h, h + 6, H + 6 * r);
+		if (W) {
+			// the outward HEX faces (+d, -d) of I, J, K; a quad's vector area is half the cross product of its diagonals
+			static const int faces[3][2] = {{3, 5}, {4, 2}, {1, 0}};
+			const auto area = [&](const Face& f) {
+				return scale(cross(sub(x[f[2]], x[f[0]]), sub(x[f[3]], x[f[1]])), 0.5);
+			};
+			const P* m[3] = {&I, &J, &K};
+			for (int d = 0; d < 3; ++d) {
+				const P s = sub(area(HEX[faces[d][0]]), area(HEX[faces[d][1]]));
+				for (int a = 0; a < 3; ++a) W[9 * r + 3 * d + a] = (*m[d])[a] * s[a];
+			}
 		}
 		if (!R) continue;
 		// symmetric orthonormalization (ResInsight/OPM): e3 = unit(I x J), e1 = unit(I + J x e3),

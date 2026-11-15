@@ -17,10 +17,11 @@ from darts.wells import (
     EarthProfile,
     SegmentRules,
     Trajectory,
+    WIOptions,
     earth_thermal_props,
     mesh_view,
 )
-from darts.wells.segments import FLOW, FRACTURE, HEAT, well_segments
+from darts.wells.segments import FLOW, FRACTURE, HEAT, SHUT, well_segments
 from darts.wells.well_index import projection_cf
 
 pytest.importorskip("darts.discretizer")
@@ -167,6 +168,35 @@ def test_epm_root_datum_heat_records_and_single():
     assert build(gap, traj, comp, datum_md=30.0)[0]["md_node"][0] == 30.0
 
 
+def test_completion_partitions_and_face_rounding():
+    """Adjacent completions of one kind act as one: two 0.6 mm halves of a 1.2 mm
+    completion keep its record (EPM and DFM) and root; completions cut 0.4 mm off the
+    layer faces give the CFs of one completion; an insulated completion split 0.6 mm
+    before a face keeps its R'. A completion end under 1 mm past a face perforates
+    nothing there, also next to a shut completion and at both ends of a layer."""
+    res = column([10.0] * 4, rcond=180.0)
+    traj, low = vertical(990.0, 1040.0), Completion(35.0, 45.0)  # MD = TVD - 990
+    halves = [Completion(25.0, 25.0006), Completion(25.0006, 25.0012)]
+    for comps in ([Completion(25.0, 25.0012)], halves):
+        seg, con, _ = build(res, traj, comps + [low])
+        assert con["cell"].tolist() == [1, 2, 3] and seg["tvd_node"][0] == 1015.0
+        dfm = build(res, traj, comps + [low], model="dfm")[1]
+        assert dfm["cell"].tolist() == [1, 2, 3]
+    one = build(res, traj, [Completion(10.0, 40.0)])[1]["cf"]
+    cuts = [10.0, 20.0004, 29.9996, 40.0]
+    tiles = [Completion(a, b) for a, b in zip(cuts[:-1], cuts[1:], strict=True)]
+    np.testing.assert_allclose(build(res, traj, tiles)[1]["cf"], one, rtol=1e-12)
+    ins = {"thermal_resistance": 1e3}
+    split = [Completion(20.0, 29.9994, **ins), Completion(29.9994, 30.0, **ins)]
+    whole = build(res, traj, [Completion(20.0, 30.0, **ins)], thermal=True)[1]["wid"]
+    wid = build(res, traj, split, thermal=True)[1]["wid"]
+    np.testing.assert_allclose(wid, whole, rtol=1e-12)
+    shut = [Completion(15.0, 30.0004), Completion(30.0004, 45.0, open=False)]
+    assert build(res, traj, shut)[1]["kind"].tolist() == [FLOW, FLOW, SHUT, SHUT]
+    ends = [Completion(0.0, 20.0006), Completion(29.9994, 45.0)]
+    assert build(res, traj, ends)[1]["cell"].tolist() == [0, 2, 3]
+
+
 def test_epm_laterals_trees_and_datum_on_lateral_home():
     """Two 50 m wide columns, a vertical main bore at x = 5 and two laterals along +x
     from TVD 1005 and 1006 into the second column: with 'cells' the second column's
@@ -243,19 +273,19 @@ class ColumnView:
         return 10.0 * np.asarray(cells) + 5 if cell else np.asarray(tvd, float)
 
 
-def column_table(frac=(12.0,)):
-    """Intervals of a vertical path from TVD 0 to 30 through cells 0, 1, 2 with 1 mm
-    pieces of fracture 0 centred at the TVDs frac (12: the upper half of cell 1)."""
-    z, n = np.array([0.0, 10.0, 20.0, 30.0]), len(frac)
-    p, f = np.c_[np.zeros((4, 2)), z], np.c_[np.zeros((n, 2)), frac]
+def column_table(md0=(11.9995,), md1=(12.0005,), frac=0):
+    """Intervals of a vertical path from TVD 0 to 30 (MD = TVD) through cells 0, 1, 2
+    with pieces [md0, md1] of the fractures frac, in trace order (default: 1 mm of
+    fracture 0 at TVD 12, the upper half of cell 1)."""
+    z, m0, m1 = np.array([0.0, 10.0, 20.0, 30.0]), np.array(md0), np.array(md1)
+    n, p, f = m0.size, np.c_[np.zeros((4, 2)), z], np.broadcast_to(frac, m0.size)
     t = {"branch": np.zeros(3, np.int32), "chord": np.zeros(3, np.int32)}
     t |= {"cell": np.arange(3), "local": np.arange(3), "md0": z[:-1], "md1": z[1:]}
     t |= {"p0": p[:-1], "p1": p[1:], "flag": np.zeros(3, np.uint8)}
     t |= {"visit": np.arange(3), "f_branch": np.zeros(n, np.int32)}
-    t |= {"f_chord": np.zeros(n, np.int32), "f_cell": np.zeros(n, int)}
-    t |= {"f_local": np.full(n, 100), "f_md0": f[:, 2] - 5e-4, "f_md1": f[:, 2] + 5e-4}
-    f0, f1 = f - [0, 0, 5e-4], f + [0, 0, 5e-4]
-    return t | {"f_p0": f0, "f_p1": f1}, Trajectory.from_xyz(p[[0, -1]])
+    t |= {"f_chord": np.zeros(n, np.int32), "f_cell": f, "f_local": f + 100}
+    t |= {"f_md0": m0, "f_md1": m1, "f_p0": np.c_[np.zeros((n, 2)), m0]}
+    return t | {"f_p1": np.c_[np.zeros((n, 2)), m1]}, Trajectory.from_xyz(p[[0, -1]])
 
 
 def test_one_per_cell_home_visit():
@@ -297,8 +327,12 @@ def test_m_root_is_the_first_main_bore_node():
 def test_fracture_crossed_twice():
     """Two crossings of one fracture (TVD 12 and 25) are two fracture visits: two
     FRACTURE nodes in an EPM 'cells' well, records on two CVs of a DFM well, and one
-    record with one_per_cell."""
-    (t, traj), view = column_table((12.0, 25.0)), ColumnView("U")
+    record with one_per_cell. Fractures 0 and 1 holding the path over MD 11.9-12.1 and
+    11.95-12.1 are one visit each, also where a station at MD 12 splits both and the
+    trace lists their pieces chord by chord (0, 1, 0, 1): two FRACTURE records, and
+    fracture_cf counts once per fracture."""
+    view = ColumnView("U")
+    t, traj = column_table((11.9995, 24.9995), (12.0005, 25.0005))
     seg, con, _ = well_segments(t, view, traj)
     nodes = seg["md_node"][con["segment"][con["kind"] == FRACTURE]]
     np.testing.assert_allclose(nodes, [12.0, 25.0])
@@ -307,6 +341,13 @@ def test_fracture_crossed_twice():
     np.testing.assert_array_equal(con["segment"][con["kind"] == FRACTURE], [2, 3])
     rules = SegmentRules(link_rule="one_per_cell")
     assert np.sum(well_segments(t, view, traj, rules=rules)[1]["kind"] == FRACTURE) == 1
+    one = ((11.9, 11.95), (12.1, 12.1), (0, 1))
+    for pieces in (one, ((11.9, 11.95, 12, 12), (12, 12, 12.1, 12.1), (0, 1, 0, 1))):
+        t, traj = column_table(*pieces)
+        con = well_segments(t, view, traj, wi=WIOptions(fracture_cf=1e5))[1]
+        f = con["kind"] == FRACTURE
+        assert con["cell"][f].tolist() == [0, 1]
+        assert con["cf"][f].sum() == pytest.approx(2e5, rel=1e-12)
 
 
 def test_epm_node_depths_on_a_3ph_bo_like_deck():
@@ -341,7 +382,8 @@ def test_dfm_grading_split_and_md_conservation():
     50, ... m, the last one taking the remainder (40 m at the wellhead, and 25 m, not
     under half of its 50 m, at the bottom); the 120 m layer splits into 3 x 40 m; the
     CVs cover the MD exactly, the records sit on the CVs of their pieces and the
-    perforated length is the completion's overlap with the grid."""
+    perforated length is the completion's overlap with the grid. With max_length 0.5 m
+    all 2000 CVs of the 1000 m of tubing are capped: faces every 0.5 m."""
     res = column([10.0, 120.0])
     comp, rules = [Completion(990.0, 1100.0)], SegmentRules(min_length=1.0)
     seg, con, _ = build(res, vertical(0.0, 1205.0), comp, model="dfm", rules=rules)
@@ -356,6 +398,10 @@ def test_dfm_grading_split_and_md_conservation():
     np.testing.assert_allclose(seg["tvd_face"], seg["md_face"], rtol=0, atol=1e-9)
     seg, _, _ = build(res, vertical(0.0, 1205.0), comp, model="dfm")
     assert lengths(seg)[21] == pytest.approx(50.0)  # 10 m < 0.25 x median(10, 120)
+    rules = SegmentRules(min_length=0.25, max_length=0.5)
+    seg, _, _ = build(res, vertical(0.0, 1012.0), model="dfm", rules=rules)
+    faces = np.arange(0, 1012.5, 0.5)
+    np.testing.assert_allclose(seg["md_face"], faces, rtol=0, atol=1e-9)
     with pytest.raises(ValueError, match="max_length > 0"):
         SegmentRules(max_length=0.0)
 
@@ -394,6 +440,26 @@ def test_dfm_layer_tops_split_undulating_tubing():
     for a, b in zip(faces[:-1], faces[1:], strict=True):
         h = traj.position(np.linspace(a, b, 11)[1:-1])[:, 2]
         assert np.unique(np.searchsorted(earth.tvd_top, h, "right")).size == 1
+
+
+def test_dfm_layer_tops_split_free_in_grid_path():
+    """With thermal=False the in-grid path has no heat links either, so a layer top
+    inside an active cell (TVD 1005, conductivity 1 above and 10 below) is a CV face
+    and every CV takes the conductivity of its own layer; with thermal=True it is not a
+    face; the top_length carve stays one unconnected CV."""
+    T = lambda h: 280 + 0.03 * h
+    earth = EarthProfile([900.0, 1005.0], [1.0, 10.0], [2500.0] * 2, [900.0] * 2, T)
+    res, traj = column([10.0, 10.0]), vertical(990.0, 1020.0)  # MD = TVD - 990
+    seg, _, _ = build(res, traj, model="dfm", earth=earth)
+    np.testing.assert_allclose(seg["md_face"], [0, 10, 15, 20, 30], rtol=0, atol=1e-9)
+    assert earth_thermal_props(seg, earth)[0]["K"].tolist() == [1, 1, 10, 10]
+    seg, _, _ = build(res, traj, model="dfm", earth=earth, thermal=True)
+    np.testing.assert_allclose(seg["md_face"], [0, 10, 20, 30], rtol=0, atol=1e-9)
+    earth = EarthProfile([900.0, 1002.5], [1.0, 10.0], [2500.0] * 2, [900.0] * 2, T)
+    traj, rules = vertical(1002.0, 1020.0), SegmentRules(top_length=1.0)  # top: MD 0.5
+    seg, con, _ = build(res, traj, model="dfm", earth=earth, rules=rules)
+    np.testing.assert_allclose(seg["md_face"], [0, 1, 8, 18], rtol=0, atol=1e-9)
+    assert 0 not in con["segment"]
 
 
 def test_dfm_segment_0_and_top_length():
