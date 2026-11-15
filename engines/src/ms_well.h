@@ -121,10 +121,18 @@ public:
     value_t segment_diameter;
     value_t segment_roughness;
 
-    // Only used for DFM wells
+    // Per-block depth and volume from the wellhead block (index 0) to the bottom block (index n_segments).
+    // DFM wells: always given. EPM wells: empty (each body block takes the depth of the cell of its perforation and
+    // segment_volume), or given by trajectory wells, whose blocks sit on the well path.
     std::vector<value_t> segment_volumes;
     std::vector<value_t> segment_depths;
-    index_t num_segments;
+    index_t num_segments;  // DFM wells: number of blocks, wellhead included
+    // EPM wells with explicit block geometry: outlet block offset (from the wellhead) of body block s = 0..n_segments-1;
+    // empty for a chain. outlets[0] = 0, so the wellhead keeps its single link; 1 <= outlets[s] <= s otherwise.
+    std::vector<index_t> segment_outlets;
+    // DFM wells: require each perforated segment within 1 mm of its cell depth. Trajectory wells place segment nodes
+    // on the well path and carry the head across the perforation link instead, so they set it to false.
+    bool check_perforation_depth = true;
 
     index_t well_head_idx;        // index of the wellhead segment, where well controls apply
     index_t well_body_idx;        // index of the well segment right below the wellhead segment

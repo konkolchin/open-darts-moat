@@ -6,6 +6,7 @@
 #include <iostream>
 #include <algorithm>
 #include <numeric>
+#include <set>
 #include <stdexcept>
 #include <type_traits>
 #include <stdexcept>
@@ -1894,6 +1895,36 @@ int conn_mesh::set_wells_tran(std::vector<value_t>& well_tran)
   return 0;
 }
 
+// Explicit block geometry of EPM (trajectory) wells, checked for all wells before add_wells changes the mesh, so that
+// an invalid well leaves the mesh untouched. Legacy EPM wells set none of these fields.
+static void check_explicit_geometry(const std::vector<ms_well*>& wells)
+{
+	for (const ms_well* w : wells)
+	{
+		const auto fail = [w](const std::string& rule) { throw std::runtime_error("add_wells: well '" + w->name + "': " + rule); };
+		const std::vector<index_t>& out = w->segment_outlets;
+		if (w->ms_type != ms_well::MS_Type::EPM && !out.empty())
+			fail("segment_outlets are for EPM wells only");
+		if (w->ms_type != ms_well::MS_Type::EPM || (w->segment_depths.empty() && w->segment_volumes.empty() && out.empty()))
+			continue;
+		std::set<index_t> blocks;  // body blocks with a perforation
+		for (const auto& perf : w->perforations)
+			blocks.insert(std::get<0>(perf));
+		if (blocks.empty())
+			fail("explicit block geometry needs perforations");
+		const index_t n = *blocks.rbegin() + 1;  // n_segments
+		if (*blocks.begin() < 0 || (index_t)blocks.size() != n)
+			fail("perforations must lie on body blocks 0.." + std::to_string(n - 1) + " and cover each of them");
+		if ((index_t)w->segment_depths.size() != n + 1 || (index_t)w->segment_volumes.size() != n + 1)
+			fail("segment_depths and segment_volumes need n_segments + 1 = " + std::to_string(n + 1) + " values each");
+		if (!out.empty() && (index_t)out.size() != n)
+			fail("segment_outlets need n_segments = " + std::to_string(n) + " values");
+		for (index_t s = 0; s < (index_t)out.size(); s++)
+			if (s == 0 ? out[s] != 0 : (out[s] < 1 || out[s] > s))
+				fail("segment_outlets[" + std::to_string(s) + "] = " + std::to_string(out[s]) + ", need outlets[0] = 0 and 1 <= outlets[s] <= s");
+	}
+}
+
 int conn_mesh::add_wells(std::vector<ms_well *> &wells)
 {
   // Wells are modeled as a 1D sequence of small grid blocks representing segments,
@@ -1901,6 +1932,7 @@ int conn_mesh::add_wells(std::vector<ms_well *> &wells)
   // per well, which is at the top, connected to the first well segment,
   // served as a container for well control equations.
 
+  check_explicit_geometry(wells);
   index_t well_head_idx = n_res_blocks;
   n_perfs = 0;
   n_res_conns = n_conns;
@@ -1941,9 +1973,10 @@ int conn_mesh::add_wells(std::vector<ms_well *> &wells)
 		  is_dfm_well = true;
 		  n_seg_conns = wells[iw]->num_segments - 1;
 	  }
+	  const std::vector<index_t>& outlets = wells[iw]->segment_outlets;  // outlet of each body block; empty: a chain
 	  for (index_t seg = 0; seg < n_seg_conns; ++seg)
 	  {
-		  add_conn(well_head_idx + seg, well_head_idx + seg + 1, wells[iw]->well_transmissibility, 0, is_dfm_well);
+		  add_conn(well_head_idx + (outlets.empty() ? seg : outlets[seg]), well_head_idx + seg + 1, wells[iw]->well_transmissibility, 0, is_dfm_well);
 	  }
 
 	  // Add connection between DFM well segments and reservoir cells for lateral heat transfer (for heat conduction only)
@@ -1995,7 +2028,19 @@ int conn_mesh::add_wells(std::vector<ms_well *> &wells)
   {
 	  const index_t well_head_idx = wells[iw]->well_head_idx;
 
-	  if (wells[iw]->ms_type == ms_well::MS_Type::EPM)
+	  if (wells[iw]->ms_type == ms_well::MS_Type::EPM && !wells[iw]->segment_depths.empty())
+	  {
+		  // Trajectory wells: every block takes its depth and volume on the well path; no rock (poro = 1, rock_cond = 0)
+		  const index_t n = wells[iw]->n_segments + 1;
+		  std::copy(wells[iw]->segment_depths.begin(), wells[iw]->segment_depths.end(), depth.begin() + well_head_idx);
+		  std::copy(wells[iw]->segment_volumes.begin(), wells[iw]->segment_volumes.end(), volume.begin() + well_head_idx);
+		  std::fill_n(poro.begin() + well_head_idx, n, 1);
+		  std::fill_n(op_num.begin() + well_head_idx, n, 0);
+		  std::fill_n(heat_capacity.begin() + well_head_idx, n, 0);
+		  std::fill_n(rock_cond.begin() + well_head_idx, n, 0);
+		  std::fill_n(mob_multiplier.begin() + 2 * well_head_idx, 2 * n, 1);
+	  }
+	  else if (wells[iw]->ms_type == ms_well::MS_Type::EPM)
 	  {
 		  // depth of the wellhead segment - well controls work at this depth
 		  depth[well_head_idx] = wells[iw]->well_head_depth;
@@ -2022,7 +2067,7 @@ int conn_mesh::add_wells(std::vector<ms_well *> &wells)
 	  {
 		  std::copy(wells[iw]->segment_depths.begin(), wells[iw]->segment_depths.end(), depth.begin() + well_head_idx);
 		  // DFM perforations must connect a well segment and reservoir block at the same depth.
-		  for (index_t p = 0; p < wells[iw]->perforations.size(); p++)
+		  for (index_t p = 0; wells[iw]->check_perforation_depth && p < wells[iw]->perforations.size(); p++)
 		  {
 			  index_t i_w, r_i;
 			  value_t wi, wid;
@@ -2109,6 +2154,10 @@ void conn_mesh::store_wellhead_conn_idx(index_t n_res_conns, std::vector<ms_well
 // well_transmissibility of the first well used
 int conn_mesh::connect_segments(ms_well* well1, ms_well* well2, int iseg1, int iseg2, int verbose)
 {
+	// A trajectory well's indices must name body blocks: its wellhead keeps one link (well controls, GPU head rows, adjoint)
+	for (const auto& [w, s] : {std::pair{well1, iseg1}, std::pair{well2, iseg2}})
+		if (w->ms_type == ms_well::MS_Type::EPM && !w->segment_depths.empty() && (s < 1 || s > w->n_segments))
+			throw std::runtime_error("connect_segments: well '" + w->name + "': segment " + std::to_string(s) + " is not a body block 1.." + std::to_string(w->n_segments));
 	if (verbose)
 		cout << "Added connection between well " << well1->name << " head idx=" << well1->well_head_idx << " segment idx="  << iseg1 << " and well " <<
 																								well2->name << " head idx=" << well2->well_head_idx << " segment idx="  << iseg2 << endl;
@@ -2118,6 +2167,9 @@ int conn_mesh::connect_segments(ms_well* well1, ms_well* well2, int iseg1, int i
 
 int conn_mesh::add_wells_mpfa(std::vector<ms_well *> &wells, const uint8_t P_VAR, value_t g_constant)
 {
+	for (const ms_well* w : wells)
+		if (w->ms_type == ms_well::MS_Type::EPM && !(w->segment_depths.empty() && w->segment_volumes.empty() && w->segment_outlets.empty()))
+			throw std::runtime_error("add_wells_mpfa: well '" + w->name + "': trajectory wells with explicit geometry or trees need the TPFA engines; on M build them with node_depth='cell' and without laterals");
 	index_t well_head_idx = n_res_blocks;
 	n_perfs = 0;
 
