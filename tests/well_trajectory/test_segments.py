@@ -1,11 +1,11 @@
 """
 Unit tests of darts.wells.segments: EPM nodes per visit, roots, datums and trees, DFM
 control volumes (grading, splitting, merging, required faces, segment 0, lumped
-needles), records and the thermal bookkeeping of free path. Expected values come from
-the path geometry, computed here independently of the code.
+needles), records, the thermal bookkeeping of free path and the U-shaped model's well.
+Expected values come from the path geometry, computed here independently of the code.
 """
 
-import importlib.util
+import sys
 import warnings
 from pathlib import Path
 
@@ -18,11 +18,15 @@ from darts.wells import (
     SegmentRules,
     Trajectory,
     WIOptions,
+    build_well_geometry,
     earth_thermal_props,
     mesh_view,
 )
 from darts.wells.segments import FLOW, FRACTURE, HEAT, SHUT, well_segments
 from darts.wells.well_index import projection_cf
+
+from .conftest import load
+from .test_trajectory import assert_close, u_shaped_exact
 
 pytest.importorskip("darts.discretizer")
 U_SHAPED = (
@@ -592,9 +596,7 @@ def test_u_shaped_tie_heat_records():
     from darts.pipes.define_pipe_geometry import PETREL_PipeGeometry
     from darts.reservoirs.trajectory_radial_reservoir import TrajectoryRadialReservoir
 
-    spec = importlib.util.spec_from_file_location("grid", U_SHAPED / "completion.py")
-    grid = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(grid)
+    grid = load(U_SHAPED / "completion.py", "grid")
     path = str(U_SHAPED / "u_shaped_trajectory.txt")
     geom = PETREL_PipeGeometry("U1", path, 60, 0.177413)
     c = grid.build_completion_grid(60, geom.pipe_IR, 50.0, 80)
@@ -620,3 +622,69 @@ def test_u_shaped_tie_heat_records():
     wid = 2 * np.pi * np.diff(faces) / np.log(r_c / geom.pipe_IR)
     np.testing.assert_allclose(con["wid"], wid[1:], rtol=1e-14)
     np.testing.assert_allclose(seg["tvd_node"], geom.TVD_segments, rtol=0, atol=1e-12)
+
+
+def u_shaped_module(monkeypatch):
+    """The U-shaped model's model.py, with its completion.py importable as completion."""
+    grid = load(U_SHAPED / "completion.py", "completion")
+    monkeypatch.setitem(sys.modules, "completion", grid)
+    return load(U_SHAPED / "model.py", "u_shaped_model")
+
+
+def test_u_shaped_model_build(monkeypatch):
+    """The U-shaped model's TR envelope and its well (set_wells): the CV faces are the
+    TR face points; faces and nodes are survey stations, on the arcs of the path
+    (1e-12 m); CV MD = the TR axial lengths and node TVD = the TR depths, exactly;
+    segments 1 to 59 have a HEAT record on their innermost ring with the 'radial' WID
+    of add_numerical_well_lateral_heat_transfer for their MD length; the last segment
+    is the receiving volume of 1e20 m³. The model's trajectory against a TR on the same
+    faces with chord depths raises, and so do a path with chord MDs and no trajectory
+    (the TR's depths are explicit, so it has no default) against the model's TR."""
+    from darts.reservoirs.trajectory_radial_reservoir import TrajectoryRadialReservoir
+
+    model = u_shaped_module(monkeypatch).Model()
+    tr, eq = model.reservoir, np.testing.assert_array_equal
+    tr.init_reservoir()
+    model.set_wells()
+    g = tr.trajectory_wells[model.well_name]
+    seg, con, ring0 = g.segments, g.connections, np.arange(tr.nz) * tr.nx
+    eq(seg["xyz_face"], tr.xyz_nodes)
+    for key in ("face", "node"):
+        assert np.isin(seg["md_" + key], model.trajectory.branches[0].md).all()
+        assert_close(seg["xyz_" + key], u_shaped_exact(seg["md_" + key]), 1e-12)
+    eq(np.diff(seg["md_face"]), tr.axial_lengths)
+    eq(seg["tvd_node"], np.asarray(tr.mesh.depth)[ring0])
+    assert np.all(con["kind"] == HEAT)
+    eq(con["segment"], np.arange(1, tr.nz))
+    eq(con["local"], ring0[1:])
+    r0 = model.well_ID / 2
+    r_c = r0 + model.completion.radial_cell_sizes[0] / 2
+    wid = 2 * np.pi * tr.axial_lengths / np.log(r_c / r0)
+    np.testing.assert_allclose(con["wid"], wid[1:], rtol=1e-14)
+    assert tr.wells[0].segment_volumes[-1] == model.producer_boundary_volume == 1e20
+    chords = TrajectoryRadialReservoir(model.timer, tr.xyz_nodes, [1.0], 0.2, 1, 1, r0)
+    chords.init_reservoir()
+    with pytest.raises(ValueError, match="mid-MD of segment"):
+        build(chords, model.trajectory, [], model="dfm")
+    with pytest.raises(ValueError, match="axial length"):
+        build(tr, Trajectory.from_xyz(tr.xyz_nodes), [], model="dfm")
+    with pytest.raises(ValueError, match="explicit depths"):
+        build_well_geometry(tr, "W", None, [], model="dfm")
+
+
+def test_u_shaped_initial_profiles(monkeypatch):
+    """The U-shaped model's ambient profiles start at the surface, so they do not depend
+    on the number of segments: with 60 and 120 segments, the well and the completion
+    grid start at 298.15 K + 0.025 K/m · TVD and, at TVD 1000 m, at the same
+    pressures (1e-6 bar)."""
+    module, p = u_shaped_module(monkeypatch), []
+    for n in (60, 120):
+        model = module.Model(n)
+        model.reservoir.init_reservoir()
+        model.set_wells()
+        tvd = model.well_geometry.TVD_segments
+        well = model.wells[model.well_name].initial_conditions
+        for ic in (well, model.completion_initial_conditions):
+            assert_close(ic.temp_init_segments, 298.15 + 0.025 * tvd, 1e-12)
+            p.append(ic.p_init_segments[np.argmax(tvd)])
+    assert_close(p[:2], p[2:], 1e-6)

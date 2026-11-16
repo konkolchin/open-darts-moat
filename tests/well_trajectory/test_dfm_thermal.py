@@ -2,15 +2,15 @@
 Simulation tests of wells along arbitrary trajectories: the DFM CI model
 models/dfm_well/2ph_1comp_coupled_dfm_well_reservoir rebuilt from a vertical
 trajectory, the projected thermal WID of a fixed-temperature well against a fine radial
-grid and the earth temperature at the grid entry, the U-shaped closed loop of
-models/dfm_well/1ph_1comp_u_shaped_well as a heat-only DFM well in a box (S and CPG),
-and an EPM tree on the GPU engine against the CPU engine. The closed loop runs with
-DARTS_SLOW_TESTS=1, the GPU test with a GPU build and a GPU.
+grid and the earth temperature at the grid entry, the U-shaped CI model
+models/dfm_well/1ph_1comp_u_shaped_well in the engine and its closed loop as a
+heat-only DFM well in a box (S and CPG), and an EPM tree on the GPU engine against the
+CPU engine. The closed loop runs with DARTS_SLOW_TESTS=1, the GPU test with a GPU build
+and a GPU.
 """
 
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -35,7 +35,7 @@ from darts.wells.segments import HEAT
 from .conftest import load, slow
 from .test_builder import QUIET, Water, fishbone
 from .test_mesh_view import timer
-from .test_segments import struct, vertical
+from .test_segments import struct, u_shaped_module, vertical
 
 DFM_MODELS = Path(__file__).resolve().parents[2] / "models/dfm_well"
 COUPLED = DFM_MODELS / "2ph_1comp_coupled_dfm_well_reservoir"
@@ -235,11 +235,11 @@ def closed_loop(module, host):
             res.conduction[:], res.hcap[:] = rock["rcond"], rock["hcap"]
 
         def set_wells(self):
-            path = Trajectory.from_file(U_SHAPED / "u_shaped_trajectory.txt")
-            traj = path.transformed(offset=(-50.0, -150.0, 0.0))  # into the box
+            shift = (-50.0, -150.0, 0.0)  # into the box
+            traj = self.trajectory.transformed(offset=shift)
             d, name = self.well_ID, self.well_name
             keys = dict(model="dfm", thermal=True, diameter=d, tubing_id=d)
-            keys["roughness"] = self.well_geometry.wall_roughness
+            keys["roughness"] = self.wall_roughness
             g = build_well_geometry(self.reservoir, name, traj, [], **keys)
             pipe, self.geometry = g.pipe_geometry, g
             pipe.segment_volumes[-1] = self.producer_boundary_volume
@@ -273,9 +273,7 @@ def test_closed_loop_in_a_box(tmp_path, monkeypatch):
     hosts give the outlet temperature and the heat flow through the records (from the
     formation into the well) within 1 %."""
     monkeypatch.chdir(tmp_path)
-    grid = load(U_SHAPED / "completion.py", "completion")  # imported by model.py
-    monkeypatch.setitem(sys.modules, "completion", grid)
-    module = load(U_SHAPED / "model.py", "u_shaped_model")
+    module = u_shaped_module(monkeypatch)
     outlet, heat = [], []
     for host in ("S", "C"):
         model = closed_loop(module, host)
@@ -292,6 +290,36 @@ def test_closed_loop_in_a_box(tmp_path, monkeypatch):
         assert model.injection_temperature < outlet[-1] < hottest
     assert outlet[1] == pytest.approx(outlet[0], rel=1e-2)
     assert heat[1] == pytest.approx(heat[0], rel=1e-2) and heat[0] < 0
+
+
+def test_u_shaped_model_runs(tmp_path, monkeypatch):
+    """The U-shaped CI model in the engine: the heat records of segments 1 to 59 link
+    their blocks to the innermost rings with WI 0 and tranD = 2·WID, segment 0 has none,
+    the blocks lie at the ring depths and the receiving block holds 1e20 m³; three
+    steps of the injection ramp converge without a cut, cool segment 1 (segment 0 holds
+    the injection temperature) and drive the water through the well (inlet pressure
+    above the receiving block's)."""
+    monkeypatch.chdir(tmp_path)
+    model = u_shaped_module(monkeypatch).Model()
+    model.init()
+    model.set_output(output_folder="out", save_initial=False)
+    res, w, nv = model.reservoir, model.reservoir.wells[0], model.physics.n_vars
+    mesh, head, ring0 = res.mesh, w.well_head_idx, np.arange(res.nz) * res.nx
+    m, p = np.asarray(mesh.block_m), np.asarray(mesh.block_p)
+    link = (m >= head) & (p < mesh.n_res_blocks)
+    eq(m[link] - head, np.arange(1, res.nz))
+    eq(p[link], ring0[1:])
+    eq(np.asarray(mesh.tran)[link], 0.0)
+    eq(np.asarray(mesh.tranD)[link], 2 * res.trajectory_wells["U1"].connections["wid"])
+    depth, blocks = np.asarray(mesh.depth), slice(head, head + w.num_segments)
+    eq(depth[blocks], depth[ring0])
+    assert np.asarray(mesh.volume)[blocks][-1] == 1e20
+    first = temperatures(model)[head + 1]
+    model.run(7 / 86400, **QUIET)  # steps of 1, 2 and 4 s
+    stats = model.nonlinear_solver.stats
+    assert (stats.n_timesteps_total, stats.n_timesteps_wasted) == (3, 0)
+    x = np.asarray(model.physics.engine.X)[head * nv : (head + w.num_segments) * nv]
+    assert x[2 * nv - 1] < first and x[0] > x[-nv]  # T of segment 1, p of both ends
 
 
 def assert_within_gpu_tolerances(x, ref, n_res, nv):

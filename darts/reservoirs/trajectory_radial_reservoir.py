@@ -9,7 +9,8 @@ class TrajectoryRadialReservoir(StructRadialReservoir):
     Axisymmetric radial grid swept along a three-dimensional trajectory.
 
     Each simulation cell represents a complete annulus around one trajectory
-    segment, with a single state and the vertical depth of the segment center.
+    segment, with a single state, the segment's axial length and the vertical
+    depth of its center (by default those of the chord between its face points).
     The angular sectors generated for VTK output only visualize that annulus;
     they do not add simulation cells or circumferential fluid flow or heat
     transport. Circumferential variations, including gravity segregation around
@@ -30,6 +31,10 @@ class TrajectoryRadialReservoir(StructRadialReservoir):
     :param hcap: Volumetric heat capacity [kJ/(m3 K)].
     :param op_num: Operator-region numbers.
     :param vtk_n_sides: Angular subdivisions used only for VTK visualization.
+    :param axial_lengths: Axial length of each segment, not shorter than its chord,
+        for the annulus volumes and transmissibilities [m]; None: the chord lengths.
+    :param depths: Vertical depth of each segment's cells [m]; the exported cell
+        centres stay at the chord midpoints. None: the chord midpoints' depths.
     """
 
     def __init__(
@@ -45,6 +50,8 @@ class TrajectoryRadialReservoir(StructRadialReservoir):
         hcap=2200.0,
         op_num=0,
         vtk_n_sides: int = 12,
+        axial_lengths=None,
+        depths=None,
     ):
         xyz_nodes = np.asarray(xyz_nodes, dtype=float)
         if xyz_nodes.ndim != 2 or xyz_nodes.shape[1] != 3 or xyz_nodes.shape[0] < 3:
@@ -58,6 +65,17 @@ class TrajectoryRadialReservoir(StructRadialReservoir):
         segment_lengths = np.linalg.norm(segment_vectors, axis=1)
         if np.any(segment_lengths <= 0):
             raise ValueError("Consecutive trajectory nodes must be distinct")
+        centers = 0.5 * (xyz_nodes[:-1] + xyz_nodes[1:])
+        lengths = segment_lengths if axial_lengths is None else axial_lengths
+        lengths = np.array(lengths, dtype=float)
+        z = np.array(centers[:, 2] if depths is None else depths, dtype=float)
+        if lengths.shape != segment_lengths.shape or z.shape != lengths.shape:
+            raise ValueError("axial_lengths and depths need one value per segment")
+        # not shorter than a chord, up to the rounding of chords of straight segments
+        if np.any(~np.isfinite(lengths + z) | (lengths < segment_lengths * (1 - 1e-9))):
+            raise ValueError(
+                "axial_lengths and depths must be finite, axial_lengths at least the chords"
+            )
 
         radial_cell_sizes = np.asarray(dr, dtype=float)
         if radial_cell_sizes.ndim != 1 or radial_cell_sizes.size == 0:
@@ -66,11 +84,12 @@ class TrajectoryRadialReservoir(StructRadialReservoir):
             raise ValueError("All radial cell widths must be finite and positive")
 
         self.xyz_nodes = np.array(xyz_nodes, copy=True)
-        self.segment_centers = 0.5 * (xyz_nodes[:-1] + xyz_nodes[1:])
+        self.segment_centers = centers
         self.output_cell_centers = np.repeat(
             self.segment_centers, radial_cell_sizes.size, axis=0
         )
         self.segment_lengths = segment_lengths
+        self.axial_lengths = None if axial_lengths is None else lengths
         self.radial_cell_sizes = np.array(radial_cell_sizes, copy=True)
         self.vtk_n_sides = vtk_n_sides
 
@@ -78,7 +97,7 @@ class TrajectoryRadialReservoir(StructRadialReservoir):
             timer=timer,
             nz=segment_lengths.size,
             dr=radial_cell_sizes,
-            dz=segment_lengths,
+            dz=lengths,
             poro=poro,
             permr=permr,
             permz=permz,
@@ -92,7 +111,7 @@ class TrajectoryRadialReservoir(StructRadialReservoir):
         # StructRadialReservoir uses cumulative axial distance as depth. Replace
         # it with true vertical depth while retaining axial length for connection
         # geometry and volumes.
-        self.z = np.array(self.segment_centers[:, 2], copy=True)
+        self.z = z
         self.global_data["depth"] = np.repeat(self.z, self.nx)
 
     def generate_quarter_radial_grid(self, r_vert, z_vert, filename):

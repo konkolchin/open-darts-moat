@@ -105,19 +105,14 @@ def _load_plot_data(source) -> tuple[Path, dict]:
             ).reshape(n_segments, model.physics.n_vars),
         )
     else:
+        from model import u_shaped_trajectory
+
         data.update(_read_vtk_geometry(folder.parent, n_segments, n_radial))
-        survey = np.genfromtxt(Path(__file__).with_name("u_shaped_trajectory.txt"), names=True)
-        if np.any(np.diff(survey["MD"]) <= 0):
-            raise ValueError("Survey measured depths must be strictly increasing")
-        # PETREL_PipeGeometry divides this survey into equal measured-depth segments.
-        face_md = np.linspace(survey["MD"][0], survey["MD"][-1], n_segments + 1)
-        survey_nodes = np.column_stack([
-            np.interp(face_md, survey["MD"], survey[name]) for name in ("X", "Y", "Z")
-        ])
-        survey_nodes -= survey_nodes[0].copy()
-        if not np.allclose(data["xyz_nodes"], survey_nodes, rtol=0, atol=1e-7):
-            raise ValueError("Current trajectory survey does not match the saved VTP")
-        data["md_faces_m"] = face_md - face_md[0]
+        # The model divides its trajectory into equal measured-depth segments.
+        trajectory, face_md, _ = u_shaped_trajectory(n_segments)
+        if not np.allclose(data["xyz_nodes"], trajectory.position(face_md), rtol=0, atol=1e-7):
+            raise ValueError("The model's trajectory does not match the saved VTP")
+        data["md_faces_m"] = face_md
     if len(data["radial_faces_m"]) != n_radial + 1:
         raise ValueError("Current radial geometry does not match the saved HDF5 grid")
     if not len(times) or np.any(np.diff(times) <= 0):
