@@ -23,11 +23,16 @@ from typing import Protocol, runtime_checkable
 
 import numpy as np
 
+from darts.discretizer import WellCellSource, elem_loc
 from darts.wells.trajectory import Trajectory
 
-# Row flags: the tracer's (discretizer/src/mesh/well_trace.h) and INACTIVE, a piece in a
-# cell without an engine cell
-GAP, OUTSIDE, OVERLAP, BOUNDARY, DEGENERATE, INACTIVE = 1, 2, 4, 8, 16, 32
+# Row flags: the tracer's, and INACTIVE, which only Python sets: a piece in a cell
+# without an engine cell
+GAP, OUTSIDE, OVERLAP, BOUNDARY, DEGENERATE = (
+    getattr(WellCellSource, f)
+    for f in ("GAP", "OUTSIDE", "OVERLAP", "BOUNDARY", "DEGENERATE")
+)
+INACTIVE = 32
 ADVICE = "; a MeshView of your own can be passed as mesh_view(reservoir, view=...)"
 TR_ADVICE = (
     "; the trajectory must pass the TR face points, in the order of xyz_nodes, at its "
@@ -351,8 +356,6 @@ class _SView(_HexView):
     family = "S"
 
     def __init__(self, res):
-        from darts.discretizer import WellCellSource
-
         super().__init__(res)
         if getattr(res, "is_cpg", False):
             raise ValueError("StructReservoir(is_cpg=True) is not supported" + ADVICE)
@@ -444,8 +447,6 @@ class _CView(_HexView):
     family = "C"
 
     def __init__(self, res):
-        from darts.discretizer import WellCellSource
-
         super().__init__(res)
         m = res.discr_mesh
         self.g2l = np.asarray(m.global_to_local).astype(np.int64)
@@ -513,8 +514,6 @@ class _UView(_PolyView):
     family = "U"
 
     def __init__(self, res):
-        from darts.discretizer import WellCellSource
-
         super().__init__(res)
         disc = res.unstr_discr if hasattr(res, "unstr_discr") else res.discretizer
         data, tags = disc.mesh_data, disc.mesh_data.cell_data_dict["gmsh:physical"]
@@ -569,8 +568,6 @@ class _MView(_PolyView):
     family, node_depth = "M", "cell"
 
     def __init__(self, res, z_down=None):
-        from darts.discretizer import WellCellSource, elem_loc
-
         super().__init__(res)
         name = getattr(res, "discretizer_name", "mech_discretizer")
         if name != "mech_discretizer":
