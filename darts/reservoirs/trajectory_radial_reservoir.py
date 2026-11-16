@@ -73,9 +73,8 @@ class TrajectoryRadialReservoir(StructRadialReservoir):
             raise ValueError("axial_lengths and depths need one value per segment")
         # not shorter than a chord, up to the rounding of chords of straight segments
         if np.any(~np.isfinite(lengths + z) | (lengths < segment_lengths * (1 - 1e-9))):
-            raise ValueError(
-                "axial_lengths and depths must be finite, axial_lengths at least the chords"
-            )
+            msg = "axial_lengths and depths must be finite, axial_lengths at least the chords"
+            raise ValueError(msg)
 
         radial_cell_sizes = np.asarray(dr, dtype=float)
         if radial_cell_sizes.ndim != 1 or radial_cell_sizes.size == 0:

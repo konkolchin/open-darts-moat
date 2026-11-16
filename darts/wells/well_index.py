@@ -116,7 +116,7 @@ def projection_lengths(dP, k):
     :param dP: (n, 3) pieces in the cell frame [m].
     :param k: (n, 3, 3) permeability tensors in the cell frame [mD].
     """
-    adj = np.cross(k[:, [1, 2, 0]], k[:, [2, 0, 1]])  # rows: the cofactors of k
+    adj = np.cross(k[:, _A], k[:, _B])  # rows: the cofactors of k
     full = np.einsum("ni,nij,nj->n", dP, adj, dP)
     axes = np.einsum("ni,ni->n", dP**2, np.diagonal(adj, axis1=1, axis2=2))
     off = np.any(k * (1 - np.eye(3)) != 0, axis=(1, 2))
@@ -152,9 +152,8 @@ def radial_cf(L, k_r, r_c, rw, skin=0.0, darcy=DARCY, labels=None):
 
     :param r_c: Radius of the ring-0 cell centre [m]; rw must be smaller.
     """
-    L, k_r, r_c, rw, skin = np.broadcast_arrays(
-        *map(np.asarray, (L, k_r, r_c, rw, skin))
-    )
+    args = map(np.asarray, (L, k_r, r_c, rw, skin))
+    L, k_r, r_c, rw, skin = np.broadcast_arrays(*args)
     with np.errstate(divide="ignore", invalid="ignore"):
         den = np.log(r_c / rw) + skin
     what = "rw must lie inside the ring-0 centre r_c, with ln(r_c/rw) + skin > 0"
@@ -199,6 +198,5 @@ def _check(ok, labels, what, **values):
     if bad.size:
         i = int(bad[0])
         at = ", ".join(f"{k} {v[i] if np.ndim(v) else v}" for k, v in values.items())
-        raise ValueError(
-            f"{f'row {i}' if labels is None else labels[i]}: {what} ({at})"
-        )
+        row = f"row {i}" if labels is None else labels[i]
+        raise ValueError(f"{row}: {what} ({at})")

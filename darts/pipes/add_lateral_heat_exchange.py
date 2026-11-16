@@ -182,9 +182,8 @@ class SemiAnalyticalWellLateralHeatTransfer:
             ]
         ), "Indices of perforated segments must be valid well segment indices!"
 
-        self.segment_lengths = np.asarray(
-            earth_thermal_props.get("L", pipe_geometry.segment_lengths), dtype=float
-        )
+        lengths = earth_thermal_props.get("L", pipe_geometry.segment_lengths)
+        self.segment_lengths = np.asarray(lengths, dtype=float)
         assert self.segment_lengths.shape == (pipe_geometry.num_segments,), (
             "earth_thermal_props['L'] needs one length per well segment!"
         )

@@ -348,10 +348,8 @@ class Trajectory:
         return b, k, (md - b.md[k]) / (b.md[k + 1] - b.md[k])
 
     def _append(self, branch: Branch) -> int:
-        """
-        Check the parent and the kick-off of a branch, move its first point exactly
-        onto the parent, warn about short chords and append it.
-        """
+        """Check the parent and the kick-off of a branch, move its first point exactly
+        onto the parent, warn about short chords and append it."""
         i, p, md0 = len(self.branches), branch.parent, branch.md[0]
         where = f"branch {i} ({branch.name!r})"
         if not (p == -1 if i == 0 else 0 <= p < i):

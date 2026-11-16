@@ -112,8 +112,7 @@ def build_well_geometry(reservoir, name, trajectory, completions=None, *, model=
     if any(w.name == name for w in reservoir.wells):
         raise ValueError(f"well {name!r}: the reservoir has a well of that name")
     view = mesh_view(reservoir) if view is None else view
-    if trajectory is None:  # TrajectoryRadialReservoir: its axis
-        trajectory = view.default_trajectory()
+    trajectory = view.default_trajectory() if trajectory is None else trajectory
     t = view.trace(trajectory, node_depth) if intervals is None else intervals
     bad = np.flatnonzero(t["flag"] & DEGENERATE)
     if bad.size:  # an outer edge hit exactly
@@ -127,9 +126,8 @@ def build_well_geometry(reservoir, name, trajectory, completions=None, *, model=
     keys = dict(model=model, segmentation=segmentation, diameter=diameter, earth=earth)
     keys |= dict(tubing_id=tubing_id, datum_md=datum_md, node_depth=node_depth, wi=wi)
     keys |= dict(thermal=thermal, thermal_resistance=thermal_resistance, rules=rules)
-    seg, con, stats = well_segments(
-        t, view, trajectory, completions, fractures=fractures, name=name, **keys
-    )
+    keys |= dict(fractures=fractures, name=name)
+    seg, con, stats = well_segments(t, view, trajectory, completions, **keys)
     pipe = None
     if model == "dfm":  # with thermal=True its records conduct heat to the cells
         faces = (seg[a] for a in ("md_face", "tvd_face", "tvd_node", "xyz_face"))
@@ -144,9 +142,8 @@ def write_well(reservoir, geometry: WellGeometry):
     geometry in reservoir.trajectory_wells. Its records (i_w, i_r, WI = cf, WID = 2·wid)
     are sorted by (i_w, i_r) and assigned once. EPM wells take explicit block depths and
     volumes (the wellhead at the root's) and, for trees, segment_outlets; on M meshes
-    the legacy layout of add_wells_mpfa (blocks at their cells' depths, one volume).
-    DFM wells copy the segment volumes of geometry.pipe_geometry, which a model may
-    edit.
+    the legacy layout of add_wells_mpfa (blocks at their cells' depths, one volume). DFM
+    wells copy the segment volumes of geometry.pipe_geometry, which a model may edit.
 
     :return: The ms_well.
     """
@@ -244,9 +241,8 @@ def set_connection_factors(model, name, cf=None, scale=None) -> None:
     if geometry is None:
         raise ValueError(f"well {name!r} was not written by darts.wells.write_well")
     if geometry.family == "M":  # the MPFA and elastic engines keep WIs in stencils
-        raise NotImplementedError(
-            f"well {name!r} is on an M mesh; it needs TPFA engines"
-        )
+        msg = f"well {name!r} is on an M mesh; it needs TPFA engines"
+        raise NotImplementedError(msg)
     i, mesh = [w.name for w in res.wells].index(name), res.mesh
     con, well, chain = geometry.connections, res.wells[i], res.wells[: i + 1]
     # init() lays the wells out after the cells in list order; before, indices are unset

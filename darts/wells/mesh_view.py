@@ -1,6 +1,5 @@
 """
-Views of open-DARTS reservoirs for wells along arbitrary trajectories, one per mesh
-family.
+Views of open-DARTS reservoirs for wells along arbitrary trajectories, per mesh family.
 
 A view owns the exact tracer's cell source of its reservoir
 (darts.discretizer.WellCellSource, whose index is built by the first trace and freed
@@ -99,11 +98,9 @@ def release(reservoir) -> None:
 
 
 def _make_view(res, z_down):
-    """
-    isinstance on the library classes, most derived first, then duck typing on the
+    """isinstance on the library classes, most derived first, then duck typing on the
     model-local MPFA and TPFA reservoirs. Nothing is imported: res cannot be an instance
-    of a class whose module is not imported, for which isinstance(res, ()) is False.
-    """
+    of a class whose module is not imported, for which isinstance(res, ()) is False."""
     library = (
         ("trajectory_radial_reservoir", "TrajectoryRadialReservoir", _TRView),
         ("struct_radial_reservoir", "StructRadialReservoir", _SRView),
@@ -357,15 +354,13 @@ class _SView(_HexView):
             if np.any(np.ptp(a, axis=axes) > 1e-12 * np.abs(a).max(axis=axes)):
                 raise ValueError(f"S grid: {name} must depend on {i} only" + ADVICE)
         self.g2l = np.asarray(d.global_to_local, dtype=np.int64)
-        l2g = np.asarray(d.local_to_global)
-        n = res.mesh.n_res_blocks
+        l2g, n = np.asarray(d.local_to_global), res.mesh.n_res_blocks
         if n != l2g.size:  # e.g. LGR variants
             raise ValueError(f"S grid: {n} engine cells, {l2g.size} active" + ADVICE)
         z0 = np.asarray(res.global_data["start_z"], dtype=float)
         z0 = z0.reshape(nx, ny, order="F") if z0.size == nx * ny else z0
         z0 = np.broadcast_to(z0, (nx, ny))[..., None]
-        top = np.zeros((nx, ny, 1))
-        faces = z0 + np.cumsum(np.concatenate([top, dz], axis=2), axis=2)
+        faces = z0 + np.cumsum(np.concatenate([np.zeros_like(z0), dz], axis=2), axis=2)
         x, y = np.r_[0, np.cumsum(dx[:, 0, 0])], np.r_[0, np.cumsum(dy[0, :, 0])]
         self.src = WellCellSource.box(x, y, faces)
         self.src.set_active((self.g2l >= 0).astype(np.uint8))
@@ -549,8 +544,7 @@ class _UView(_PolyView):
         the parallel-plate permeability a²/12 of fractures, in the mesh frame."""
         start, n = self.f_offsets[ids], np.diff(self.f_offsets)[ids]
         corner = start[:, None] + np.minimum(np.arange(4), n[:, None] - 1)
-        P = self.points[self.f_nodes[corner]]
-        a = self.aperture[ids]
+        P, a = self.points[self.f_nodes[corner]], self.aperture[ids]
         return P, a, (a**2 / 12 * 1e15)[:, None, None] * np.eye(3)
 
 
@@ -622,18 +616,18 @@ class _MView(_PolyView):
         P = self._corners[ids - self.f0]
         ap = np.asarray(self.mesh.init_apertures, dtype=float)
         a = np.full(ids.size, ap[0]) if ap.size == 1 else ap[ids - self.f0]
-        perms, plate = self.reservoir.discr.perms, a**2 / 12 * 1e15
-        K = plate[:, None, None] * np.eye(3)
-        for i, e in enumerate(ids):
-            if e < len(perms):
-                K[i] = np.reshape(perms[int(e)].values, (3, 3))
+        K = (a**2 / 12 * 1e15)[:, None, None] * np.eye(3)
+        held = ids < len(self.reservoir.discr.perms)
+        K[held] = self._K(ids[held])
         return P, a, K
 
 
 class _RadialView(_View):
     """
     SR and TR: one ring-0 cell per layer or segment holds the well, which has no
-    laterals. Per-cell data are the radial permeability and the ring-0 centre radius of
+    laterals. A branch is cut at the MDs of _axis; a piece lies in layer or segment n if
+    its midpoint along x (SR TVD, TR MD) is in [faces[n], faces[n + 1]), else in none
+    (cell -1). Per-cell data are the radial permeability and the ring-0 centre radius of
     the radial well index.
     """
 
@@ -647,7 +641,10 @@ class _RadialView(_View):
         for i, b in enumerate(branches):
             if b.parent != -1:  # one axis
                 raise ValueError(f"{self.family}: no laterals ({b.name!r})" + ADVICE)
-            k, t0, t1, cell = self._axis(b)
+            cuts, faces, x = self._axis(b)
+            k, t0, t1 = _md_pieces(b.md, cuts)
+            mid = x[k] + 0.5 * (t0 + t1) * (x[k + 1] - x[k])
+            cell = np.r_[-1, self.ring0, -1][np.searchsorted(faces, mid, "right")]
             parts.append((np.full(k.size, i), k, cell, t0, t1, _no_cell_flags(cell)))
         names = ("branch", "chord", "cell", "t0", "t1", "flag")
         types = (np.int32, np.int32, np.int64, float, float, np.uint8)
@@ -662,20 +659,12 @@ class _RadialView(_View):
         k_r = self.reservoir.discretizer.perm_x_cell.ravel(order="F")[ids]
         return {"k_r": k_r, "r_c": np.full(ids.size, self.reservoir.r[0])}
 
-    def _layer(self, faces, x):
-        """Ring-0 cells of the layers or segments [faces[n], faces[n + 1]) holding x, -1
-        for none."""
-        n = np.searchsorted(faces, x, "right") - 1
-        cell = self.ring0[np.clip(n, 0, self.ring0.size - 1)]
-        return np.where((n >= 0) & (n < self.ring0.size), cell, -1)
-
 
 class _SRView(_RadialView):
     """
     StructRadialReservoir: rings around a vertical axis. A well is a vertical main bore
     (x and y constant within 1e-6 m) cut at the ring-0 layer faces (engine depth -
-    dz/2, and + dz/2 below the last layer); a piece belongs to the layer holding its
-    midpoint.
+    dz/2, and + dz/2 below the last layer).
     """
 
     family = "SR"
@@ -696,9 +685,7 @@ class _SRView(_RadialView):
         dz = np.diff(z)  # a chord without a TVD change crosses no layer face
         T = (self.faces - z[:-1, None]) / np.where(dz == 0, np.inf, dz)[:, None]
         cuts = (b.md[:-1, None] + T * np.diff(b.md)[:, None])[(T > 0) & (T < 1)]
-        k, t0, t1 = _md_pieces(b.md, cuts)
-        zm = z[k] + 0.5 * (t0 + t1) * (z[k + 1] - z[k])
-        return k, t0, t1, self._layer(self.faces, zm)
+        return cuts, self.faces, z  # layers by TVD
 
 
 class _TRView(_RadialView):
@@ -759,9 +746,7 @@ class _TRView(_RadialView):
                 f"TR grid: the trajectory's TVD at the mid-MD of segment {s} is "
                 f"{tvd[s]} m, the TR depth {depth[s]} m" + TR_ADVICE
             )
-        k, t0, t1 = _md_pieces(b.md, mf)
-        mid = b.md[k] + 0.5 * (t0 + t1) * (b.md[k + 1] - b.md[k])
-        return k, t0, t1, self._layer(mf, mid)
+        return mf, mf, b.md  # cut at the face MDs, segments by MD
 
 
 def _lerp(a, i, t):
@@ -777,10 +762,8 @@ def _at(b, md):
 
 
 def _md_pieces(md, cuts):
-    """Chord and chord fractions t0, t1 of the pieces of a branch with station MDs md,
-    cut at the MDs cuts; cuts within 1 nm of a station are dropped, so stations stay
-    exact."""
-    cuts = np.asarray(cuts, dtype=float)
+    """Chord and chord fractions t0, t1 of the pieces of a branch (station MDs md) cut
+    at the MDs cuts; cuts within 1 nm of a station are dropped: stations stay exact."""
     cuts = cuts[(cuts > md[0]) & (cuts < md[-1])]
     j = np.searchsorted(md, cuts)
     m = np.union1d(md, cuts[np.minimum(md[j] - cuts, cuts - md[j - 1]) > 1e-9])

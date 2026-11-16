@@ -156,9 +156,8 @@ class OptModuleSettings:
                 p[0] or not p[2] for p in w.perforations
             )
             if w.name in trajectory_wells and bad:  # several blocks or a zero WI
-                raise ValueError(
-                    f"Adjoint WI controls: {w.name!r} needs model='epm', segmentation='single' and WI > 0"
-                )
+                msg = f"Adjoint WI controls: {w.name!r} needs model='epm', segmentation='single' and WI > 0"
+                raise ValueError(msg)
 
     def set_modifier_and_du_dT_and_x_idx(self, modifier, x_idx: list[int]):
         '''
