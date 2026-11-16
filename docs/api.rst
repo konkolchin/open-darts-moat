@@ -230,3 +230,63 @@ Unstructured Discretizer
 .. autoclass:: UnstructDiscretizer
    :members:
    :special-members: __init__
+
+.. _api-wells:
+
+Wells
+#####
+
+The :mod:`darts.wells` package builds EPM and DFM wells along arbitrary trajectories; see
+:ref:`wells-trajectories`.
+
+Building wells
+**************
+
+.. autofunction:: darts.wells.add_trajectory_well
+
+.. autofunction:: darts.wells.add_trajectory_wells
+
+.. autofunction:: darts.wells.build_well_geometry
+
+.. autofunction:: darts.wells.write_well
+
+.. autofunction:: darts.wells.set_connection_factors
+
+.. autoclass:: darts.wells.WellGeometry
+   :members:
+
+Trajectories
+************
+
+.. autoclass:: darts.wells.Trajectory
+   :members:
+
+.. autoclass:: darts.wells.Branch
+
+Completions and options
+***********************
+
+.. autoclass:: darts.wells.Completion
+
+.. autoclass:: darts.wells.SegmentRules
+
+.. autoclass:: darts.wells.WIOptions
+
+Thermal properties
+******************
+
+.. autoclass:: darts.wells.EarthProfile
+
+.. autofunction:: darts.wells.earth_thermal_props
+
+.. autofunction:: darts.wells.radial_resistance
+
+Mesh views
+**********
+
+.. autofunction:: darts.wells.mesh_view
+
+.. autofunction:: darts.wells.release
+
+.. autoclass:: darts.wells.MeshView
+   :members:

@@ -63,6 +63,9 @@ See [Reservoir](../technical_reference/reservoir.md) for details.
   constraints, which may change in time.
 * **Drift-flux pipe model** (`DFMPipeModel`, `darts.pipes`) for multiphase flow in the
   wellbore coupled to the reservoir (`dfm_well`).
+* **Wells along arbitrary trajectories** (`darts.wells`): EPM and DFM wells along deviated,
+  horizontal and multilateral paths, traced through structured, corner-point, unstructured and
+  radial grids, with projection connection factors ({ref}`wells-trajectories`).
 
 See [Wells](../technical_reference/wells.md) for details.
 

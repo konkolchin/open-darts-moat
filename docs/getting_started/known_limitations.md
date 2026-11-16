@@ -22,6 +22,8 @@
   * `AdaptiveSolverSpec` accepts only engine-resident CPU registry specs as candidates. Passing a `GPUSolverSpec`
     or a Python-resident solver (`PETScSolverSpec`, `PardisoSolverSpec`) raises a `TypeError` at construction.
 
+* Wells along arbitrary trajectories: see the known limitations in {ref}`wells-trajectories`.
+
 * Mesh
   * A mesh must contain at least two cells, so that it has at least one cell-to-cell connection; a single-cell mesh is not supported.
   * Unstructured meshes are supported in Gmsh format 2.1 only; format 4 is not supported (a limitation of thirdparty/MeshIO).
