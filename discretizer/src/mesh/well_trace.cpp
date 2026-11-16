@@ -612,7 +612,7 @@ std::pair<int64_t, uint8_t> decide(const CellSource& src, Scratch& s, const Chor
 }
 
 // Largest sine of the angle between two fracture elements of one plane: between their normals, and between the plane
-// of one and the line through the first vertices of both.
+// of one and the line through the first vertices of both (their offset counted beyond the rounding margin).
 constexpr double COPLANAR = 1e-6;
 
 // Pieces of the chord inside fracture prisms: per element the union of its fan prisms' spans on the chord's line. A
@@ -655,7 +655,7 @@ void fracture_pieces(const CellSource& src, const Index& idx, const P& p, const 
 	for (const FracSpan& f : s.fp)
 		if (std::none_of(s.kept.begin(), s.kept.end(), [&](const FracSpan& k) {
 			    return k.id != f.id && norm(cross(k.n, f.n)) <= COPLANAR &&
-			           std::fabs(dot(k.n, sub(f.v, k.v))) <= COPLANAR * norm(sub(f.v, k.v)) &&
+			           std::fabs(dot(k.n, sub(f.v, k.v))) <= COPLANAR * norm(sub(f.v, k.v)) + margin &&
 			           std::fabs(k.w.t0 - f.w.t0) <= tol + k.w.s0 + f.w.s0 &&
 			           std::fabs(k.w.t1 - f.w.t1) <= tol + k.w.s1 + f.w.s1;
 		    }))

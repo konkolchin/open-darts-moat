@@ -704,6 +704,20 @@ def test_fracture_parallel_planes():
     assert_close(3 * (r['s_t1'] - r['s_t0']), [1.0, 1.0], 1e-12)
 
 
+def test_fracture_near_duplicate_first_vertices():
+    """Coplanar tiles in z = 0 sharing the edge x = 1 from their first vertices, which are near-duplicates: the
+    second is 1e-13 m off the plane, within the rounding margin (64 ulp of the 10 m extent of the shifted
+    coordinates, 1.1e-13 m). A chord normal to the tiles in their shared edge plane is one piece, of the lower id."""
+    a = [(1, 0, 0), (0, 0, 0), (0, 1, 0), (1, 1, 0)]
+    b = [(1, 0, 1e-13), (2, 0, 0), (2, 1, 0), (1, 1, 0)]
+    src, _ = make_source('box', [-5.0, 5.0], [-5.0, 5.0], [-5.0, 5.0])
+    surfaces = np.array(a + b, float), np.array([0, 4, 8]), np.arange(8), [10, 11]
+    src.set_surfaces(*surfaces, np.full(2, A))
+    r = trace(src, [(1, 0.5, -0.01), (1, 0.5, 0.01)])
+    assert list(r['s_id']) == [10]
+    assert 0.02 * (r['s_t1'][0] - r['s_t0'][0]) == pytest.approx(A, rel=1e-9)
+
+
 def test_fracture_pieces_do_not_depend_on_stations():
     """A vertical path along the shared edge of the coplanar quads x = 0.5, y 0..1 (10) and y -4..0 (11) and along
     an edge of the quad y = 0, x 0.5..0.5 + w (12), all over TVD 0-10: with no station, with stations at the edge's
