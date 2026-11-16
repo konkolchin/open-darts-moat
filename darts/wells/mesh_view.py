@@ -699,10 +699,11 @@ class _SRView(_RadialView):
 class _TRView(_RadialView):
     """
     TrajectoryRadialReservoir: rings swept along reservoir.xyz_nodes. A well is a main
-    bore through the TR face points in their order (1e-6 m), cut at its face MDs: one
-    piece per segment and chord. Its MD between faces must equal the TR's axial_lengths
-    where it has them (1e-9 relative), and its TVD at each segment's mid-MD the TR depth
-    (1e-6 m), which is the chord centre unless the TR was given depths (e.g. on arcs).
+    bore through the TR face points in their order (1e-6 m), cut at its face MDs (the
+    first passage of each face after the previous one): one piece per segment and
+    chord. Its MD between faces must equal the TR's axial_lengths where it has them
+    (1e-9 relative), and its TVD at each segment's mid-MD the TR depth (1e-6 m), which
+    is the chord centre unless the TR was given depths (e.g. on arcs).
     """
 
     family = "TR"
@@ -723,21 +724,23 @@ class _TRView(_RadialView):
         return Trajectory.from_xyz(self.faces, md, name="TR axis")
 
     def _axis(self, b):
-        a, d, k0 = b.xyz[:-1], np.diff(b.xyz, axis=0), 0
+        a, d, k0, last = b.xyz[:-1], np.diff(b.xyz, axis=0), 0, -np.inf
         mf = np.empty(len(self.faces))  # face MDs, searched from the previous face on
         for f, p in enumerate(self.faces):
             u = np.clip(((p - a[k0:]) * d[k0:]).sum(1) / (d[k0:] ** 2).sum(1), 0, 1)
             off = np.linalg.norm(a[k0:] + u[:, None] * d[k0:] - p, axis=1)
+            md = b.md[k0:-1] + u * np.diff(b.md[k0:])
             on = np.flatnonzero(off <= 1e-6)
             if not on.size:
                 after = f" after face {f - 1}" if f else ""
                 msg = f"TR grid: face {f} at {p} is not on the trajectory{after}"
                 raise ValueError(msg + TR_ADVICE)
-            k0 += on[0]
-            mf[f] = b.md[k0] + u[on[0]] * (b.md[k0 + 1] - b.md[k0])
-            if f and mf[f] <= mf[f - 1]:  # e.g. the TR axis run in reverse
+            on = on[md[on] > last]  # the chord of the previous face also runs before it
+            if not on.size:  # e.g. the TR axis run in reverse
                 msg = f"TR grid: the trajectory passes face {f} before face {f - 1}"
                 raise ValueError(msg + TR_ADVICE)
+            mf[f] = last = md[on[0]]
+            k0 += on[0]
         lengths, dmd = getattr(self.reservoir, "axial_lengths", None), np.diff(mf)
         if lengths is not None and not np.allclose(dmd, lengths, rtol=1e-9, atol=0):
             s = np.argmax(np.abs(dmd - lengths) / np.abs(lengths))

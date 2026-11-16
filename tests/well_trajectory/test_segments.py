@@ -365,7 +365,8 @@ def test_dfm_grading_split_and_md_conservation():
     wellhead, and 25 m, not under half of its 50 m, at the bottom); the 120 m layer splits into 3 x 40 m; the CVs
     cover the MD exactly, the records sit on the CVs of their pieces and the perforated length is the completion's
     overlap with the grid. With max_length 0.5 m all 2000 CVs of the 1000 m of tubing are capped: faces every 0.5
-    m."""
+    m. The default min_length is at most max_length / 2: two 1010 m layers keep the 48.1 m parts of their split
+    visits (0.25 x the median visit is 252.5 m)."""
     res = column([10.0, 120.0])
     comp, rules = [Completion(990.0, 1100.0)], SegmentRules(min_length=1.0)
     seg, con, _ = build(res, vertical(0.0, 1205.0), comp, model="dfm", rules=rules)
@@ -380,6 +381,8 @@ def test_dfm_grading_split_and_md_conservation():
     np.testing.assert_allclose(seg["tvd_face"], seg["md_face"], rtol=0, atol=1e-9)
     seg, _, _ = build(res, vertical(0.0, 1205.0), comp, model="dfm")
     assert lengths(seg)[21] == pytest.approx(50.0)  # 10 m < 0.25 x median(10, 120)
+    seg, _, _ = build(column([1010.0] * 2), vertical(950.0, 3020.0), model="dfm")
+    np.testing.assert_allclose(lengths(seg), [50.0] + [1010 / 21] * 42, rtol=1e-12)
     rules = SegmentRules(min_length=0.25, max_length=0.5)
     seg, _, _ = build(res, vertical(0.0, 1012.0), model="dfm", rules=rules)
     faces = np.arange(0, 1012.5, 0.5)
@@ -403,6 +406,16 @@ def test_dfm_greedy_merge_and_required_faces():
     seg, con, _ = build(res, traj, model="dfm", rules=rules)
     np.testing.assert_allclose(lengths(seg), [10, 10.12, 0.28, 0.3, 0.3, 10], atol=1e-9)
     assert np.sum(con["cell"] == 2) == 2  # one record on each side of the face
+
+
+def test_dfm_lone_cv_is_halved():
+    """A main bore without a CV face inside is one CV, halved as a Pipe needs two segments: 10 m above the grid (a
+    pipe without cell links) and 0.4 m across 0.1 m layers without records, which min_length merges into one CV."""
+    for dz, z0, z1 in (([10.0] * 2, 900.0, 910.0), ([0.1] * 10, 1000.05, 1000.45)):
+        g = build_well_geometry(column(dz), "S", vertical(z0, z1), [], model="dfm")
+        faces = np.linspace(0, z1 - z0, 3)
+        np.testing.assert_allclose(g.segments["md_face"], faces, rtol=0, atol=1e-12)
+        assert g.pipe_geometry.num_segments == 2 and g.connections["cell"].size == 0
 
 
 def test_dfm_layer_tops_split_undulating_tubing():
@@ -476,6 +489,23 @@ def test_dfm_segment_0_and_top_length():
     seg, con, _ = build(res, traj, [], model="dfm", thermal=True, rules=rules)
     np.testing.assert_array_equal(con["cell"][np.argsort(con["segment"])], [1, 0])
     assert 0 not in con["segment"] and np.all(seg["L_free"][:-1] == 0)  # no warning
+
+
+def test_dfm_top_length_carve_in_fractures():
+    """The top_length carve (MD 0-0.5) is unconnected in fractures too: a fracture crossed at MD 0.25 has a record
+    only for its crossing at MD 12, and a crossing over MD 0.45-0.55 keeps the 5 cm below the carve, as with a
+    completion from MD 0.5 (per_segment and one_per_cell)."""
+    view = ColumnView("U")
+    for rule in ("per_segment", "one_per_cell"):
+        rules = SegmentRules(top_length=0.5, link_rule=rule)
+        t, traj = column_table((0.2495, 11.9995), (0.2505, 12.0005))
+        con = well_segments(t, view, traj, model="dfm", rules=rules)[1]
+        assert con["segment"][con["kind"] == FRACTURE].tolist() == [2]
+        t, traj = column_table((0.45,), (0.55,))
+        for comps in (None, [Completion(0.5, 30.0)]):
+            con = well_segments(t, view, traj, comps, model="dfm", rules=rules)[1]
+            f = con["kind"] == FRACTURE
+            np.testing.assert_allclose(con["L"][f], [[0, 0, 0.05]], atol=1e-15)
 
 
 def test_dfm_lumped_needles():

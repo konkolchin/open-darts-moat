@@ -333,11 +333,11 @@ struct FracRow
 	int64_t id;
 	double t0, t1;
 };
-struct FracSpan  // a fracture element's span on a chord's line, with the element's unit normal
+struct FracSpan  // a fracture element's span on a chord's line, with the element's unit normal and first vertex
 {
 	int64_t id;
 	Span w;
-	P n;
+	P n, v;
 };
 
 // Per-thread output (rows of the chords it traced, the closure cells of their DEGENERATE rows as (row, cell),
@@ -611,14 +611,16 @@ std::pair<int64_t, uint8_t> decide(const CellSource& src, Scratch& s, const Chor
 	return {best, n_own ? flag : s.surf.empty() ? PENDING : (uint8_t)DEGENERATE};
 }
 
-// Largest sine of the angle between the normals of two fracture elements of one plane.
+// Largest sine of the angle between two fracture elements of one plane: between their normals, and between the plane
+// of one and the line through the first vertices of both.
 constexpr double COPLANAR = 1e-6;
 
 // Pieces of the chord inside fracture prisms: per element the union of its fan prisms' spans on the chord's line. A
 // span equal to that of a coplanar element within tol plus the push-out of their ends (a chord in a shared extruded
 // edge plane or through a shared vertex) counts once, for the lowest id; elements of different planes keep theirs
-// (fractures that meet along the path). The parts in the chord longer than tol are the pieces. Deciding on the spans
-// on the line, not on their parts in the chord, makes the pieces of a straight path the same for any stations.
+// (fractures that meet along the path, or parallel ones whose prisms overlap). The parts in the chord longer than tol
+// are the pieces. Deciding on the spans on the line, not on their parts in the chord, makes the pieces of a straight
+// path the same for any stations.
 void fracture_pieces(const CellSource& src, const Index& idx, const P& p, const P& d, double margin, double tol,
                      Scratch& s, Buffer& out)
 {
@@ -643,7 +645,7 @@ void fracture_pieces(const CellSource& src, const Index& idx, const P& p, const 
 			Span u = s.iv[a];
 			for (++a; a < s.iv.size() && s.iv[a].t0 <= u.t1 + tol; ++a)
 				if (s.iv[a].t1 > u.t1) u = {u.t0, s.iv[a].t1, u.s0, s.iv[a].s1};
-			s.fp.push_back({src.s_id[j], u, n});
+			s.fp.push_back({src.s_id[j], u, n, v(0)});
 		}
 	}
 	std::sort(s.fp.begin(), s.fp.end(), [](const FracSpan& a, const FracSpan& b) {
@@ -653,6 +655,7 @@ void fracture_pieces(const CellSource& src, const Index& idx, const P& p, const 
 	for (const FracSpan& f : s.fp)
 		if (std::none_of(s.kept.begin(), s.kept.end(), [&](const FracSpan& k) {
 			    return k.id != f.id && norm(cross(k.n, f.n)) <= COPLANAR &&
+			           std::fabs(dot(k.n, sub(f.v, k.v))) <= COPLANAR * norm(sub(f.v, k.v)) &&
 			           std::fabs(k.w.t0 - f.w.t0) <= tol + k.w.s0 + f.w.s0 &&
 			           std::fabs(k.w.t1 - f.w.t1) <= tol + k.w.s1 + f.w.s1;
 		    }))

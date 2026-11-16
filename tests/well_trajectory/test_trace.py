@@ -692,6 +692,18 @@ def test_fracture_parallel_tiles_and_edges():
     assert list(r['s_id']) == [10] and r['s_length'][0] == pytest.approx(A, rel=1e-12)
 
 
+def test_fracture_parallel_planes():
+    """Unit squares in the parallel planes x = 0.5 (10) and x = 0.5 + a / 2 (11), whose prisms overlap: a chord along
+    y inside both prisms is a piece of each; only coplanar elements share a span."""
+    nodes = np.array([(0.5 + x, y, z) for x in (0.0, A / 2) for y, z in SQUARE], float)
+    src, _ = make_source('box', [-1.0, 2.0], [-1.0, 2.0], [-1.0, 2.0])
+    surfaces = nodes, np.array([0, 4, 8]), np.arange(8), np.array([10, 11])
+    src.set_surfaces(*surfaces, np.full(2, A))
+    r = trace(src, [(0.5 + A / 4, -1.0, 0.5), (0.5 + A / 4, 2.0, 0.5)])
+    assert list(r['s_id']) == [10, 11]
+    assert_close(3 * (r['s_t1'] - r['s_t0']), [1.0, 1.0], 1e-12)
+
+
 def test_fracture_pieces_do_not_depend_on_stations():
     """A vertical path along the shared edge of the coplanar quads x = 0.5, y 0..1 (10) and y -4..0 (11) and along
     an edge of the quad y = 0, x 0.5..0.5 + w (12), all over TVD 0-10: with no station, with stations at the edge's

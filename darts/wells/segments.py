@@ -83,7 +83,8 @@ class SegmentRules:
     Control volumes (CVs) of DFM wells, and the records of EPM 'cells' and DFM wells.
 
     :param min_length: Shorter CVs merge with their neighbours [m]; None: max(0.5, 0.25
-        × the median length of the main bore's visits of active cells).
+        × the median length of the main bore's visits of active cells), at most
+        max_length / 2, so that the parts of a split CV do not merge again.
     :param max_length: Longer CVs are split into equal parts; tubing CVs grade up to
         this length [m].
     :param top_length: Length of an unconnected segment 0 carved from the start of a
@@ -407,17 +408,18 @@ def _epm(P, F, view, traj, segmentation, link_rule, datum_md, node_depth, therma
 def _dfm(P, F, traj, rules, earth, thermal, tubing_id, where):
     """
     CVs of a DFM well along its main bore (_cv_faces) and the record of each piece;
-    splits P and F in place at the CV faces (F not with 'one_per_cell'; its column
-    'unit' is the fracture visit of each piece). Laterals up to max_lumped_length are
-    lumped on the CV of their kick-off; a chord longer than its MD increment raises.
-    Records are per (CV, cell), or per cell on the CV of the longest piece of its home
-    visit ('one_per_cell'); fracture records per (CV, fracture) for each part of a
-    fracture visit in a CV of at least MIN_RECORD, and on the CV of the visit's longest
-    open piece for the shorter parts (a crossing cut at a CV face, edge slivers) or,
-    with 'one_per_cell', for the whole fracture. Nodes and faces lie on the path (path
-    TVD). Segment 0, the wellhead (control) CV, has no record: with top_length its
-    main-bore path is unconnected; a perforation there otherwise (and on a needle from
-    it) raises, and a heat link is dropped with a warning.
+    splits P and F in place at the CV faces (F with 'one_per_cell' only at the end of
+    a top_length carve, else with a column 'unit', the fracture visit of each piece).
+    Laterals up to max_lumped_length are lumped on the CV of their kick-off; a chord
+    longer than its MD increment raises. Records are per (CV, cell), or per cell on the
+    CV of the longest piece of its home visit ('one_per_cell'); fracture records per
+    (CV, fracture) for each part of a fracture visit in a CV of at least MIN_RECORD,
+    and on the CV of the visit's longest open piece for the shorter parts (a crossing
+    cut at a CV face, edge slivers) or, with 'one_per_cell', for the whole fracture.
+    Nodes and faces lie on the path (path TVD). Segment 0, the wellhead (control) CV,
+    has no record: with top_length its main-bore path is unconnected, in cells and
+    fractures; a perforation there otherwise (and on a needle from it) raises, and a
+    heat link is dropped with a warning.
 
     :return: segments, records and merged_dz.
     """
@@ -479,6 +481,9 @@ def _dfm(P, F, traj, rules, earth, thermal, tubing_id, where):
     keep &= ~at0
     P["rec"] = _renumber(g, keep)
     first, nm = first[keep], int(keep.sum())
+    if carve:  # the carve's main-bore path is unconnected in fractures too
+        F |= _split(F, {0: faces[1:2]})
+        F["open"] &= (F["branch"] != 0) | (cv_of(F) != 0)
     fv = _groups(F["cell"] if per_cell else _fracture_visits(F), F["open"])
     fhome = np.r_[cv_of(F)[_home(fv, F["len"], F["open"])], -1]  # longest open piece
     fcv = fhome[fv]
@@ -788,7 +793,8 @@ def _cv_faces(P, start, end, rules, earth, thermal, where):
     faces at the required MDs (the grid entry, rules.required_md, start + top_length,
     and every crossing of an earth layer top by the path without heat links: outside
     active cells, with thermal=False also inside them except in the top_length carve);
-    then longer CVs split into equal parts, shorter ones merged (_merge).
+    then longer CVs split into equal parts, shorter ones merged (_merge), and a lone CV
+    halved (a Pipe needs two segments).
 
     :return: The faces, and the grid entry and exit MDs (end and start without cells).
     """
@@ -833,9 +839,11 @@ def _cv_faces(P, start, end, rules, earth, thermal, where):
     k = np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n)  # part of the split CV
     f = np.r_[np.repeat(f[:-1], n) + k * np.repeat(np.diff(f) / n, n), end]
     req = np.r_[np.repeat(req[:-1], n) & (k == 0), True]
-    if (min_length := rules.min_length) is None:
+    if (min_length := rules.min_length) is None:  # split parts exceed max_length / 2
         min_length = max(0.5, 0.25 * np.median(visits)) if visits.size else 0.5
-    return f[_merge(f, req, min_length)], entry, exit_
+        min_length = min(min_length, rules.max_length / 2)
+    f = f[_merge(f, req, min_length)]
+    return (f if f.size > 2 else np.linspace(start, end, 3)), entry, exit_
 
 
 def _graded(length, first, longest):

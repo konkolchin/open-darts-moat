@@ -275,8 +275,9 @@ def set_wells(self):
 - The main bore is one `Pipe` from its first station (segment 0, the wellhead) to TD: a control volume (CV) per visit
   of an active cell and per stretch between them, tubing CVs outside the grid doubling from the adjacent CV up to
   `SegmentRules.max_length` (50 m), longer CVs split, CVs shorter than `min_length` merged, never across
-  `required_md`; a record per (CV, cell). Well controls act on segment 0, which has no record: a perforation there
-  raises (extend the path above the grid or set `top_length`), a heat link is dropped with a warning.
+  `required_md`, and a lone CV halved; a record per (CV, cell). Well controls act on segment 0, which has no record:
+  a perforation there raises (extend the path above the grid or set `top_length`, whose carve is connected to neither
+  cells nor fractures), a heat link is dropped with a warning.
 - Laterals up to `max_lumped_length` (15 m), e.g. fishbone needles, are lumped onto the CV of their kick-off.
 - `TrajectoryPipeGeometry` holds absolute node and face TVDs and the face points (`xyz_nodes`); inclinations follow
   from the node TVDs, beyond 90° on rising legs, which need a closure for all inclinations such as

@@ -598,6 +598,26 @@ def test_trajectory_radial_rule():
         v.trace(survey)
 
 
+def test_trajectory_radial_face_passed_twice():
+    """A path A, O, B, D, C through the faces A, B, C of a TR that also passes C before B (C halves the chord O-B):
+    a face's MD is its first passage after the previous face, so C's passage after B counts. The TR has the path's
+    MDs between the faces as axial lengths and its TVDs at the mid-MDs as depths (z = 1000 + x)."""
+    from darts.reservoirs.trajectory_radial_reservoir import TrajectoryRadialReservoir
+
+    xyz = np.c_[[0, 0, 10, 10, 5], [10, 0, 0, 5, 0], [1000, 1000, 1010, 1010, 1005.0]]
+    well = Trajectory.from_xyz(xyz)
+    faces = well.branches[0].md[[0, 2, 4]]
+    given = dict(axial_lengths=np.diff(faces))
+    given["depths"] = well.position(0.5 * (faces[:-1] + faces[1:]))[:, 2]
+    kw = dict(dr=np.full(3, 1.0), poro=0.2, permr=100.0, permz=10.0, R0=0.1)
+    res = TrajectoryRadialReservoir(timer(), xyz[[0, 2, 4]], **kw, **given)
+    res.init_reservoir()
+    t = mesh_view(res).trace(well)
+    eq(t["cell"], [0, 0, 3, 3])
+    lengths = np.bincount(t["visit"], t["md1"] - t["md0"])
+    np.testing.assert_allclose(lengths, np.diff(faces), rtol=1e-14)
+
+
 # ReservoirBase.__del__ reads an attribute that a failed __init__ has not set
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
 def test_trajectory_radial_lengths_and_depths():
