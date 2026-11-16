@@ -1,7 +1,25 @@
 """Shared helpers of the well-trajectory tests: tensor grids as tracer cell sources (box, corner point, and
-hexahedra, tetrahedra or prisms as polyhedral rows), corner-point corners in numpy, and a trace wrapper."""
+hexahedra, tetrahedra or prisms as polyhedral rows), corner-point corners in numpy, a trace wrapper, the slow
+lane and a loader of model files."""
+
+import importlib.util
+import os
 
 import numpy as np
+import pytest
+
+slow = pytest.mark.skipif(
+    os.environ.get("DARTS_SLOW_TESTS") != "1", reason="slow lane: DARTS_SLOW_TESTS=1"
+)
+
+
+def load(path, name):
+    """The module of a Python file (a model's model.py), imported under name."""
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
 
 # VTK corner (i, j, k) offsets of a hexahedron and the 6-tet (Kuhn, conforming) and 2-prism splits
 HEX_IJK = np.array(

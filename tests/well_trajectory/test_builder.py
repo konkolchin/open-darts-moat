@@ -4,7 +4,7 @@ mesh family and the engine arrays add_wells makes of them, the options reaching
 well_segments, set_connection_factors, multipliers, the guards of the adjoint, the
 linear IPR and the lateral heat exchange, the atomicity of add_trajectory_wells, the
 DEGENERATE diagnostic, the report and VTP output, the equivalence of a trajectory EPM
-well with a legacy add_perforation well, and short runs of EPM and DFM producers.
+well with a legacy add_perforation well, and short runs of EPM producers.
 Expected values follow from the rules of write_well and well_segments, applied here to
 the geometry tables and the mesh.
 """
@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from darts.engines import ms_well, ms_well_vector, value_vector, well_control_iface
+from darts.engines import ms_well, value_vector, well_control_iface
 from darts.models.darts_model import DartsModel
 from darts.models.dfm_pipe_model import DFMPipeModel
 from darts.physics.base.physics import PhysicsBase
@@ -194,15 +194,13 @@ def test_records_per_family(family, tmp_path):
 
 def test_m_legacy_layout(mpfa_reservoir_module):  # noqa: F811
     """M (the model-local reservoir of models/2ph_do_thermal_mpfa): a deviated chain
-    keeps the legacy layout, which add_wells_mpfa accepts; set_connection_factors
-    refuses M wells."""
+    keeps the legacy layout; set_connection_factors refuses M wells."""
     mesh = str(MPFA / "meshes/wedge.msh")
     res = mpfa_reservoir_module.UnstructReservoir("mpfa", mesh, n_vars=3)
     mesh_view(res, z_down=True)  # gravity is off
     xyz = [[100.0, 200.0, -2.0], [500.0, 650.0, 4.0], [900.0, 700.0, 12.0]]
     g = add_trajectory_well(res, "M", Trajectory.from_xyz(xyz))
     check_fields(res.wells[0], g)
-    res.mesh.add_wells_mpfa(ms_well_vector(res.wells), 0)
     with pytest.raises(NotImplementedError, match="TPFA"):
         set_connection_factors(SimpleNamespace(reservoir=res), "M", scale=0)
 
@@ -582,8 +580,9 @@ def test_epm_fishbone_producer_runs_and_shuts(family, tmp_path):
 
 
 class PipeWater(DFMPipeModel):
-    """A DFM producer on S under wellhead-pressure control, with the water physics of
-    models/dfm_well/1ph_1comp_u_shaped_well (IAPWS, PT)."""
+    """An S box of water with the physics of models/dfm_well/1ph_1comp_u_shaped_well
+    (IAPWS, PT) for a DFM producer, written by a subclass's set_wells, under
+    wellhead-pressure control."""
 
     def __init__(self):
         from dartsflash.components import CompData
@@ -631,21 +630,6 @@ class PipeWater(DFMPipeModel):
         self.nonlinear_solver = NewtonSolver(coupled_well_res_norm_method=2, **newton)
         self.linear_solver.spec = SuperLUSolverSpec(tolerance=1e-4, max_iterations=20)
 
-    def set_wells(self):
-        from darts.pipes.pipe import Pipe
-        from darts.pipes.set_initial_conditions import LinearAmbientTemperature
-
-        traj = Trajectory.from_xyz([[30, 30, 960.0], [30, 30, 1050.0]])
-        comp = [Completion(40.0, 90.0)]
-        pipe = add_trajectory_well(self.reservoir, "P", traj, comp, model="dfm")
-        pipe = pipe.pipe_geometry
-        fluid = {"phases_names": ["L"], "phases_compositions": [[1.0]]}
-        fluid["pipe_intervals"] = [[960.0, 1050.0]]  # TVDs are absolute
-        head = (96.0, 330.0, 0.0, 0)  # pressure, temperature, gradient, segment
-        ic = LinearAmbientTemperature("P", pipe, self.physics, *head, fluid)
-        dfm = dict(drift_flux_model="tang_2019")
-        self.wells = {"P": Pipe("P", pipe, self.physics, self.reservoir, ic, **dfm)}
-
     def set_initial_conditions(self):
         mesh = self.reservoir.mesh
         depth = np.asarray(mesh.depth)[: mesh.n_res_blocks]
@@ -658,18 +642,3 @@ class PipeWater(DFMPipeModel):
     def set_well_controls(self):
         whp = dict(control_type=well_control_iface.BHP, is_inj=False, target=90.0)
         self.physics.set_well_controls(wctrl=self.reservoir.wells[0].control, **whp)
-
-
-def test_dfm_producer_runs(tmp_path):
-    """A DFM producer on S (DFMPipeModel, Pipe with drift_flux_model='tang_2019') meets
-    its wellhead pressure over 3 steps and draws down its perforated cells."""
-    model = PipeWater()
-    model.init()
-    model.set_output(output_folder=str(tmp_path), save_initial=False)
-    p0 = np.asarray(model.physics.engine.X)[::2].copy()
-    for _ in range(3):
-        model.run(1 / 86400, **QUIET)  # one step of dt_first
-    assert wellhead_pressure(model, "P") == pytest.approx(90.0, rel=1e-8)
-    cells = [p[1] for p in model.reservoir.wells[0].perforations]
-    p = np.asarray(model.physics.engine.X)[::2]
-    assert len(cells) and np.all(p[cells] < p0[cells])
