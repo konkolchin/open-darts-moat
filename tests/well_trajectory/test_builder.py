@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 from darts.engines import ms_well, value_vector
+from darts.tools.vtk_io import write_lines_vtp
 from darts.wells import (
     Completion,
     EarthProfile,
@@ -385,20 +386,65 @@ def test_options_reach_well_segments(monkeypatch):
 
 
 def read_vtp(path):
-    """Points and polyline cells (point indices) of a VTP file of write_lines_vtp."""
+    """Points, polyline cells (point indices) and named arrays of a VTP file of write_lines_vtp."""
     text = path.read_text()
     xyz, conn, ends = (
         np.array(re.search(key + '.*?">(.*?)<', text, re.S)[1].split(), float)
         for key in ('Components="3"', "connectivity", "offsets")
     )
-    return xyz.reshape(-1, 3), np.split(conn.astype(int), ends[:-1].astype(int))
+    data = re.findall(r'Float64" Name="(\w+)" format="ascii">(.*?)<', text, re.S)
+    data = {name: np.array(v.split(), float) for name, v in data}
+    return xyz.reshape(-1, 3), np.split(conn.astype(int), ends[:-1].astype(int)), data
+
+
+# write_lines_vtp of two points, one line cell and a cell array
+GOLDEN_VTP = """<?xml version="1.0"?>
+<VTKFile type="PolyData" version="0.1" byte_order="LittleEndian">
+  <PolyData>
+    <Piece NumberOfPoints="2" NumberOfVerts="0" NumberOfLines="1" NumberOfStrips="0" NumberOfPolys="0">
+      <Points>
+        <DataArray type="Float64" NumberOfComponents="3" format="ascii">
+          0 0 -1000
+          0.5 0 -1005.25
+        </DataArray>
+      </Points>
+      <Lines>
+        <DataArray type="Int32" Name="connectivity" format="ascii">
+          0 1
+        </DataArray>
+        <DataArray type="Int32" Name="offsets" format="ascii">
+          2
+        </DataArray>
+      </Lines>
+      <CellData>
+        <DataArray type="Float64" Name="p" format="ascii">
+          100.125
+        </DataArray>
+      </CellData>
+    </Piece>
+  </PolyData>
+</VTKFile>"""
+
+
+def test_write_lines_vtp(tmp_path):
+    """write_lines_vtp without point_data writes the golden file byte for byte; a cell or point array whose length is
+    not the number of cells or points raises."""
+    path = tmp_path / "w.vtp"
+    write_lines_vtp(str(path), [[0, 0, -1000.0], [0.5, 0, -1005.25]], {"p": [100.125]})
+    assert path.read_text() == GOLDEN_VTP
+    with pytest.raises(ValueError, match=r"point_data\['a'\] length 1 != n_points 2"):
+        write_lines_vtp(str(path), [[0, 0, 0], [1, 0, 0]], point_data={"a": [1.0]})
+    with pytest.raises(ValueError, match=r"\['p'\] length 2 != n_cells 1"):
+        write_lines_vtp(str(path), [[0, 0, 0], [1, 0, 0]], {"p": [1.0, 2.0]})
 
 
 def test_summary_and_vtp(tmp_path):
     """summary() reports path lengths per region and records per kind, and warns about gaps from 1 mm on; write_vtp
     writes a well to one file, a polyline cell per branch through its piece ends and nodes, in the host's VTK frame:
     z = -TVD on S, where the grid's VTK layer faces are points of the well, and on C; z = TVD on an S grid given
-    COORD and ZCORN, whose VTK keeps z = ZCORN."""
+    COORD and ZCORN, whose VTK keeps z = ZCORN. Its point data: the MD, the node whose visit holds the point (the
+    deeper one at a shared end, -1 outside the grid) and the given values per node, NaN outside; values of another
+    length raise."""
     res, comp = column([10.0] * 3), [Completion(20.0, 99.0)]
     g = add_trajectory_well(res, "P", vertical(990.0, 1050.0), comp, thermal=True)
     text = g.summary()
@@ -407,11 +453,18 @@ def test_summary_and_vtp(tmp_path):
     g.stats["gap_length"] = 1e-3
     with pytest.warns(UserWarning, match="0.001 m of path in gaps"):
         g.summary()
-    g.write_vtp(str(tmp_path / "p.vtp"))
-    xyz, lines = read_vtp(tmp_path / "p.vtp")
+    v = np.array([7.0, 8.0, 9.0])  # per node
+    g.write_vtp(str(tmp_path / "p.vtp"), {"p": v})
+    xyz, lines, d = read_vtp(tmp_path / "p.vtp")
     z = [990, 1000, 1005, 1010, 1015, 1020, 1025, 1030, 1050]  # piece ends and nodes
     eq(xyz[:, 2], np.negative(z))
     assert len(lines) == 1 and np.array_equal(lines[0], np.arange(len(z)))
+    n1, n3 = (np.flatnonzero(g.segments["md0"] == m)[0] for m in (10.0, 30.0))
+    eq(d["md"], np.subtract(z, 990))
+    eq(d["segment"], [-1, n1, n1, 0, 0, n3, n3, n3, -1])  # layers 1, 2 (the root), 3
+    eq(d["p"], [np.nan, v[n1], v[n1], v[0], v[0], v[n3], v[n3], v[n3], np.nan])
+    with pytest.raises(ValueError, match=r"'P': values\['p'\] needs one value per row"):
+        g.write_vtp(str(tmp_path / "p.vtp"), {"p": v[1:]})
     res.init_vtk(str(tmp_path), export_grid_data=False)  # the grid's VTK frame
     assert set(np.unique(res.vtk_z).tolist()) == {-1000.0, -1010.0, -1020.0, -1030.0}
     ze = [1000.0, 1010.0, 1020.0, 1030.0]
@@ -424,12 +477,50 @@ def test_summary_and_vtp(tmp_path):
     traj.add_branch([[45, 5, 1010.0], [45, 25, 1010.0]])
     g = add_trajectory_well(cpg(size=(DX, DY, DZ)), "C", traj)
     g.write_vtp(str(tmp_path / "c.vtp"))
-    xyz, lines = read_vtp(tmp_path / "c.vtp")
+    xyz, lines, _ = read_vtp(tmp_path / "c.vtp")
     assert len(lines) == 2  # the main bore and the lateral
     eq(np.concatenate(lines), np.arange(len(xyz)))
     eq(xyz[lines[0][[0, -1]], 2], [-995.0, -1025.0])
     eq(xyz[lines[1][[0, -1]], 1], [5.0, 25.0])
     assert sorted(p.name for p in tmp_path.glob("*.vtp")) == ["c.vtp", "p.vtp"]
+
+
+def test_vtp_point_data(tmp_path):
+    """write_vtp of the S wells: md increases along every polyline and segment is the row whose node visit (EPM) or
+    CV (DFM) holds the point, on its branch, with the row's value: in the tree T everywhere but at the wellhead above
+    the grid, the needles included; in the 'single' S everywhere 0; in a DFM well with two needles, lumped on their
+    kick-off CV, the CV at the bore's piece ends, nodes and CV faces (the deeper CV at a face), and -1 with NaN on
+    the needles. On U, a path in the fracture plane of the fractured pair takes the matrix node, also where the
+    FRACTURE node's MD range lies inside its visit, and as a DFM well its CVs, the one with the FRACTURE record too."""
+    res, (tree, single, _) = s_wells()
+    bore = Trajectory.from_xyz([[45, 20, 900.0], [45, 20, 1030.0], [55, 20, 1030.0]])
+    bore.add_fishbones([135.0], 2, length=8.0, exit_angle=90.0, build_angle=0.0)
+    seg = {}
+    for g in (tree, single, build_well_geometry(res, "N", bore, model="dfm")):
+        s, path = g.segments, tmp_path / f"{g.name}.vtp"
+        g.write_vtp(str(path), {"p": np.arange(s["md0"].size) + 0.5})
+        _, lines, d = read_vtp(path)
+        k = seg[g.name] = d["segment"].astype(int)
+        assert all(np.all(np.diff(d["md"][line]) > 0) for line in lines)
+        eq(d["p"], np.where(k >= 0, k + 0.5, np.nan))
+        md, br, k = d["md"][k >= 0], d["branch"][k >= 0], k[k >= 0]
+        holds = (s["md0"][k] <= md) & (md <= s["md1"][k]) & (s["branch"][k] == br)
+        assert holds.all() or g is single  # one block, whose visit is the root's
+    assert np.flatnonzero(seg["T"] < 0).tolist() == [0] and set(seg["S"]) == {0}
+    assert len(lines) == 3  # N: the bore and two needles
+    eq(d["md"][:11], [0, 15, 30, 45, 60, 80, 100, 110, 120, 130, 140])
+    eq(seg["N"], [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4] + [-1] * 18)
+    # in the fracture plane x = 1 of the pair; the FRACTURE node is on the middle chord
+    zigzag = [[1, 0.3, 9.5], [1, 0.3, 10.2], [1, 0.7, 10.8], [1, 0.7, 11.5]]
+    g = build_well_geometry(fractured_pair(tmp_path), "Z", Trajectory.from_xyz(zigzag))
+    g.write_vtp(str(tmp_path / "z.vtp"))
+    assert g.connections["kind"].tolist() == [FLOW, FRACTURE]
+    eq(read_vtp(tmp_path / "z.vtp")[2]["segment"], [-1, 0, 0, 0, 0, 0, -1])
+    traj = Trajectory.from_xyz(zigzag)
+    g = build_well_geometry(fractured_pair(tmp_path), "D", traj, model="dfm")
+    g.write_vtp(str(tmp_path / "d.vtp"))
+    assert g.connections["kind"].tolist() == [FRACTURE, FLOW]  # both of CV 1
+    eq(read_vtp(tmp_path / "d.vtp")[2]["segment"], [0, 0, 1, 1, 1, 1, 1, 1])
 
 
 def test_epm_legacy_equivalence(tmp_path):

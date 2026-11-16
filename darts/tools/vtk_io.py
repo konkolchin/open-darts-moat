@@ -8,6 +8,7 @@ def write_lines_vtp(
     nodes_xyz: np.ndarray,
     output_properties: dict = None,
     lines: list | None = None,
+    point_data: dict | None = None,
 ):
     """
     Write polylines as a VTK XML PolyData file (.vtp) - convenient for well visualization.
@@ -22,6 +23,7 @@ def write_lines_vtp(
         (len(lines) with ``lines``).
     :param lines: Optional node index sequences, one polyline cell each (e.g. one per
         branch of a well).
+    :param point_data: Optional dict of per-node arrays, each length n_nodes.
     """
     coords = np.asarray(nodes_xyz, dtype=float)
     npts = coords.shape[0]
@@ -29,13 +31,14 @@ def write_lines_vtp(
         lines = [(i, i + 1) for i in range(npts - 1)]
     nseg = len(lines)
 
-    if output_properties is not None:
-        for name, vals in output_properties.items():
-            arr = np.asarray(vals).ravel()
-            if arr.shape[0] != nseg:
-                raise ValueError(
-                    f"output_properties['{name}'] length {arr.shape[0]} != n_cells {nseg}"
-                )
+    for label, data, n, what in (
+        ("output_properties", output_properties, nseg, "n_cells"),
+        ("point_data", point_data, npts, "n_points"),
+    ):
+        for name, vals in (data or {}).items():
+            size = np.asarray(vals).ravel().shape[0]
+            if size != n:
+                raise ValueError(f"{label}['{name}'] length {size} != {what} {n}")
 
     connectivity = " ".join(str(i) for line in lines for i in line)
     offsets = " ".join(str(n) for n in np.cumsum([len(line) for line in lines]))
@@ -64,16 +67,17 @@ def write_lines_vtp(
     xml.append(f'          {offsets}')
     xml.append('        </DataArray>')
     xml.append('      </Lines>')
-    if output_properties:
-        xml.append('      <CellData>')
-        for name, vals in output_properties.items():
-            arr = np.asarray(vals).ravel().astype(float)
-            xml.append(
-                f'        <DataArray type="Float64" Name="{name}" format="ascii">'
-            )
-            xml.append('          ' + ' '.join(f'{v:.10g}' for v in arr))
-            xml.append('        </DataArray>')
-        xml.append('      </CellData>')
+    for tag, data in (('PointData', point_data), ('CellData', output_properties)):
+        if data:
+            xml.append(f'      <{tag}>')
+            for name, vals in data.items():
+                arr = np.asarray(vals).ravel().astype(float)
+                xml.append(
+                    f'        <DataArray type="Float64" Name="{name}" format="ascii">'
+                )
+                xml.append('          ' + ' '.join(f'{v:.10g}' for v in arr))
+                xml.append('        </DataArray>')
+            xml.append(f'      </{tag}>')
     xml.append('    </Piece>')
     xml.append('  </PolyData>')
     xml.append('</VTKFile>')

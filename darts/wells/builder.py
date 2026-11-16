@@ -72,21 +72,51 @@ class WellGeometry:
             f"{s.get('depth_residual', 0.0):g} m, merged_dz {s['merged_dz']:g} m"
         )
 
-    def write_vtp(self, path) -> None:
+    def write_vtp(self, path, values=None) -> None:
         """
         Write the well to one VTK PolyData file, a polyline cell per branch through its
-        piece ends and nodes, in the host's VTK frame (z = vtk_z·TVD).
+        piece ends, nodes and DFM CV faces, in the host's VTK frame (z = vtk_z·TVD),
+        with the point data md, branch and segment: the row of segments whose node
+        visit (EPM, not a fracture node) or CV (DFM) holds the point, the deeper one at
+        a shared end, -1 for none (EPM path outside the node visits, DFM laterals:
+        lumped on their kick-off CV); 0 everywhere for an EPM well of one block
+        ('single').
+
+        :param values: {name: one value per row of segments}, written as point data,
+            NaN where segment is -1; e.g. the well's block states after init(): row k
+            is engine block well_body_idx + k (EPM) or well_head_idx + k (DFM).
+        :raises ValueError: for values of another length.
         """
-        t, s, points, lines = self.intervals, self.segments, [], []
+        t, s, c = self.intervals, self.segments, self.connections
+        n, nb, nmd, nxyz = s["md0"].size, s["branch"], s["md_node"], s["xyz_node"]
+        if self.model == "dfm":  # and the CV faces, where the values change
+            nb = np.r_[nb, np.zeros(s["md_face"].size, nb.dtype)]
+            nmd, nxyz = np.r_[nmd, s["md_face"]], np.r_[nxyz, s["xyz_face"]]
+        frac = np.isin(np.arange(n), c["segment"][c["kind"] == FRACTURE])
+        frac &= self.model == "epm"  # EPM fracture nodes overlap the matrix visits
+        points = []
         for b in np.unique(t["branch"]):
-            r, n = t["branch"] == b, s["branch"] == b
-            md = np.r_[t["md0"][r], t["md1"][r][-1:], s["md_node"][n]]
-            xyz = np.r_[t["p0"][r], t["p1"][r][-1:], s["xyz_node"][n]]
-            _, i = np.unique(md, return_index=True)
-            lines.append(sum(map(len, points)) + np.arange(i.size))
-            points.append(xyz[i])
-        xyz = np.concatenate(points) * [1.0, 1.0, self.vtk_z]
-        write_lines_vtp(path, xyz, lines=lines)
+            r, on = t["branch"] == b, nb == b
+            md = np.r_[t["md0"][r], t["md1"][r][-1:], nmd[on]]
+            xyz = np.r_[t["p0"][r], t["p1"][r][-1:], nxyz[on]]
+            md, i = np.unique(md, return_index=True)
+            rows = np.flatnonzero((s["branch"] == b) & ~frac)
+            rows = rows[np.argsort(s["md0"][rows], kind="stable")]
+            k = np.r_[rows, -1][np.searchsorted(s["md0"][rows], md, "right") - 1]
+            seg = np.where((k >= 0) & (md <= s["md1"][k]), k, -1)
+            points.append((md, np.full(md.size, b), seg, xyz[i]))
+        md, branch, seg, xyz = (np.concatenate(a) for a in zip(*points, strict=True))
+        lines = np.split(np.arange(md.size), np.flatnonzero(np.diff(branch)) + 1)
+        if self.model == "epm" and n == 1:  # one block holds the well
+            seg[:] = 0
+        data = {"md": md, "branch": branch, "segment": seg}
+        for name, v in (values or {}).items():
+            if np.shape(v) != (n,):
+                msg = f"values[{name!r}] needs one value per row of segments ({n})"
+                raise ValueError(f"well {self.name!r}: {msg}")
+            data[name] = np.append(np.asarray(v, float), np.nan)[seg]  # -1: NaN
+        xyz *= [1.0, 1.0, self.vtk_z]
+        write_lines_vtp(path, xyz, lines=lines, point_data=data)
 
 
 def build_well_geometry(reservoir, name, trajectory, completions=None, *, model="epm",

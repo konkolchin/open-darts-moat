@@ -321,9 +321,22 @@ def set_wells(self):
 
 - `g.summary()` reports the path in active and inactive cells, gaps and outside the grid, overlaps, records per
   kind, clamped radii, the S depth residual and `merged_dz`; it warns from 1 mm of gaps or overlaps (fault slivers).
-- `g.write_vtp(path)` writes the well to one VTP file, a polyline per branch through its piece ends and nodes, at
-  z = `g.vtk_z`·TVD, the frame of the grid's VTK output: −TVD on S, C, SR and TR (+TVD on S grids given `coord` and
-  `zcorn`), the mesh's z on U and M. `Output.well_output_to_vtp()` writes DFM pipes at z = −TVD.
+- `g.write_vtp(path, values=None)` writes the well to one VTP file, a polyline per branch through its piece ends,
+  nodes and DFM CV faces, at z = `g.vtk_z`·TVD, the frame of the grid's VTK output: −TVD on S, C, SR and TR (+TVD on
+  S grids given `coord` and `zcorn`), the mesh's z on U and M. Its point data are `md`, `branch` and `segment`, the
+  row of `g.segments` whose node visit (EPM, not a FRACTURE node) or CV (DFM) holds the point, the deeper one at a
+  shared end: −1 where none does (EPM path outside the node visits, lumped DFM needles), 0 everywhere in an EPM well
+  of one block (`'single'`, or one node). `values={name: one value per row}` adds point data, NaN where `segment`
+  is −1; row k is the engine block `well_body_idx + k` of an EPM well and `well_head_idx + k` of a DFM well. A
+  ParaView time series: after the k-th `m.run()`, with `t[k] = m.physics.engine.t`,
+  `X = np.reshape(m.physics.engine.X, (-1, m.physics.n_vars))` and `rows` the well's blocks,
+
+  ```python
+  g.write_vtp(f"{g.name}_ts{k}.vtp", {"pressure": X[rows, 0]})
+  write_pvd(f"{g.name}.pvd", [(t[j], f"{g.name}_ts{j}.vtp") for j in range(k + 1)])  # darts.tools.vtk_io
+  ```
+
+- `Output.well_output_to_vtp()` writes DFM pipes at z = −TVD.
 - Tracer geometry: a hexahedral or corner-point cell is the closed surface of its faces, each quadrilateral the fan of
   4 triangles around the mean of its corners (OPM, ResInsight, opmcpg); neighbours build identical triangles. Every
   ownership decision uses exact predicates: a piece on cell surfaces (BOUNDARY) belongs to the cell holding its
