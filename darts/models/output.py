@@ -1881,7 +1881,10 @@ class Output:
         output_directory: str = None,
     ):
         """
-        Evaluate and store well primary and secondary variables of the ith step in vtp files
+        Evaluate and store well primary and secondary variables of the ith step in vtp files,
+        one per DFM well with the values of its own blocks per segment, at the z of the
+        grid's VTK output: vtk_z·TVD of the well's geometry in reservoir.trajectory_wells,
+        else -TVD.
 
         :param ith_step: ith reporting step for which you want to create vtp files for
         :type ith_step: int
@@ -1911,17 +1914,23 @@ class Output:
         output_key = os.path.abspath(output_directory)
         output_time_series = self._vtp_time_series.setdefault(output_key, {})
 
-        # Store well primary and seconday props in vtp files
-        for w_name in self.wells.keys():
+        # Store well primary and secondary props in vtp files
+        n_res = self.reservoir.mesh.n_res_blocks
+        geometries = getattr(self.reservoir, "trajectory_wells", {})
+        for w in self.reservoir.wells:
+            w_name = w.name
+            if w_name not in self.wells:
+                continue
             geometry = self.wells[w_name].geometry
             nodes_coords = np.array(geometry.xyz_nodes, dtype=float, copy=True)
-            # Convert DARTS depth (positive downward) to ParaView Z (positive upward).
-            nodes_coords[:, 2] *= -1
+            # Convert DARTS depth (positive downward) to the z of the grid's VTK output
+            nodes_coords[:, 2] *= getattr(geometries.get(w_name), "vtk_z", -1.0)
+            rows = w.well_head_idx - n_res + np.arange(w.num_segments)  # its blocks
 
             self.write_well_output_properties_to_vtp(
                 well_name=w_name,
                 nodes_xyz=nodes_coords,
-                output_properties=output_data,
+                output_properties={k: v[:, rows] for k, v in output_data.items()},
                 ith_step=ith_step,
                 output_directory=output_directory,
             )

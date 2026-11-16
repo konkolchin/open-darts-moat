@@ -336,7 +336,8 @@ def set_wells(self):
   write_pvd(f"{g.name}.pvd", [(t[j], f"{g.name}_ts{j}.vtp") for j in range(k + 1)])  # darts.tools.vtk_io
   ```
 
-- `Output.well_output_to_vtp()` writes DFM pipes at z = −TVD.
+- `Output.well_output_to_vtp()` writes each DFM pipe with the values of its own blocks per CV, at z = `vtk_z`·TVD of
+  its geometry in `reservoir.trajectory_wells` (else −TVD).
 - Tracer geometry: a hexahedral or corner-point cell is the closed surface of its faces, each quadrilateral the fan of
   4 triangles around the mean of its corners (OPM, ResInsight, opmcpg); neighbours build identical triangles. Every
   ownership decision uses exact predicates: a piece on cell surfaces (BOUNDARY) belongs to the cell holding its

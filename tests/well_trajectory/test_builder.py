@@ -523,6 +523,39 @@ def test_vtp_point_data(tmp_path):
     eq(read_vtp(tmp_path / "d.vtp")[2]["segment"], [0, 0, 1, 1, 1, 1, 1, 1])
 
 
+def test_well_output_to_vtp(tmp_path):
+    """Output.well_output_to_vtp with stand-ins (no simulation) after 10 cells, each well block's value its index: a
+    lone DFM well of 3 CVs writes the file of write_lines_vtp with all well blocks at z = -TVD; after an EPM well of
+    2 blocks, two DFM wells write the values of their own blocks, at z = vtk_z·TVD for a well of
+    reservoir.trajectory_wells."""
+    from darts.models.output import Output
+
+    ns = SimpleNamespace
+    clock = ns(start=lambda: None, stop=lambda: None)
+    xyz = np.c_[np.zeros((4, 2)), 1000 + np.arange(4.0)]  # 3 CVs
+
+    def write(heads, pipes, **reg):
+        out = Output.__new__(Output)
+        out.has_dfm_well, out.output_folder = True, str(tmp_path)
+        out.timer = ns(node={"vtp_output": clock}, **vars(clock))
+        wells = [ns(name=n, well_head_idx=h, num_segments=3) for n, h in heads.items()]
+        out.reservoir = ns(wells=wells, mesh=ns(n_res_blocks=10), trajectory_wells=reg)
+        out.wells = {n: ns(geometry=ns(xyz_nodes=xyz)) for n in pipes}
+        p = np.arange(10.0, max(heads.values()) + 3)[None]  # each block's index
+        out.well_output_properties = lambda **_: (0.0, {"p": p})
+        out.well_output_to_vtp(ith_step=0)
+
+    write({"D": 10}, ["D"])
+    write_lines_vtp(str(tmp_path / "ref.vtp"), xyz * [1, 1, -1], {"p": [10.0, 11, 12]})
+    text = (tmp_path / "vtp_files/solution_well_D_ts0.vtp").read_text()
+    assert text == (tmp_path / "ref.vtp").read_text()
+    write({"E": 10, "D": 12, "F": 15}, ["D", "F"], F=ns(vtk_z=1.0))
+    for name, z, p in (("D", -1, [12, 13, 14]), ("F", 1, [15, 16, 17])):
+        points, _, d = read_vtp(tmp_path / f"vtp_files/solution_well_{name}_ts0.vtp")
+        eq(points[:, 2], z * xyz[:, 2])
+        eq(d["p"], p)
+
+
 def test_epm_legacy_equivalence(tmp_path):
     """A vertical S column with a legacy ms_epm=True well and with a trajectory 'cells' well through the cell
     centres (the legacy diameters, WID 0): the mesh arrays are equal, except WI rounding and the well blocks'
