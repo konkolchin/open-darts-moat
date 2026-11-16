@@ -150,10 +150,12 @@ def radial_cf(L, k_r, r_c, rw, skin=0.0, darcy=DARCY, labels=None):
     CF of groups of length L (MD) in ring-0 cells of radial grids, the exact radial
     formula darcy·2π·k_r·L/(ln(r_c/rw) + skin).
 
+    :param k_r: Radial permeability [mD], >= 0.
     :param r_c: Radius of the ring-0 cell centre [m]; rw must be smaller.
     """
     args = map(np.asarray, (L, k_r, r_c, rw, skin))
     L, k_r, r_c, rw, skin = np.broadcast_arrays(*args)
+    _check(k_r >= 0, labels, "k_r must be >= 0", k_r=k_r)
     with np.errstate(divide="ignore", invalid="ignore"):
         den = np.log(r_c / rw) + skin
     what = "rw must lie inside the ring-0 centre r_c, with ln(r_c/rw) + skin > 0"

@@ -48,25 +48,74 @@ _PERMUTATIONS = np.array(list(itertools.permutations(range(3))))
 class MeshView(Protocol):
     """
     What darts.wells reads from a reservoir. The library views implement it per mesh
-    family (_View documents the contracts); mesh_view(reservoir, view=...) takes any
-    object that does.
+    family; mesh_view(reservoir, view=...) takes any object that does.
 
     family: 'S', 'SR', 'TR', 'C', 'U', 'M' (library views) or a name of the user's.
     node_depth: default node depth rule of the wells, 'path' or 'cell'.
-    Views of meshes with fractures (U, M) also have fractures(ids).
+    Views of meshes with fractures (U, M) also have fractures(ids), which returns per
+    fracture local, depth, aperture [m], R, D and k as cells() does. Views of families
+    other than S, C, SR and TR may have z_sign, the z per metre of TVD in the VTK output
+    of their reservoir, for WellGeometry.vtk_z (default 1). default_trajectory() gives
+    the path of a well built with trajectory=None on TR views without explicit depths;
+    the other library views raise.
     """
 
     family: str
     node_depth: str
 
     def trace(self, trajectories, node_depth: str | None = None):
-        """Intervals tables of trajectories."""
+        """
+        Trace wells in one call (the library views: one index for all their branches).
+
+        :param trajectories: A Trajectory, or a sequence of them (one per well).
+        :param node_depth: 'path', 'cell' or None (the view's default): the node depth
+            rule of the wells, which on S also selects the trace frame.
+        :return: Per trajectory (one dict for a Trajectory) the intervals table, numpy
+            arrays with one row per piece of a chord in one cell or in no cell, ordered
+            by branch and MD: branch, chord (i4); cell (i8, source id: S, SR, TR, C
+            i + nx (j + ny k), U matrix ordinal, M element id; -1 none); local (i8,
+            engine cell; -1 none or inactive); md0, md1 (chord-fraction MD); p0, p1
+            (points (n, 3)); flag (u1: GAP, OUTSIDE, OVERLAP, BOUNDARY, DEGENERATE,
+            INACTIVE); visit (i4, from 0 per well; consecutive pieces of a branch in one
+            cell share it). Fracture pieces, empty arrays on meshes without fractures
+            (U, M: the parts of chords inside fracture prisms): f_branch, f_chord,
+            f_cell (U fracture ordinal, M element id), f_local, f_md0, f_md1, f_p0,
+            f_p1. deg_row, deg_cell: the cells whose closure holds each DEGENERATE row.
+            stats: the tracer's counters of the whole call, except n_boundary, n_overlap
+            and n_degenerate, the well's rows with that flag; depth_shift (the trace
+            frame's z shift) and depth_residual (S: the largest ``|residual|`` over the
+            well's cells; else 0).
+        """
 
     def cells(self, ids, perm_axes: str = "model", frame: str | None = None) -> dict:
-        """Per-cell data of source cells."""
+        """
+        Per-cell data for well indices and node depths.
+
+        :param ids: Source cell ids (the intervals' cell, >= 0).
+        :param perm_axes: 'model': the tensor the discretizer simulates, in the cell
+            frame (S, C diag(k_I, k_J, k_K), the factors by which K scales the TPFA
+            half transmissibilities of the I, J, K faces over K = 1; U, M the full
+            R K Rᵀ); 'cell': the diagonal of K (PERMX, PERMY, PERMZ) along the frame
+            axes, the ECLIPSE convention.
+        :param frame: U, M: 'moments' (None) or 'hex_ecl' (hexahedra only); S, C:
+            'hex_ecl'.
+        :return: dict of local; depth (engine depth [m], NaN where inactive); residual
+            (S depth residual [m], else 0); lam ((1 - poro) rock_cond of the engine
+            cell); hcap; S, C, U, M: R (n, 3, 3) with rows e1, e2, e3 of the cell
+            frame, D (n, 3) sizes [m], k (n, 3, 3) [mD] and n_collapsed, the number of
+            cells without a frame (identity R) or of zero volume; SR, TR: k_r, the
+            radial permeability [mD], and r_c, the radius of the ring-0 centre [m].
+        """
 
     def node_tvd(self, cells, tvd, node_depth: str | None = None) -> np.ndarray:
-        """EPM node depths in the engine depth frame."""
+        """
+        Depths of EPM nodes in the engine depth frame: 'cell' the engine depth of the
+        cell, 'path' the path TVD, on S plus the cell's depth residual, so that the head
+        of a node-cell link is their geometric offset. DFM nodes stay at the path TVD.
+
+        :param cells: Source cells holding the nodes.
+        :param tvd: Path TVD of the nodes [m].
+        """
 
 
 def mesh_view(
@@ -130,36 +179,21 @@ def _make_view(res, z_down):
     return cls(res)
 
 
-class _View:
-    """Trace driver and per-cell data of the library views."""
+class _View(MeshView):
+    """Trace driver and per-cell data of the library views (MeshView documents the
+    contracts of the methods it declares)."""
 
     family, node_depth = "", "path"
 
     def __init__(self, reservoir):
         self.reservoir = reservoir
 
-    def trace(self, trajectories, node_depth=None):
-        """
-        Trace wells in one call (one index for all branches of all wells).
+    def default_trajectory(self) -> Trajectory:
+        """Path of a well built with trajectory=None, which only TR views can have."""
+        msg = "the well needs a trajectory: only TR views can have a default one"
+        raise ValueError(f"{self.family} view: {msg}")
 
-        :param trajectories: A Trajectory, or a sequence of them (one per well).
-        :param node_depth: 'path', 'cell' or None (the view's default): the node depth
-            rule of the wells, which on S also selects the trace frame (_SView).
-        :return: Per trajectory (one dict for a Trajectory) the intervals table, numpy
-            arrays with one row per piece of a chord in one cell or in no cell, ordered
-            by branch and MD: branch, chord (i4); cell (i8, source id: S, SR, TR, C
-            i + nx (j + ny k), U matrix ordinal, M element id; -1 none); local (i8,
-            engine cell; -1 none or inactive); md0, md1 (chord-fraction MD); p0, p1
-            (points (n, 3)); flag (u1: GAP, OUTSIDE, OVERLAP, BOUNDARY, DEGENERATE,
-            INACTIVE); visit (i4, from 0 per well; consecutive pieces of a branch in one
-            cell share it). Fracture pieces (U, M: the parts of chords inside fracture
-            prisms): f_branch, f_chord, f_cell (U fracture ordinal, M element id),
-            f_local, f_md0, f_md1, f_p0, f_p1. deg_row, deg_cell: the cells whose
-            closure holds each DEGENERATE row. stats: the tracer's counters of the whole
-            call, except n_boundary, n_overlap and n_degenerate, the well's rows with
-            that flag; depth_shift (the trace frame's z shift) and depth_residual (S:
-            the largest |residual| over the well's cells; else 0).
-        """
+    def trace(self, trajectories, node_depth=None):
         one = isinstance(trajectories, Trajectory)
         trajs = [trajectories] if one else list(trajectories)
         node_depth = self._mode(node_depth)
@@ -177,24 +211,6 @@ class _View:
         return tables[0] if one else tables
 
     def cells(self, ids, perm_axes="model", frame=None):
-        """
-        Per-cell data for well indices and node depths.
-
-        :param ids: Source cell ids (the intervals' cell, >= 0).
-        :param perm_axes: 'model': the tensor the discretizer simulates, in the cell
-            frame (S, C diag(k_I, k_J, k_K), the factors by which K scales the TPFA
-            half transmissibilities of the I, J, K faces over K = 1 (_HexView); U, M
-            the full R K Rᵀ); 'cell': the diagonal of K (PERMX, PERMY, PERMZ) along the
-            frame axes, the ECLIPSE convention.
-        :param frame: U, M: 'moments' (None) or 'hex_ecl' (hexahedra only); S, C:
-            'hex_ecl'.
-        :return: dict of local; depth (engine depth [m], NaN where inactive); residual
-            (S depth residual [m], else 0); lam ((1 - poro) rock_cond of the engine
-            cell); hcap; S, C, U, M: R (n, 3, 3) with rows e1, e2, e3 of the cell
-            frame, D (n, 3) sizes [m], k (n, 3, 3) [mD] and n_collapsed, the number of
-            cells without a frame (identity R) or of zero volume; SR, TR: k_r, the
-            radial permeability [mD], and r_c, the radius of the ring-0 centre [m].
-        """
         if perm_axes not in ("model", "cell"):
             raise ValueError(f"perm_axes must be 'model' or 'cell': {perm_axes!r}")
         ids = np.asarray(ids, dtype=np.int64)
@@ -209,14 +225,6 @@ class _View:
         } | self._geometry(ids, perm_axes, frame)
 
     def node_tvd(self, cells, tvd, node_depth=None):
-        """
-        Depths of EPM nodes in the engine depth frame: 'cell' the engine depth of the
-        cell, 'path' the path TVD, on S plus the cell's depth residual, so that the head
-        of a node-cell link is their geometric offset. DFM nodes stay at the path TVD.
-
-        :param cells: Source cells holding the nodes.
-        :param tvd: Path TVD of the nodes [m].
-        """
         cells = np.asarray(cells, dtype=np.int64)
         if self._mode(node_depth) == "cell":
             return self._engine_depth(self._local(cells))

@@ -67,7 +67,8 @@ class Branch:
         :return: Indices of the chords longer than their MD increment by more than 1e-6
             of their length plus 1 µm; the 1 µm covers the rounding of short chords
             between map-scale (UTM) coordinates. XYZ decks may have such chords (OPM
-            SPE1 WELTRAJ); they can give |ΔTVD| > ΔMD, which a DFM pipe does not allow.
+            SPE1 WELTRAJ); they can give ``|ΔTVD| > ΔMD``, which a DFM pipe does not
+            allow.
         """
         chord = np.linalg.norm(np.diff(self.xyz, axis=0), axis=1)
         return np.flatnonzero(np.diff(self.md) < chord - 1e-6 * (chord + 1.0))
@@ -234,16 +235,16 @@ class Trajectory:
         parent: int = 0,
     ) -> list[int]:
         """
-        Add fishbone laterals as ResInsight's generator is described (clean-room). At a
-        sub, lateral i lies in the plane of the bore tangent t and the radial direction
+        Add fishbone laterals as ResInsight's generator is described. At a sub, lateral
+        i lies in the plane of the bore tangent t and the radial direction
         r_i = Rot(t, rotation + 360·i/n_laterals)·r_ref, a right-handed rotation in
         (x, y, TVD), with r_ref the unit projection normal to t of +z (down), or of +y
-        for a bore within 1e-3 rad of vertical. ResInsight's z axis points up, so
-        ``rotation`` is not claimed to give ResInsight's lateral directions. A lateral
-        leaves at ``exit_angle`` from t and turns away from t by ``build_angle`` per
-        metre, in steps of ``step`` (the last one the remainder). Lateral MD = sub MD +
-        length along the lateral. The defaults are ResInsight's; Klovning (2016)
-        needles are n_laterals=4, length=12, exit_angle=90, build_angle=0.
+        for a bore within 1e-3 rad of vertical. ResInsight's z axis points up, so its
+        lateral directions can differ for the same rotation. A lateral leaves at
+        ``exit_angle`` from t and turns away from t by ``build_angle`` per metre, in
+        steps of ``step`` (the last one the remainder). Lateral MD = sub MD + length
+        along the lateral. The defaults are ResInsight's; Klovning (2016) needles are
+        n_laterals=4, length=12, exit_angle=90, build_angle=0.
 
         :param sub_md: MDs of the subs on the parent [m].
         :param n_laterals: Laterals per sub.

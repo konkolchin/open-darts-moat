@@ -134,9 +134,10 @@ public:
     // on the well path and carry the head across the perforation link instead, so they set it to false.
     bool check_perforation_depth = true;
 
-    index_t well_head_idx;        // index of the wellhead segment, where well controls apply
-    index_t well_body_idx;        // index of the well segment right below the wellhead segment
-    index_t well_bottom_idx;      // index of the well bottom segment
+    // -1 until conn_mesh (add_wells, add_wells_mpfa) places the well, so that one not in the mesh is told apart
+    index_t well_head_idx = -1;   // index of the wellhead segment, where well controls apply
+    index_t well_body_idx = -1;   // index of the well segment right below the wellhead segment
+    index_t well_bottom_idx = -1; // index of the well bottom segment
     index_t well_head_conn_idx;   // index of the connection between the two well segments at the top of the well (for EPM wells, connection is between the ghost segment and the lower segment)
 
     std::vector<std::tuple<index_t, index_t, value_t, value_t>> perforations;

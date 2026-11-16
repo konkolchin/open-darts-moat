@@ -195,9 +195,8 @@ def set_wells(self):
 - In a `DFMPipeModel`, `g = add_trajectory_well(..., model="dfm")` returns the geometry whose `g.pipe_geometry` goes
   to `LinearAmbientTemperature` and `Pipe(..., drift_flux_model="tang_2019")` of `darts.pipes`, as in `set_wells()`
   of `models/dfm_well/1ph_1comp_u_shaped_well/model.py`.
-- `build_well_geometry()` and `add_trajectory_well(**options)` take `model` ('epm' or 'dfm'), `segmentation`,
-  `diameter` (borehole; 0.2159 m), `tubing_id` (EPM node volumes, DFM pipe; 0.1524 m), `roughness` (DFM), `datum_md`,
-  `node_depth`, `thermal`, `thermal_resistance`, `earth`, `wi`, `rules` and `fractures` (U, M), described below.
+- `build_well_geometry()` and `add_trajectory_well(**options)` take the keywords of
+  {py:func}`darts.wells.segments.well_segments` and the DFM pipe's `roughness` (its inner diameter is `tubing_id`).
 - `add_trajectory_wells(reservoir, {name: {'trajectory': t, ...}}, **common)` traces all wells in one call per
   `node_depth`, writes them only if all of them build and frees the tracer index; `add_trajectory_well()` keeps it
   cached on the reservoir until `release(reservoir)`.
@@ -321,10 +320,9 @@ def set_wells(self):
 
 - `g.summary()` reports the path in active and inactive cells, gaps and outside the grid, overlaps, records per
   kind, clamped radii, the S depth residual and `merged_dz`; it warns from 1 mm of gaps or overlaps (fault slivers).
-- `g.write_vtp(path)` writes a polyline per branch through its piece ends and nodes (branch b > 0 to the file name
-  with `_b<b>`) at z = `g.vtk_z`·TVD, the frame of the grid's VTK output on C, SR and TR (−TVD) and on U and M (the
-  mesh's z). On S, `g.vtk_z` is +1 while the grid's VTK output has z = −depth: set `g.vtk_z = -1.0` to overlay it.
-  `Output.well_output_to_vtp()` writes DFM pipes at z = −TVD, as S, C, SR and TR grids are written.
+- `g.write_vtp(path)` writes the well to one VTP file, a polyline per branch through its piece ends and nodes, at
+  z = `g.vtk_z`·TVD, the frame of the grid's VTK output: −TVD on S, C, SR and TR (+TVD on S grids given `coord` and
+  `zcorn`), the mesh's z on U and M. `Output.well_output_to_vtp()` writes DFM pipes at z = −TVD.
 - Tracer geometry: a hexahedral or corner-point cell is the closed surface of its faces, each quadrilateral the fan of
   4 triangles around the mean of its corners (OPM, ResInsight, opmcpg); neighbours build identical triangles. Every
   ownership decision uses exact predicates: a piece on cell surfaces (BOUNDARY) belongs to the cell holding its

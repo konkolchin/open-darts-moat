@@ -80,9 +80,10 @@ def test_epm_root_datum_heat_records_and_single():
     """A vertical well from TVD 990 through four 10 m layers, completed 1015-1035: the root is layer 1's node;
     thermal=True adds HEAT records (layer 0 above the root), which move neither the root nor its depth; a datum
     moves its visit's node there (keeping the record) or adds a zero-WI record; a datum above the grid raises for
-    both segmentations, and a datum alone is no connection; a datum on the face above an inactive cell lies in the
-    active one; 'single' is one node at the root with unique cells; a completion top 1e-10 m above a face (MD
-    rounding) perforates nothing there."""
+    both segmentations, and a datum alone is no connection; a DFM well is a pipe without cell links then, which
+    warns if its completions perforate nothing (one above the grid), not with []; a datum on the face above an
+    inactive cell lies in the active one; 'single' is one node at the root with unique cells; a completion top
+    1e-10 m above a face (MD rounding) perforates nothing there."""
     res = column([10.0] * 4)
     traj, comp = vertical(990.0, 1040.0), [Completion(25.0, 45.0)]  # MD = TVD - 990
     seg, con, _ = build(res, traj, comp)
@@ -119,6 +120,12 @@ def test_epm_root_datum_heat_records_and_single():
     for datum in ({}, {"datum_md": 22.0}):
         with pytest.raises(ValueError, match="no connection"):
             build(res, traj, [], **datum)
+    above = [Completion(0.0, 5.0)]  # TVD 990-995, above the grid
+    with pytest.warns(UserWarning, match="no connection .*: a pipe without cell links"):
+        assert build(res, traj, above, model="dfm")[1]["kind"].size == 0
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert build(res, traj, [], model="dfm")[1]["kind"].size == 0
     gap = column([10.0] * 4, actnum=[1, 1, 0, 1])  # MD 30: the top of the inactive cell
     assert build(gap, traj, comp, datum_md=30.0)[0]["md_node"][0] == 30.0
 
@@ -296,6 +303,34 @@ def test_fracture_crossed_twice():
         f = con["kind"] == FRACTURE
         assert con["cell"][f].tolist() == [0, 1]
         assert con["cf"][f].sum() == pytest.approx(2e5, rel=1e-12)
+
+
+def test_completion_ends_on_fracture_edges(tmp_path):
+    """The 1 mm fractures x = 1 over TVD 10-11 (0) and 11-12 (1), whose pushed-out prisms overlap by ~1e-12 m at their
+    shared edge: a well in their plane with a completion ending on that edge (MD 1.5) has a FRACTURE record for the
+    fracture the completion covers only, not for that sliver of the other (EPM and DFM). A normal crossing of the
+    fractured pair whose completion ends 1 nm inside the prism has no FRACTURE record either; one ending on the
+    fracture's mid-plane perforates half the crossing."""
+    nodes, hexes = hex_rows([0.0, 1.0, 2.0], [0.0, 1.0], [10.0, 11.0, 12.0])
+    quads = [[6 + k, 9 + k, 10 + k, 7 + k] for k in (0, 1)]  # x = 1 in layers 0 and 1
+    path = tmp_path / "plane.msh"
+    write_msh(path, nodes, [("hexahedron", hexes, [1] * 4), ("quad", quads, [2, 2])])
+    res = unstruct(path, {"matrix": [1], "fracture": [2]}, frac_aper=1e-3)
+    well = Trajectory.from_xyz([[1.0, 0.5, 9.5], [1.0, 0.5, 12.5]])  # MD = TVD - 9.5
+    for model in ("epm", "dfm"):
+        for comp, ids in ((Completion(0.0, 1.5), [0]), (Completion(1.5, 3.0), [1])):
+            con = build(res, well, [comp], model=model)[1]
+            assert con["cell"][con["kind"] == FRACTURE].tolist() == ids
+    res = fractured_pair(tmp_path)
+    normal = Trajectory.from_xyz([[-0.5, 0.5, 10.5], [2.5, 0.5, 10.5]])
+
+    def fracture_cf(md_bottom):
+        con = build(res, normal, [Completion(0.0, md_bottom)])[1]
+        return con["cf"][con["kind"] == FRACTURE]
+
+    full = fracture_cf(9.0)  # the prism of the crossing starts at MD 1.4995
+    assert full.size == 1 and fracture_cf(1.4995 + 1e-9).size == 0
+    np.testing.assert_allclose(fracture_cf(1.5), full / 2, rtol=1e-9)
 
 
 def test_epm_node_depths_on_a_3ph_bo_like_deck():
@@ -559,8 +594,9 @@ def test_u_shaped_tie_heat_records():
 
 def test_u_shaped_model_build(monkeypatch):
     """The U-shaped model's TR envelope and its well (set_wells): the CV faces are the TR face points; faces and
-    nodes are survey stations, on the arcs of the path (1e-12 m); CV MD = the TR axial lengths and node TVD = the TR
-    depths, exactly; segments 1 to 59 have a HEAT record on their innermost ring with the 'radial' WID of
+    nodes are survey stations, on the arcs of the path (1e-12 m); CV MD = the TR axial lengths, 60 equal parts of
+    the loop, and node TVD = the TR depths, exactly; the pipe has the casing's 177.413 mm ID and 25 µm roughness;
+    segments 1 to 59 have a HEAT record on their innermost ring with the 'radial' WID of
     add_numerical_well_lateral_heat_transfer for their MD length; the last segment is the receiving volume of 1e20
     m³. The model's trajectory against a TR on the same faces with chord depths raises, and so do a path with chord
     MDs and no trajectory (the TR's depths are explicit, so it has no default) against the model's TR."""
@@ -577,7 +613,10 @@ def test_u_shaped_model_build(monkeypatch):
         assert np.isin(seg["md_" + key], model.trajectory.branches[0].md).all()
         assert_close(seg["xyz_" + key], u_shaped_exact(seg["md_" + key]), 1e-12)
     eq(np.diff(seg["md_face"]), tr.axial_lengths)
+    np.testing.assert_allclose(tr.axial_lengths, U_MD[-1] / 60, rtol=1e-12)
     eq(seg["tvd_node"], np.asarray(tr.mesh.depth)[ring0])
+    pipe = g.pipe_geometry
+    assert (pipe.pipe_ID, pipe.wall_roughness) == (0.177413, 2.5e-5)
     assert np.all(con["kind"] == HEAT)
     eq(con["segment"], np.arange(1, tr.nz))
     eq(con["local"], ring0[1:])

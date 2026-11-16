@@ -393,7 +393,7 @@ class DartsModelWithLivePlots(DartsModel):
 
             ax6.set_xscale("log")
             ax6.set_xlabel("Reservoir radial distance [m]")
-            ax6.set_ylabel("Temperature [$^\circ$C]")
+            ax6.set_ylabel(r"Temperature [$^\circ$C]")
 
             # Axes for reservoir phase saturations
             res_sat_lines = [

@@ -12,6 +12,7 @@
 #include <ranges>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 
 #ifdef _OPENMP
@@ -256,33 +257,36 @@ Loc locate(const Cand& c, const Tri* tris, bool box, const ChordPoint& m)
 	return contains(c, tris, false, m, up, 0, false) ? Loc::INSIDE : Loc::OUTSIDE;
 }
 
-// Fracture prism: triangle (a, b, c) thickened by `half` on both sides along its unit normal. Clips p + t d,
-// t in [0, 1], against its 5 half-spaces (Cyrus-Beck); the 3 edge planes are pushed out by `push`, so that a chord
-// on a shared edge is kept by at least one side.
-bool clip_prism(const P& p, const P& d, const P& a, const P& b, const P& c, double half, double push, double& t0,
-                double& t1)
+// Span [t0, t1] of the line p + t d, and how far the push-out of prism edges moved each end outward (s0, s1).
+struct Span
+{
+	double t0 = -INF, t1 = INF, s0 = 0.0, s1 = 0.0;
+};
+
+// Fracture prism: triangle (a, b, c) thickened by `half` on both sides along its unit normal. Clips the line p + t d
+// against its 5 half-spaces (Cyrus-Beck) into r; the 3 edge planes are pushed out by `push`, so that a chord on a
+// shared edge is kept by at least one side.
+bool clip_prism(const P& p, const P& d, const P& a, const P& b, const P& c, double half, double push, Span& r)
 {
 	P nrm = cross(sub(b, a), sub(c, a));
 	if (!(norm(nrm) > 0.0)) return false;
 	nrm = unit(nrm);
-	t0 = 0.0;
-	t1 = 1.0;
-	const auto clip = [&](const P& g, double h) {  // g . x <= h
-		const double num = h - dot(g, p), den = dot(g, d);
+	r = Span{};
+	const auto clip = [&](const P& g, double h, double e) {  // g . x <= h + e, e the push-out
+		const double num = h + e - dot(g, p), den = dot(g, d);
 		if (den == 0.0) return num >= 0.0;
-		if (den > 0.0)
-			t1 = std::min(t1, num / den);
-		else
-			t0 = std::max(t0, num / den);
-		return t0 <= t1;
+		const double t = num / den;
+		if (den > 0.0 && t < r.t1) r = {r.t0, t, r.s0, e / den};
+		if (den < 0.0 && t > r.t0) r = {t, r.t1, -e / den, r.s1};
+		return r.t0 <= r.t1;
 	};
-	if (!clip(nrm, dot(nrm, a) + half) || !clip(scale(nrm, -1.0), half - dot(nrm, a))) return false;
+	if (!clip(nrm, dot(nrm, a) + half, 0.0) || !clip(scale(nrm, -1.0), half - dot(nrm, a), 0.0)) return false;
 	const P* v[3] = {&a, &b, &c};
 	for (int e = 0; e < 3; ++e) {
 		const P &u = *v[e], &w = *v[(e + 1) % 3], &opp = *v[(e + 2) % 3];
 		P g = cross(sub(w, u), nrm);
 		g = scale(g, (dot(g, sub(opp, u)) > 0.0 ? -1.0 : 1.0) / norm(g));  // outward
-		if (!clip(g, dot(g, u) + push)) return false;
+		if (!clip(g, dot(g, u), push)) return false;
 	}
 	return true;
 }
@@ -310,6 +314,12 @@ struct FracRow
 	int64_t id;
 	double t0, t1;
 };
+struct FracSpan  // a fracture element's span on a chord's line, with the element's unit normal
+{
+	int64_t id;
+	Span w;
+	P n;
+};
 
 // Per-thread output (rows of the chords it traced, the closure cells of their DEGENERATE rows as (row, cell),
 // counters, the error of its first failing chord) and scratch buffers.
@@ -330,8 +340,8 @@ struct Scratch
 	std::vector<Tri> tris;
 	std::vector<double> ts, bp;
 	std::vector<uint32_t> order, act, surf;
-	std::vector<std::pair<double, double>> iv;
-	std::vector<FracRow> fp, kept;
+	std::vector<Span> iv;
+	std::vector<FracSpan> fp, kept;
 };
 } // namespace
 
@@ -582,8 +592,14 @@ std::pair<int64_t, uint8_t> decide(const CellSource& src, Scratch& s, const Chor
 	return {best, n_own ? flag : s.surf.empty() ? PENDING : (uint8_t)DEGENERATE};
 }
 
-// Pieces of the chord inside fracture prisms: per element the union of its fan prisms' intervals; a piece equal
-// within tol in two elements (a chord in a shared extruded edge plane) counts once, for the lowest id.
+// Largest sine of the angle between the normals of two fracture elements of one plane.
+constexpr double COPLANAR = 1e-6;
+
+// Pieces of the chord inside fracture prisms: per element the union of its fan prisms' spans on the chord's line. A
+// span equal to that of a coplanar element within tol plus the push-out of their ends (a chord in a shared extruded
+// edge plane or through a shared vertex) counts once, for the lowest id; elements of different planes keep theirs
+// (fractures that meet along the path). The parts in the chord longer than tol are the pieces. Deciding on the spans
+// on the line, not on their parts in the chord, makes the pieces of a straight path the same for any stations.
 void fracture_pieces(const CellSource& src, const Index& idx, const P& p, const P& d, double margin, double tol,
                      Scratch& s, Buffer& out)
 {
@@ -594,32 +610,41 @@ void fracture_pieces(const CellSource& src, const Index& idx, const P& p, const 
 	for (int32_t j : s.items) {
 		const int64_t r = src.s_offsets[j];
 		const auto v = [&](int64_t i) -> const P& { return src.s_points[src.s_nodes[r + i]]; };
+		const bool quad = src.s_offsets[j + 1] - r == 4;
 		s.iv.clear();
-		fan(v(0), v(1), v(2), src.s_offsets[j + 1] - r == 4 ? &v(3) : nullptr, [&](const P& a, const P& b, const P& c) {
-			double t0, t1;
-			if (clip_prism(p, d, a, b, c, 0.5 * src.s_aperture[j], margin, t0, t1)) s.iv.emplace_back(t0, t1);
+		fan(v(0), v(1), v(2), quad ? &v(3) : nullptr, [&](const P& a, const P& b, const P& c) {
+			Span w;
+			if (clip_prism(p, d, a, b, c, 0.5 * src.s_aperture[j], margin, w)) s.iv.push_back(w);
 		});
-		std::sort(s.iv.begin(), s.iv.end());
+		std::sort(s.iv.begin(), s.iv.end(), [](const Span& a, const Span& b) {
+			return std::tie(a.t0, a.t1, a.s0, a.s1) < std::tie(b.t0, b.t1, b.s0, b.s1);
+		});
+		const P n = unit(quad ? cross(sub(v(2), v(0)), sub(v(3), v(1))) : cross(sub(v(1), v(0)), sub(v(2), v(0))));
 		for (size_t a = 0; a < s.iv.size();) {
-			const double a0 = s.iv[a].first;
-			double a1 = s.iv[a].second;
-			for (++a; a < s.iv.size() && s.iv[a].first <= a1 + tol; ++a) a1 = std::max(a1, s.iv[a].second);
-			if (a1 - a0 > tol) s.fp.push_back({src.s_id[j], a0, a1});
+			Span u = s.iv[a];
+			for (++a; a < s.iv.size() && s.iv[a].t0 <= u.t1 + tol; ++a)
+				if (s.iv[a].t1 > u.t1) u = {u.t0, s.iv[a].t1, u.s0, s.iv[a].s1};
+			s.fp.push_back({src.s_id[j], u, n});
 		}
 	}
-	std::sort(s.fp.begin(), s.fp.end(), [](const FracRow& a, const FracRow& b) {
-		return a.id != b.id ? a.id < b.id : a.t0 < b.t0;
+	std::sort(s.fp.begin(), s.fp.end(), [](const FracSpan& a, const FracSpan& b) {
+		return a.id != b.id ? a.id < b.id : a.w.t0 < b.w.t0;
 	});
 	s.kept.clear();
-	for (const FracRow& f : s.fp)
-		if (std::none_of(s.kept.begin(), s.kept.end(), [&](const FracRow& k) {
-			    return k.id != f.id && std::fabs(k.t0 - f.t0) <= tol && std::fabs(k.t1 - f.t1) <= tol;
+	for (const FracSpan& f : s.fp)
+		if (std::none_of(s.kept.begin(), s.kept.end(), [&](const FracSpan& k) {
+			    return k.id != f.id && norm(cross(k.n, f.n)) <= COPLANAR &&
+			           std::fabs(k.w.t0 - f.w.t0) <= tol + k.w.s0 + f.w.s0 &&
+			           std::fabs(k.w.t1 - f.w.t1) <= tol + k.w.s1 + f.w.s1;
 		    }))
 			s.kept.push_back(f);
-	std::sort(s.kept.begin(), s.kept.end(), [](const FracRow& a, const FracRow& b) {
+	const size_t n0 = out.fr.size();
+	for (const FracSpan& f : s.kept)
+		if (std::min(1.0, f.w.t1) - std::max(0.0, f.w.t0) > tol)
+			out.fr.push_back({f.id, std::max(0.0, f.w.t0), std::min(1.0, f.w.t1)});
+	std::sort(out.fr.begin() + n0, out.fr.end(), [](const FracRow& a, const FracRow& b) {
 		return a.t0 != b.t0 ? a.t0 < b.t0 : a.id < b.id;
 	});
-	out.fr.insert(out.fr.end(), s.kept.begin(), s.kept.end());
 }
 
 double margin_for(const Index& idx, double coord) { return 64.0 * ulp(std::max({idx.extent, coord, 1.0})); }

@@ -6,7 +6,6 @@ add_trajectory_well(s) do both, and set_connection_factors changes the WIs of a 
 well in time.
 """
 
-import os
 import warnings
 from dataclasses import dataclass
 
@@ -33,8 +32,9 @@ class WellGeometry:
     :param stats: Counters of the tracer and of well_segments, with depth_residual (S)
         and merged_dz.
     :param family: Mesh family of the view.
-    :param vtk_z: z per metre of TVD in the host's VTK frame: 1 on S (its VTK keeps z =
-        depth) and user views, -1 on C, SR and TR, the mesh's z axis on U and M.
+    :param vtk_z: z per metre of TVD in the host's VTK frame: -1 on S, C, SR and TR,
+        whose VTK output has z = -depth, but 1 on S grids given COORD and ZCORN (their
+        VTK keeps z = ZCORN); else the view's z_sign (U, M: the mesh's z axis), or 1.
     """
 
     name: str
@@ -74,19 +74,19 @@ class WellGeometry:
 
     def write_vtp(self, path) -> None:
         """
-        Write each branch as a polyline through its piece ends and nodes, in the host's
-        VTK frame (z = vtk_z·TVD): branch 0 to path, branch b > 0 to path with the
-        suffix _b<b> (write_lines_vtp joins all points of a file).
+        Write the well to one VTK PolyData file, a polyline cell per branch through its
+        piece ends and nodes, in the host's VTK frame (z = vtk_z·TVD).
         """
-        t, s = self.intervals, self.segments
-        stem, ext = os.path.splitext(path)
+        t, s, points, lines = self.intervals, self.segments, [], []
         for b in np.unique(t["branch"]):
             r, n = t["branch"] == b, s["branch"] == b
             md = np.r_[t["md0"][r], t["md1"][r][-1:], s["md_node"][n]]
             xyz = np.r_[t["p0"][r], t["p1"][r][-1:], s["xyz_node"][n]]
             _, i = np.unique(md, return_index=True)
-            name = path if b == 0 else f"{stem}_b{b}{ext}"
-            write_lines_vtp(name, xyz[i] * [1.0, 1.0, self.vtk_z])
+            lines.append(sum(map(len, points)) + np.arange(i.size))
+            points.append(xyz[i])
+        xyz = np.concatenate(points) * [1.0, 1.0, self.vtk_z]
+        write_lines_vtp(path, xyz, lines=lines)
 
 
 def build_well_geometry(reservoir, name, trajectory, completions=None, *, model="epm",
@@ -132,7 +132,9 @@ def build_well_geometry(reservoir, name, trajectory, completions=None, *, model=
     if model == "dfm":  # with thermal=True its records conduct heat to the cells
         faces = (seg[a] for a in ("md_face", "tvd_face", "tvd_node", "xyz_face"))
         pipe = TrajectoryPipeGeometry(name, *faces, tubing_id, roughness, thermal)
-    z = {"C": -1.0, "SR": -1.0, "TR": -1.0}.get(view.family, getattr(view, "z_sign", 1))
+    z = -1.0 if view.family in ("S", "C", "SR", "TR") else getattr(view, "z_sign", 1)
+    if view.family == "S" and not np.isscalar(getattr(reservoir, "coord", 0)):
+        z = 1.0  # S grids given COORD and ZCORN: init_vtk keeps z = ZCORN (GRDECL2VTK)
     return WellGeometry(name, model, t, seg, con, pipe, stats, view.family, float(z))
 
 
@@ -185,7 +187,8 @@ def add_trajectory_well(reservoir, name, trajectory, completions=None, **options
     Build and write one well (build_well_geometry, write_well). Call it from the
     model's set_wells(), after init_reservoir(), as add_perforation is called.
     model='dfm' returns the geometry whose pipe_geometry the model passes to
-    darts.pipes.pipe.Pipe; undulating DFM wells need drift_flux_model='tang_2019'.
+    darts.pipes.pipe.Pipe; rising legs need a closure that accepts all inclinations,
+    e.g. drift_flux_model='tang_2019'.
 
     :return: The WellGeometry.
     """
@@ -245,7 +248,7 @@ def set_connection_factors(model, name, cf=None, scale=None) -> None:
         raise NotImplementedError(msg)
     i, mesh = [w.name for w in res.wells].index(name), res.mesh
     con, well, chain = geometry.connections, res.wells[i], res.wells[: i + 1]
-    # init() lays the wells out after the cells in list order; before, indices are unset
+    # init() lays the wells out after the cells in list order; before it, indices are -1
     ends = [mesh.n_res_blocks, *(w.well_bottom_idx + 1 for w in chain)]
     if [w.well_head_idx for w in chain] != ends[:-1] or ends[-1] > mesh.n_blocks:
         raise RuntimeError(f"well {name!r} is not in the mesh: call after init()")

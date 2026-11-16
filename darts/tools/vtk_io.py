@@ -3,31 +3,42 @@ import os
 import numpy as np
 
 
-def write_lines_vtp(path: str, nodes_xyz: np.ndarray, output_properties: dict = None):
+def write_lines_vtp(
+    path: str,
+    nodes_xyz: np.ndarray,
+    output_properties: dict = None,
+    lines: list | None = None,
+):
     """
-    Write a polyline as a VTK XML PolyData file (.vtp) - convenient for well visualization.
+    Write polylines as a VTK XML PolyData file (.vtp) - convenient for well visualization.
 
-    Nodes define N segments via consecutive pairs (node i → node i+1).
+    Nodes define N segments via consecutive pairs (node i → node i+1), one line cell
+    each, unless ``lines`` gives the cells.
     ParaView's Tube filter requires PolyData input - this function produces it.
 
     :param path: Output file path (should end in .vtp).
     :param nodes_xyz: Node coordinates, shape (n_nodes, 3).
-    :param output_properties: Optional dict of per-segment arrays, each length n_nodes-1.
+    :param output_properties: Optional dict of per-cell arrays, each length n_nodes-1
+        (len(lines) with ``lines``).
+    :param lines: Optional node index sequences, one polyline cell each (e.g. one per
+        branch of a well).
     """
     coords = np.asarray(nodes_xyz, dtype=float)
     npts = coords.shape[0]
-    nseg = npts - 1
+    if lines is None:
+        lines = [(i, i + 1) for i in range(npts - 1)]
+    nseg = len(lines)
 
     if output_properties is not None:
         for name, vals in output_properties.items():
             arr = np.asarray(vals).ravel()
             if arr.shape[0] != nseg:
                 raise ValueError(
-                    f"output_properties['{name}'] length {arr.shape[0]} != n_segments {nseg}"
+                    f"output_properties['{name}'] length {arr.shape[0]} != n_cells {nseg}"
                 )
 
-    connectivity = " ".join(f"{i} {i + 1}" for i in range(nseg))
-    offsets = " ".join(str(2 * (i + 1)) for i in range(nseg))
+    connectivity = " ".join(str(i) for line in lines for i in line)
+    offsets = " ".join(str(n) for n in np.cumsum([len(line) for line in lines]))
 
     xml = []
     xml.append('<?xml version="1.0"?>')

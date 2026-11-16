@@ -66,8 +66,9 @@ def assert_same_tables(a, b, atol=1e-9):
 
 
 def test_flags_and_dispatch():
-    """Flags equal the tracer's; library classes get their family; a user view is cached and returned and release()
-    drops the cache; unsupported reservoirs raise with the view= advice."""
+    """Flags equal the tracer's; library classes get their family; only TR views have a default trajectory, the
+    others raise a ValueError for a well without one; a user view is cached and returned and release() drops the
+    cache; unsupported reservoirs raise with the view= advice."""
     from darts.reservoirs.unstruct_radial_reservoir import UnstructRadialReservoir
     from darts.reservoirs.unstruct_reservoir_mech import UnstructReservoirMech
 
@@ -78,6 +79,9 @@ def test_flags_and_dispatch():
     v = mesh_view(s)
     assert (v.family, v.node_depth) == ("S", "path") and mesh_view(s) is v
     assert isinstance(v, mv.MeshView) and mesh_view(tensor_cpg()).family == "C"
+    for res in (s, tensor_cpg(), radial_reservoir()):
+        with pytest.raises(ValueError, match="needs a trajectory: only TR views"):
+            add_trajectory_well(res, "P", None)
     release(s)
     assert mesh_view(s) is not v
 
@@ -523,8 +527,9 @@ def test_trajectory_radial_rule():
     the survey along the arc (stations at the faces and mid-MDs) fails the TVD rule, a path 1 mm off a face the face
     rule, paths against the face order (the arc reversed; a straight TR whose faces one chord runs through upward)
     the order rule. With axial lengths = the arc lengths, the default trajectory takes them as its MDs between the
-    faces; with ring-0 depths on the arc as well, the survey is accepted, the chord path fails the axial-length rule
-    and there is no default trajectory; laterals raise."""
+    faces, and MDs 1e-8 too long fail the axial-length rule; with ring-0 depths on the arc as well, the survey is
+    accepted, but not with a depth 1e-5 m off, the chord path fails the axial-length rule and there is no default
+    trajectory; laterals raise."""
     from darts.reservoirs.trajectory_radial_reservoir import TrajectoryRadialReservoir
 
     R, n = 100.0, 6
@@ -569,7 +574,14 @@ def test_trajectory_radial_rule():
     res.init_reservoir()
     t = mesh_view(res).trace(mesh_view(res).default_trajectory())
     np.testing.assert_allclose(t["md1"] - t["md0"], np.diff(s_face), rtol=1e-14)
+    with pytest.raises(ValueError, match="axial length"):
+        mesh_view(res).trace(Trajectory.from_xyz(arc(s_face), s_face * (1 + 1e-8)))
     given["depths"] = arc(s_mid)[:, 2]
+    deeper = dict(given, depths=given["depths"] + 1e-5 * (np.arange(n) == 2))
+    off = TrajectoryRadialReservoir(timer(), arc(s_face), **kw, **deeper)
+    off.init_reservoir()
+    with pytest.raises(ValueError, match="mid-MD of segment 2"):
+        mesh_view(off).trace(survey)
     res = TrajectoryRadialReservoir(timer(), arc(s_face), **kw, **given)
     res.init_reservoir()
     v = mesh_view(res)
@@ -592,7 +604,7 @@ def test_trajectory_radial_lengths_and_depths():
     """TrajectoryRadialReservoir on the faces of a 100 m arc (azimuth 53°) has the connections, transmissibilities
     and volumes of a StructRadialReservoir with the chord lengths as dz, and the depths of the chord midpoints,
     bitwise; with axial_lengths and depths, those of one with these lengths as dz, and the given depths. Lengths
-    shorter than the chords and arrays of another size raise."""
+    shorter than the chords, NaN depths and arrays of another size raise."""
     from darts.reservoirs.struct_radial_reservoir import StructRadialReservoir
     from darts.reservoirs.trajectory_radial_reservoir import TrajectoryRadialReservoir
 
@@ -614,6 +626,9 @@ def test_trajectory_radial_lengths_and_depths():
         eq(np.asarray(tr.mesh.depth)[: tr.n], np.repeat(z, nr))
     with pytest.raises(ValueError, match="at least the chords"):
         TrajectoryRadialReservoir(timer(), faces, **kw, axial_lengths=0.999 * chords)
+    nan = np.where(np.arange(n) == 2, np.nan, centres)
+    with pytest.raises(ValueError, match="must be finite"):
+        TrajectoryRadialReservoir(timer(), faces, **kw, depths=nan)
     with pytest.raises(ValueError, match="one value per segment"):
         TrajectoryRadialReservoir(timer(), faces, **kw, depths=centres[1:])
 

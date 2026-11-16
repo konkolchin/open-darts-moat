@@ -440,7 +440,8 @@ def test_thermal_wid_radial_and_resistance():
     WIDs (2 WID_0, not sqrt(2) WID_0); the radial CF and WID equal the legacy DFM default
     (calc_well_index_for_dfm_well) for R0 = rw; through an SR view they sum over completion groups with their own
     skin, multiplier and R' (the WID 2π L/(ln(r_c/r_wb) + 2π λ R') with λ = (1 - φ) λ_rock); radial_resistance of a
-    layer stack; r_wb >= r_c raises, for radial_cf with ln(r_c/r_wb) + skin negative and positive."""
+    layer stack; r_wb >= r_c raises, for radial_cf with ln(r_c/r_wb) + skin negative and positive, and so do a
+    negative k_r, also through an SR view, naming the cell, and a NaN k_r; k_r = 0 gives CF 0."""
     D, L, lam, res = np.array([30.0, 20.0, 10.0]), np.array([3.0, 4.0, 5.0]), 2.5, 0.01
     r0 = np.maximum(0.14 * np.hypot(D[[1, 2, 0]], D[[2, 0, 1]]), 0.11)
     expected = np.linalg.norm(2 * np.pi * L / (np.log(r0 / 0.1) + 2 * np.pi * lam * res))
@@ -474,6 +475,13 @@ def test_thermal_wid_radial_and_resistance():
     for skin in (0.0, 1.0):  # 1: ln(r_c/r_wb) + skin > 0, so only r_wb >= r_c fails
         with pytest.raises(ValueError, match="ring-0 centre"):
             radial_cf(10.0, 10.0, 0.09, 0.108, skin)
+    for k_r in (-1.0, np.nan):
+        with pytest.raises(ValueError, match="row 0: k_r must be >= 0"):
+            radial_cf(10.0, k_r, 0.6, 0.1)
+    assert radial_cf(10.0, 0.0, 0.6, 0.1)[()] == 0.0
+    res.discretizer.perm_x_cell[0, 0, 1] = -20.0  # ring 0 of layer 1
+    with pytest.raises(ValueError, match=r"cell 5: k_r must be >= 0 \(k_r -20"):
+        build(res, traj, comps)
 
 
 def test_multipliers_once_and_shut_completions():

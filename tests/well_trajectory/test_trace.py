@@ -692,6 +692,24 @@ def test_fracture_parallel_tiles_and_edges():
     assert list(r['s_id']) == [10] and r['s_length'][0] == pytest.approx(A, rel=1e-12)
 
 
+def test_fracture_pieces_do_not_depend_on_stations():
+    """A vertical path along the shared edge of the coplanar quads x = 0.5, y 0..1 (10) and y -4..0 (11) and along
+    an edge of the quad y = 0, x 0.5..0.5 + w (12), all over TVD 0-10: with no station, with stations at the edge's
+    ends and with dense ones, the coplanar pair counts once (lowest id), although the push-out of prism edges moves
+    the ends of unequal quads apart, and the perpendicular quad counts too, narrow or as wide as the first."""
+    for w in (0.1, 1.0):
+        yz = [(0, 0), (1, 0), (1, 10), (0, 10), (-4, 0), (0, 0), (0, 10), (-4, 10)]
+        xz = [(0, 0), (w, 0), (w, 10), (0, 10)]
+        nodes = [(0.5, y, z) for y, z in yz] + [(0.5 + x, 0, z) for x, z in xz]
+        src, _ = make_source('box', [-1.0, 2.0], [-5.0, 2.0], [-1.0, 11.0])
+        surfaces = np.array(nodes, float), np.arange(0, 13, 4), np.arange(12)
+        src.set_surfaces(*surfaces, np.array([10, 11, 12]), np.full(3, A))
+        for z in ([-0.5, 10.5], [-0.5, 0.0, 10.0, 10.5], np.linspace(-0.5, 10.5, 12)):
+            r = trace(src, [(0.5, 0.0, h) for h in z])
+            length = (r['s_t1'] - r['s_t0']) * np.diff(z)[r['s_chord']]
+            assert_close(np.bincount(r['s_id'] - 10, length, 3), [10, 0, 10], 1e-10)
+
+
 # --- gmsh meshes, inputs ----------------------------------------------------------------------------------------
 
 

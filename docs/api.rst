@@ -248,6 +248,8 @@ Building wells
 
 .. autofunction:: darts.wells.build_well_geometry
 
+.. autofunction:: darts.wells.segments.well_segments
+
 .. autofunction:: darts.wells.write_well
 
 .. autofunction:: darts.wells.set_connection_factors
@@ -262,6 +264,7 @@ Trajectories
    :members:
 
 .. autoclass:: darts.wells.Branch
+   :members:
 
 Completions and options
 ***********************

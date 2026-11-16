@@ -170,8 +170,8 @@ def test_set_connection_factors(monkeypatch):
     """A path A -> B -> A -> C gives cell A two records (one per visit), here written from a table of other code in
     reverse order: set_connection_factors writes both directions of every record's link, and nothing else, the WIs
     of well.perforations and connections['cf'], then pushes mesh.tran to a GPU engine; cf_open restores them; a well
-    without records takes nothing. A well not in the mesh (before init_wells, or written after it), a legacy well
-    and an unknown name raise, as does a second 'T'."""
+    without records takes nothing. A well not in the mesh (before init_wells, while its block indices are -1, or
+    written after it), a legacy well and an unknown name raise, as does a second 'T'."""
     res = struct(2, 1, 2, 10.0, 10.0, 10.0, start_z=1000.0)
     res.add_well("L")
     res.add_perforation("L", (2, 1, 2))
@@ -179,6 +179,7 @@ def test_set_connection_factors(monkeypatch):
     g.connections = {k: v[::-1] for k, v in g.connections.items()}
     w = write_well(res, g)
     assert list(w.perforations) == records(g) and sum(g.connections["cell"] == 0) == 2
+    assert (w.well_head_idx, w.well_body_idx, w.well_bottom_idx) == (-1, -1, -1)
     pipe = Trajectory.from_xyz([[15, 5, 990.0], [15, 5, 1015.0]])
     add_trajectory_well(res, "E", pipe, [], model="dfm")  # no records
     gpu, pushed = SimpleNamespace(get_mesh_tran_d=lambda: "tran_d"), []
@@ -383,16 +384,21 @@ def test_options_reach_well_segments(monkeypatch):
     assert seen == dict(opts, view=view, name="P", trace=(traj, opts["node_depth"]))
 
 
-def vtp_points(path):
-    """Points of a VTP file of write_lines_vtp."""
-    pattern = r'NumberOfComponents="3" format="ascii">(.*?)</DataArray>'
-    return np.loadtxt(re.search(pattern, path.read_text(), re.S).group(1).split("\n"))
+def read_vtp(path):
+    """Points and polyline cells (point indices) of a VTP file of write_lines_vtp."""
+    text = path.read_text()
+    xyz, conn, ends = (
+        np.array(re.search(key + '.*?">(.*?)<', text, re.S)[1].split(), float)
+        for key in ('Components="3"', "connectivity", "offsets")
+    )
+    return xyz.reshape(-1, 3), np.split(conn.astype(int), ends[:-1].astype(int))
 
 
 def test_summary_and_vtp(tmp_path):
     """summary() reports path lengths per region and records per kind, and warns about gaps from 1 mm on; write_vtp
-    writes each branch through its piece ends and nodes in the host's VTK frame: z = TVD on S, z = -TVD on C,
-    laterals to files of their own."""
+    writes a well to one file, a polyline cell per branch through its piece ends and nodes, in the host's VTK frame:
+    z = -TVD on S, where the grid's VTK layer faces are points of the well, and on C; z = TVD on an S grid given
+    COORD and ZCORN, whose VTK keeps z = ZCORN."""
     res, comp = column([10.0] * 3), [Completion(20.0, 99.0)]
     g = add_trajectory_well(res, "P", vertical(990.0, 1050.0), comp, thermal=True)
     text = g.summary()
@@ -402,14 +408,28 @@ def test_summary_and_vtp(tmp_path):
     with pytest.warns(UserWarning, match="0.001 m of path in gaps"):
         g.summary()
     g.write_vtp(str(tmp_path / "p.vtp"))
+    xyz, lines = read_vtp(tmp_path / "p.vtp")
     z = [990, 1000, 1005, 1010, 1015, 1020, 1025, 1030, 1050]  # piece ends and nodes
-    eq(vtp_points(tmp_path / "p.vtp")[:, 2], z)
+    eq(xyz[:, 2], np.negative(z))
+    assert len(lines) == 1 and np.array_equal(lines[0], np.arange(len(z)))
+    res.init_vtk(str(tmp_path), export_grid_data=False)  # the grid's VTK frame
+    assert set(np.unique(res.vtk_z).tolist()) == {-1000.0, -1010.0, -1020.0, -1030.0}
+    ze = [1000.0, 1010.0, 1020.0, 1030.0]
+    coord, zcorn = cpg_arrays([0.0, 100.0], [0.0, 100.0], ze)
+    res = column([10.0] * 3, coord=coord, zcorn=zcorn)  # written by GRDECL2VTK
+    assert build_well_geometry(res, "P", vertical(990.0, 1050.0)).vtk_z == 1.0
+    res.init_vtk(str(tmp_path), export_grid_data=False)
+    assert set(np.unique(res.vtkobj.meshio_points[:, 2]).tolist()) == set(ze)
     traj = Trajectory.from_xyz([[5, 5, 995.0], [85, 5, 1025.0]])
     traj.add_branch([[45, 5, 1010.0], [45, 25, 1010.0]])
     g = add_trajectory_well(cpg(size=(DX, DY, DZ)), "C", traj)
     g.write_vtp(str(tmp_path / "c.vtp"))
-    eq(vtp_points(tmp_path / "c.vtp")[[0, -1], 2], [-995.0, -1025.0])
-    eq(vtp_points(tmp_path / "c_b1.vtp")[[0, -1], 1], [5.0, 25.0])
+    xyz, lines = read_vtp(tmp_path / "c.vtp")
+    assert len(lines) == 2  # the main bore and the lateral
+    eq(np.concatenate(lines), np.arange(len(xyz)))
+    eq(xyz[lines[0][[0, -1]], 2], [-995.0, -1025.0])
+    eq(xyz[lines[1][[0, -1]], 1], [5.0, 25.0])
+    assert sorted(p.name for p in tmp_path.glob("*.vtp")) == ["c.vtp", "p.vtp"]
 
 
 def test_epm_legacy_equivalence(tmp_path):
