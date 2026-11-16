@@ -22,9 +22,7 @@ import pytest
 from darts.wells import Completion, Trajectory, WIOptions
 from darts.wells.well_index import projection_cf
 
-from .test_segments import build, struct
-
-W = pytest.importorskip("darts.discretizer").WellCellSource
+from .conftest import *
 
 # B1: stations (x, y, TVD, MD) in ft, completion MD range, ResInsight's cells and CFs [cP·rb/(day·psi)]
 SPE1_MAPAXES = (2000, 3100, 2000, 3000, 2100, 3000)  # map origin (2000, 3000) ft
@@ -45,34 +43,14 @@ WELTRAJ = {
         [110.5461, 17.75799, 36.04859, 60.75019, 235.1933, 94.73938, 222.7472, 74.7769, 89.2022],
     ),
 }  # fmt: skip
-MSW_NODES = [
-    8325.0,
-    8425.8,
-    8689.4,
-    8935.1,
-    9157.9,
-    9838.8,
-    10597.0,
-    11321.0,
-    11997.0,
-    12369.0,
-]  # truncated
+MSW_NODES = [8325.0, 8425.8, 8689.4, 8935.1, 9157.9, 9838.8, 10597.0, 11321.0, 11997.0, 12369.0]  # truncated  # fmt: skip
 
 
 @pytest.fixture(scope="module")
 def spe1():
     """The SPE1 grid: 10 x 10 x 3, DX = DY = 1000 ft, DZ 20/30/50 ft, isotropic 500/50/200 mD, TOPS 8325 ft."""
-    perm = np.repeat([500.0, 50.0, 200.0], 100)
-    return struct(
-        10,
-        10,
-        3,
-        1000.0,
-        1000.0,
-        np.repeat([20.0, 30.0, 50.0], 100),
-        (perm,) * 3,
-        start_z=8325.0,
-    )
+    perm, dz = np.repeat([500.0, 50.0, 200.0], 100), np.repeat([20.0, 30.0, 50.0], 100)
+    return struct(10, 10, 3, 1000.0, 1000.0, dz, (perm,) * 3, start_z=8325.0)
 
 
 @pytest.mark.parametrize("name", WELTRAJ)
@@ -88,15 +66,13 @@ def test_b1_spe1_weltraj(spe1, name):
         traj = Trajectory.from_xyz(stations[:, :3], stations[:, 3])
         traj = traj if mapaxes is None else traj.transformed(mapaxes=mapaxes)
     wi = WIOptions(perm_axes="cell", darcy=0.001127)
-    seg, con, _ = build(
-        spe1, traj, [Completion(top, bottom, diameter=0.5, skin=0.1)], wi=wi
-    )
+    comp = Completion(top, bottom, diameter=0.5, skin=0.1)
+    seg, con, _ = build(spe1, traj, [comp], wi=wi)
     order = np.argsort(seg["md_node"][con["segment"]])
     np.testing.assert_array_equal(con["cell"][order], cells)
-    np.testing.assert_allclose(
-        con["cf"][order], cfs, rtol=1e-6 if "MSW" in name else 2e-4
-    )
-    if "MSW" in name:
+    msw = "MSW" in name
+    np.testing.assert_allclose(con["cf"][order], cfs, rtol=1e-6 if msw else 2e-4)
+    if msw:
         nodes = np.r_[seg["md0"][seg["outlet"] == -1], np.sort(seg["md_node"])]
         np.testing.assert_allclose(nodes, MSW_NODES, rtol=2e-4)
 
@@ -148,11 +124,8 @@ def test_b2_norne_extract(record_property):
     errors = {True: [], False: []}
     for well, ijk, direction, perm, ntg, dims, kh, ro, d, skin, cf, corners in NORNE:
         hexahedron = np.array(corners)[[0, 1, 3, 2, 4, 5, 7, 6]]  # CPG to VTK order
-        D = np.abs(
-            W.cells(hexahedron, np.array([0, 8]), np.arange(8)).frames(
-                np.array([0]), "hex_ecl"
-            )["D"][0]
-        )
+        frames = cells_source(hexahedron, [range(8)]).frames(np.array([0]), "hex_ecl")
+        D = np.abs(frames["D"][0])
         np.testing.assert_allclose(D[:2], dims[:2], rtol=2e-4)
         assert abs(D[2] - dims[2]) <= 5e-4
         den = np.log(2 * ro / d) + skin
@@ -165,8 +138,7 @@ def test_b2_norne_extract(record_property):
             if in_r0:  # OPM
                 assert 0.975 * r0.min() <= ro <= 1.025 * r0.max(), (well, ijk)
         record_property(f"r0_error_{well}_{ijk}_{direction}", float(errors[True][-1]))
-    assert len(errors[True]) == 9 and np.median(np.abs(errors[True])) <= 0.02
-    record_property("median_r0_error_ntg_in_r0", float(np.median(np.abs(errors[True]))))
-    record_property(
-        "median_r0_error_resinsight", float(np.median(np.abs(errors[False])))
-    )
+    median = {k: float(np.median(np.abs(v))) for k, v in errors.items()}
+    assert len(errors[True]) == 9 and median[True] <= 0.02
+    record_property("median_r0_error_ntg_in_r0", median[True])
+    record_property("median_r0_error_resinsight", median[False])

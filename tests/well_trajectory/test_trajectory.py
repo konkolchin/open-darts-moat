@@ -1,11 +1,9 @@
 """
-Unit tests of darts.wells.trajectory: survey arcs and resampling, the MD convention,
-map transforms, QC, the fishbone generator and the trajectory file of the model
-models/dfm_well/1ph_1comp_u_shaped_well.
+Unit tests of darts.wells.trajectory: survey arcs and resampling, the MD convention, map transforms, QC, the fishbone
+generator and the trajectory file of the model models/dfm_well/1ph_1comp_u_shaped_well.
 """
 
 import warnings
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -13,11 +11,7 @@ import pytest
 from darts.pipes.define_pipe_geometry import PETREL_PipeGeometry
 from darts.wells import Branch, Trajectory
 
-MODELS = Path(__file__).resolve().parents[2] / "models"
-
-
-def assert_close(actual, desired, atol):
-    np.testing.assert_allclose(actual, desired, rtol=0, atol=atol)
+from .conftest import *
 
 
 def tangent(inc, azi):
@@ -42,21 +36,6 @@ def rotate(v, axis, angle):
     return v * c + np.cross(axis, v) * s + axis * (axis @ v) * (1 - c)
 
 
-# The closed loop of the U-shaped DFM model: vertical to 850 m, R = 150 m
-# build to horizontal heading +x, 200 m hold at 1000 m TVD, R = 150 m turn to upward,
-# vertical up to the surface 500 m from the start.
-U_MD = np.cumsum([0, 850, 75 * np.pi, 200, 75 * np.pi, 850])
-U_INC = [0, 0, 90, 90, 180, 180]
-
-
-def u_shaped_exact(md):
-    phi1 = np.clip((md - U_MD[1]) / 150, 0, np.pi / 2)
-    phi2 = np.clip((md - U_MD[3]) / 150, 0, np.pi / 2)
-    x = 150 * (1 - np.cos(phi1)) + np.clip(md - U_MD[2], 0, 200) + 150 * np.sin(phi2)
-    z = np.minimum(md, 850) + 150 * (np.sin(phi1) + np.cos(phi2) - 1)
-    return np.column_stack((x, np.zeros_like(md), z - np.maximum(md - U_MD[4], 0)))
-
-
 ARCS = [  # inclination and azimuth at both stations [deg], leg MD [m]
     ((0, 30), (90, 30), 75 * np.pi),  # build from vertical, R = 150 m
     ((90, 0), (90, 90), 50 * np.pi),  # azimuth turn in a horizontal plane, R = 100 m
@@ -64,6 +43,11 @@ ARCS = [  # inclination and azimuth at both stations [deg], leg MD [m]
     ((30, 10), (30.00001, 10), 50.0),  # dogleg 1.7e-7 rad: ratio-factor series
     ((45, 120), (45, 120), 300.0),  # straight hold
 ]
+# and a horizontal turn 1.1e-6 rad short of a reversal (the raise is at 1e-6 rad): its rounding grows like
+# 1/(pi - dogleg), and the dogleg by atan2 keeps that small (1e-6 m)
+NEAR_REVERSAL = (90, 0), (90, 180 - np.degrees(1.1e-6)), 100.0
+LEGS = [(a, 1e-9) for a in ARCS] + [(NEAR_REVERSAL, 1e-6)]  # the tolerances [m]
+LEG_IDS = ["build", "turn", "past_horizontal", "tiny_dogleg", "hold", "near_reversal"]
 
 
 def survey_leg(ia1, ia2, length, start=(0, 0, 0), **kwargs):
@@ -71,19 +55,11 @@ def survey_leg(ia1, ia2, length, start=(0, 0, 0), **kwargs):
     return Trajectory.from_survey(md, inc, azi, start, **kwargs).branches[0]
 
 
-@pytest.mark.parametrize("ia1, ia2, length", ARCS)
-def test_survey_stations_on_exact_arcs(ia1, ia2, length):
-    b = survey_leg(ia1, ia2, length, start=(10, -20, 1000))
-    assert_close(b.xyz, exact_arc((10, -20, 1000), ia1, ia2, length, b.md), 1e-9)
-    assert b.md[0] == 0 and b.md[-1] == length
-
-
-def test_survey_leg_close_to_antiparallel():
-    # a horizontal turn 1.1e-6 rad short of a reversal (the raise is at 1e-6 rad): its
-    # rounding grows like 1/(pi - dogleg), and the dogleg by atan2 keeps that small
-    turn = (90, 0), (90, 180 - np.degrees(1.1e-6)), 100.0
-    b = survey_leg(*turn)
-    assert_close(b.xyz, exact_arc(np.zeros(3), *turn, b.md), 1e-6)
+@pytest.mark.parametrize("arc, atol", LEGS, ids=LEG_IDS)
+def test_survey_stations_on_exact_arcs(arc, atol):
+    b = survey_leg(*arc, start=(10, -20, 1000))
+    assert_close(b.xyz, exact_arc((10, -20, 1000), *arc, b.md), atol)
+    assert b.md[0] == 0 and b.md[-1] == arc[2]
 
 
 @pytest.mark.parametrize("sagitta", [0.1, 0.01, 0.001])
@@ -112,7 +88,8 @@ def test_chord_fraction_md_error(dls):
 def test_extra_md_stations_on_arcs():
     faces = np.linspace(0, U_MD[-1], 61)
     extra = np.r_[faces, 0.5 * (faces[:-1] + faces[1:])]
-    traj = Trajectory.from_survey(U_MD, U_INC, [90] * 6, (0, 0, 0), extra_md=extra)
+    inc = [0, 0, 90, 90, 180, 180]
+    traj = Trajectory.from_survey(U_MD, inc, [90] * 6, (0, 0, 0), extra_md=extra)
     b = traj.branches[0]
     assert np.isin(extra, b.md).all() and np.isin(U_MD, b.md).all()
     assert_close(b.xyz, u_shaped_exact(b.md), 1e-12)
@@ -121,9 +98,7 @@ def test_extra_md_stations_on_arcs():
 @pytest.mark.parametrize("extra", [500 - 1e-10, 500 + 1e-10, 0.0])
 def test_extra_md_next_to_a_station_merges(extra):
     md = [0, 500, 500 + 75 * np.pi]  # 500 m straight, then an R = 150 m build
-    traj = Trajectory.from_survey(
-        md, [0, 0, 90], [0, 0, 0], (0, 0, 0), extra_md=[extra]
-    )
+    traj = Trajectory.from_survey(md, [0, 0, 90], [0] * 3, [0] * 3, extra_md=[extra])
     b = traj.branches[0]
     assert np.diff(b.md).min() > 1  # no near-zero chord
     assert np.diff(b.md[b.md > 499]).max() <= np.sqrt(8 * 150 * 0.01)  # sagitta 1 cm
@@ -141,13 +116,10 @@ def test_azimuth_offset_rotates_about_first_station():
     assert_close(turned.xyz, start + d, 1e-9)
 
 
-# OPM SPE1CASE1_WELTRAJ_2 INJ (opm-common a490086c): map x, y and TVD [ft]; its MD is
-# shorter than its chords
+# OPM SPE1CASE1_WELTRAJ_2 INJ (opm-common a490086c): map x, y and TVD [ft]; its MD is shorter than its chords
 SPE1_INJ = np.array([(2500, 3500, -100), (2500, 3500, 8325), (2750, 3750, 8375)])
 SPE1_INJ = np.r_[SPE1_INJ, [(3500, 4500, 8400), (4500, 5500, 8425)]]
 SPE1_INJ_MD = [0, 8325, 8375, 8400, 8425]
-
-
 SPE1_MAPAXES = (2000, 3100, 2000, 3000, 2100, 3000)  # map origin (2000, 3000) ft
 FLIP_MAPAXES = (0, 0, 0, 10242.2, 10756.7, 10242.2)  # y flipped, as ResInsight TEST10K
 
@@ -191,23 +163,20 @@ def test_rotation_and_offset():
     assert_close(b.xyz, [(c - 1, s - 2, 2), (-2 * s - 1, 2 * c - 2, 3)], 1e-15)
     with pytest.raises(ValueError, match="not both"):
         traj.transformed(angle=30, mapaxes=(0, 1, 0, 0, 1, 0))
-    # the docstring's recipe for a grid with map origin o = (1000, 2000) whose axes are
-    # turned 30 deg counterclockwise: map = o + x·e_x + y·e_y + z·e_z
+    # the docstring's recipe for a grid with map origin o = (1000, 2000) whose axes are turned 30 deg
+    # counterclockwise: map = o + x·e_x + y·e_y + z·e_z
     grid = np.array([(300.0, 400.0, 0.0), (310.0, 400.0, 5.0)])
     p = (1000, 2000, 0) + grid @ [(c, s, 0), (-s, c, 0), (0, 0, 1)]
     shifted = Trajectory.from_xyz(p).transformed(offset=(1000, 2000, 0))
     assert_close(shifted.transformed(angle=-30).branches[0].xyz, grid, 1e-12)
 
 
-@pytest.mark.parametrize(
-    "mapaxes",
-    [
-        (100, 0, 0, 0, 50, 0),  # collinear axes
-        (0, 100, 0, 0, 0, 0),  # zero-length x axis
-        (0, 0, 0, 0, 1, 0),  # zero-length y axis
-        (np.nan, 1, 0, 0, 1, 0),
-    ],
-)
+# collinear axes, zero-length x and y axes, NaN
+# fmt: off
+@pytest.mark.parametrize("mapaxes", [
+    (100, 0, 0, 0, 50, 0), (0, 100, 0, 0, 0, 0), (0, 0, 0, 0, 1, 0), (np.nan, 1, 0, 0, 1, 0),
+])
+# fmt: on
 def test_degenerate_mapaxes_raise(mapaxes):
     with pytest.raises(ValueError, match="zero-length or collinear"):
         Trajectory.from_xyz([(0, 0, 0), (0, 0, 1)]).transformed(mapaxes=mapaxes)
@@ -216,17 +185,16 @@ def test_degenerate_mapaxes_raise(mapaxes):
 LINE = [(0, 0, 0), (0, 0, 10), (0, 0, 20)]
 
 
-@pytest.mark.parametrize(
-    "md, xyz, match",
-    [
-        ([0, 10, 5], LINE, "MD must increase strictly at MD 10"),
-        ([0, 10, 10], LINE, "MD must increase strictly at MD 10"),
-        ([0, 10, 20], LINE[:2] + LINE[1:2], "zero-length chord at MD 10"),
-        ([0, np.nan, 20], LINE, "finite"),
-        ([5, 5], LINE[:1] * 2, "two stations"),
-        ([0, 10], LINE, "shape"),
-    ],
-)
+# fmt: off
+@pytest.mark.parametrize("md, xyz, match", [
+    ([0, 10, 5], LINE, "MD must increase strictly at MD 10"),
+    ([0, 10, 10], LINE, "MD must increase strictly at MD 10"),
+    ([0, 10, 20], LINE[:2] + LINE[1:2], "zero-length chord at MD 10"),
+    ([0, np.nan, 20], LINE, "finite"),
+    ([5, 5], LINE[:1] * 2, "two stations"),
+    ([0, 10], LINE, "shape"),
+])
+# fmt: on
 def test_branch_qc_raises(md, xyz, match):
     with pytest.raises(ValueError, match=match):
         Trajectory.from_xyz(xyz, md)
@@ -242,8 +210,8 @@ def test_branch_qc_accepts():
 
 
 def test_rounding_is_not_a_short_chord():
-    # chords of a few um between UTM coordinates round by ~1e-9 m, in the map and the
-    # grid frame; cumulative chord MDs round at the magnitude of the MD
+    # chords of a few um between UTM coordinates round by ~1e-9 m, in the map and the grid frame; cumulative chord
+    # MDs round at the magnitude of the MD
     utm = (452311.37, 6712345.91, 2513.2)
     survey = [0, 300, 700, 1500], [0, 60, 90, 92], [10, 40, 80, 85], utm
     with warnings.catch_warnings():
@@ -258,15 +226,14 @@ def test_position_is_exact_at_stations():
     assert np.array_equal(traj.position(traj.branches[0].md), traj.branches[0].xyz)
 
 
-@pytest.mark.parametrize(
-    "md, inc, extra_md, match",
-    [
-        ([0, 100], [0, 180], (), "antiparallel tangents at MD 0"),
-        ([0, 100], [0, 190], (), "inclinations"),
-        ([0, 100, 100], [0, 10, 20], (), "increasing MD"),
-        ([0, 100], [0, 10], (np.nextafter(100.0, 101),), "extra_md"),
-    ],
-)
+# fmt: off
+@pytest.mark.parametrize("md, inc, extra_md, match", [
+    ([0, 100], [0, 180], (), "antiparallel tangents at MD 0"),
+    ([0, 100], [0, 190], (), "inclinations"),
+    ([0, 100, 100], [0, 10, 20], (), "increasing MD"),
+    ([0, 100], [0, 10], (np.nextafter(100.0, 101),), "extra_md"),
+])
+# fmt: on
 def test_survey_qc_raises(md, inc, extra_md, match):
     with pytest.raises(ValueError, match=match):
         Trajectory.from_survey(md, inc, np.zeros(len(md)), (0, 0, 0), extra_md=extra_md)
@@ -295,8 +262,7 @@ def test_branches_and_kickoff():
         Trajectory([Branch([0, 1], [(0, 0, 0), (0, 0, 1)], parent=0)])
     with pytest.raises(ValueError, match="needs a main bore"):
         Trajectory([])
-    # the tree survives a skew MAPAXES (e_y = (0.6, 0.8)), which stretches off-parent
-    # offsets by up to 1/sin(skew)
+    # the tree survives a skew MAPAXES (e_y = (0.6, 0.8)), which stretches off-parent offsets by up to 1/sin(skew)
     skew = traj.transformed(mapaxes=(2060, 3080, 2000, 3000, 2100, 3000))
     tree = [(b.parent, b.name) for b in skew.branches]
     assert tree == [(-1, "main"), (0, "L1"), (1, "")]

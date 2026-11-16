@@ -1,11 +1,10 @@
 """
-conn_mesh.add_wells for legacy and trajectory wells, checked right after the call: the
-legacy rules of EPM wells (add_perforation with ms_epm True and False) and DFM wells,
-the explicit block geometry of EPM trajectory wells (chains, and trees by
-segment_outlets), its validation before the mesh changes, the DFM depth check, and the
-connect_segments and add_wells_mpfa guards. Expected values follow from the rules. The
-one-way connection list is not exposed, so links are compared as the engines read them:
-two-way and sorted by (block_m, block_p) after reverse_and_sort.
+conn_mesh.add_wells for legacy and trajectory wells, checked right after the call: the legacy rules of EPM wells
+(add_perforation with ms_epm True and False) and DFM wells, the explicit block geometry of EPM trajectory wells
+(chains, and trees by segment_outlets), its validation before the mesh changes, the DFM depth check, and the
+connect_segments and add_wells_mpfa guards. Expected values follow from the rules. The one-way connection list is
+not exposed, so links are compared as the engines read them: two-way and sorted by (block_m, block_p) after
+reverse_and_sort.
 """
 
 import functools
@@ -16,7 +15,7 @@ import pytest
 
 from darts.engines import conn_mesh, index_vector, ms_well, ms_well_vector, value_vector
 
-from .test_segments import struct
+from .conftest import *
 
 EPM, DFM = ms_well.MS_Type.EPM, ms_well.MS_Type.DFM
 BLOCKS = ("depth", "volume", "poro", "op_num", "heat_capacity", "rock_cond")
@@ -44,8 +43,8 @@ INVALID = [  # perforated body blocks, well fields, violated rule
 
 
 def grid():
-    """A 2 x 1 x 3 box (dz 1, 2, 3 m from TVD 1000) whose cells have distinct depths,
-    rock conductivities and heat capacities, so that every copy rule shows."""
+    """A 2 x 1 x 3 box (dz 1, 2, 3 m from TVD 1000) whose cells have distinct depths, rock conductivities and heat
+    capacities, so that every copy rule shows."""
     res = struct(2, 1, 3, 10.0, 10.0, np.array([1.0, 2.0, 3.0]), start_z=1000.0)
     n = res.mesh.n_res_blocks
     for name, step in (("depth", 0.01), ("rock_cond", 1.0), ("heat_capacity", 2.0)):
@@ -79,13 +78,11 @@ def reservoir_links():
 
 
 def expected(before, wells, extra=()):
-    """Arrays and links of the rules. Well blocks follow the reservoir, each well's head
-    first. EPM blocks take the depth and rock_cond of the cell of perforation p - 1 (the
-    head: well_head_depth, 0) and segment_volume, or their explicit depth and volume
-    (rock_cond 0); DFM blocks the segment depths and volumes. A well's links are its
-    perforations (head + i_w + 1, i_r, WI, WID), then each body block s to its outlet
-    (head + s in a chain) with the well transmissibility, then DFM lateral heat
-    links."""
+    """Arrays and links of the rules. Well blocks follow the reservoir, each well's head first. EPM blocks take the
+    depth and rock_cond of the cell of perforation p - 1 (the head: well_head_depth, 0) and segment_volume, or their
+    explicit depth and volume (rock_cond 0); DFM blocks the segment depths and volumes. A well's links are its
+    perforations (head + i_w + 1, i_r, WI, WID), then each body block s to its outlet (head + s in a chain) with the
+    well transmissibility, then DFM lateral heat links."""
     arr = {k: [v] for k, v in before.items()}
     one_way, head = list(extra), before["poro"].size
     for w in wells:
@@ -130,15 +127,14 @@ def add_and_check(res, wells):
     res.mesh.add_wells(ms_well_vector(wells))
     want_blocks, want_links = expected(before, wells)
     assert_equal(blocks(res.mesh), want_blocks)
-    got = links(res.mesh)
-    assert_equal(got, want_links)
+    assert_equal(got := links(res.mesh), want_links)
     return got
 
 
 def test_legacy_rules():
-    """add_perforation wells: ms_epm=True gives a block per perforation; ms_epm=False
-    one block, which takes the depth of its first perforation's cell, the deepest, while
-    the head takes the shallowest; a DFM well with lateral heat links."""
+    """add_perforation wells: ms_epm=True gives a block per perforation; ms_epm=False one block, which takes the
+    depth of its first perforation's cell, the deepest, while the head takes the shallowest; a DFM well with lateral
+    heat links."""
     res = grid()
     res.add_well("A")
     for k in (1, 2, 3):
@@ -160,9 +156,9 @@ def test_legacy_rules():
 
 
 def test_explicit_geometry_tree_and_chain():
-    """Trajectory wells after a legacy well: every block takes its explicit depth and
-    volume; body blocks 1 and 2 of the tree link to block 0 and block 3 to block 2, so
-    the head keeps one link; without outlets the blocks form a chain."""
+    """Trajectory wells after a legacy well: every block takes its explicit depth and volume; body blocks 1 and 2 of
+    the tree link to block 0 and block 3 to block 2, so the head keeps one link; without outlets the blocks form a
+    chain."""
     perf = [(0, 2, 10.0, 1.0), (1, 0, 20.0, 0.0), (2, 4, 30.0, 2.0), (3, 5, 4.0, 0.5)]
     perf += [(3, 3, 5.0, 0.0)]  # a second record on body block 3
     geometry = dict(segment_depths=[*D, 1003.3, 1004.4], segment_volumes=[*V, 0.4, 0.5])
@@ -176,8 +172,8 @@ def test_explicit_geometry_tree_and_chain():
 
 @pytest.mark.parametrize("on, fields, rule", INVALID)
 def test_invalid_geometry_leaves_mesh_untouched(on, fields, rule):
-    """Each rule raises naming the well; the failing second well leaves the block count,
-    every per-block array and the connections as before the call."""
+    """Each rule raises naming the well; the failing second well leaves the block count, every per-block array and
+    the connections as before the call."""
     res, legacy = grid(), well("L", [(0, 0, 1.0, 0.0)])  # vectors hold raw pointers
     before, n_blocks = blocks(res.mesh), res.mesh.n_blocks
     bad = well("T", [(b, 1, 1.0, 0.0) for b in on], **fields)
@@ -189,8 +185,8 @@ def test_invalid_geometry_leaves_mesh_untouched(on, fields, rule):
 
 
 def test_dfm_depth_check():
-    """A DFM perforation 2 mm off its cell's depth raises by default; with
-    check_perforation_depth off the segment keeps its depth."""
+    """A DFM perforation 2 mm off its cell's depth raises by default; with check_perforation_depth off the segment
+    keeps its depth."""
     tvd = [990.0, grid().mesh.depth[3] + 2e-3]
     w = well("D", [(0, 3, 1.0, 0.0)], DFM, segment_depths=tvd, segment_volumes=V[:2])
     w.num_segments = 2
@@ -201,8 +197,8 @@ def test_dfm_depth_check():
 
 
 def test_connect_segments_guard():
-    """connect_segments raises for a trajectory well's head or a segment beyond its
-    bottom block and adds no link then; a legacy well's head still connects."""
+    """connect_segments raises for a trajectory well's head or a segment beyond its bottom block and adds no link
+    then; a legacy well's head still connects."""
     res = grid()
     before = blocks(res.mesh)
     legacy = well("L", [(0, 0, 1.0, 0.0), (1, 2, 1.0, 0.0)])
@@ -221,8 +217,8 @@ def test_connect_segments_guard():
     [dict(segment_depths=D), dict(segment_outlets=[0, 1]), dict(segment_volumes=V)],
 )
 def test_add_wells_mpfa_guard(fields):
-    """add_wells_mpfa (M engines) raises for EPM wells with explicit geometry or outlets
-    before it changes a two-cell MPFA mesh (a TPFA mesh lacks the stencils it reads)."""
+    """add_wells_mpfa (M engines) raises for EPM wells with explicit geometry or outlets before it changes a
+    two-cell MPFA mesh (a TPFA mesh lacks the stencils it reads)."""
     mesh, iv, vv = conn_mesh(), index_vector, value_vector  # two cells, no links
     mesh.init_mpfa(iv(), iv(), iv(), iv([0]), vv(), vv(), vv(), vv(), 2, 0, 0, 1)
     w = well("T", [(0, 0, 1.0, 0.0), (1, 1, 1.0, 0.0)], **fields)

@@ -1,12 +1,10 @@
 """
-Physics and consistency tests of trajectory wells in the engines: the hydrostatic
-equilibrium of oblique EPM and DFM wells, the perforation head of an absent phase,
-rate control with a datum, the conduction of a heat-only record, the mass balance of
-a DFM well with lumped needles on a dipping corner-point grid, a fracture record, an
-EPM well on an MPFA mesh, a completion shut and reopened in time, and the steady
-productivity index of wells across grid orientations and cell shapes. Fluxes are those
-the engine assembles (enable_flux_output); expected values come from the engine's
-operator values and the closed forms of the well indices.
+Physics and consistency tests of trajectory wells in the engines: the hydrostatic equilibrium of oblique EPM and DFM
+wells, the perforation head of an absent phase, rate control with a datum, the conduction of a heat-only record, the
+mass balance of a DFM well with lumped needles on a dipping corner-point grid, a fracture record, an EPM well on an
+MPFA mesh, a completion shut and reopened in time, and the steady productivity index of wells across grid
+orientations and cell shapes. Fluxes are those the engine assembles (enable_flux_output); expected values come from
+the engine's operator values and the closed forms of the well indices.
 """
 
 import sys
@@ -15,9 +13,9 @@ import numpy as np
 import pytest
 
 import darts.engines
-from darts.engines import well_control_iface
+from darts.engines import value_vector, well_control_iface
 from darts.linear_solvers import SuperLUSolverSpec
-from darts.models.darts_model import DartsModel
+from darts.models.dfm_pipe_model import DFMPipeModel
 from darts.nonlinear_solvers import ChopSpec, NewtonSolver, Norm
 from darts.physics.base.physics import PhysicsBase
 from darts.physics.base.property_container import PropertyContainer
@@ -37,30 +35,18 @@ from darts.wells import (
 from darts.wells.segments import FRACTURE, HEAT
 from darts.wells.well_index import DARCY
 
-from .conftest import TETS, hex_rows, load
-from .test_builder import QUIET, PipeWater, u_wells, wellhead_pressure
-from .test_mesh_view import (
-    GRAVITY,
-    MPFA,
-    mpfa_reservoir_module,  # noqa: F401 (a fixture)
-    unstruct,
-    write_msh,
-)
-from .test_segments import struct
-from .test_well_index import DX, DY, DZ, K, cpg
+from .conftest import *
 
 BHP = well_control_iface.BHP
 EPS = 1e-12
 SAVE = QUIET | dict(save_well_data=True)  # well states of every step, for Output
-# through 8 cells of 20 x 20 x 10 m from TVD 1000, its nodes up to nearly dz/2 off
-# the cell centres
+# through 8 cells of 20 x 20 x 10 m from TVD 1000, its nodes up to nearly dz/2 off the cell centres
 OBLIQUE = Trajectory.from_xyz([[5, 5, 990.0], [75, 75, 1048.0]])
 
 
 def water(timer):
-    """Single-phase water of one component: the water of test_builder.Water without
-    its trace oil component, whose residual, normalized by its tiny mass, stops Newton
-    above round-off."""
+    """Single-phase water of one component: conftest.dead_oil_water without its trace oil component, whose residual,
+    normalized by its tiny mass, stops Newton above round-off."""
     pc = PropertyContainer(["wat"], ["w"], [18.015], eps_z=EPS, temperature=1.0)
     pc.flash_ev, pc.density_ev = SinglePhase(1), dict(wat=DensityBasic(1014.0, 1e-5))
     pc.viscosity_ev, pc.rel_perm_ev = dict(wat=ConstFunc(0.3)), dict(wat=ConstFunc(1.0))
@@ -72,8 +58,8 @@ def water(timer):
 
 
 def gas_water(timer):
-    """Gas and water with constant K-values, whose flash reports a phase without
-    fraction as absent, with zero density."""
+    """Gas and water with constant K-values, whose flash reports a phase without fraction as absent, with zero
+    density."""
     phases, comps = ["gas", "wat"], ["g", "w"]
     pc = PropertyContainer(phases, comps, [44.0, 18.0], eps_z=EPS, temperature=1.0)
     pc.flash_ev = ConstantK(2, [10.0, 0.1], EPS)
@@ -103,42 +89,21 @@ def control(model, name, kind, target, **kw):
     model.physics.set_well_controls(wctrl=well(model, name).control, **prod, **kw)
 
 
-class Model(DartsModel):
-    """
-    The physics of physics(timer) in a given reservoir with wells written by
-    add(reservoir), producers under BHP control, initialized from state(depth), with
-    output to folder. Fixed time steps dt [day] are solved to round-off: SuperLU and a
-    Newton tolerance of 1e-9, 1e-4 for the wells, whose residual has the round-off of
-    the 1e5 links between EPM blocks.
-    """
+class Model(RunModel):
+    """RunModel with physics(timer) (default: water) and fixed steps of dt days (default 1) solved to round-off:
+    SuperLU and a Newton tolerance of 1e-9, 1e-4 for the wells, whose residual has the round-off of the 1e5 links
+    between EPM blocks."""
 
     def __init__(self, reservoir, add, folder, physics=water, state=None, bhp=200.0,
                  dt=1.0, **newton):  # fmt: skip
-        super().__init__()
-        self.reservoir, self.add, self.bhp, self.dt = reservoir, add, bhp, dt
-        self.state, self.newton = state or (lambda d: {"pressure": 250.0}), newton
-        self.physics = physics(self.timer)
-        self.init()
-        self.set_output(output_folder=str(folder), save_initial=False)
+        self.newton, state = newton, state or (lambda d: {"pressure": 250.0})
+        super().__init__(reservoir, add, folder, bhp, dt, physics, state)
 
     def set_solver(self):
-        self.ts_control.dt_first = self.ts_control.dt_max = self.dt
         super().set_solver()
         newton = dict(tolerance=1e-9, well_tolerance_multiplier=1e5) | self.newton
         self.nonlinear_solver = NewtonSolver(**newton)
         self.linear_solver.spec = SuperLUSolverSpec()
-
-    def set_wells(self):
-        self.add(self.reservoir)
-
-    def set_initial_conditions(self):
-        mesh = self.reservoir.mesh
-        depth = np.asarray(mesh.depth)[: mesh.n_res_blocks]
-        self.physics.set_initial_conditions_from_array(mesh, self.state(depth))
-
-    def set_well_controls(self):
-        for w in self.reservoir.wells:
-            control(self, w.name, BHP, self.bhp)
 
 
 def link(model, a, b):
@@ -149,8 +114,7 @@ def link(model, a, b):
 
 
 def well_links(model, name):
-    """The links of a well's records (well block to cell, in perforation order) and
-    the links between its blocks."""
+    """The links of a well's records (well block to cell, in perforation order) and the links between its blocks."""
     w, mesh = well(model, name), model.reservoir.mesh
     perf = [link(model, w.well_body_idx + p[0], p[1]) for p in w.perforations]
     inside = lambda b: (b >= w.well_head_idx) & (b <= w.well_bottom_idx)
@@ -159,27 +123,80 @@ def well_links(model, name):
 
 
 def fluxes(model):
-    """Molar flux [kmol/day] of every engine link at the last assembly, summed over
-    phases and components."""
+    """Molar flux [kmol/day] of every engine link at the last assembly, summed over phases and components."""
     f = np.asarray(model.physics.engine.darcy_fluxes)
     return f.reshape(len(model.reservoir.mesh.block_m), -1).sum(axis=1)
 
 
 def operators(model):
-    """Operator values per block at the last assembly, and the operator layout (that
-    of the well operators too)."""
+    """Operator values per block at the last assembly, and the operator layout (that of the well operators too)."""
     v = np.asarray(model.physics.engine.op_vals_arr)
     layout = model.physics.reservoir_operators[0]
     return v.reshape(model.reservoir.mesh.n_blocks, -1), layout
 
 
-# --- hydrostatics, heads, controls and heat -----------------------------------------
+class PipeWater(DFMPipeModel):
+    """A 3 x 3 x 3 S box of 20 m cells from TVD 1000 m holding water with the physics of
+    models/dfm_well/1ph_1comp_u_shaped_well (IAPWS, PT), for DFM producers under wellhead-pressure control."""
+
+    def __init__(self):
+        from dartsflash.components import CompData
+        from dartsflash.libflash import EoS
+        from dartsflash.mixtures import IAPWS, DARTSFlash
+
+        from darts.physics.iapws_physics import IAPWSPhysics
+        from darts.physics.properties.eos_properties import EoSDensity, EoSEnthalpy
+        from darts.physics.properties.viscosity import MaoDuan2009
+        from darts.pipes.interfacial_tension import IFT_multicomponent_MCM
+
+        super().__init__()
+        rock = dict(perm=(100.0,) * 3, start_z=1000.0, hcap=2200.0, rcond=181.44)
+        self.reservoir = struct(3, 3, 3, 20.0, 20.0, 20.0, **rock)
+        self.reservoir.grav_acceleration_for_spe = 9.80665
+        phases, spec = ["G", "L"], PhysicsBase.StateSpecification.PT
+        axes = dict(axes_step=[0.1, 2.0], axes_origin=[1.0, 273.15])
+        self.physics = IAPWSPhysics(phases, self.timer, state_spec=spec, **axes)
+        mw = CompData(["H2O"], setprops=True).Mw
+        pc = PropertyContainer(phases, ["H2O"], mw, eps_z=1e-11, rock_comp=0)
+        mixture = IAPWS(iapws_ideal=True, ice_phase=False)
+        mixture.init_flash(flash_type=DARTSFlash.FlashType.PTFlash)
+        self.physics.set_mixture(mixture)
+        pc.flash_ev, iapws = self.physics.get_flash_ev(), mixture.eos["IAPWS"]
+        roots = dict(G=EoS.RootFlag.MAX, L=EoS.RootFlag.MIN)
+        eos = {p: dict(eos=iapws, root_flag=r) for p, r in roots.items()}
+        pc.density_ev = {p: EoSDensity(**kw) for p, kw in eos.items()}
+        pc.enthalpy_ev = {p: EoSEnthalpy(**kw) for p, kw in eos.items()}
+        pc.viscosity_ev = dict(G=ConstFunc(0.01), L=MaoDuan2009(["H2O"]))
+        pc.conductivity_ev = dict(G=ConstFunc(0.0), L=ConstFunc(0.56 * 86.4))
+        kinds = dict(G="gas", L="oil")
+        pc.rel_perm_ev = {p: PhaseRelPerm(k, 0, 0, 1.0) for p, k in kinds.items()}
+        pc.IFT_ev = IFT_multicomponent_MCM(["H2O"])
+        self.physics.add_property_region(pc)
+        self.ts_control.dt_first, self.ts_control.dt_max = 1 / 86400, 10 / 86400
+
+    def set_solver(self):
+        super().set_solver()
+        newton = dict(tolerance=1e-3, max_iterations=20, chop=ChopSpec(mode="local"))
+        self.nonlinear_solver = NewtonSolver(coupled_well_res_norm_method=2, **newton)
+        self.linear_solver.spec = SuperLUSolverSpec(tolerance=1e-4, max_iterations=20)
+
+    def set_initial_conditions(self):
+        mesh = self.reservoir.mesh
+        depth = np.asarray(mesh.depth)[: mesh.n_res_blocks]
+        values = {"pressure": 1.0 + 0.0961 * depth, "temperature": 330.0 + 0 * depth}
+        self.physics.set_initial_conditions_from_array(mesh, values)
+        for name, pipe in self.wells.items():
+            ic = pipe.initial_conditions.initial_conditions_vector
+            self.reservoir.get_well(name).init_state = value_vector(ic)
+
+    def set_well_controls(self):
+        whp = dict(control_type=well_control_iface.BHP, is_inj=False, target=90.0)
+        self.physics.set_well_controls(wctrl=self.reservoir.wells[0].control, **whp)
 
 
 def add_pipe(model, traj, completions=None, rules=None):
-    """A DFM producer 'D' along traj and its Pipe (tang_2019), initially hydrostatic
-    with liquid water at 330 K from its wellhead, at the reservoir's initial pressure
-    there."""
+    """A DFM producer 'D' along traj and its Pipe (tang_2019), initially hydrostatic with liquid water at 330 K from
+    its wellhead, at the reservoir's initial pressure there."""
     from darts.pipes.pipe import Pipe
     from darts.pipes.set_initial_conditions import LinearAmbientTemperature
 
@@ -195,14 +212,14 @@ def add_pipe(model, traj, completions=None, rules=None):
     return g
 
 
+# --- hydrostatics, heads, controls and heat ---------------------------------------------------------------------
+
+
 class StaticPipe(PipeWater):
-    """
-    PipeWater with a DFM producer from inside the grid (segment 0, the wellhead CV
-    and control block, carved in its first cell) down an oblique path, one CV per
-    cell visit, under BHP control at about the reservoir's pressure. One-day steps
-    take the normalized residual: the absolute one counts the pipe's energy in kJ,
-    which Newton does not bring to 1e-3 with such steps.
-    """
+    """PipeWater with a DFM producer from inside the grid (segment 0, the wellhead CV and control block, carved in
+    its first cell) down an oblique path, one CV per cell visit, under BHP control at about the reservoir's pressure.
+    One-day steps take the normalized residual: the absolute one counts the pipe's energy in kJ, which Newton does
+    not bring to 1e-3 with such steps."""
 
     def __init__(self):
         super().__init__()
@@ -225,20 +242,17 @@ class StaticPipe(PipeWater):
 
 @pytest.mark.parametrize("kind", ["epm", "dfm"])
 def test_static_oblique_well(kind, tmp_path):
-    """Oblique EPM 'cells' and DFM wells in boxes of water, their nodes up to dz/2 off
-    the cell centres, shut in (set_connection_factors(scale=0)) while the cells reach
-    the engine's discrete hydrostatic equilibrium (the mean phase density on each
-    link), then reopened with BHP = the pressure by that rule at the control node (EPM:
-    the root, whose depth the wellhead takes; DFM: segment 0), from the cell holding it.
-    In each of 20 one-day steps, each record's flux is below 1e-5 (EPM) or 1e-4 (DFM,
-    semi-explicit pipe velocities) of its flux at a 1 bar drawdown, and each flux
-    between the well's blocks below that fraction of the well's."""
+    """Oblique EPM 'cells' and DFM wells in boxes of water, their nodes up to dz/2 off the cell centres, shut in
+    (set_connection_factors(scale=0)) while the cells reach the engine's discrete hydrostatic equilibrium (the mean
+    phase density on each link), then reopened with BHP = the pressure by that rule at the control node (EPM: the
+    root, whose depth the wellhead takes; DFM: segment 0), from the cell holding it. In each of 20 one-day steps,
+    each record's flux is below 1e-5 (EPM) or 1e-4 (DFM, semi-explicit pipe velocities) of its flux at a 1 bar
+    drawdown, and each flux between the well's blocks below that fraction of the well's."""
     if kind == "epm":
         res = struct(4, 4, 5, 20.0, 20.0, 10.0, start_z=1000.0)
         g = build_well_geometry(res, "P", OBLIQUE)
         bhp = hydrostatic(g.segments["tvd_node"][0])["pressure"]  # at the root
-        add = lambda r: write_well(r, g)
-        m = Model(res, add, tmp_path, state=hydrostatic, bhp=bhp)
+        m = Model(res, lambda r: write_well(r, g), tmp_path, state=hydrostatic, bhp=bhp)
         half, tol = 5.0, 1e-5  # dz / 2
     else:
         m, half, tol = StaticPipe(), 10.0, 1e-4
@@ -253,8 +267,8 @@ def test_static_oblique_well(kind, tmp_path):
     t, (md, tvd) = g.intervals, (g.segments[k][0] for k in ("md_node", "tvd_node"))
     c = t["local"][np.searchsorted(t["md1"], md)]  # the control node's cell
     v, o = operators(m)
-    # one phase present; the control node's density is that of its state, which the
-    # starting BHP keeps within a small fraction of a bar of the target
+    # one phase present; the control node's density is that of its state, which the starting BHP keeps within a
+    # small fraction of a bar of the target
     rho = v[:, o.GRAV_OP : o.GRAV_OP + m.physics.nph].sum(axis=1)
     mean, p = (rho[c] + rho[w.well_head_idx]) / 2, np.asarray(e.X)[c * m.physics.n_vars]
     dz = np.asarray(m.reservoir.mesh.depth)[c] - tvd
@@ -266,8 +280,8 @@ def test_static_oblique_well(kind, tmp_path):
     rho_m = v[cells, o.FLUX_OP : o.FLUX_OP + nph * ne].reshape(-1, nph, ne)[..., 0]
     unit, (perf, inner) = wi * (lam * rho_m).sum(axis=1), well_links(m, w.name)
     e.enable_flux_output()
-    # every step: the closed box drains or fills within days, so a BHP off the
-    # hydrostatic pressure at the root shows in the first steps only
+    # every step: the closed box drains or fills within days, so a BHP off the hydrostatic pressure at the root
+    # shows in the first steps only
     for _ in range(20):
         m.run(1.0, **QUIET)
         f = np.abs(fluxes(m))
@@ -276,12 +290,11 @@ def test_static_oblique_well(kind, tmp_path):
 
 @pytest.mark.parametrize("node_depth", ["path", "cell"])
 def test_absent_phase_perforation_head(node_depth, tmp_path):
-    """One assembly: a water-filled cell and a gas-filled EPM node, 4.9 m above its
-    centre on the path ('cell': at its depth), in water-hydrostatic balance, p_cell -
-    p_node = ρ_w·g·Δz. The engine's link takes the mean of the two blocks' phase
-    densities and water is absent in the node, so its water flux is the documented bias
-    T·λ_w·(ρ_w/2)·g·Δz with the engine's operator values of the cell (1e-10), and 0 at
-    the cell depth (1e-12); gas, absent in the cell, has no flux."""
+    """One assembly: a water-filled cell and a gas-filled EPM node, 4.9 m above its centre on the path ('cell': at
+    its depth), in water-hydrostatic balance, p_cell - p_node = ρ_w·g·Δz. The engine's link takes the mean of the two
+    blocks' phase densities and water is absent in the node, so its water flux is the documented bias
+    T·λ_w·(ρ_w/2)·g·Δz with the engine's operator values of the cell (1e-10), and 0 at the cell depth (1e-12); gas,
+    absent in the cell, has no flux."""
     res = struct(2, 1, 1, 10.0, 10.0, 10.0, start_z=1000.0)  # a link for conn_mesh
     traj = Trajectory.from_xyz([[-5, 5, 1000.1], [5, 5, 1000.1]])  # into cell 0
     add = lambda r: add_trajectory_well(r, "P", traj, node_depth=node_depth)
@@ -309,10 +322,9 @@ def test_absent_phase_perforation_head(node_depth, tmp_path):
 
 
 def test_rate_control_with_datum(tmp_path):
-    """An oblique EPM producer under water rate control with its datum inside the
-    grid: the wellhead sits at the datum's TVD, the root's, so the head link has no
-    gravity term and its converged flux equals the target of the gravity-free rate
-    equation (1e-6)."""
+    """An oblique EPM producer under water rate control with its datum inside the grid: the wellhead sits at the
+    datum's TVD, the root's, so the head link has no gravity term and its converged flux equals the target of the
+    gravity-free rate equation (1e-6)."""
     res = struct(4, 4, 5, 20.0, 20.0, 10.0, start_z=1000.0)
     add = lambda r: add_trajectory_well(r, "P", OBLIQUE, datum_md=40.0)
     m = Model(res, add, tmp_path)
@@ -327,25 +339,17 @@ def test_rate_control_with_datum(tmp_path):
 
 
 class HeatWell(PipeWater):
-    """PipeWater with an EPM well of heat-only records."""
+    """PipeWater with an EPM well of heat-only records in one cell."""
 
     def set_wells(self):
-        traj = Trajectory.from_xyz([[30, 30, 990.0], [30, 30, 1010.0]])  # one cell
-        heat = dict(completions=[], thermal=True)
-        self.geometry = add_trajectory_well(self.reservoir, "H", traj, **heat)
-
-    def set_initial_conditions(self):
-        mesh = self.reservoir.mesh
-        depth = np.asarray(mesh.depth)[: mesh.n_res_blocks]
-        values = {"pressure": 1.0 + 0.0961 * depth, "temperature": 330.0}
-        self.physics.set_initial_conditions_from_array(mesh, values)
+        traj = Trajectory.from_xyz([[30, 30, 990.0], [30, 30, 1010.0]])
+        self.geometry = add_trajectory_well(self.reservoir, "H", traj, [], thermal=True)
 
 
 def test_heat_only_record_conduction():
-    """One assembly with a heat-only record (WI 0) between a cell at 330 K and its well
-    block at 350 K: the Fourier flux of the link is WID·(1 - φ)λ·ΔT with the cell's
-    porosity and rock conductivity, the well block (porosity 1, no rock) adding none
-    (1e-12)."""
+    """One assembly with a heat-only record (WI 0) between a cell at 330 K and its well block at 350 K: the Fourier
+    flux of the link is WID·(1 - φ)λ·ΔT with the cell's porosity and rock conductivity, the well block (porosity 1,
+    no rock) adding none (1e-12)."""
     m = HeatWell()
     m.init()
     con, w, mesh = m.geometry.connections, m.reservoir.wells[0], m.reservoir.mesh
@@ -355,23 +359,22 @@ def test_heat_only_record_conduction():
     np.asarray(e.X)[b * nv + 1] = 350.0
     e.enable_flux_output()
     e.assemble_linear_system(1.0)
-    k = link(m, c, b)
     rock = (1 - np.asarray(mesh.poro)[c]) * np.asarray(mesh.rock_cond)[c]
     expected = con["wid"][0] * rock * (330.0 - 350.0)
     fourier = np.asarray(e.fourier_fluxes).reshape(-1, m.physics.nph + 1)
-    assert fourier[k, -1] == pytest.approx(expected, rel=1e-12)
+    assert fourier[link(m, c, b), -1] == pytest.approx(expected, rel=1e-12)
 
 
-# --- DFM, fractures and MPFA meshes -------------------------------------------------
+# --- DFM, fractures and MPFA meshes -----------------------------------------------------------------------------
 
 
 class CpgPipe(PipeWater):
-    """PipeWater on a CPG box whose layers dip 10 degrees, with a deviated DFM producer
-    from above the grid and one sub of four completed 12 m needles (lumped)."""
+    """PipeWater on a CPG box whose layers dip 10 degrees, with a deviated DFM producer from above the grid and one
+    sub of four completed 12 m needles (lumped)."""
 
     def __init__(self):
         super().__init__()
-        self.reservoir = cpg(K, n=3, size=(DX, DY, DZ), dip=10.0)
+        self.reservoir = cpg(size=(DX, DY, DZ), dip=10.0)
         self.reservoir.grav_acceleration_for_spe = 9.80665
 
     def set_wells(self):
@@ -382,12 +385,10 @@ class CpgPipe(PipeWater):
 
 
 def test_dfm_on_dipping_cpg(tmp_path):
-    """A deviated DFM producer (tang_2019) with lumped needles on a gen_cpg_grid with
-    dipping layers, 10 one-second steps under wellhead-pressure control: it meets its
-    wellhead pressure, draws down its perforated cells, and the inflow through its
-    records minus the outflow at its wellhead equals the change of its mass, 1e-6 of
-    the throughput. A run check: these hold for any records (pinned by
-    test_builder.test_records_per_family)."""
+    """A deviated DFM producer (tang_2019) with lumped needles on a gen_cpg_grid with dipping layers, 10 one-second
+    steps under wellhead-pressure control: it meets its wellhead pressure, draws down its perforated cells, and the
+    inflow through its records minus the outflow at its wellhead equals the change of its mass, 1e-6 of the
+    throughput. A run check: these hold for any records (pinned by test_builder.test_records_per_family)."""
     m = CpgPipe()
     m.init()
     m.set_output(output_folder=str(tmp_path), save_initial=False)
@@ -412,12 +413,11 @@ def test_dfm_on_dipping_cpg(tmp_path):
 
 
 def test_fracture_record(tmp_path):
-    """A well along x through two unit hexahedra whose shared face is a vertical 1 mm
-    fracture, crossed normally at MD 1.5: one FRACTURE record, its node at the mid-MD
-    of its piece [1.4995, 1.5005] and with the CF of a normal crossing, darcy·2π·k_f·a
-    /ln(0.14·sqrt(D_1² + D_2²)/r_w), k_f = a²/12, D the unit polygon's sizes (1e-12);
-    in a run of 3 steps the producer drains the fracture through it."""
-    res, (g,) = u_wells(tmp_path)
+    """A well along x through two unit hexahedra whose shared face is a vertical 1 mm fracture, crossed normally at
+    MD 1.5: one FRACTURE record, its node at the mid-MD of its piece [1.4995, 1.5005] and with the CF of a normal
+    crossing, darcy·2π·k_f·a/ln(0.14·sqrt(D_1² + D_2²)/r_w), k_f = a²/12, D the unit polygon's sizes (1e-12); in a
+    run of 3 steps the producer drains the fracture through it."""
+    res, (g,) = fractured_pair_well(tmp_path)
     m = Model(res, lambda r: None, tmp_path / "run", dt=1e-3)
     con, frac = g.connections, g.connections["kind"] == FRACTURE
     md = g.segments["md_node"][con["segment"][frac]]
@@ -432,14 +432,13 @@ def test_fracture_record(tmp_path):
     m.run(2e-3, **QUIET)
 
 
-def test_m_well(mpfa_reservoir_module, monkeypatch, request, tmp_path):  # noqa: F811
-    """A deviated EPM 'cells' chain (node_depth='cell', thermal=False: WID 0 as in every
-    MPFA model) on meshes/wedge.msh with the model-local reservoir and the physics of
-    models/2ph_do_thermal_mpfa, on one thread as that model runs: its records, one per
-    node in node order, pass the order rule of add_wells_mpfa; a datum raises; under an
-    oil rate target for 3 steps, the target is met, and Output's well time data have the
-    target at the wellhead and a rate per record, which add up to it at the last row
-    (1e-3: the start-up storage of the well blocks has decayed)."""
+def test_m_well(mpfa_reservoir_module, monkeypatch, request, tmp_path):
+    """A deviated EPM 'cells' chain (node_depth='cell', thermal=False: WID 0 as in every MPFA model) on
+    meshes/wedge.msh with the model-local reservoir and the physics of models/2ph_do_thermal_mpfa, on one thread as
+    that model runs: its records, one per node in node order, pass the order rule of add_wells_mpfa; a datum raises;
+    under an oil rate target for 3 steps, the target is met, and Output's well time data have the target at the
+    wellhead and a rate per record, which add up to it at the last row (1e-3: the start-up storage of the well
+    blocks has decayed)."""
     threads = getattr(darts.engines, "get_num_threads", lambda: 0)()
     if threads:  # OpenMP build: the MPFA engine needs one thread (its main.py)
         darts.engines.set_num_threads(1)
@@ -478,20 +477,17 @@ def test_m_well(mpfa_reservoir_module, monkeypatch, request, tmp_path):  # noqa:
     np.testing.assert_allclose(perf[:, -1].sum(), wellhead[-1], rtol=1e-3)
 
 
-# --- completions in time ------------------------------------------------------------
+# --- completions in time ----------------------------------------------------------------------------------------
 
 
 def test_completion_shut_and_reopen(tmp_path):
-    """An oblique EPM 'cells' producer whose longest visit is a completion of
-    multiplier 2, shut by set_connection_factors after step 3 and reopened from
-    connections['cf_open'] after step 6, with Pc-free single-region physics:
-    well.perforations follows each change; the shut record's links carry no flux and
-    its engine time_data rate is exactly 0 in the steps it is shut, while the others
-    produce; reopened, the WIs are the originals bitwise (cf_open carries the
-    multiplier). Output's rates of the last stored row are the engine's fluxes of its
-    last assembly (1e-12); it reports every stored row with the WIs current at its
-    call, so the shut record produces in the rows of the shut steps (the documented
-    limitation)."""
+    """An oblique EPM 'cells' producer whose longest visit is a completion of multiplier 2, shut by
+    set_connection_factors after step 3 and reopened from connections['cf_open'] after step 6, with Pc-free
+    single-region physics: well.perforations follows each change; the shut record's links carry no flux and its
+    engine time_data rate is exactly 0 in the steps it is shut, while the others produce; reopened, the WIs are the
+    originals bitwise (cf_open carries the multiplier). Output's rates of the last stored row are the engine's
+    fluxes of its last assembly (1e-12); it reports every stored row with the WIs current at its call, so the shut
+    record produces in the rows of the shut steps (the documented limitation)."""
     res = struct(4, 4, 5, 20.0, 20.0, 10.0, start_z=1000.0)
     s = build_well_geometry(res, "P", OBLIQUE).segments  # open hole: one node per visit
     j = int(np.argmax(s["md1"] - s["md0"]))
@@ -527,15 +523,14 @@ def test_completion_shut_and_reopen(tmp_path):
     assert np.all(rows[j, 3:6] < 0)
 
 
-# --- productivity -------------------------------------------------------------------
+# --- productivity -----------------------------------------------------------------------------------------------
 
 
 def steady_pi(res, traj, folder, boundary):
-    """Productivity index [kmol/(day·bar)] of a BHP producer along traj in res at
-    steady state, the cells boundary keeping their initial hydrostatic pressure (volume
-    × 1e8): its head-link flux over the drawdown at the head's depth. Four one-day
-    steps, many times the cells' diffusion time, reach steady state; the residual is
-    normalized per cell."""
+    """Productivity index [kmol/(day·bar)] of a BHP producer along traj in res at steady state, the cells boundary
+    keeping their initial hydrostatic pressure (volume × 1e8): its head-link flux over the drawdown at the head's
+    depth. Four one-day steps, many times the cells' diffusion time, reach steady state; the residual is normalized
+    per cell."""
     np.asarray(res.mesh.volume)[: boundary.size][boundary] *= 1e8
     add = lambda r: add_trajectory_well(r, "P", traj)
     m = Model(res, add, folder, state=hydrostatic, norm=Norm.LINF)
@@ -547,10 +542,9 @@ def steady_pi(res, traj, folder, boundary):
 
 
 def test_orientation_invariance(tmp_path):
-    """Horizontal 60 m wells through the centre of a box of 21 x 21 x 7 cells of 10 m
-    (isotropic K), along x and at 30 degrees azimuth, inside a constant-pressure
-    cylinder of radius 80 m, close enough for the WIs to take a sizeable share of the
-    drawdown: their steady PIs agree within 5 %."""
+    """Horizontal 60 m wells through the centre of a box of 21 x 21 x 7 cells of 10 m (isotropic K), along x and at
+    30 degrees azimuth, inside a constant-pressure cylinder of radius 80 m, close enough for the WIs to take a
+    sizeable share of the drawdown: their steady PIs agree within 5 %."""
     n, c = 21, 105.0
     x = (np.arange(n) + 0.5) * 10.0
     boundary = np.tile((np.hypot(*np.meshgrid(x - c, x - c)) > 80.0).ravel(), 7)
@@ -565,23 +559,20 @@ def test_orientation_invariance(tmp_path):
 
 
 def test_hex_and_tet_pi(record_property, tmp_path):
-    """One deviated well in a box of 12 x 12 x 3 hexahedra of 10 m (U) and in its
-    split into 6 tetrahedra per hexahedron, the outer ring of hexahedra at constant
-    pressure: the ratio of the steady PIs is reported (an uncalibrated comparison),
-    with a sanity bound of 25 %."""
+    """One deviated well in a box of 12 x 12 x 3 hexahedra of 10 m (U) and in its split into 6 tetrahedra per
+    hexahedron, the outer ring of hexahedra at constant pressure: the ratio of the steady PIs is reported (an
+    uncalibrated comparison), with a sanity bound of 25 %."""
     e = np.arange(13) * 10.0
     nodes, hexes = hex_rows(e, e, 1000.0 + e[:4])
     i, j = (np.arange(hexes.shape[0]) // d % 12 for d in (1, 12))
     ring = (np.minimum(i, j) == 0) | (np.maximum(i, j) == 11)
     traj = Trajectory.from_xyz([[30.0, 40.0, 1001.0], [90.0, 80.0, 1029.0]])
-    pi = []
-    for kind, rows, parent in (
-        ("hexahedron", hexes, ring),
-        ("tetra", np.concatenate([hexes[:, t] for t in TETS]), np.tile(ring, 6)),
-    ):
+    pi, tets = [], np.concatenate([hexes[:, t] for t in TETS])
+    for kind, rows in (("hexahedron", hexes), ("tetra", tets)):
         path = tmp_path / f"{kind}.msh"
         write_msh(path, nodes, [(kind, rows, np.ones(len(rows), int))])
         res = unstruct(path, {"matrix": [1]})
-        pi.append(steady_pi(res, traj, tmp_path / kind, parent))
+        boundary = np.tile(ring, len(rows) // len(hexes))  # tetrahedron h + n·t in h
+        pi.append(steady_pi(res, traj, tmp_path / kind, boundary))
     record_property("pi_tet_over_hex", pi[1] / pi[0])
     assert pi[1] == pytest.approx(pi[0], rel=0.25)
