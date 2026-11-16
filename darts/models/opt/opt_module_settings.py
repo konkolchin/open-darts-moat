@@ -138,12 +138,35 @@ class OptModuleSettings:
     # -----------------------------------------------------------------------------------------------------------------------
     # ---------------------------------------  Adjoint method - Xiaoming Tian------------------------------------------------
     # -----------------------------------------------------------------------------------------------------------------------
+    def _check_trajectory_wells_for_adjoint(self):
+        '''
+        With trajectory wells (darts.wells), check what adjoint WI controls need: they rank the perforated cells of
+        all wells with a strict <, so each cell must be perforated once over all wells, and the adjoint strips one
+        wellhead link per well, so each trajectory well must be one EPM block (segmentation='single') whose records
+        are WI controls (WI > 0: no HEAT, SHUT or datum records).
+        '''
+        trajectory_wells = getattr(self.reservoir, 'trajectory_wells', None)
+        if not trajectory_wells:
+            return
+        cells = [p[1] for w in self.reservoir.wells for p in w.perforations]
+        if len(set(cells)) < len(cells):
+            raise ValueError('Adjoint WI controls: a cell is perforated more than once')
+        for w in self.reservoir.wells:
+            bad = w.ms_type != ms_well.MS_Type.EPM or any(
+                p[0] or not p[2] for p in w.perforations
+            )
+            if w.name in trajectory_wells and bad:  # several blocks or a zero WI
+                raise ValueError(
+                    f"Adjoint WI controls: {w.name!r} needs model='epm', segmentation='single' and WI > 0"
+                )
+
     def set_modifier_and_du_dT_and_x_idx(self, modifier, x_idx: list[int]):
         '''
         The settings of modifier, x_idx, and col_idx
         :param modifier: model modifier
         :param x_idx: list of the index of the control variables: [0, n_T_res, n_T_res + n_WI]
         '''
+        self._check_trajectory_wells_for_adjoint()
         # self.du_dT = du_dT
         self.x_idx = x_idx
         self.col_idx_original = []
@@ -555,6 +578,7 @@ class OptModuleSettings:
         '''
         The activation of some history matching settings, including well names, phase names, customized operators, scaling factors, etc.
         '''
+        self._check_trajectory_wells_for_adjoint()
         self.physics.engine.objfun_prod_phase_rate = self.objfun_prod_phase_rate
         self.physics.engine.prod_well_name = self.prod_well_name
         self.physics.engine.prod_phase_name = self.prod_phase_name

@@ -5,6 +5,14 @@ The function mesh_view shadows its module as a package attribute; the module's n
 import as from darts.wells.mesh_view import GAP.
 """
 
+from darts.wells.builder import (
+    WellGeometry,
+    add_trajectory_well,
+    add_trajectory_wells,
+    build_well_geometry,
+    set_connection_factors,
+    write_well,
+)
 from darts.wells.mesh_view import MeshView, mesh_view, release
 from darts.wells.segments import (
     Completion,
@@ -23,8 +31,14 @@ __all__ = [
     "SegmentRules",
     "Trajectory",
     "WIOptions",
+    "WellGeometry",
+    "add_trajectory_well",
+    "add_trajectory_wells",
+    "build_well_geometry",
     "earth_thermal_props",
     "mesh_view",
     "radial_resistance",
     "release",
+    "set_connection_factors",
+    "write_well",
 ]

@@ -166,6 +166,14 @@ class LinearDFMWellIPR:
                     "Set well_indexD=0.0 when calling add_perforation()."
                 )
             well_block_idx = well.well_body_idx + perf_segment_local
+            # the IPR has no hydrostatic term between the segment and its cell
+            depth = np.asarray(self.model.reservoir.mesh.depth)
+            if abs(depth[well_block_idx] - depth[res_block_idx]) > 1e-3:
+                raise ValueError(
+                    f"Perforation {connection.perforation_index} of well {connection.well_name!r} "
+                    f"connects a segment at depth {depth[well_block_idx]} m to a cell at {depth[res_block_idx]} m; "
+                    "LinearDFMWellIPR needs them within 1 mm."
+                )
             resolved.append(
                 {
                     "spec": connection,

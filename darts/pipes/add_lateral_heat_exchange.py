@@ -106,6 +106,7 @@ class SemiAnalyticalWellLateralHeatTransfer:
         "c": Earth specific heat capacity (float or list)
         "K": Earth thermal conductivity (float or list)
         "rho": Earth density (float or list)
+        "L": Per-segment length exchanging heat with the earth [m] (optional; default: the segment lengths)
         :type earth_thermal_props: dict
         :param outermost_layer_OD: The outside diameter of the outermost layer of the wellbore before the formation, so
         it could be a casing, a cement sheath, etc.
@@ -181,7 +182,12 @@ class SemiAnalyticalWellLateralHeatTransfer:
             ]
         ), "Indices of perforated segments must be valid well segment indices!"
 
-        self.segment_lengths = pipe_geometry.segment_lengths
+        self.segment_lengths = np.asarray(
+            earth_thermal_props.get("L", pipe_geometry.segment_lengths), dtype=float
+        )
+        assert self.segment_lengths.shape == (pipe_geometry.num_segments,), (
+            "earth_thermal_props['L'] needs one length per well segment!"
+        )
 
         self.q_lateral_heat = []
 
@@ -418,6 +424,11 @@ def add_numerical_well_lateral_heat_transfer(
     assert well_geometry.pipe_name == well_name, (
         "The names of the wells in PipeGeometry and add_numerical_lateral_heat_transfer are not identical!"
     )
+    if getattr(well_geometry, "conducts_to_cells", False):
+        raise ValueError(
+            f"Well {well_name!r} already conducts heat to its cells through its trajectory-well records "
+            "(thermal=True); lateral heat links would count that heat twice."
+        )
 
     assert isinstance(well_wall_cells_idx, np.ndarray), (
         "well_wall_cells_idx must be a numpy array!"

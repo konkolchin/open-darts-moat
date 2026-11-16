@@ -289,3 +289,52 @@ class PETREL_PipeGeometry(PipeGeometry):
             )
         interpolated["MD"] = target_MD
         return pd.Series(interpolated)
+
+
+class TrajectoryPipeGeometry(PipeGeometry):
+    """
+    Geometry of a DFM well along a trajectory (darts.wells): segment MD lengths, the
+    absolute TVD of the segment nodes and faces in the reservoir depth frame, and the
+    absolute face points as xyz_nodes (VTP output). Interface inclinations follow from
+    the node TVD change over the MD distance of the segment centroids, as in
+    PETREL_PipeGeometry, so the momentum equation's g·cos(θ)·distance is exactly the
+    node TVD difference.
+    """
+
+    def __init__(
+        self,
+        pipe_name: str,
+        md_faces,
+        tvd_faces,
+        tvd_nodes,
+        xyz_faces,
+        pipe_ID: float,
+        wall_roughness: float = 5e-5 * meter(),
+        conducts_to_cells: bool = False,
+    ):
+        """
+        :param md_faces: MD of the segment faces, increasing [m]
+        :param tvd_faces: TVD of the faces [m]
+        :param tvd_nodes: TVD of the segment nodes [m]
+        :param xyz_faces: Face points (n + 1, 3) in the grid frame [m]
+        :param pipe_ID: Internal diameter of the pipe [m]
+        :param wall_roughness: Wall roughness of the pipe [m]
+        :param conducts_to_cells: True if the well's records conduct heat to its cells,
+            so that add_numerical_well_lateral_heat_transfer must not add more links
+        """
+        md_faces, tvd_nodes = np.asarray(md_faces, float), np.asarray(tvd_nodes, float)
+        lengths, dz = np.diff(md_faces), np.diff(tvd_nodes)
+        self.TVD_faces, self.TVD_segments = np.asarray(tvd_faces, float), tvd_nodes
+        self.TVD_interfaces = self.TVD_faces[1:-1]
+        cos = dz / (0.5 * (lengths[:-1] + lengths[1:]))
+        bad = np.flatnonzero(np.abs(cos) > 1 + 1e-12)
+        if bad.size:
+            i = bad[0]
+            raise ValueError(
+                f"pipe {pipe_name}: nodes {i} and {i + 1} differ by {abs(dz[i]):g} m "
+                f"in TVD but are {0.5 * (lengths[i] + lengths[i + 1]):g} m apart in MD"
+            )
+        angles = np.degrees(np.arccos(np.clip(cos, -1.0, 1.0)))
+        super().__init__(pipe_name, lengths, pipe_ID, angles, wall_roughness)
+        self.xyz_nodes, self.md_faces = np.asarray(xyz_faces, float), md_faces
+        self.conducts_to_cells = conducts_to_cells
