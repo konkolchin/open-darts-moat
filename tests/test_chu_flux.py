@@ -1,6 +1,6 @@
 """
 Numerical contracts for the component hybrid upwinding face kernel (engines/src/component_flux.hpp):
-flux schemes 'chu_t' (mode 0) and 'chu_v' (mode 1).
+flux schemes 'chu_t' (mode 0) and 'chu_x' (mode 1).
 """
 
 import numpy as np
@@ -12,7 +12,7 @@ N_OPS, N_VARS = 35, 3  # engine_super_cpu<3, 2, false> and <2, 2, true>
 FLUX, GRAV, PC, MOBILITY, SAT = 3, 22, 24, 27, 29
 MW = np.array([16.0, 44.0, 150.0])
 TRANSMISSIBILITY = 0.7
-MODES = {'chu_t': 0, 'chu_v': 1}
+MODES = {'chu_t': 0, 'chu_x': 1}
 ENTHALPY = np.array([9000.0, -1500.0])  # constant molar enthalpy of the two phases of the thermal fluid
 
 
@@ -227,5 +227,5 @@ def test_flow_option_is_opt_in():
     engine = engines.engine_super_cpu3_2()
     assert engine.flux_scheme == 'ppu'
     assert engine.chu_smoothing == 0.0
-    engine.flux_scheme = 'chu_v'
-    assert engine.flux_scheme == 'chu_v'
+    engine.flux_scheme = 'chu_x'
+    assert engine.flux_scheme == 'chu_x'

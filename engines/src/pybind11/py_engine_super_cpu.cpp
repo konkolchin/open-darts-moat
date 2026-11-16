@@ -62,7 +62,7 @@ void pybind_engine_super_cpu(py::module &m)
       return py::make_tuple(f, a, b, q);
   });
   // component hybrid upwinding flux of one face (component_flux.hpp) for tests: 3 components, 2 phases,
-  // isothermal; mode: 0 'chu_t', 1 'chu_v'
+  // isothermal; mode: 0 'chu_t', 1 'chu_x'
   m.def("_evaluate_component_face", [](py::array_t<value_t, py::array::c_style | py::array::forcecast> oi,
                                      py::array_t<value_t, py::array::c_style | py::array::forcecast> oj,
                                      py::array_t<value_t, py::array::c_style | py::array::forcecast> di,

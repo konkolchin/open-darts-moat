@@ -100,9 +100,9 @@ template <uint8_t NC, uint8_t NP, bool THERMAL>
 int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::vector<value_t>& X, csr_matrix_base* jacobian, std::vector<value_t>& RHS)
 {
     const bool use_ihu = flux_scheme == "ihu";
-    const int chu_mode = flux_scheme == "chu_t" ? CHU_TOTAL : flux_scheme == "chu_v" ? CHU_VISCOUS : -1;
+    const int chu_mode = flux_scheme == "chu_t" ? CHU_TOTAL : flux_scheme == "chu_x" ? CHU_EXCHANGE : -1;
     if (flux_scheme != "ppu" && !use_ihu && chu_mode < 0)
-        throw std::invalid_argument("flux_scheme must be 'ppu', 'ihu', 'chu_t' or 'chu_v'");
+        throw std::invalid_argument("flux_scheme must be 'ppu', 'ihu', 'chu_t' or 'chu_x'");
     if (chu_mode >= 0 && (mesh->has_dfm_well || opt_history_matching))
         throw std::invalid_argument("Component hybrid upwinding does not support DFM wells or adjoints");
     if (chu_mode >= 0 && (!std::isfinite(chu_smoothing) || chu_smoothing < 0
@@ -226,7 +226,7 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
     }
     const bool grad_mass_active = grad_mass_seen, grad_energy_active = grad_energy_seen;
 
-    const int chu_mode = flux_scheme == "chu_t" ? CHU_TOTAL : flux_scheme == "chu_v" ? CHU_VISCOUS : -1;
+    const int chu_mode = flux_scheme == "chu_t" ? CHU_TOTAL : flux_scheme == "chu_x" ? CHU_EXCHANGE : -1;
 
     // IHU fluxes once per face, positive from the smaller block index; the connection loop takes them with the sign of
     // its direction
