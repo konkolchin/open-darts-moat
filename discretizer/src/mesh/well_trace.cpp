@@ -1,5 +1,24 @@
-// Exact well-trajectory tracer. Built with -ffp-contract=off (/fp:strict): corners, fan centres and chord
-// parameters must not depend on FMA contraction, so that every supported build takes the same decisions.
+// Exact well-trajectory tracer: cuts well branches (polylines of chords) into pieces, one per cell they cross.
+// - Sources: structured boxes, corner-point grids (COORD/ZCORN, active cells or not), polyhedral cells (tetrahedra,
+//   pyramids, prisms, hexahedra) and the gmsh Mesh; optional fracture polygons, thickened by their aperture.
+// - Index: a bounding-volume tree over the cells, or the columns of a structured source. A chord gathers its
+//   candidate cells by slab tests of their boxes, widened by 64 ulp so that rounding never drops an owner.
+// - Faces: a quadrilateral is the fan of 4 triangles around the mean of its corners; neighbours build the same
+//   triangles, so the cell surfaces are watertight.
+// - Breakpoints: a chord crosses a fan triangle where Shewchuk's exact orient3d puts its end points on opposite sides
+//   (or one on the plane) and the three edge tests agree; a chord in the triangle's plane breaks where it crosses
+//   the edges (exact orient2d). The chord parameter is computed only after the exact decision.
+// - Owners: each interval between breakpoints goes to the cell containing its midpoint, by exact ray parity. On a
+//   face, the cell holding the symbolically perturbed midpoint (+x/+y/+z side first) wins; triangles that contain
+//   the chord are evaluated on the chord itself, not at its rounded midpoint. A point no perturbation resolves
+//   (possible only on an acute outer edge hit exactly) is DEGENERATE.
+// - Rows: adjacent intervals of one cell and flag merge; flags OVERLAP (several cells: the first active, then the
+//   lowest id), BOUNDARY, DEGENERATE, and GAP or OUTSIDE once the whole branch is known.
+// - Fractures: the parts of a chord inside fracture prisms; a part shared by elements of one plane counts once.
+// - Parallel: OpenMP threads trace chords into their own buffers, which are copied into the result in chord order,
+//   so the result does not depend on the thread count. locate_points gives the owners of points by the same rules.
+// - Build: -ffp-contract=off (/fp:strict): corners, fan centres and chord parameters must not depend on FMA
+//   contraction, so that every supported build takes the same decisions.
 #include "well_trace.h"
 
 #include <algorithm>
