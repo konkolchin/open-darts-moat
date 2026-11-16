@@ -639,3 +639,19 @@ def test_fracture_cf(tmp_path):
         fracture = con["kind"] == FRACTURE
         assert con["segment"][fracture].tolist() == [2, 3, 4, 5]
         np.testing.assert_allclose(con["cf"][fracture], cf / 4, rtol=1e-9)
+
+
+@pytest.mark.parametrize("axis", [0, 1], ids=["x_axis", "y_axis"])
+def test_cpg_horizontal_well_index(axis):
+    """CPG_Reservoir.calc_well_index along x and y of an unrotated gen_cpg_grid box with anisotropic K takes the
+    perforation length along the well, dx or dy: it equals StructDiscretizer.calc_well_index of the same box as S and
+    the projection CF of a piece across the cell (1e-6: the legacy CPG code adds 1e-6 mD)."""
+    res, direction = cpg(K, n=3, size=(DX, DY, DZ)), ["x_axis", "y_axis"][axis]
+    local, wi, _ = res.calc_well_index(2, 2, 2, 0.2159, direction)
+    box = struct(3, 3, 3, DX, DY, DZ, perm=K, start_z=1000.0).discretizer
+    s_wi = box.calc_well_index(2, 2, 2, 0.2159, direction)[1]
+    assert s_wi == pytest.approx(wi, rel=1e-6)
+    half = np.eye(3)[axis] * [DX, DY, DZ][axis] / 2
+    _, con, _ = build(res, Trajectory.from_xyz([CENTRE - half, CENTRE + half]))
+    assert con["local"].tolist() == [local]
+    assert con["cf"][0] == pytest.approx(wi, rel=1e-6)
