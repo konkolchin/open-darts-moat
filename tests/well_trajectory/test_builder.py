@@ -216,20 +216,37 @@ def test_set_connection_factors(monkeypatch):
 
 def test_trajectory_pipe_geometry():
     """The interface inclinations of a DFM well's TrajectoryPipeGeometry make cos(θ) times the centroid distance the
-    node TVD difference (1e-12), also on the rising leg of a closed loop (θ > 90 degrees); a node TVD change beyond
-    the MD between the nodes (8 m over 7.5 m) raises, naming them."""
+    node TVD difference (1e-12), also on the rising leg of a closed loop (θ > 90 degrees) and along vertical paths
+    (XYZ stations down and up, a survey of inclination 0) cut into uneven CVs, whose inclinations are exactly 0 (180
+    upward); a cos(θ) of 1 - 2e-12 keeps a nonzero inclination, and a node TVD change beyond the MD between the nodes
+    (8 m over 7.5 m) raises, naming them."""
     from darts.pipes.define_pipe_geometry import TrajectoryPipeGeometry
+
+    def gravity(pipe):
+        dz = np.cos(pipe.inclination_angle_radian) * pipe.D[1:-1]
+        np.testing.assert_allclose(dz, np.diff(pipe.TVD_segments), rtol=0, atol=1e-12)
+        return pipe
 
     res = struct(3, 1, 2, 20.0, 20.0, 10.0, start_z=1000.0)
     loop = [[5, 10, 990], [5, 10, 1015], [55, 10, 1015], [55, 10, 990]]
     options = dict(model="dfm", thermal=True, roughness=1e-4)
     g = build_well_geometry(res, "U", Trajectory.from_xyz(loop), [], **options)
-    pipe = g.pipe_geometry
-    dz = np.cos(pipe.inclination_angle_radian) * pipe.D[1:-1]
-    np.testing.assert_allclose(dz, np.diff(pipe.TVD_segments), rtol=0, atol=1e-12)
+    pipe = gravity(g.pipe_geometry)
     assert pipe.inclination_angle_degree.max() > 90 and pipe.conducts_to_cells
     assert pipe.wall_roughness == 1e-4
     eq(pipe.xyz_nodes, g.segments["xyz_face"])
+    top, bottom = [100.25, 200.75, 1234.5], [100.25, 200.75, 3456.7]
+    down, up = Trajectory.from_xyz([top, bottom]), Trajectory.from_xyz([bottom, top])
+    zero = [0.0, 0.0]  # inclination and azimuth
+    survey = Trajectory.from_survey([0.0, 1500.0], zero, zero, (5.0, 7.0, 2011.3))
+    for traj, angle in ((down, 0), (survey, 0), (up, 180)):
+        md = traj.branches[0].md[[0, -1]]
+        faces = np.r_[md[0], np.sort(np.random.default_rng(1).uniform(*md, 40)), md[1]]
+        xf, xn = traj.position(faces), traj.position(0.5 * (faces[:-1] + faces[1:]))
+        pipe = gravity(TrajectoryPipeGeometry("V", faces, xf[:, 2], xn[:, 2], xf, 0.15))
+        assert np.all(pipe.inclination_angle_degree == angle)
+    near = ("N", [0, 1, 2], [0, 1, 2], [0.5, 1.5 - 2e-12], np.zeros((3, 3)), 0.1)
+    assert TrajectoryPipeGeometry(*near).inclination_angle_degree[0] > 0
     jump = ("P", [0, 7.5, 15], [0, 7.5, 15], [0, 8], np.zeros((3, 3)), 0.1)
     with pytest.raises(ValueError, match="nodes 0 and 1 differ by 8 m"):
         TrajectoryPipeGeometry(*jump)

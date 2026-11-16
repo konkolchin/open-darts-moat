@@ -297,8 +297,9 @@ class TrajectoryPipeGeometry(PipeGeometry):
     absolute TVD of the segment nodes and faces in the reservoir depth frame, and the
     absolute face points as xyz_nodes (VTP output). Interface inclinations follow from
     the node TVD change over the MD distance of the segment centroids, as in
-    PETREL_PipeGeometry, so the momentum equation's g·cos(θ)·distance is exactly the
-    node TVD difference.
+    PETREL_PipeGeometry, so the momentum equation's g·cos(θ)·distance is the node TVD
+    difference; a cos(θ) within 1e-12 of ±1 is ±1, so vertical interfaces are exactly
+    0 or 180 degrees.
     """
 
     def __init__(
@@ -334,7 +335,8 @@ class TrajectoryPipeGeometry(PipeGeometry):
                 f"pipe {pipe_name}: nodes {i} and {i + 1} differ by {abs(dz[i]):g} m "
                 f"in TVD but are {0.5 * (lengths[i] + lengths[i + 1]):g} m apart in MD"
             )
-        angles = np.degrees(np.arccos(np.clip(cos, -1.0, 1.0)))
+        cos = np.where(np.abs(cos) >= 1 - 1e-12, np.sign(cos), cos)
+        angles = np.degrees(np.arccos(cos))
         super().__init__(pipe_name, lengths, pipe_ID, angles, wall_roughness)
         self.xyz_nodes, self.md_faces = np.asarray(xyz_faces, float), md_faces
         self.conducts_to_cells = conducts_to_cells
