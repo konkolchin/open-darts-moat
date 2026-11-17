@@ -106,11 +106,28 @@ This runs pre-defined models under Valgrind and writes logs to
 ### CI Valgrind Pipeline
 
 Defined in `.cicd/jobs/valgrind-check.yml` and
-`.cicd/jobs/build-linux-valgrind.yml`:
-1. Build with Valgrind support (`-v` flag)
-2. Install the wheel
-3. Run `helper_scripts/valgrind_check.py`
+`.cicd/jobs/build-linux-valgrind-tsan.yml`:
+1. One Clang build for the Valgrind and the ThreadSanitizer check (`-T -v`: TSan for Archer in the Debug type of
+   a valgrind build), plus the no-op TSan runtime `dist/libtsan_stub.so` (`helper_scripts/tsan_stub.c`)
+2. Install the wheel in a conda env with the matching LLVM `llvm-openmp` and valgrind
+3. Run `helper_scripts/valgrind_check.py`; it preloads `TSAN_STUB_LIB`, because the real TSan runtime cannot run
+   under Valgrind (`tsan-check` runs the same wheel with the real runtime and Archer)
 4. Artifacts: `models/_valgrind_logs/*.log`, `models/_valgrind_logs/*.txt`
+
+Locally, a GCC `-v` build needs nothing else. For a `-T -v` build, build the stub
+(`cc -O2 -fPIC -shared -o libtsan_stub.so helper_scripts/tsan_stub.c`) and set `TSAN_STUB_LIB` to it.
+
+### CI ThreadSanitizer Pipeline
+
+`.cicd/jobs/tsan-check.yml` runs `helper_scripts/tsan_check.py` on the wheel of the same build:
+1. Each model runs as `python -c` in its own session, with the TSan runtime preloaded and Archer
+   (LLVM's OpenMP-aware TSan tool) attached; a timeout stops the whole process group
+2. Before any model: every `darts/*.cpython-*.so` must import `__tsan_func_entry`, and the canary
+   (`dist/libtsan_canary.so` from `helper_scripts/tsan_canary.cpp`, handed over as `TSAN_CANARY`) must be reported
+3. Any `WARNING: ThreadSanitizer:` report left after `helper_scripts/tsan_archer.supp` fails the model
+4. Artifacts: `models/_tsan_logs/`
+
+HYPRE is built without instrumentation, so races inside it are not seen.
 
 ---
 

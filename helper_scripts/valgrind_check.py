@@ -23,7 +23,34 @@ valgrind_models = [
     'GeoRising',
     'CoaxWell',
     'chemistry/carbonated_water',
+    # geomechanics: Model() needs constructor arguments, so this runs through
+    # the model's own main.run(), see entry_point_runs below
+    'THM_vs_nucleus_of_strain',
 ]
+
+# Models run through main.run(**<kwargs>) instead of Model().init()/run().
+# main.run() is called rather than main.run_test(): run_test catches an
+# exception of the run and compares the result with a committed reference, but
+# this check is about memory errors, not results (the regression suite compares
+# them), so a case can be used that has no reference. An exception of the run
+# reaches run_model() and fails the model.
+entry_point_runs = {
+    # The settings of run_test() for the suite's THM case, on the smallest box
+    # mesh with the doublet wells in separate cells: 7x7x5 = 245 cells instead
+    # of the suite's 17x17x15 = 4335. decouple_geomech and cache_discretization
+    # take the case's values, as run_test() sets them. No well time series: it
+    # only adds Python-side output and plotting, which memcheck has nothing to
+    # check in.
+    'THM_vs_nucleus_of_strain': dict(
+        model_folder='thm_rect_7x7x5',
+        generate_mesh=True,
+        sim_time=30.0,
+        report_step=30.0,
+        clear_output_dir=True,
+        solver_type='by_env_var',
+        save_well_time_data=False,
+    ),
+}
 
 # if the user passed extra models, append them (comma-separated):
 extra = os.environ.get('APPEND_VALGRIND_MODEL')
@@ -38,6 +65,12 @@ log_folder = os.path.join('models', '_valgrind_logs')
 
 # valgrind suppression file
 suppression_file = 'helper_scripts/valgrind-python.supp'
+
+# A ThreadSanitizer build (one build for this check and tsan_check.py) calls the
+# __tsan_* hooks, but the TSan runtime cannot run under Valgrind: it reserves
+# terabytes of shadow memory at fixed addresses and replaces malloc. Its no-op
+# stand-in, built from helper_scripts/tsan_stub.c, is preloaded instead.
+tsan_stub = os.environ.get('TSAN_STUB_LIB')
 
 # patterns to extract leak info and errors from Valgrind log
 MSG_PATTERNS = {
@@ -59,13 +92,19 @@ def run_model(model):
     # import the model definition and run
     try:
         # assume model.py defines a class Model
-        mod = importlib.import_module('model')
-        m = mod.Model()
-        m.init(platform='cpu')
-        m.set_output()
-        m.run(
-            days=m.ts_control.dt_first, save_well_data=False, save_reservoir_data=False
-        )
+        if model in entry_point_runs:
+            main = importlib.import_module('main')
+            main.run(**entry_point_runs[model])
+        else:
+            mod = importlib.import_module('model')
+            m = mod.Model()
+            m.init(platform='cpu')
+            m.set_output()
+            m.run(
+                days=m.ts_control.dt_first,
+                save_well_data=False,
+                save_reservoir_data=False,
+            )
         print(f"[OK] {model}")
         success = True
     except Exception as e:
@@ -110,38 +149,17 @@ def analyze_log(log_path):
     return summary_list, total_errors
 
 
-def run_valgrind_for_model(model, timeout=1800):
-    # model path
-    model_path = os.path.join('models', model)
-    if not os.path.isdir(model_path):
-        print(f"[SKIP] Model directory not found: {model_path}")
-        return True  # failed
+def valgrind_invocation(vg_log, py_snippet):
+    """The command and environment that run py_snippet in `darts -c` under Valgrind, logging to vg_log.<pid>.
 
-    # Use absolute paths for log files and suppression file since valgrind
-    # traces child processes that may run in different working directories
-    # (the Python snippet does os.chdir to the model directory)
-    abs_log_folder = os.path.abspath(log_folder)
+    Models and the canary go through this one function, so the canary proves the setup the models run in.
+    Raises subprocess.CalledProcessError if the darts package cannot be located.
+    """
+    # Absolute paths for the suppression file and the logs: valgrind traces
+    # child processes that may run in different working directories (the
+    # Python snippet does os.chdir to the model directory)
     abs_suppression_file = os.path.abspath(suppression_file)
 
-    # file paths (absolute to avoid path issues when cwd changes)
-    vg_log = os.path.join(abs_log_folder, f'{model}.vg.log')
-    prog_out = os.path.join(abs_log_folder, f'{model}.log')
-    prog_err = os.path.join(abs_log_folder, f'{model}_err.log')
-    summary_file = os.path.join(abs_log_folder, f'{model}.summary.txt')
-
-    # ensure nested model paths have a directory to write into
-    os.makedirs(os.path.dirname(vg_log), exist_ok=True)
-
-    # Build the inline Python snippet to invoke run_model_direct
-    py_snippet = (
-        'import sys, os; '
-        'from helper_scripts.valgrind_check import run_model; '
-        f'model_path = os.path.join("models", "{model}"); '
-        'os.chdir(model_path); '
-        f'sys.exit(0 if run_model(model="{model}") else 1)'
-    )
-
-    # valgrind command profiling run_model_direct
     cmd = [
         'valgrind',
         '--trace-children=yes',
@@ -159,34 +177,129 @@ def run_valgrind_for_model(model, timeout=1800):
         py_snippet,
     ]
 
-    print(f'Running Valgrind for model {model}...')
-    starting_time = time.time()
-
     # set environment: disable pymalloc so Valgrind sees everything
     env = os.environ.copy()
     env['PYTHONMALLOC'] = 'malloc'
 
-    # set single thread for mpfa models
-    if 'mpfa' in model.split('_'):
-        env['OMP_NUM_THREADS'] = '1'
+    # numpy's AVX2/AVX512 sort kernels (x86-simd-sort) are huge unrolled functions that exhaust
+    # VEX temporary storage ("vex: the `impossible' happened") when Valgrind JIT-translates them
+    # (numpy >= 2.x names the targets X86_V3/X86_V4/..., older releases AVX2/AVX512_*)
+    env.setdefault(
+        'NPY_DISABLE_CPU_FEATURES',
+        'X86_V3 X86_V4 AVX512_ICL AVX512_SPR AVX2 AVX512F AVX512CD AVX512_SKX AVX512_CLX AVX512_CNL',
+    )
 
-    # set environment: disable pymalloc so Valgrind sees everything
-    try:
-        darts_path = (
-            subprocess.check_output(
-                [
-                    'python',
-                    '-c',
-                    'import os, darts; print(os.path.dirname(darts.__file__))',
-                ]
-            )
-            .decode()
-            .strip()
+    if tsan_stub:
+        env['LD_PRELOAD'] = ':'.join(p for p in (tsan_stub, env.get('LD_PRELOAD')) if p)
+        # LLVM libomp loads Archer by itself when it finds libarcher.so, and
+        # Archer needs the real TSan runtime
+        env['OMP_TOOL'] = 'disabled'
+
+    darts_path = (
+        subprocess.check_output(
+            [
+                'python',
+                '-c',
+                'import os, darts; print(os.path.dirname(darts.__file__))',
+            ]
         )
-        env['LD_LIBRARY_PATH'] = f"{darts_path}:{env.get('LD_LIBRARY_PATH', '')}"
+        .decode()
+        .strip()
+    )
+    env['LD_LIBRARY_PATH'] = f"{darts_path}:{env.get('LD_LIBRARY_PATH', '')}"
+    return cmd, env
+
+
+def merge_pid_logs(vg_log):
+    """Merge the per-PID logs (vg_log.<pid>) into a single clean vg_log.
+
+    The artifact stays one file and analyze_log sees every traced process. Each per-PID file is written by a
+    single writer, so it is free of the NUL corruption that a shared --log-file produced.
+    """
+    parts = sorted(glob.glob(f'{vg_log}.*'))
+    if parts:
+        with open(vg_log, 'w') as merged:
+            for part in parts:
+                with open(part) as pf:
+                    merged.write(pf.read())
+                os.remove(part)
+
+
+def check_canary(canary, timeout=1800):
+    """True if Memcheck, run as it runs the models, reports the canary's heap overrun with its source line."""
+    vg_log = os.path.join(os.path.abspath(log_folder), 'canary.vg.log')
+    snippet = (
+        f'import ctypes; ctypes.CDLL({os.path.abspath(canary)!r}).valgrind_canary()'
+    )
+    try:
+        cmd, env = valgrind_invocation(vg_log, snippet)
+    except subprocess.CalledProcessError as e:
+        print(f'Failed to determine DARTS path: {e}')
+        return False
+    prog_out = os.path.join(os.path.abspath(log_folder), 'canary.log')
+    with open(prog_out, 'w') as out_f:
+        try:
+            subprocess.run(
+                cmd, stdout=out_f, stderr=subprocess.STDOUT, env=env, timeout=timeout
+            )
+        except subprocess.TimeoutExpired:
+            print('Error: timeout running the Valgrind canary')
+            return False
+    merge_pid_logs(vg_log)
+    try:
+        with open(vg_log, errors='replace') as f:
+            text = f.read()
+    except FileNotFoundError:
+        text = ''
+    if 'Invalid write of size 1' not in text:
+        print(
+            f'Error: the canary {canary} (a heap overrun) was not reported: '
+            'the checks below would pass whatever the models do'
+        )
+        return False
+    if 'valgrind_canary.c:' not in text:
+        print(
+            f'Error: the canary report in {vg_log} has no source line: '
+            'Valgrind cannot read the debug info of the build'
+        )
+        return False
+    return True
+
+
+def run_valgrind_for_model(model, timeout=1800):
+    # model path
+    model_path = os.path.join('models', model)
+    if not os.path.isdir(model_path):
+        print(f"[SKIP] Model directory not found: {model_path}")
+        return True  # failed
+
+    # file paths (absolute to avoid path issues when cwd changes)
+    abs_log_folder = os.path.abspath(log_folder)
+    vg_log = os.path.join(abs_log_folder, f'{model}.vg.log')
+    prog_out = os.path.join(abs_log_folder, f'{model}.log')
+    prog_err = os.path.join(abs_log_folder, f'{model}_err.log')
+    summary_file = os.path.join(abs_log_folder, f'{model}.summary.txt')
+
+    # ensure nested model paths have a directory to write into
+    os.makedirs(os.path.dirname(vg_log), exist_ok=True)
+
+    # Build the inline Python snippet to invoke run_model_direct
+    py_snippet = (
+        'import sys, os; '
+        'from helper_scripts.valgrind_check import run_model; '
+        f'model_path = os.path.join("models", "{model}"); '
+        'os.chdir(model_path); '
+        f'sys.exit(0 if run_model(model="{model}") else 1)'
+    )
+
+    try:
+        cmd, env = valgrind_invocation(vg_log, py_snippet)
     except subprocess.CalledProcessError as e:
         print(f'Failed to determine DARTS path: {e}')
         return True  # failed
+
+    print(f'Running Valgrind for model {model}...')
+    starting_time = time.time()
 
     with open(prog_out, 'w') as out_f, open(prog_err, 'w') as err_f:
         try:
@@ -197,17 +310,7 @@ def run_valgrind_for_model(model, timeout=1800):
             print(f'ERROR: timeout profiling model {model}')
             return True  # failed
 
-    # Merge the per-PID logs (vg_log.<pid>) into a single clean vg_log so the
-    # artifact stays one file and analyze_log sees every traced process. Each
-    # per-PID file is written by a single writer, so it is free of the NUL
-    # corruption that a shared --log-file produced.
-    parts = sorted(glob.glob(f'{vg_log}.*'))
-    if parts:
-        with open(vg_log, 'w') as merged:
-            for part in parts:
-                with open(part) as pf:
-                    merged.write(pf.read())
-                os.remove(part)
+    merge_pid_logs(vg_log)
 
     # analyze and write summary
     summary_list, total_errors = analyze_log(vg_log)
@@ -243,14 +346,42 @@ def run_valgrind_for_model(model, timeout=1800):
         return False  # success
 
 
+def tsan_instrumented():
+    """Whether the installed darts is a ThreadSanitizer build, found without importing it."""
+    # imported here, not at the top: run as a script this file has helper_scripts/ on sys.path,
+    # but its model processes import it as helper_scripts.valgrind_check
+    from tsan_check import extension_modules, imports_tsan
+
+    return any(imports_tsan(p) for p in extension_modules())
+
+
 def main():
     # check for valgrind availability
     if not shutil.which('valgrind'):
         print('Error: valgrind not found in PATH')
         sys.exit(1)
+    if tsan_instrumented() and not (tsan_stub and os.path.isfile(tsan_stub)):
+        print(
+            'Error: darts is a ThreadSanitizer build; set TSAN_STUB_LIB to the library built by '
+            '`cc -O2 -fPIC -shared -o libtsan_stub.so helper_scripts/tsan_stub.c`'
+        )
+        sys.exit(1)
+
+    canary = os.environ.get('VALGRIND_CANARY')
+    if not (canary and os.path.isfile(canary)):
+        print(
+            'Error: set VALGRIND_CANARY to the library built by '
+            '`cc -g -O0 -fPIC -shared -o libvalgrind_canary.so helper_scripts/valgrind_canary.c`'
+        )
+        sys.exit(1)
 
     # create log folder
     os.makedirs(log_folder, exist_ok=True)
+
+    # Before any model: make sure the setup can see a memory error at all.
+    if not check_canary(canary):
+        sys.exit(1)
+    print('[OK] canary: Valgrind reports a deliberate heap overrun')
 
     # run models
     all_ok = True

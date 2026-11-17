@@ -32,6 +32,7 @@ Welcome to open-DARTS documentation!
 
    for_developers/darts_gitlab_setup.md
    for_developers/ci_cd_gpu_images.md
+   for_developers/ci_cd_final_validation.md
    for_developers/parallel_operators.md
 
 .. toctree::
