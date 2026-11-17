@@ -484,6 +484,10 @@ def test_summary_and_vtp(tmp_path):
         g.write_vtp(str(tmp_path / "p.vtp"), {"p": v[1:]})
     res.init_vtk(str(tmp_path), export_grid_data=False)  # the grid's VTK frame
     assert set(np.unique(res.vtk_z).tolist()) == {-1000.0, -1010.0, -1020.0, -1030.0}
+    dz = np.repeat([10.0, 20.0, 5.0], 4)  # a 3-D grid: its VTK top is start_z
+    res = struct(2, 2, 3, 50.0, 50.0, dz, start_z=1000.0)
+    res.init_vtk(str(tmp_path), export_grid_data=False)
+    assert set(np.unique(res.vtk_z).tolist()) == {-1000.0, -1010.0, -1030.0, -1035.0}
     ze = [1000.0, 1010.0, 1020.0, 1030.0]
     coord, zcorn = cpg_arrays([0.0, 100.0], [0.0, 100.0], ze)
     res = column([10.0] * 3, coord=coord, zcorn=zcorn)  # written by GRDECL2VTK

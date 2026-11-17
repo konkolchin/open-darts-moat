@@ -715,6 +715,8 @@ class StructReservoir(ReservoirBase):
 
         if compute_depth_by_dz_sum:
             tops = interpolate_zeroes_2d(tops)
+            if not np.isscalar(self.global_data["depth"]):  # centre depths of layer 1
+                tops = tops - self.discretizer.len_cell_zdir[:, :, 0] / 2
             tops_padded = np.pad(tops, 1, "edge")
         else:
             depths_padded = np.pad(depths, 1, "edge").astype(mesh_geom_dtype)
