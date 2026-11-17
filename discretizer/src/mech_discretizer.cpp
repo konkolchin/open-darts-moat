@@ -36,7 +36,7 @@ namespace
 }
 
 template <MechDiscretizerMode MODE>
-const uint8_t MechDiscretizer<MODE>::n_unknowns = N_UNKNOWNS.at(MODE);
+const uint8_t MechDiscretizer<MODE>::n_unknowns = (MODE == THERMOPOROELASTIC) ? (ND + 2) : (ND + 1);
 
 // this matrix W helps to translate elasticity operator to simpler form
 template <MechDiscretizerMode MODE>
@@ -1199,5 +1199,8 @@ void MechDiscretizer<MODE>::calc_cell_centered_stress_velocity_approximations()
 }
 
 
+namespace dis
+{
 template class MechDiscretizer<POROELASTIC>;
 template class MechDiscretizer<THERMOPOROELASTIC>;
+}

@@ -34,12 +34,13 @@ pre_commit → build_images → build → test → deploy → ingest
 | `build-linux.yml` | Linux builds (Python 3.10–3.13, with/without ODLS) |
 | `build-windows.yml` | Windows builds (Python 3.10–3.13) |
 | `build-linux-gpu.yml` | GPU builds for Linux |
-| `build-linux-valgrind.yml` | Valgrind-instrumented debug builds |
+| `build-linux-valgrind-tsan.yml` | One Clang ThreadSanitizer build in valgrind's Debug type, for `valgrind-check` and `tsan-check` |
 | `test-linux.yml` | Linux test suite |
 | `test-windows.yml` | Windows test suite |
 | `test-linux-gpu.yml` | GPU tests |
 | `testbench.yml` | `trigger-testbench`: the model testbench (open-darts/testbench) in this pipeline's GPU runtime image |
 | `valgrind-check.yml` | Valgrind memory leak detection |
+| `tsan-check.yml` | ThreadSanitizer data-race check with Archer |
 | `upload-wheels.yml` | Wheel upload to SMB/artifacts |
 | `deploy.yml` | PyPI, Zenodo, GitLab Pages, Apptainer deploy |
 | `gitingest.yml` | Code ingestion for MCP server |

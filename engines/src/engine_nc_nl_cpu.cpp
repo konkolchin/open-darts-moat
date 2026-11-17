@@ -455,9 +455,11 @@ int engine_nc_nl_cpu<NC>::assemble_jacobian_array_avgmpfa(value_t dt, std::vecto
 		index_t start = row_thread_starts[id];
 		index_t end = row_thread_starts[id + 1];
 
+		numa_set(Jac, 0, rows[start] * N_VARS_SQ, rows[end] * N_VARS_SQ);
 #else
 	index_t start = 0;
 	index_t end = n_blocks;
+	memset(Jac, 0, rows[end] * N_VARS_SQ * sizeof(value_t));
 #endif //_OPENMP
 
 		index_t upwd, j, k, diag_idx, conn_id = 0, cur_conn_id, st_id = 0, jac_idx, conn_st_id = 0, upwd_jac_idx = 0;
@@ -467,9 +469,12 @@ int engine_nc_nl_cpu<NC>::assemble_jacobian_array_avgmpfa(value_t dt, std::vecto
 		value_t CFL_max_local = 0;
 
 		ConnType connection_type;
-		std::fill_n(Jac, mesh->n_links * N_VARS * N_VARS, 0.0);
-		std::fill_n(fluxes.begin(), fluxes.size(), 0.0);
-		std::fill_n(RHS.begin(), RHS.size(), 0.0);
+		// Each thread clears only its own rows of Jac (above), RHS and fluxes, and walks only its own
+		// connections [conn_id, conn_end), which are contiguous because connections are sorted by block_m.
+		conn_id = std::lower_bound(block_m, block_m + n_conns, start) - block_m;
+		const index_t conn_end = std::lower_bound(block_m, block_m + n_conns, end) - block_m;
+		numa_set(RHS.data(), 0, start * N_VARS, end * N_VARS);
+		numa_set(fluxes.data(), 0, conn_id, conn_end);
 
 		for (index_t i = start; i < end; ++i)
 		{
@@ -658,9 +663,11 @@ int engine_nc_nl_cpu<NC>::assemble_jacobian_array_nltpfa(value_t dt, std::vector
 		index_t start = row_thread_starts[id];
 		index_t end = row_thread_starts[id + 1];
 
+		numa_set(Jac, 0, rows[start] * N_VARS_SQ, rows[end] * N_VARS_SQ);
 #else
 	index_t start = 0;
 	index_t end = n_blocks;
+	memset(Jac, 0, rows[end] * N_VARS_SQ * sizeof(value_t));
 #endif //_OPENMP
 
 		index_t upwd, j, k, diag_idx, conn_id = 0, cur_conn_id, st_id = 0, jac_idx, conn_st_id = 0, conn_st, upwd_jac_idx = 0, r_counter, cell_p_st_id = 0;
@@ -670,9 +677,12 @@ int engine_nc_nl_cpu<NC>::assemble_jacobian_array_nltpfa(value_t dt, std::vector
 		value_t CFL_max_local = 0;
 
 		ConnType connection_type;
-		std::fill_n(Jac, mesh->n_links * N_VARS * N_VARS, 0.0);
-		std::fill_n(fluxes.begin(), fluxes.size(), 0.0);
-		std::fill_n(RHS.begin(), RHS.size(), 0.0);
+		// Each thread clears only its own rows of Jac (above), RHS and fluxes, and walks only its own
+		// connections [conn_id, conn_end), which are contiguous because connections are sorted by block_m.
+		conn_id = std::lower_bound(block_m, block_m + n_conns, start) - block_m;
+		const index_t conn_end = std::lower_bound(block_m, block_m + n_conns, end) - block_m;
+		numa_set(RHS.data(), 0, start * N_VARS, end * N_VARS);
+		numa_set(fluxes.data(), 0, conn_id, conn_end);
 
 		for (index_t i = start; i < end; ++i)
 		{
