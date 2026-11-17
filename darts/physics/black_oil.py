@@ -71,10 +71,11 @@ class BlackOilProperties(PropertyContainer):
         # self.surf_wat_dens = self.surf_dens[1]
         # self.surf_gas_dens = self.surf_dens[2]
 
-    def evaluate(self, state):
+    def evaluate(self, state, state_spec=None):
         """
         Class methods which evaluates the state operators for the element based physics
         :param state: state variables [pres, comp_0, ..., comp_N-1]
+        :param state_spec: Unused argument, added to conform to PropertyOperators API
         :param values: values of the operators (used for storing the operator values)
         :return: updated value for operators, stored in values
         """
@@ -91,7 +92,8 @@ class BlackOilProperties(PropertyContainer):
 
         self.clean_arrays()
         # two-phase flash - assume water phase is always present and water component last
-        xgo, V, pbub = self.flash_ev.evaluate(pressure, zc)
+        flash_key = self.state_spec if state_spec is None else state_spec
+        xgo, V, pbub = self.flash_ev[flash_key].evaluate(pressure, zc)
         for i in range(self.nph):
             self.x[i, i] = 1
 

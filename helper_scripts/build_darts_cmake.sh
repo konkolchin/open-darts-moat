@@ -11,7 +11,7 @@ set -o pipefail
 ################################################################################
 Help_Info()
 {
-  echo "$(basename "$0") [-h] [-c] [-t] [-w] [-m] [-r] [-a] [-b BOS_SOLVER_DIRECTORY] [-d INSTALL CONFIGURATION] [-j NUM THREADS] [-g g++-13] [-p] [-v]"
+  echo "$(basename "$0") [-h] [-c] [-t] [-w] [-m] [-r] [-a] [-b BOS_SOLVER_DIRECTORY] [-d INSTALL CONFIGURATION] [-j NUM THREADS] [-g g++-13] [-p] [-v] [-T]"
   echo "   Script to install opendarts on unix (linux and macOS)."
   echo "USAGE: "
   echo "   -h               : displays this help menu."
@@ -27,7 +27,8 @@ Help_Info()
   echo "   -j N             : Set number of threads (N) for compilation. Default: 8. Example: -j 4"
   echo "   -g g++VER        : Specify a compiler (g++) version. Example: -g g++-13"
   echo "   -p               : Enable building & installing IPhreeqc and Reaktoro (OFF by default, requires active Conda env)"
-  echo "   -v               : Enable build with valgrind support (OFF by default)"
+  echo "   -v               : Enable build with valgrind support (OFF by default). Forces -d Debug, also together with -T (one build for both checks)."
+  echo "   -T               : Enable build with ThreadSanitizer support (-fsanitize=thread, OFF by default). Forces -d RelWithDebInfo, or Debug with -v. The data-race check (helper_scripts/tsan_check.py) needs Clang + LLVM libomp: use with -g clang++ (or CC/CXX)."
   echo "   CUDA_ARCH env var: Specify CUDA architecture(s), e.g. \"70\" or \"70;80\""
   echo "   CPU_ARCH env var : -march value for the GPU build host code: native (default), an explicit"
   echo "                      ISA baseline such as x86-64-v3 for redistributable builds, or off."
@@ -98,11 +99,12 @@ NT=8              # Number of threads by default 8
 gpp_version=g++   # Version of g++
 special_gpp=false # Whether a special compiler version (g++) is specified.
 valgrind=false    # Whether support valgrind profiling or not
+tsan=false        # Whether to build with ThreadSanitizer support (-fsanitize=thread)
 CUDA_ARCH="${CUDA_ARCH:-}"
 CPU_ARCH="${CPU_ARCH:-}"   # -march baseline for the GPU build; empty leaves the CMake default (native)
 HYPRE_OPENMP="${HYPRE_OPENMP:-true}" # Build HYPRE with its own OpenMP threading (on by default; HYPRE_OPENMP=0 opts out)
 
-while getopts ":chtwmrab:d:j:g:Gpv" option; do
+while getopts ":chtwmrab:d:j:g:GpvT" option; do
     case "$option" in
         h) # Display help
            Help_Info
@@ -137,6 +139,8 @@ while getopts ":chtwmrab:d:j:g:Gpv" option; do
            phreeqc=true;;
         v) # Valgrind build => Debug + symbols
            valgrind=true;;
+        T) # ThreadSanitizer build => RelWithDebInfo + -fsanitize=thread
+           tsan=true;;
     esac
 done
 
@@ -146,7 +150,13 @@ done
 # even when -g gcc/g++ was requested for the main build.
 thirdparty_compiler_flags=""
 if [[ "$special_gpp" == true ]]; then
-    gcc_version="${gpp_version/g++/gcc}"
+    # g++-14 -> gcc-14, clang++-20 -> clang-20. The g++ pattern must not be applied to
+    # "clang++" (it contains "g++" and would become "clangcc").
+    if [[ "$gpp_version" == *clang++* ]]; then
+        gcc_version="${gpp_version/clang++/clang}"
+    else
+        gcc_version="${gpp_version/g++/gcc}"
+    fi
     thirdparty_compiler_flags="-D CMAKE_C_COMPILER=${gcc_version} -D CMAKE_CXX_COMPILER=${gpp_version}"
 fi
 
@@ -164,6 +174,17 @@ fi
 # If valgrind requested, force Debug early (affects thirdparty builds)
 if [[ "$valgrind" = true ]]; then
     config="Debug"
+fi
+
+# TSan: RelWithDebInfo, since -O0 adds to TSan's own slowdown; with -v the Debug
+# type stays, which ENABLE_VALGRIND compiles with -O2 -g. Thirdparty
+# (HYPRE/SuperLU) is not instrumented, so races inside it are not seen.
+if [[ "$tsan" = true && "$valgrind" != true ]]; then
+    config="RelWithDebInfo"
+fi
+if [[ "$tsan" = true && "$GPU" == true ]]; then
+    echo "Error: -T (ThreadSanitizer) cannot be combined with -G (GPU build)" >&2
+    exit 1
 fi
 
 if [ "$iter_solvers" == false ]; then
@@ -285,10 +306,19 @@ if [[ "$skip_req" == false ]]; then
     else
         echo "-- HYPRE OpenMP enabled (HYPRE_ENABLE_OPENMP=ON)"
     fi
+    # A Debug HYPRE traps floating-point exceptions in the whole process
+    # (feenableexcept in HYPRE_Initialize). A TSan build runs natively, where
+    # Clang may compute a division before the test that guards it (allowed when
+    # exceptions do not trap), and the run then dies with SIGFPE.
+    hypre_fpe_flag=""
+    if [[ "$tsan" == true ]]; then
+        hypre_fpe_flag="-D HYPRE_ENABLE_FPE_TRAP=OFF"
+    fi
     cmake -D HYPRE_BUILD_TESTS=OFF \
           -D HYPRE_BUILD_EXAMPLES=OFF \
           -D HYPRE_ENABLE_MPI=OFF \
           ${hypre_omp_flag} \
+          ${hypre_fpe_flag} \
           ${thirdparty_compiler_flags} \
           -D CMAKE_BUILD_TYPE=${config} \
           -D CMAKE_POSITION_INDEPENDENT_CODE=ON \
@@ -393,6 +423,9 @@ cmake_options="-D CMAKE_BUILD_TYPE=${config}"
 if [[ "$valgrind" = true ]]; then
     cmake_options+=" -D ENABLE_VALGRIND=ON"
 fi
+if [[ "$tsan" = true ]]; then
+    cmake_options+=" -D ENABLE_TSAN=ON"
+fi
 if [[ "$testing" == true ]]; then
     cmake_options+=" -D ENABLE_TESTING=ON"
 fi
@@ -437,7 +470,31 @@ if [[ -n "${OD_CMAKE_ARGS:-}" ]]; then
 fi
 
 echo -e "CMake options: $cmake_options\n" # Report to user the CMake options
-cmake $cmake_options .. 2>&1 | tee ../make_darts.log
+
+# Run a build step, appending its output to make_darts.log. In a TSan build the
+# output goes to the log only (keeps the CI job log short: Clang emits hundreds
+# of warnings); on failure the end of the log is printed so the error is visible
+# without downloading the artifact, then the script fails. Other builds also
+# stream the output to the console.
+run_logged() {
+    if [[ "$tsan" != true ]]; then
+        "$@" 2>&1 | tee -a ../make_darts.log
+        return
+    fi
+    local rc=0
+    "$@" >> ../make_darts.log 2>&1 || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+        echo "ERROR: '$*' failed (exit $rc); last 200 lines of $(cd .. && pwd)/make_darts.log:" >&2
+        tail -n 200 ../make_darts.log >&2
+        exit "$rc"
+    fi
+}
+
+if [[ "$tsan" == true ]]; then
+    echo "-- open-DARTS CMake/compiler output is written to $(cd .. && pwd)/make_darts.log"
+fi
+: > ../make_darts.log
+run_logged cmake $cmake_options ..
 
 # Build and install openDARTS
 # Under valgrind (-O2 -g) the auto-generated super_part*.cpp / rates_part*.cpp /
@@ -450,16 +507,13 @@ cmake $cmake_options .. 2>&1 | tee ../make_darts.log
 #      headroom regardless of NT or runner memory profile.
 #   2. The follow-up full-build pass at -j NT then only links / copies the already
 #      compiled interpolator objects; no large recompiles happen there.
-# Also pass -l so make backs off if the system load average climbs (extra safety
-# when the runner is shared).
-if [[ "$valgrind" == true ]]; then
+if [[ "$valgrind" == true || "$tsan" == true ]]; then
     HEAVY_NT=2
     if [[ "$NT" -lt "$HEAVY_NT" ]]; then HEAVY_NT="$NT"; fi
-    LOAD_LIMIT=$(( NT / 2 > 0 ? NT / 2 : 1 ))
-    echo "-- Pre-building interpolators target with -j $HEAVY_NT -l $LOAD_LIMIT (valgrind OOM mitigation)"
-    make interpolators -j "$HEAVY_NT" -l "$LOAD_LIMIT" 2>&1 | tee -a ../make_darts.log
+    echo "-- Pre-building interpolators target with -j $HEAVY_NT (valgrind/tsan OOM mitigation)"
+    run_logged make interpolators -j "$HEAVY_NT"
 fi
-cmake --build . --target install --parallel "$NT" 2>&1 | tee -a ../make_darts.log
+run_logged cmake --build . --target install --parallel "$NT"
 
 # Test
 if [[ "$testing" == true ]]; then

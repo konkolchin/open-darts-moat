@@ -9,7 +9,6 @@ from darts.physics.base.property_container import PropertyContainer
 from darts.physics.properties.basic import PhaseRelPerm, ConstFunc
 from darts.physics.properties.density import Garcia2001
 from darts.physics.properties.viscosity import Fenghour1998, Islam2012
-from darts.physics.properties.eos_properties import EoSDensity, EoSEnthalpy
 from darts.nonlinear_solvers import NewtonSolver
 
 
@@ -89,6 +88,12 @@ class Model(DartsModel):
         self.ts_control.runtime = 1  #   # Type of newton method (related to chopping strategy?) #   # Probably chop-criteria(?)
         super().set_solver()  # platform default nonlinear + linear solvers
         self.nonlinear_solver = NewtonSolver(tolerance=1e-6, max_iterations=8)
+        if self.physics.is_ph:
+            # Enthalpy-change target for timestep adaptation [kJ/kmol].
+            self.ts_control.eta[-1] = 100.
+            # Reject a timestep attempt if any block's proposed Newton enthalpy
+            # update exceeds 10 times this target (1000 kJ/kmol), before OBL evaluation.
+            self.nonlinear_solver.spec.max_update_ratio = [None, None, 10.]
         self.linear_solver.spec.tolerance = 1e-6
         self.linear_solver.spec.max_iterations = 50
         # self.params.nonlinear_norm_type = self.params.L1
@@ -135,9 +140,12 @@ class Model(DartsModel):
         nz = len(components) - 1
         ax_step = [0.399] + [1e-3] * nz
         ax_origin = [1.0] + [epsilon] * nz
-        if state_spec >= PhysicsBase.StateSpecification.PT:
+        if state_spec == PhysicsBase.StateSpecification.PT:
             ax_step.append(0.1)
-            ax_origin.append(273.15)
+            ax_origin.append(0.0)
+        elif state_spec == PhysicsBase.StateSpecification.PH:
+            ax_step.append(10.)  # Enthalpy cell size [kJ/kmol].
+            ax_origin.append(0.0)
         self.physics = EoSPhysics(components, phases, self.timer,
                                   axes_step=ax_step, axes_origin=ax_origin,
                                   epsilon_z=epsilon, state_spec=state_spec, cache=False,
@@ -152,12 +160,11 @@ class Model(DartsModel):
                            )
         mixture.set_aq_eos(aq_eos_name="Aq", stability_tol=1e-20, max_iter=10, use_gmix=True)
 
-        mixture.init_flash(flash_type=DARTSFlash.FlashType.PHFlash if ph else DARTSFlash.FlashType.PTFlash,
-                            eos_order=["Aq", "VL"],
-                            t_min=270., t_max=500., t_init=300.,
-                            # pxflash_switch_ttol=1e-3, near_zero_px=1e-2,
-                            )
-        self.physics.set_mixture(mixture)
+        self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PHFlash if ph else DARTSFlash.FlashType.PTFlash,
+                                 eos_order=["Aq", "VL"],
+                                 t_min=270., t_max=500., t_init=300.,
+                                 # pxflash_switch_ttol=1e-3, near_zero_px=1e-2,
+                                 )
 
         """ properties correlations """
         property_container = PropertyContainer(phases_name=phases, components_name=components, Mw=comp_data.Mw,
@@ -165,8 +172,8 @@ class Model(DartsModel):
         self.physics.add_property_region(property_container)
 
         property_container.flash_ev = self.physics.get_flash_ev()
-        property_container.density_ev = dict([('V', EoSDensity(eos=mixture.eos["VL"], root_flag=EoS.MAX if vl_phases else EoS.STABLE)),
-                                              ('L', EoSDensity(eos=mixture.eos["VL"], root_flag=EoS.MIN)),
+        property_container.density_ev = dict([('V', self.physics.get_density_ev_from_flash(phase_idx=1)),
+                                              ('L', self.physics.get_density_ev_from_flash(phase_idx=2)),
                                               ('Aq', Garcia2001(components, ions=None, combined_ions=None)), ])
         property_container.viscosity_ev = dict([('V', Fenghour1998()),
                                                 ('L', Fenghour1998()),
@@ -233,7 +240,7 @@ class Model(DartsModel):
             # assign initial condition with evaluated initialized properties
             self.physics.set_initial_conditions_from_depth_table(mesh=self.reservoir.mesh, input_depth=init.depths,
                                                                  input_distribution={var: X[:, i] for i, var in
-                                                                                     enumerate(self.physics.vars)})
+                                                                                     enumerate(init.vars)})
         else:
             input_distribution = {self.physics.vars[0]: 100.,
                                   self.physics.vars[1]: 0.99995,

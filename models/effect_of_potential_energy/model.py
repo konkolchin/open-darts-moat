@@ -10,7 +10,6 @@ from darts.physics.base.initialize import Initialize
 from darts.physics.properties.basic import PhaseRelPerm, ConstFunc
 from darts.physics.properties.density import Garcia2001
 from darts.physics.properties.viscosity import Fenghour1998, Islam2012
-from darts.physics.properties.eos_properties import EoSDensity, EoSEnthalpy
 from darts.nonlinear_solvers import NewtonSolver
 
 from dartsflash.libflash import EoSParams, EoS
@@ -94,10 +93,9 @@ class Model(DartsModel):
                            )
         mixture.set_aq_eos(aq_eos_name="Aq", stability_tol=1e-20, max_iter=10, use_gmix=True)
 
-        mixture.init_flash(eos_order=["Aq", "PR"],
-                           flash_type=DARTSFlash.FlashType.PTFlash,
-                           )
-        self.physics.set_mixture(mixture)
+        self.physics.set_mixture(mixture, eos_order=["Aq", "PR"],
+                                 flash_type=DARTSFlash.FlashType.PTFlash,
+                                 )
 
         """ properties correlations """
         property_container = PropertyContainer(phases_name=phases, components_name=components, Mw=comp_data.Mw,
@@ -105,17 +103,15 @@ class Model(DartsModel):
         self.physics.add_property_region(property_container)
 
         property_container.flash_ev = self.physics.get_flash_ev()
-        property_container.density_ev = dict([('CO2_rich_phase', EoSDensity(eos=mixture.eos["PR"])),
+        property_container.density_ev = dict([('CO2_rich_phase', self.physics.get_density_ev_from_flash(phase_idx=1)),
                                               ('aq', Garcia2001(components))])
         property_container.viscosity_ev = dict([('CO2_rich_phase', Fenghour1998()),
                                                 ('aq', Islam2012(components))])
         property_container.rel_perm_ev = dict([('CO2_rich_phase', PhaseRelPerm("gas")),
                                                ('aq', PhaseRelPerm("oil"))])
 
-        property_container.enthalpy_ev = dict([('CO2_rich_phase', EoSEnthalpy(eos=mixture.eos["PR"])),
-                                               ('aq', EoSEnthalpy(eos=mixture.eos["Aq"]))])
-        # property_container.enthalpy_ev = dict([('CO2_rich_phase', self.physics.get_enthalpy_ev_from_flash(phase_idx=1)),
-        #                                        ('aq', self.physics.get_enthalpy_ev_from_flash(phase_idx=0))])
+        property_container.enthalpy_ev = dict([('CO2_rich_phase', self.physics.get_enthalpy_ev_from_flash(phase_idx=1)),
+                                               ('aq', self.physics.get_enthalpy_ev_from_flash(phase_idx=0))])
         property_container.conductivity_ev = dict([('CO2_rich_phase', ConstFunc(10.)),
                                                    ('aq', ConstFunc(180.)), ])
 
