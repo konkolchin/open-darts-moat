@@ -4,6 +4,9 @@ Each :class:`LinearSolverSpec` subclass describes one solver and all of its
 parameters as typed, documented attributes. ``spec.build(block_size)`` produces
 a configured C++ solver through the solver registry -- this is the single,
 enum-free way to select and configure a linear solver from Python.
+
+"See docs" in the comments below refers to ``docs/technical_reference/solvers.md``,
+sections "Spec field notes" and "Build availability".
 """
 
 from __future__ import annotations
@@ -11,9 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import ClassVar
 
-# The compiled ``linear_solvers`` extension is absent in proprietary builds that
-# link the prebuilt ``darts-linear-solvers`` library; the spec classes
-# below still import (only their ``build()`` calls will fail at runtime).
+# Absent in proprietary builds; see docs "Build availability".
 try:
     from . import linear_solvers
 except ImportError:
@@ -59,13 +60,7 @@ class LinearSolverSpec:
     max_iterations: int = 50
     print_level: int = 0
 
-    #: ``darts.engines.linear_solver_t`` enum the *engine factory* should select
-    #: on builds without the open-source registry (proprietary ``-a`` build), where
-    #: :meth:`build` is unavailable. This is the cross-build fallback that lets a
-    #: model declare its solver **only** through ``self.linear_solver`` -- the base
-    #: ``_apply_solver`` writes it to ``params.linear_type`` on the proprietary path.
-    #: ``None`` => leave ``params.linear_type`` as ``init()`` set it (e.g. the engine
-    #: default / GPU default). Ignored on the open-source CPU build (the spec drives).
+    #: Engine enum for builds without the registry; see docs.
     proprietary_linear_type: int | None = None
 
     #: Name the solver is registered under in the C++ solver registry.
@@ -323,9 +318,7 @@ class MGRSolverSpec(LinearSolverSpec):
     pressure_level: MGRLevelSpec | None = None
     custom_levels: list[MGRLevelSpec] = field(default_factory=list)
 
-    # Composite-preconditioner / local-solver knobs. Each is applied only when
-    # set (None / unset), so a bare MGRSolverSpec keeps linsolv_mgr's built-in
-    # behaviour; populating them reproduces the composite-model raw build.
+    # Composite knobs: None keeps linsolv_mgr defaults; see docs.
     scaling_type: int | None = None
     composite_mode: int | None = None
     local_solver: int | None = None
@@ -432,13 +425,7 @@ class GMRESSolverSpec(LinearSolverSpec):
         reference at the call site -- the C++ GMRES holds a raw pointer to it.
         """
         if isinstance(self.prec, MGRSolverSpec):
-            # MGR is a full iterative solver (it runs its own FlexGMRES /
-            # MGR cycle to a tolerance), i.e. a *varying* operator. Wrapping
-            # it inside this non-flexible outer GMRES is mathematically
-            # unsound (the Krylov relations no longer hold) and is the known
-            # root cause of the HYPRE NaN warnings on 2ph_comp. Use
-            # MGRSolverSpec standalone instead -- it already embeds its own
-            # (flexible) outer Krylov.
+            # MGR varies per apply, breaking non-flexible GMRES; see docs.
             raise ValueError(
                 "GMRESSolverSpec(prec=MGRSolverSpec(...)) is not supported: "
                 "MGR is an iterative solver, not a constant-operator "
@@ -672,9 +659,7 @@ class FSCPRSolverSpec(LinearSolverSpec):
         config.p_amg_max_iters = self.p_amg_max_iters
         config.p_stage_type = self.p_stage_type
         config.stage_growth_cap = self.stage_growth_cap
-        # None -> -1 sentinel on the C++ side -> fall back to the
-        # engine_super_elastic_cpu convention default derived from block_size
-        # inside the factory.
+        # None -> -1: factory derives layout from block_size.
         config.p_var = -1 if self.p_var is None else self.p_var
         config.z_var = -1 if self.z_var is None else self.z_var
         config.u_var = -1 if self.u_var is None else self.u_var
@@ -786,9 +771,9 @@ class SchurEliminationSpec(LinearSolverSpec):
             inner=GMRESSolverSpec(prec=CPRSolverSpec()),
             elim_rows=list(range(K)), elim_cols=list(range(1, K + 1)),
         )
-        spec.tolerance = 1e-6             # set on the WRAPPER: the engine mirrors the
-        spec.max_iterations = 500         # top-level spec into sim_params and passes it
-        self.linear_solver.spec = spec    # down to the inner solver at init
+        spec.tolerance = 1e-6             # set on the wrapper, not inner
+        spec.max_iterations = 500
+        self.linear_solver.spec = spec
 
     Tolerance/max-iteration semantics: the top-level (wrapper) spec is the
     single owner -- ``_sync_solver_to_sim_params`` mirrors ITS values into
@@ -860,12 +845,7 @@ class SchurEliminationSpec(LinearSolverSpec):
         wrapper = linear_solvers.create_linear_solver(
             self.registry_name, self._make_config(), block_size
         )
-        # Condensing a cell-local equation changes the True-IMPES reference
-        # equation, so every pressure row of the reduced system carries an
-        # arbitrary per-cell factor (the reduced and full pressure operators
-        # are the same operator up to that factor). Dividing each row by its
-        # diagonal takes it back out. Mirrors what make_gpu_schur_elim_chain
-        # does for the GPU chain; harmful anywhere else, hence not a default.
+        # Reduced pressure rows need diagonal normalization; see docs.
         for spec in self._inner_cpr_specs():
             if spec.normalize_pressure_rows == 0:
                 spec.normalize_pressure_rows = 1
@@ -909,37 +889,15 @@ class GPUSolverSpec(LinearSolverSpec):
     #: name of the ``darts.engines.sim_params`` ``linear_solver_t`` enum value
     linear_type_name: ClassVar[str] = ""
 
-    #: K > 0 wraps the GPU chain in an exact per-cell local (block-Schur)
-    #: elimination of K cell-local (diagonal-block-only) equation/unknown pairs
-    #: (``linsolv_schur_elim``); the chain is then built at the reduced block
-    #: size N-K. Honoured by the AMGX-CPR family of GPU solvers; mirrors
-    #: ``SchurEliminationSpec`` on the CPU side. When > 0, :attr:`schur_elim_rows`
-    #: / :attr:`schur_elim_cols` (each of length K) give the explicit eliminated
-    #: (row, column) pairs.
+    #: K > 0: cell-local Schur elimination; see docs.
     schur_elim_count: int = 0
     schur_elim_rows: list[int] | None = None
     schur_elim_cols: list[int] | None = None
 
-    #: Krylov subspace dimension of the outer restarted GMRES (the CPU-side
-    #: equivalent is :attr:`GMRESSolverSpec.restart`). ``0`` keeps the engine
-    #: default of 50. Only the open-source GMRES + AMGX-CPR chain reads it
-    #: (:class:`AMGXCPRSolverSpec`, with or without ``schur_elim_count``); the
-    #: other GPU chains ignore it.
+    #: Outer GMRES restart; 0 keeps 50. See docs.
     gmres_restart: int = 0
 
-    #: Block-local EQUATION order handed to the GPU chain (``None`` = off): entry r
-    #: is the original local equation placed in local row r; the chain then solves
-    #: P A x = P b, whose solution is the same x. DARTS puts local equation k on the
-    #: diagonal of unknown k-1 (equation 0 on pressure), which is harmless for
-    #: flowing components but not when equation 0 is a NON-FLOWING mineral balance:
-    #: unpivoted block ILU(0) then divides by d(mineral)/dp -> 0 and the chain
-    #: returns updates whose TRUE residual is far from zero while GMRES reports
-    #: convergence (see ``linear_solvers/include/linsolv_block_row_perm.hpp``). The
-    #: natural order is the cyclic shift ``[n_vars-1, 0, .., n_vars-2]``. Combines
-    #: with :attr:`schur_elim_count` (pairs in the original numbering): the
-    #: reduced system keeps the permuted order, its pressure reference equation
-    #: is the retained flowing balance, and the Schur chain then converges like
-    #: the full chain at less cost per solve.
+    #: Local equation order for the GPU chain; see docs.
     block_row_perm: list[int] | None = None
 
     def build(self, block_size: int):
