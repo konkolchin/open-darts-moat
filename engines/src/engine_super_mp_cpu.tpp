@@ -693,9 +693,6 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
 
 	CFL_max = 0;
 
-	// adjoint method
-	value_t fm = 1.0;  // fluxes multiplier
-
 #ifdef _OPENMP
   //#pragma omp parallel reduction (max: CFL_max)
 #pragma omp parallel
@@ -710,8 +707,19 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
 	memset(Jac, 0, rows[end] * N_VARS_SQ * sizeof(value_t));
 #endif //_OPENMP
 
+	// adjoint method
+	value_t fm = 1.0;  // fluxes multiplier
+
+	// The connections are sorted by block_m: this thread owns the connections [conn_id, conn_end)
+	// of its rows [start, end), and clears only its own entries of RHS and fluxes (the Jacobian rows
+	// are cleared above).
+	index_t conn_id = index_t(std::lower_bound(block_m, block_m + n_conns, start) - block_m);
+	const index_t conn_end = index_t(std::lower_bound(block_m, block_m + n_conns, end) - block_m);
+	std::fill(RHS.begin() + start * N_VARS, RHS.begin() + end * N_VARS, 0.0);
+	std::fill(fluxes.begin() + conn_id * N_VARS, fluxes.begin() + conn_end * N_VARS, 0.0);
+
 	index_t r_ind, r_ind1, r_ind2, r_ind3, r_ind4, r_ind5, r_ind6, r_ind7, l_ind, l_ind1, upwd_idx[NP];
-	index_t j, diag_idx, jac_idx, nebr_jac_idx, csr_idx_start, csr_idx_end, upwd_jac_idx[NP], conn_id = 0, st_id = 0, conn_st_id = 0;
+	index_t j, diag_idx, jac_idx, nebr_jac_idx, csr_idx_start, csr_idx_end, upwd_jac_idx[NP], st_id = 0, conn_st_id = 0;
     value_t p_diff, gamma_p_diff, t_diff, gamma_t_diff, phi_i, phi_j, phi_avg, phi_0_avg, pc_diff[NP], diff_diff[NP * NE], phase_p_diff[NP], ZEROS[NP * NE];
 	value_t avg_density, *buf_c, *buf_diff, avg_heat_cond_multiplier, phase_presence_mult, t_cur, p_cur;
 	uint8_t d, v, c, p;
@@ -719,9 +727,6 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
     value_t CFL_max_local = 0;
     int connected_with_well;
 
-	std::fill_n(Jac, mesh->n_links * N_VARS * N_VARS, 0.0);
-	std::fill(RHS.begin(), RHS.end(), 0.0);
-	std::fill(fluxes.begin(), fluxes.end(), 0.0);
 	std::fill_n(ZEROS, NP * NE, 0.0);
 
     for (index_t i = start; i < end; ++i)
@@ -743,7 +748,7 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
 		csr_idx_end = rows[i + 1];
 
 		// loop over cell connections
-		for (; conn_id < n_conns && block_m[conn_id] == i; conn_id++)
+		for (; conn_id < conn_end && block_m[conn_id] == i; conn_id++)
 		{
 			j = block_p[conn_id];
 			if (j >= n_res_blocks && j < n_blocks)

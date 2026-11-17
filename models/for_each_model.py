@@ -79,9 +79,6 @@ def for_each_model(root_path, model_procedure, accepted_paths=[], excluded_paths
             # for a parametrized run (e.g. the same model in several formulations).
             x, proc_kwargs = entry if isinstance(entry, tuple) else (entry, {})
             label = x + ((' ' + '_'.join(map(str, proc_kwargs.values()))) if proc_kwargs else '')
-            if 'mpfa' in  x:
-                nt = os.environ['OMP_NUM_THREADS']
-                os.environ['OMP_NUM_THREADS'] = '1'
             # set as failed by default - if model run fails with exception,ret_value remains equal to 1
             ret_value = Value("i", 1, lock=False)
             p = Process(target=spawn_process_function, args=(x, model_procedure, ret_value, proc_kwargs), )
@@ -90,8 +87,6 @@ def for_each_model(root_path, model_procedure, accepted_paths=[], excluded_paths
             p.terminate()
             if ret_value.value:
                 failed.append(label)
-            if 'mpfa' in x:
-                os.environ['OMP_NUM_THREADS'] = nt
     else:
         for x in p.iterdir():
             if x.is_dir() and (str(x)[0] != '.'):
