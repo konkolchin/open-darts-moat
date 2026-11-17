@@ -96,21 +96,29 @@ void Mesh::gmsh_mesh_reading(string filename, const PhysicalTags& tags)
 	elem_nodes_sorted.reserve(MAX_PTS_PER_3D_ELEM * num_of_elements);
 	std::vector<index_t> num_elems_of_node(num_of_nodes, 0);
 
-	// physical group tag of the entity every element block belongs to, resolved once per block:
-	// the blocks are as many as the elements when the file stores every element as its own
-	// entity, so a per-block linear search of the entity list would be quadratic
+	// Region of an element block: block -> its gmsh entity (point / curve / surface / volume,
+	// named by entity_dim and entity_tag) -> the entity's physical tag -> region in `tags`.
+	// The physical tag of each block is looked up once, in a hash map per dimension: a file that
+	// stores every element as its own entity has as many blocks as entities, so a linear search
+	// of the entity list per block would be quadratic.
+
+	// entity tag -> first physical group tag of that entity, -1 if it has none
 	auto entity_to_physical = [](const auto& entities)
 	{
 		unordered_map<index_t, index_t> map;
 		map.reserve(entities.size());
 		for (const auto& ent : entities)
-			map.emplace(ent.tag, ent.physical_group_tags.empty() ? -1 : ent.physical_group_tags[0]);  // the first entity with a tag wins
+			// emplace keeps an existing key: if a malformed file repeats a tag within one
+			// dimension, the entity listed first decides (valid gmsh files have unique tags)
+			map.emplace(ent.tag, ent.physical_group_tags.empty() ? -1 : ent.physical_group_tags[0]);
 		return map;
 	};
+	// indexed by entity_dim: tags are unique only within a dimension (point 1 and volume 1 differ)
 	const unordered_map<index_t, index_t> physical_of_dim[4] = {
 		entity_to_physical(spec.entities.points), entity_to_physical(spec.entities.curves),
 		entity_to_physical(spec.entities.surfaces), entity_to_physical(spec.entities.volumes) };
 
+	// physical tag per element block; -1 (no region matches) for an unknown entity or dimension
 	std::vector<int> block_tags(spec.elements.entity_blocks.size(), -1);
 	for (size_t b = 0; b < block_tags.size(); b++)
 	{
