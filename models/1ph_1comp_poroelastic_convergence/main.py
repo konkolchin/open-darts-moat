@@ -11,13 +11,6 @@ rcParams["font.serif"] = ["Liberation Serif"]
 plt.rc('xtick',labelsize=14)
 plt.rc('ytick',labelsize=14)
 
-try:
-    # if compiled with OpenMP, set to run with 1 thread, as mech tests are not working in the multithread version yet
-    from darts.engines import set_num_threads
-    set_num_threads(1)
-except:
-    pass
-
 def run_single_resolution(timestep, n_steps, mesh_file, discretizer='pm_discretizer', mode='poroelastic',
                         heat_cond_mult=1., is_last_model=False):
     t = timestep * np.ones(n_steps)

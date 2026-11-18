@@ -1,0 +1,33 @@
+include:
+  - local: '.cicd/jobs/valgrind-check.yml'
+
+tsan-check:
+    # The environment of valgrind-check (conda env with the wheel of
+    # build-linux-valgrind-tsan and the matching LLVM libomp), plus the TSan
+    # runtime and libarcher.so.
+    extends: .linux-profiler-base
+    variables:
+        CONDA_ENV: "darts-tsan-${CI_JOB_ID}"
+        PY_VER: "$DEFAULT_PY_VER"
+        # The TSan runtime and libarcher.so must be the same LLVM version as
+        # the clang that built the wheel (TSAN_LLVM_VERSION).
+        CHECK_PACKAGES: "compiler-rt=${TSAN_LLVM_VERSION}"
+        # The deliberate data race built by build-linux-valgrind-tsan:
+        # tsan_check.py fails unless TSan reports it, so a green job means the
+        # setup can detect a race.
+        TSAN_CANARY: "${CI_PROJECT_DIR}/dist/libtsan_canary.so"
+    # No manual gate of its own: in a draft MR it waits for the manual build.
+    rules:
+        - !reference [.final-validation-skip, rules]
+        - if: $RUN_FINAL_VALIDATION == "1"
+        - !reference [.final-validation-default, rules]
+    # tsan_check.py finds the TSan runtime and Archer in the env's lib/
+    # (conda-forge ships Archer as libarcher.so.bak).
+    script:
+        - echo ">>> Running ThreadSanitizer data-race check (Archer) <<<"
+        - python helper_scripts/tsan_check.py
+    artifacts:
+      paths:
+        - models/_tsan_logs/
+      when: always
+      expire_in: 1 week

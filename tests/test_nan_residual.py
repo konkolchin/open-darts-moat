@@ -140,22 +140,22 @@ def test_flow_norms_keep_a_nan(tmp_path):
 
 @pytest.mark.parametrize("case, discretizer", MECH_ENGINES)
 def test_mechanics_norms_keep_a_nan(tmp_path, case, discretizer):
-    from darts.engines import redirect_darts_output, timer_node
+    from darts.engines import redirect_darts_output, set_num_threads
 
     with model_copy("1ph_1comp_poroelastic_analytics", tmp_path):
-        from main import run_python
         from model import Model
 
+        set_num_threads(1)  # the mechanics models require one OpenMP thread
         redirect_darts_output(str(tmp_path / "darts.log"))
         m = Model(case=case, discretizer=discretizer, mesh="hex")
         m.init()
-        m.timer.node["update"] = timer_node()
+        m.set_output(output_folder=str(tmp_path / "sol"))
         e = m.physics.engine
         e.find_equilibrium = False
         steps = m.idata.sim.time_steps
         for dt in steps[:2]:
             m.ts_control.dt_first = m.ts_control.dt_max = dt
-            run_python(m, dt)
+            m.run(dt)
         e.assemble_linear_system(float(steps[2]))
         nv = e.get_n_vars()
         rows = {0: 10 * nv + e.P_VAR, 1: 10 * nv + e.U_VAR}  # dev_p, dev_u

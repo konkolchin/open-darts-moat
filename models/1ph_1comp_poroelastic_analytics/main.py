@@ -20,12 +20,8 @@ font = {'family' : 'normal',
         'size'   : 18}
 plt.rc('legend',fontsize=12)
 
-try:
-    # if compiled with OpenMP, set to run with 1 thread, as mech tests are not working in the multithread version yet
-    from darts.engines import set_num_threads
-    set_num_threads(1)
-except:
-    pass
+# number of OpenMP threads can be controlled with the OMP_NUM_THREADS environment variable
+# or with darts.engines.set_num_threads()
 
 def _pkl_suffix():
     '''

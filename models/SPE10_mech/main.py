@@ -27,13 +27,6 @@ def _pkl_suffix():
             return '_gpu'
         return '_iter' if os.getenv('ODLS') == '-a' else ''
 
-try:
-    # if compiled with OpenMP, set to run with 1 thread, as mech tests are not working in the multithread version yet
-    from darts.engines import set_num_threads
-    set_num_threads(1)
-except:
-    pass
-
 def run(model_folder, physics_type, is_finalize=True):
     m = Model(model_folder=model_folder, physics_type=physics_type, uniform_props=False)
     m.params.finalize_mpi = is_finalize
@@ -77,13 +70,6 @@ def test(mesh_type, physics_type, overwrite='0'):
     print('mesh_type:' + mesh_type, 'physics_type:' + physics_type, 'overwrite: ' + overwrite, sep=', ')
     import platform
 
-    try:
-        # if compiled with OpenMP, set to run with 1 thread, as mech tests are not working in the multithread version yet
-        from darts.engines import set_num_threads
-        set_num_threads(1)
-    except:
-        pass
-
     m, data = run(mesh_type, physics_type)
 
     pkl_suffix = _pkl_suffix()
@@ -119,13 +105,6 @@ def run_test(args: list = [], platform='cpu'):
         return 1, 0.0
 
 if __name__ == '__main__':
-    try:
-        # if compiled with OpenMP, set to run with 1 thread, as mech tests are not working in the multithread version yet
-        from darts.engines import set_num_threads
-        set_num_threads(1)
-    except:
-        pass
-
     #test_all = False
     test_all = True
     physics_list = ['single_phase', 'single_phase_thermal', 'dead_oil', 'dead_oil_thermal']

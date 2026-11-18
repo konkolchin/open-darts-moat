@@ -14,6 +14,20 @@
    fun:dl_open_worker_begin
    fun:_dl_catch_exception
 }
+# glibc before 2.28 (Ubuntu 18.04, the image of valgrind-check) leaves the pad
+# field of the sem_t that sem_open writes to the semaphore's backing file
+# uninitialised. Every Python multiprocessing lock goes through it, e.g. the
+# worker pool of parallel operator evaluation (Chem_benchmark_new). Anchored on
+# the Python caller, so a sem_open from compiled code is still checked.
+{
+   glibc-sem_open-pad-python-multiprocessing
+   Memcheck:Param
+   write(buf)
+   fun:write
+   fun:sem_open
+   ...
+   fun:_multiprocessing_SemLock
+}
 {
    glibc-dl-load-rpath-substitute
    Memcheck:Addr8
