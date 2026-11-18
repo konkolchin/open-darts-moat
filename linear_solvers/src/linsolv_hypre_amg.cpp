@@ -58,6 +58,7 @@ namespace opendarts
       // executed). Together with the null-check in ~linsolv_hypre_amg this
       // also makes destruction idempotent across pybind11 / interpreter
       // shutdown orderings.
+      this->A = nullptr;
       this->solver = nullptr;
       this->A_ij = nullptr;
       this->A_parcsr = nullptr;
@@ -149,6 +150,13 @@ namespace opendarts
       check_result(HYPRE_BoomerAMGSetCoarsenType(this->solver, 6));   // Falgout (PMIS is 8)
       check_result(HYPRE_BoomerAMGSetInterpType(this->solver, 6));    // extended+i (direct is 3)
       check_result(HYPRE_BoomerAMGSetRelaxType(this->solver, 6));     // hybrid symmetric GS/SSOR
+      // down and up cycles only: when coarsening stalls, BoomerAMG ends with one sweep of
+      // the type set above, which must stay a strong smoother
+      if (relax_type_ >= 0)
+      {
+        check_result(HYPRE_BoomerAMGSetCycleRelaxType(this->solver, relax_type_, 1));
+        check_result(HYPRE_BoomerAMGSetCycleRelaxType(this->solver, relax_type_, 2));
+      }
       // NOTE: everything else is left at the HYPRE default, in particular
       // StrongThreshold = 0.25 (tuned for 2-D Laplace), RelaxOrder = 0 (no C/F
       // ordering) and MaxCoarseSize = 9. cpr_solver_config carries a tuned
@@ -188,6 +196,20 @@ namespace opendarts
       {
       // Store input system matrix
       this->A = A_in;
+
+      // FS-CPR sets its flow stage up again on every Newton iteration with an
+      // unchanged pattern: the new values then go straight into the existing
+      // HYPRE matrix, and only the AMG hierarchy is rebuilt.
+      namespace hij = opendarts::linear_solvers::hypre_ij;
+      const int mode = hij::layout(this->A_parcsr, this->A->n_rows, this->A->rows_ptr.data(),
+          this->A->get_cols_ind());
+      if (mode)
+      {
+        hij::copy_values(this->A_parcsr, mode, this->A->n_rows, this->A->rows_ptr.data(),
+            this->A->get_cols_ind(), this->A->get_values());
+        check_result(HYPRE_BoomerAMGSetup(this->solver, this->A_parcsr, this->b_par, this->x_par));
+        return 0;
+      }
 
       // Re-entrant setup: destroy the handles from the previous call first.
       // They were unconditionally re-created on every call, leaking one IJ
@@ -229,6 +251,15 @@ namespace opendarts
     	check_result(HYPRE_IJVectorSetPrintLevel(this->x_ij, print_level));
     	check_result(HYPRE_IJVectorSetObjectType(this->x_ij, HYPRE_PARCSR));
 
+      // Allocated once here; solve() writes into their data directly.
+      for (HYPRE_IJVector v : {this->b_ij, this->x_ij})
+      {
+        check_result(HYPRE_IJVectorInitialize(v));
+        check_result(HYPRE_IJVectorAssemble(v));
+      }
+      check_result(HYPRE_IJVectorGetObject(this->b_ij, (void **)&(this->b_par)));
+      check_result(HYPRE_IJVectorGetObject(this->x_ij, (void **)&(this->x_par)));
+
       // Convert system matrix into Hyper required formats and store them
       linsolv_hypre_amg<N_BLOCK_SIZE>::csr_matrix_to_hypre_ij(*(this->A), this->A_ij);  // convert input matrix to hypre ij matrix
       check_result(HYPRE_IJMatrixGetObject(this->A_ij, (void **)&(this->A_parcsr)));  // convert to hypre parCSR, needed by the solver
@@ -256,45 +287,20 @@ namespace opendarts
     {
       try
       {
+      if (!this->A || !this->A_parcsr || !this->b_par || !this->x_par)
+        return -1;  // setup() was not called or failed
 
-      // Generate Hypre right hand side vector b_ij
-      opendarts::config::index_t n_rows = this->A->n_cols;;  // number of rows in vector must
-                                                             // be the same as number of columns
-                                                             // of system matrix
+      // One process: the ParVectors' local data are the whole vectors, so B and
+      // X are copied in (and the solution out) directly, in parallel.
+      const opendarts::config::index_t n_rows = this->A->n_cols;
+      HYPRE_Complex *b_data = opendarts::linear_solvers::hypre_ij::vector_values(this->b_par);
+      HYPRE_Complex *x_data = opendarts::linear_solvers::hypre_ij::vector_values(this->x_par);
+      opendarts::linear_solvers::hypre_ij::copy_parallel(B, b_data, n_rows);
+      opendarts::linear_solvers::hypre_ij::copy_parallel(X, x_data, n_rows);
 
-      // Cached [0, n_rows) index buffer -- grown once and reused across solves.
-      if (static_cast<opendarts::config::index_t>(this->row_indices_.size()) < n_rows)
-      {
-        const opendarts::config::index_t old_size =
-            static_cast<opendarts::config::index_t>(this->row_indices_.size());
-        this->row_indices_.resize(n_rows);
-        std::iota(this->row_indices_.begin() + old_size,
-            this->row_indices_.end(), old_size);
-      }
-      opendarts::config::index_t *rows_data = this->row_indices_.data();
-
-      check_result(HYPRE_IJVectorInitialize(b_ij));
-    	check_result(HYPRE_IJVectorSetValues(b_ij, n_rows, rows_data, B));
-    	check_result(HYPRE_IJVectorAssemble(b_ij));
-    	check_result(HYPRE_IJVectorGetObject(b_ij, (void **)&b_par));
-
-      // Generate Hypre solution vector x_ij
-      check_result(HYPRE_IJVectorInitialize(x_ij));
-    	check_result(HYPRE_IJVectorSetValues(x_ij, n_rows, rows_data, X));
-    	check_result(HYPRE_IJVectorAssemble(x_ij));
-    	check_result(HYPRE_IJVectorGetObject(x_ij, (void **)&x_par));
-
-      // Solve the system
       check_result(HYPRE_BoomerAMGSolve(this->solver, this->A_parcsr, this->b_par, this->x_par));
 
-      // CRITICAL: retrieve the solution from HYPRE's internal vector back into
-      // the caller-supplied X buffer. HYPRE_IJVectorSetValues *copies* values
-      // in, so HYPRE_IJVectorGetValues is required to copy them back out --
-      // otherwise X stays at whatever it was on entry (typically zero from a
-      // caller's fill_n), and BoomerAMG appears to produce a no-op preconditioner.
-      // Mirrors the linsolv_cpr pattern (HYPRE_IJVectorGetValues after ILUSolve).
-      check_result(HYPRE_IJVectorGetValues(x_ij, n_rows, rows_data, X));
-
+      opendarts::linear_solvers::hypre_ij::copy_parallel(x_data, X, n_rows);
       return 0;
       }
       catch (const std::exception &e)
@@ -346,6 +352,14 @@ namespace opendarts
       // the ParCSR object. Does NOT call HYPRE_BoomerAMGSetup -- the AMG
       // hierarchy is reused, which is the whole point of this fast path.
       this->A = A;
+      namespace hij = opendarts::linear_solvers::hypre_ij;
+      const int mode = hij::layout(this->A_parcsr, A->n_rows, A->rows_ptr.data(), A->get_cols_ind());
+      if (mode)
+      {
+        hij::copy_values(this->A_parcsr, mode, A->n_rows, A->rows_ptr.data(), A->get_cols_ind(),
+            A->get_values());
+        return;
+      }
 
       // Value-only refresh via the shared helper (re-open, SetValues, assemble,
       // GetObject) using the cached row-index / row-degree buffers. Does NOT
