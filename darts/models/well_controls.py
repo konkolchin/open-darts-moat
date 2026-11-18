@@ -58,6 +58,10 @@ class WellControlSpec:
     :ivar is_inj: Injector
     :ivar inj_composition: Injected composition of an injector, nc - 1 mole fractions
     :ivar inj_temp: Injection temperature [K] of a thermal injector
+    :ivar pressure_tol: Margin [bar] beyond a THP or BHP limit before a well on its rate
+        goes onto the limit
+    :ivar rate_tol: Margin over the rate target, a fraction of it, before a well on a
+        limit goes back onto its rate
     """
 
     status: str = "open"
@@ -70,6 +74,8 @@ class WellControlSpec:
     is_inj: bool = False
     inj_composition: list | None = None
     inj_temp: float | None = None
+    pressure_tol: float = 0.0
+    rate_tol: float = 0.0
 
     def __post_init__(self):
         if self.status not in ("open", "stop", "shut"):
@@ -82,6 +88,8 @@ class WellControlSpec:
         iface = well_control_iface  # rate types: 0 to NUMBER_OF_RATE_TYPES - 1
         if self.rate_type.value not in range(iface.NUMBER_OF_RATE_TYPES.value):
             raise ValueError(f"{self.rate_type} is not a rate control type")
+        if self.pressure_tol < 0 or self.rate_tol < 0:
+            raise ValueError(f"tolerances {self.pressure_tol}, {self.rate_tol} < 0")
 
 
 class WellController:
@@ -91,12 +99,14 @@ class WellController:
     On every converged state of a timestep (:meth:`switch`), from the pressures and the
     wellhead rate (:meth:`rate`) of each well at that state:
 
-    - a well on its rate that violates a limit goes onto it, at the most restrictive
-      target of its violated limits for the pressure of its control: an EPM well at its
-      BHP limit; a DFM well at its THP limit and, for its BHP limit, at the THP plus the
-      BHP limit minus the BHP (the column's pressure difference of this state, so the
-      BHP limit holds with a lag of one converged state);
-    - a well on a limit whose rate exceeds its target goes back onto its rate;
+    - a well on its rate that violates a limit (by more than its pressure_tol) goes onto
+      it, at the most restrictive target of its violated limits for the pressure of its
+      control: an EPM well at its BHP limit; a DFM well at its THP limit and, for its
+      BHP limit, at the THP plus the BHP limit minus the BHP (the column's pressure
+      difference of this state, so the BHP limit holds with a lag of one converged
+      state);
+    - a well on a limit whose rate exceeds its target (by more than its rate_tol) goes
+      back onto its rate;
     - a well switches at most once per timestep start t, so a repeated or cut timestep
       keeps its new control;
     - a well that stays on a limit takes the target of all its limits at this state
@@ -196,10 +206,11 @@ class WellController:
         else:
             self._set(name, "limit", target)
 
-    def switch(self, t: float) -> bool:
+    def switch(self, t: float, failed: bool = False) -> bool:
         """
         Apply the rules of the class to the wells at the converged state of the timestep
-        that starts at t [day].
+        that starts at t [day]; at the last iterate of a failed attempt (failed) only
+        the first rule, onto a violated limit.
 
         :return: Whether a well switched, which fails the attempt
         """
@@ -208,9 +219,12 @@ class WellController:
             mode = self.mode.get(name)
             if mode not in ("rate", "limit") or self.switched.get(name) == t:
                 continue
+            if failed and mode == "limit":  # no converged rate or column to act on
+                continue
             new, target = "limit", self._limit_target(name, limited=mode == "limit")
-            if mode == "limit" and c.rate is not None:
-                if (1 if c.is_inj else -1) * self.rate(name) > c.rate:
+            over = c.rate * (1 + c.rate_tol) if c.rate is not None else None
+            if mode == "limit" and over is not None:
+                if (1 if c.is_inj else -1) * self.rate(name) > over:
                     new, target = "rate", c.rate
             if target is None:
                 continue
@@ -285,13 +299,14 @@ class WellController:
         """Target [bar] for the pressure of the control of a well (an EPM well's BHP, a
         DFM well's THP) of its violated limits at the current state, of all its limits
         if it is on a limit (limited): the most restrictive, or None."""
-        c, need = self.controls[name], []
+        c, need, tol = self.controls[name], [], self.controls[name].pressure_tol
         sign, dfm = 1 if c.is_inj else -1, self._well(name).ms_type == DFM
-        if c.thp is not None and (limited or sign * (self.pressure(name) - c.thp) > 0):
+        thp = None if c.thp is None or limited else self.pressure(name)
+        if c.thp is not None and (limited or sign * (thp - c.thp) > tol):
             need.append(c.thp)
         if c.bhp is not None:
             bhp = self.pressure(name, self.datum[name]) if dfm or not limited else None
-            if limited or sign * (bhp - c.bhp) > 0:
+            if limited or sign * (bhp - c.bhp) > tol:
                 need.append(self.pressure(name) + c.bhp - bhp if dfm else c.bhp)
         return (min if c.is_inj else max)(need, default=None)
 

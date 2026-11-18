@@ -1088,7 +1088,7 @@ class DartsModel:
         """
         return self.nonlinear_solver.solve_timestep(dt, t, verbose)
 
-    def switch_well_controls(self, t: float) -> bool:
+    def switch_well_controls(self, t: float, failed: bool = False) -> bool:
         """
         Hook of the Newton solver on each converged state, before the engine accepts it:
         switch the wells of :meth:`set_well_control` on that state
@@ -1097,13 +1097,15 @@ class DartsModel:
         nonlinear solver repeats the timestep with the same dt
         (``NonlinearSolverSpec.max_control_repeats``). The state is that of the last
         assembly: a Newton solver whose ``converged()`` restores another iterate must
-        assemble it again first. The engine switches the other EPM wells to their
-        constraints in every assembly.
+        assemble it again first. With ``NonlinearSolverSpec.switch_on_failure`` also on
+        the last iterate of a failed attempt (failed), whose repeat it then asks for.
+        The engine switches the other EPM wells to their constraints in every assembly.
 
         :param t: Simulation time at the start of the timestep [day]
+        :param failed: The state is the last iterate of a failed attempt
         :return: Whether a well switched
         """
-        return self.well_controller.switch(t)
+        return self.well_controller.switch(t, failed)
 
     def do_after_step(self):
         """

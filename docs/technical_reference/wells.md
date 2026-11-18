@@ -184,14 +184,17 @@ m.set_well_control("P6", status="shut")  # perforations closed (Eclipse SHUT)
   DFM well's segment 0), in the units of the rate operators of `rate_type` (default `MOLAR_RATE`) in
   `physics.well_ctrl_operators`, of `phase_name` or total. Calls before `init()` take effect in it, for EPM wells
   before the engine initializes their blocks from their controls, for DFM wells at its end; later ones at once.
-- On every converged state of a timestep, a well on its rate that violates limits goes onto the most restrictive of
-  their targets for the pressure of its control: an EPM well onto a BHP control at its BHP limit, a DFM well onto a
-  THP control at its THP limit or, for its BHP limit, the THP plus the BHP limit minus the BHP of that state, so that a
-  DFM well's BHP limit holds one converged state later. A well on a limit whose rate exceeds its target goes back onto
-  its rate; a well that stays on a limit takes the target of this state for the next timestep. A well switches at
-  most once per timestep start, and a switch fails the attempt, which is repeated with the same dt up to
-  `NonlinearSolverSpec.max_control_repeats` (2) times before the timestep is cut. Limits are minima of a producer and
-  maxima of an injector.
+- On every converged state of a timestep, a well on its rate that violates limits (by more than its `pressure_tol`,
+  default 0) goes onto the most restrictive of their targets for the pressure of its control: an EPM well onto a BHP
+  control at its BHP limit, a DFM well onto a THP control at its THP limit or, for its BHP limit, the THP plus the BHP
+  limit minus the BHP of that state, so that a DFM well's BHP limit holds one converged state later. A well on a limit
+  whose rate exceeds its target (by more than its `rate_tol` of it, default 0) goes back onto its rate; a well that
+  stays on a limit takes the target of this state for the next timestep. A well switches at most once per timestep
+  start, and a switch fails the attempt, which is repeated with the same dt up to
+  `NonlinearSolverSpec.max_control_repeats` (2) times before the timestep is cut. With
+  `NonlinearSolverSpec.switch_on_failure`, the last iterate of a failed attempt also takes a well on its rate onto a
+  limit that it violates (a rate the well cannot deliver, whose drawdown makes Newton diverge), and the attempt is
+  repeated likewise. Limits are minima of a producer and maxima of an injector.
 - A shut well's records get WI 0 (`set_connection_factors()`): an EPM well flows nothing, a DFM pipe rests with zero
   phase velocities. Opened, it gets back its WIs, and a DFM pipe starts at rest. `m.well_controller` holds the `mode`
   ('shut', 'stop', 'rate' or 'limit') of each well and gives `pressure(name, segment)` and `rate(name)`.

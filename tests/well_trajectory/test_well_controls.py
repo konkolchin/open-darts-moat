@@ -217,6 +217,28 @@ def test_controller_epm(epm):
             epm.set("P", WellControlSpec(**kw))
 
 
+def test_controller_tolerances(epm):
+    """A BHP within pressure_tol beyond the limit keeps a well on its rate, one further beyond takes it onto the limit;
+    a rate within rate_tol over the target keeps it there, a larger one takes it back onto its rate."""
+    tolerances = dict(pressure_tol=0.1, rate_tol=1e-3)
+    epm.set("P", WellControlSpec(rate=100.0, bhp=200.0, **tolerances))
+    assert attempt(epm, 199.95, 0.0, -100.0, 0.0) == (False, [])
+    assert attempt(epm, 199.85, 0.0, -100.0, 1.0) == (True, [(BHP, 200.0, False)])
+    assert attempt(epm, 200.0, 0.0, -100.05, 2.0) == (False, [(BHP, 200.0, False)])
+    assert attempt(epm, 200.0, 0.0, -100.2, 3.0) == (True, [(RATE, 100.0, False)])
+
+
+def test_controller_failed_attempt(epm):
+    """On the last iterate of a failed attempt a well on its rate goes onto a violated limit, once per timestep start;
+    a well on its limit neither goes back onto its rate nor takes a new target there."""
+    epm.set("P", WellControlSpec(rate=100.0, bhp=200.0))
+    epm.model.physics.engine.X[4], epm.q = 150.0, -100.0
+    assert (epm.switch(0.0, failed=True), epm.log[-1]) == (True, (BHP, 200.0, False))
+    epm.model.physics.engine.X[4], epm.q, n = 210.0, -150.0, len(epm.log)
+    assert (epm.switch(1.0, failed=True), len(epm.log)) == (False, n)
+    assert epm.switch(1.0) and epm.log[-1] == (RATE, 100.0, False)  # converged
+
+
 def test_controller_starts_by_type(epm):
     """The control of a well waits for the start of its type: DartsModel.init starts the EPM wells before the engine
     initializes their blocks and the DFM wells at its end; after that, a control takes effect at once."""
@@ -246,6 +268,7 @@ def test_controller_errors(ctl):
     injected composition of other than nc - 1 entries raise, and leave the well as it was: its control, mode, open WIs
     and engine control."""
     bad = dict(status="closed"), dict(), dict(rate=-1.0), dict(rate=1.0, rate_type=BHP)
+    bad += (dict(rate=1.0, pressure_tol=-0.1), dict(rate=1.0, rate_tol=-1e-3))
     for kw in bad:
         with pytest.raises(ValueError):
             WellControlSpec(**kw)
@@ -595,3 +618,25 @@ def test_epm_engine_constraint_off(tmp_path):
     assert m.well_controller.rate("E") == pytest.approx(-2000.0, rel=1e-9)
     assert e.control.get_well_control_type() == RATE
     assert legacy.control.get_well_control_type() == BHP
+
+
+@pytest.mark.parametrize("on_failure", [False, True])
+def test_epm_switch_on_failure(tmp_path, on_failure):
+    """An EPM producer on a rate that its BHP limit cannot deliver, in Newton loops of 2 iterations, in which that rate
+    does not converge (its BHP heads for -170 bar): with switch_on_failure the last iterate of the failed attempt takes
+    it onto its BHP limit, and the repeat of the same dt converges there; without, the attempt fails."""
+
+    class Box(EPMBox):
+        def set_solver(self):
+            super().set_solver()
+            spec = self.nonlinear_solver.spec
+            spec.max_iterations, spec.switch_on_failure = 2, on_failure
+
+    m = Box(tmp_path, rate=1e6, bhp=200.0)
+    tried = attempts(m)
+    assert m.nonlinear_solver.solve_timestep(DT_EPM, 0.0) == on_failure
+    repeat = [(0.0, DT_EPM, True, False)] * on_failure  # the attempt after the switch
+    assert tried == [(0.0, DT_EPM, False, on_failure)] + repeat
+    assert m.well_controller.mode["E"] == ("limit" if on_failure else "rate")
+    if on_failure:
+        assert m.well_controller.pressure("E") == 200.0

@@ -161,6 +161,10 @@ class NonlinearSolverSpec:
     :ivar max_control_repeats: repeats of a timestep with the same dt after an
         attempt that converged to a state on which a well switched its control
         (``DartsModel.switch_well_controls``), before the fallbacks and the cut.
+    :ivar switch_on_failure: also switch on the last iterate of a failed attempt,
+        a well on its rate onto a limit that the iterate violates (a rate the well
+        cannot deliver, whose drawdown makes the Newton loop diverge), which is
+        then repeated as after a switch on a converged state.
     """
 
     tolerance: float = 1e-3
@@ -177,6 +181,7 @@ class NonlinearSolverSpec:
     # 10th), silently rebinding existing call sites.
     on_linear_nonconvergence: str = field(default="cut", kw_only=True)
     max_control_repeats: int = field(default=2, kw_only=True)
+    switch_on_failure: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
         self.validate()

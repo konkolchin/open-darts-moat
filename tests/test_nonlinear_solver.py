@@ -579,6 +579,22 @@ def test_control_switch_hook_on_converged_states_only(make_newton):
     assert solver.stats.n_control_switches == 0
 
 
+def test_control_switch_on_failure(make_newton):
+    # with switch_on_failure an attempt that does not converge asks the hook about its
+    # last iterate (failed=True) before the rollback; a switch there repeats it with the
+    # same dt, which then converges
+    spec = NewtonSpec(max_iterations=3, switch_on_failure=True)
+    solver, model, engine, log = make_newton(spec=spec, res_seq=[1.0] * 4 + [1.0, 1e-9])
+    calls, runs, run = [], [], solver.run_timestep
+    model.switch_well_controls = (
+        lambda t, failed=False: calls.append((t, failed)) or failed
+    )
+    solver.run_timestep = lambda dt, t, v=None: runs.append((dt, t)) or run(dt, t, v)
+    assert solver.solve_timestep(0.5, 2.0) is True
+    assert calls == [(2.0, True), (2.0, False)] and runs == [(0.5, 2.0)] * 2
+    assert solver.stats.n_control_switches == 1 and log.count("post_newtonloop:0") == 1
+
+
 @pytest.mark.parametrize("repeats", [0, 2])
 def test_control_switch_repeats_are_bounded(make_newton, repeats):
     spec = NewtonSpec(max_control_repeats=repeats)

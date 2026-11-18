@@ -80,6 +80,7 @@ The nonlinear default is a `NewtonSolver` with:
 | `chop` | `ChopSpec(mode='local', factor=0.1, log_transform=False)` | update limiting; `mode` is `'local'`, `'global'` or `None`, `factor` is the max composition change per iteration |
 | `on_linear_nonconvergence` | `'cut'` | policy for a linear solve that exhausted its budget on a usable iterate: `'cut'` the timestep or `'accept'` the inexact-Newton step (see below) |
 | `max_control_repeats` | `2` | repeats of a timestep with the same dt after a well switched its control on the converged state ({ref}`well controls <well-controls>`), before the timestep is cut |
+| `switch_on_failure` | `False` | also switch on the last iterate of a failed attempt: a well on its rate goes onto a limit that the iterate violates (a rate the well cannot deliver, whose drawdown makes Newton diverge), and the attempt is repeated as after a switch on a converged state ({ref}`well controls <well-controls>`) |
 | `obl_bounds` | `OBLBoundsSpec(mode=None)` | optional per-axis clamping to the OBL box; `mode='obl_axes'` with `axis_min` / `axis_max` |
 | `max_residual` | `None` | divergence guard: fail the step when the reservoir residual exceeds this absolute value (see below) |
 | `max_residual_growth` | `None` | divergence guard: fail the step when the residual exceeds this factor × the smallest residual of the timestep so far |
