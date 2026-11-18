@@ -1406,6 +1406,19 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::eval_stresses_and_velocities()
   const index_t n_wells = n_blocks - n_res_blocks;
   constexpr uint8_t n_sym = (ND + 1) * ND / 2;
 
+  // The cell-centred stress and velocity reconstructions of a matrix cell
+  // (MechDiscretizer::calc_cell_centered_stress_velocity_approximations) leave out its fault
+  // (MAT_FRAC) faces, so their slices are indexed by the count of the other faces, not by
+  // adj_matrix_offset, which counts the fault faces too.
+  std::vector<index_t> face_offset(n_matrix + 1, 0);
+  for (index_t i = 0; i < n_matrix; i++)
+  {
+	index_t n_faces = 0;
+	for (index_t k = adj_matrix_offset[i]; k < adj_matrix_offset[i + 1]; k++)
+	  if (conns[adj_matrix[k]].type != mesh::MAT_FRAC) n_faces++;
+	face_offset[i + 1] = face_offset[i] + n_faces;
+  }
+
   // cells are independent: iteration i writes only its own slices of
   // total_stresses / effective_stresses / darcy_velocities
 #pragma omp parallel
@@ -1464,6 +1477,10 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::eval_stresses_and_velocities()
 	  /* assert((i == conn.elem_id1 && j == conn.elem_id2 + n_wells) ||
 			  (i == conn.elem_id2 && j == conn.elem_id1 + n_wells) ); */
 
+	  // a fault face has two connections (the across-fault traction to the opposite matrix cell,
+	  // then the matrix->fault flow) and is not part of the stress reconstruction
+	  if (conn.type == mesh::MAT_FRAC) { conn_id += 2; face_id++; continue; }
+
 	  t_face = conn.c - centroids[i];
 	  n = (dot(conn.n, t_face) > 0 ? conn.n : -conn.n);
 	  Ndelta[0][0] = n.x;              Ndelta[1][1] = n.y;          Ndelta[2][2] = n.z;
@@ -1504,7 +1521,7 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::eval_stresses_and_velocities()
 	  total_stresses[tmp] = 0.0;
 	  effective_stresses[tmp] = 0.0;
 
-	  tmp1 = n_sym * ND * adj_matrix_offset[i] + c * ND * counter;
+	  tmp1 = n_sym * ND * face_offset[i] + c * ND * counter;
 	  for (index_t k = 0; k < ND * counter; k++)
 	  {
 		total_stresses[tmp] += stress_approx[tmp1 + k] * cur_total_tractions[k];
@@ -1518,7 +1535,7 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::eval_stresses_and_velocities()
 	  tmp = i * ND + d;
 	  darcy_velocities[tmp] = 0.0;
 
-	  tmp1 = ND * adj_matrix_offset[i] + d * counter;
+	  tmp1 = ND * face_offset[i] + d * counter;
 	  for (index_t k = 0; k < counter; k++)
 	  {
 		darcy_velocities[tmp] += velocity_approx[tmp1 + k] * cur_darcy_fluxes[k];
