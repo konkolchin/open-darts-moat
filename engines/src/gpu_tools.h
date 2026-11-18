@@ -41,15 +41,19 @@ static void CheckCudaErrorAux(const char *file, unsigned line, const char *state
   exit(1);
 }
 
+// *device_data must be nullptr or a buffer from an earlier call: engine.init() runs again on the
+// same engine (DartsModel.reset), and its previous buffer is released here before the new one.
 template <typename T>
 void allocate_device_data(std::vector<T> &host_data, T **device_data)
 {
+  CUDA_CHECK_RETURN(cudaFree(*device_data));
   CUDA_CHECK_RETURN(cudaMalloc((void **)device_data, sizeof(T) * host_data.size()));
 };
 
 template <typename T>
 void allocate_device_data(T **device_data, int data_size)
 {
+  CUDA_CHECK_RETURN(cudaFree(*device_data));
   CUDA_CHECK_RETURN(cudaMalloc((void **)device_data, sizeof(T) * data_size));
 };
 

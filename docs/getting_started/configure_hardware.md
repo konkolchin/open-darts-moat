@@ -24,11 +24,8 @@ If the number of threads requested `NT` is larger than the available you might g
 <div class="warning">
 
 Results depend on the thread count. At a *fixed* `NT` a run is reproducible, but changing `NT` groups the
-parallel reductions differently, so the linear solver returns answers that differ at ULP level and the
-Newton path can amplify that. In geomechanical models with FS-CPR the BoomerAMG smoother of the flow
-stage itself depends on the thread count, so linear iteration counts can change up to about twofold and
-results differ at the solver tolerance. Pin the thread count whenever you compare against reference
-results -- the test suite runs with `OMP_NUM_THREADS=1` for exactly this reason.
+parallel reductions differently, so the linear solver returns the solution which might differ in last digits of floating point values and the
+Newton path can amplify that. Use fixed thread count comparing against reference results.
 
 </div>
 

@@ -1,5 +1,6 @@
 import numpy as np
 
+from darts.physics.base.physics import PhysicsBase
 from darts.pipes.define_pipe_geometry import PipeGeometry
 from darts.pipes.ramp_up_rate import RampUpRate
 
@@ -194,6 +195,7 @@ class UpstreamRampUpRate(RampUpRate):
                 "ph",
                 "temperature",
                 "pressure",
+                "flash_results",
                 "dens",
                 "dens_m",
                 "sat",
@@ -202,20 +204,17 @@ class UpstreamRampUpRate(RampUpRate):
         )
         try:
             composition = np.asarray(composition, dtype=float)
-            try:
-                ph = property_container.run_flash(
-                    pressure,
-                    temperature,
-                    composition[: property_container.nc_fl],
-                    evaluate_PT=True,
-                )
-            except TypeError:
-                ph = property_container.run_flash(
-                    pressure,
-                    temperature,
-                    composition[: property_container.nc_fl],
-                    evaluate_PT=False,
-                )
+            state_spec = (
+                PhysicsBase.StateSpecification.PT
+                if property_container.thermal
+                else PhysicsBase.StateSpecification.P
+            )
+            ph = property_container.run_flash(
+                pressure,
+                temperature,
+                composition[: property_container.nc_fl],
+                state_spec=state_spec,
+            )
             nu = np.asarray(property_container.nu, dtype=float)
             x = np.asarray(property_container.x, dtype=float)
             mw = np.asarray(property_container.Mw[: property_container.nc_fl])

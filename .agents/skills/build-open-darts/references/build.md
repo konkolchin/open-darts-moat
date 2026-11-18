@@ -65,6 +65,8 @@ Key flags for `build_darts_cmake.sh`:
 | `-t` | Enable C++ testing (ctest) |
 | `-m` | Multi-threaded build (requires bos_solvers via `-a` or `-b`) |
 | `-G` | GPU build (requires CUDA + bos_solvers) |
+| `-v` | Valgrind build: Debug type, optimized with debug info |
+| `-T` | ThreadSanitizer build for `helper_scripts/tsan_check.py`; use with `-g clang++` and LLVM libomp, not with `-G` |
 | `-r` | Skip rebuilding thirdparty libraries |
 | `-a` | Fetch private bos_solvers from artifacts (CI use) |
 | `-b PATH` | Path to pre-compiled bos_solvers |
@@ -133,6 +135,17 @@ the Python package.
 # Debug full build for valgrind checks: submodules, thirdparty libs, C++ extensions, Python wheel, install
 ./helper_scripts/build_darts_cmake.sh -c -w -p -v -j 8
 ```
+
+---
+
+## ThreadSanitizer Build
+
+```bash
+# Clang + LLVM libomp, as the CI job build-linux-valgrind-tsan (add -v for the one build that valgrind-check also uses)
+./helper_scripts/build_darts_cmake.sh -c -w -m -p -T -g clang++ -j 8
+```
+
+The result is checked with `helper_scripts/tsan_check.py` (see the debug-profile skill).
 
 ---
 
