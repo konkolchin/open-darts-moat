@@ -503,6 +503,8 @@ void bind_unified_solver_api(py::module &m)
         .def_readwrite("n_wells", &fs_cpr_solver_config::n_wells)
         .def_readwrite("u_amg_max_iters", &fs_cpr_solver_config::u_amg_max_iters)
         .def_readwrite("p_amg_max_iters", &fs_cpr_solver_config::p_amg_max_iters)
+        .def_readwrite("u_amg_relax_type", &fs_cpr_solver_config::u_amg_relax_type)
+        .def_readwrite("p_amg_relax_type", &fs_cpr_solver_config::p_amg_relax_type)
         .def_readwrite("stage_growth_cap", &fs_cpr_solver_config::stage_growth_cap,
             "Max-norm amplification a single FS-CPR stage apply may show before "
             "the solve is failed (default 1e12; non-positive disables). Catches a "

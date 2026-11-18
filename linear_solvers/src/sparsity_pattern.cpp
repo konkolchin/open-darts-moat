@@ -75,9 +75,14 @@ namespace opendarts
       n_block_cols_ = n_block_cols;
       nnzb_ = nnzb;
 
-      row_ptr_.resize(static_cast<std::size_t>(n_block_rows) + 1);
-      col_ind_.resize(static_cast<std::size_t>(nnzb));
-      diag_ind_.resize(static_cast<std::size_t>(n_block_rows));
+      // allocate without touching the pages, then zero them from the assembly
+      // team so each thread's rows are placed on its own NUMA node
+      row_ptr_.resize_uninitialised(static_cast<std::size_t>(n_block_rows) + 1);
+      col_ind_.resize_uninitialised(static_cast<std::size_t>(nnzb));
+      diag_ind_.resize_uninitialised(static_cast<std::size_t>(n_block_rows));
+      first_touch_fill(row_ptr_.host_data(), row_ptr_.size(), index_t(0));
+      first_touch_fill(col_ind_.host_data(), col_ind_.size(), index_t(0));
+      first_touch_fill(diag_ind_.host_data(), diag_ind_.size(), index_t(0));
 
       // Even-row partition sized to the assembly team: the engine fills this
       // structure in place and then assembles into it under OpenMP, so the

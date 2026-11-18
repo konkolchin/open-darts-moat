@@ -92,9 +92,12 @@ namespace opendarts
        *  stored INTERLEAVED (u_x,u_y,u_z per node), which is what HYPRE's
        *  default dof_func mapping (row % n) assumes. */
       void set_num_functions(int n) { num_functions_ = n; }
+      /** BoomerAMG smoother (HYPRE relax type) of the down and up cycles; < 0 keeps 6. */
+      void set_relax_type(int t) { relax_type_ = t; }
 
     private:
       int num_functions_ = 1;
+      int relax_type_ = -1;
 
       void csr_matrix_to_hypre_ij(
         opendarts::linear_solvers::csr_matrix<N_BLOCK_SIZE> &A,

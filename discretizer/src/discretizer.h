@@ -2,6 +2,9 @@
 #define DISCRETIZER_H_
 
 #include "approximation.h"
+#include <atomic>
+#include <stdexcept>
+#include <string>
 
 namespace dis
 {
@@ -13,6 +16,44 @@ namespace dis
 	const value_t DARCY_CONSTANT = 0.0085267146719160104986876640419948;
 	const uint8_t MAX_STENCIL = 30;
 	const uint8_t MAX_FLUXES_NUM = 8;
+
+	/**
+	 * @brief Carries the first failure raised inside an OpenMP region out of it.
+	 *
+	 * An exception must be caught by the thread that threw it before the region ends, otherwise
+	 * the program terminates. A loop therefore calls set() and skips the rest of its iteration
+	 * (and, through failed(), the iterations that follow); rethrow() is called once after the region.
+	 */
+	class ParallelError
+	{
+	public:
+	  bool failed() const { return failed_.load(std::memory_order_relaxed); }
+
+	  //! true for the call that recorded the failure (the first one), so that only it reports
+	  bool set(const std::string& msg)
+	  {
+		bool first = false;
+#pragma omp critical(dis_parallel_error)
+		{
+		  if (!failed_.load())
+		  {
+			msg_ = msg;
+			failed_.store(true);
+			first = true;
+		  }
+		}
+		return first;
+	  }
+
+	  void rethrow() const
+	  {
+		if (failed_.load()) throw std::runtime_error(msg_);
+	  }
+
+	private:
+	  std::atomic<bool> failed_{ false };
+	  std::string msg_;
+	};
 
 	/**
 	 * @brief Represents a generic boundary condition.

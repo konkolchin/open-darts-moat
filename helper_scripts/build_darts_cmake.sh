@@ -18,7 +18,7 @@ Help_Info()
   echo "   -c               : clean rebuild of everything, including thirdparty (HYPRE/SuperLU). Default: reuse existing thirdparty build if present"
   echo "   -t               : Enable testing: ctest of solvers and install open-darts[test]. Default: don't test"
   echo "   -w               : Enable generation of python wheel. Default: false"
-  echo "   -m               : Enable Multi-thread MT (OpenMP) build. Engines, interpolators and the in-tree GMRES kernels run in parallel; HYPRE preconditioners (CPR/MGR) are sequential. Default: true"
+  echo "   -m               : Enable Multi-thread MT (OpenMP) build. Engines, interpolators and the in-tree GMRES kernels run in parallel; HYPRE preconditioners (CPR/MGR) are threaded too unless HYPRE_OPENMP=0. Default: true"
   echo "   -G               : Enable GPU build. Uses the in-tree open-source solvers unless -b is given. Default: false"
   echo "   -r               : Skip building thirdparty libraries (if you have them already compiled). Default: false"
   echo "   -a               : Update private artifacts bos_solvers (instead of openDARTS solvers). This is meant to be used by CI/CD. Default: false"
