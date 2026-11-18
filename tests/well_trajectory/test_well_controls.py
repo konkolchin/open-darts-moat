@@ -1,10 +1,12 @@
 """
-Wellhead controls and limits of DFM wells (DFMPipeModel.set_dfm_well_control): the switching rules, the default BHP
-segment and the rate of DFMWellController on fake models, and DFM producers and injectors of the PipeWater box of
+Controls and limits of wells (DartsModel.set_well_control): the switching rules, the default BHP segment and the
+rate of WellController on fake models of DFM and EPM wells; DFM producers and injectors of the PipeWater box of
 test_physics in steps of 10 s: a THP limit, the switch back onto the rate, the rate as the engine's, the lagged BHP
-limit, a stopped and a shut and reopened well, also one of add_well and add_perforation. The box's static wellhead
-pressure is about 97.3 bar; a producer of 5000 kmol/day draws it to about 96.9 bar, an injector of 5000 kmol/day
-raises it to about 97.7 bar.
+limit, a stopped and a shut and reopened well, also one of add_well and add_perforation; EPM producers and injectors
+of add_well and add_perforation in the water box of test_physics.Model in steps of 86.4 s: a BHP limit and back, the
+rate as the engine's, a shut, reopened and stopped well, and the engine constraint off. The PipeWater box's static
+wellhead pressure is about 97.3 bar; a producer of 5000 kmol/day draws it to about 96.9 bar, an injector of 5000
+kmol/day raises it to about 97.7 bar.
 """
 
 from types import SimpleNamespace
@@ -14,10 +16,10 @@ import numpy as np
 import pytest
 
 from darts.engines import ms_well, well_control_iface
-from darts.models.dfm_well_controls import DFMWellControl, DFMWellController
+from darts.models.well_controls import WellController, WellControlSpec
 
 from .conftest import *
-from .test_physics import PipeWater, StaticPipe, fluxes, link, well_links
+from .test_physics import Model, PipeWater, StaticPipe, fluxes, link, well, well_links
 
 BHP, RATE = well_control_iface.BHP, well_control_iface.MOLAR_RATE
 DT = 10 / 86400  # [day]
@@ -26,27 +28,41 @@ DT = 10 / 86400  # [day]
 # --- the rules on a fake model ------------------------------------------------------------------------------------
 
 
-@pytest.fixture
-def ctl(monkeypatch):
-    """A started DFMWellController of one DFM well P on blocks 2 (wellhead), 3 and 4 beside cells 0 and 1, two
-    components and two variables per block (pressure first), with records on CV 1 (WI 0, the shallower) and CV 2 (WI
-    5): the controls it sets in .log (type, target, injector), darts.wells.set_connection_factors replaced by .cf and
-    its wellhead rate .q."""
+def fake_controller(monkeypatch, ms_type):
+    """A started WellController of one well P of ms_type on blocks 2 (wellhead), 3 and 4 beside cells 0 and 1, two
+    components and two variables per block (pressure first), with records on block 3 (CV 1 of a DFM well; WI 0, the
+    shallower) and block 4 (CV 2; WI 5) and no engine constraint: the controls it sets in .log (type, target,
+    injector), darts.wells.set_connection_factors replaced by .cf and its wellhead rate .q; a DFM well's pipe in
+    model.wells."""
     log, depth = [], np.array([1000.0, 990.0, 100.0, 990.0, 1000.0])
     record = lambda **kw: log.append((kw["control_type"], kw["target"], kw["is_inj"]))
     physics = SimpleNamespace(nc=2, n_vars=2, nph=2, set_well_controls=record)
     physics.engine = SimpleNamespace(X=np.zeros(10))
-    well = SimpleNamespace(name="P", ms_type=ms_well.MS_Type.DFM, control=None)
-    well.well_head_idx, well.num_segments = 2, 3
-    well.perforations = [(0, 1, 0.0, 0.0), (1, 0, 5.0, 0.0)]
-    res = SimpleNamespace(mesh=SimpleNamespace(depth=depth), wells=[well])
-    pipes = {"P": SimpleNamespace(reset_pipe_state=mock.Mock())}
-    c = DFMWellController(SimpleNamespace(physics=physics, reservoir=res, wells=pipes))
-    c.start()
+    none = SimpleNamespace(get_well_control_type=lambda: well_control_iface.NONE)
+    w = SimpleNamespace(name="P", ms_type=ms_type, control=None, constraint=none)
+    w.well_head_idx, w.well_body_idx, w.well_bottom_idx, w.num_segments = 2, 3, 4, 3
+    w.perforations = [(0, 1, 0.0, 0.0), (1, 0, 5.0, 0.0)]
+    res = SimpleNamespace(mesh=SimpleNamespace(depth=depth, n_blocks=5), wells=[w])
+    dfm = ms_type == ms_well.MS_Type.DFM
+    pipes = {"P": SimpleNamespace(reset_pipe_state=mock.Mock())} if dfm else {}
+    c = WellController(SimpleNamespace(physics=physics, reservoir=res, wells=pipes))
+    c.start(ms_type)
     c.log, c.cf, c.q = log, mock.Mock(), 0.0
-    monkeypatch.setattr("darts.models.dfm_well_controls.set_connection_factors", c.cf)
+    monkeypatch.setattr("darts.models.well_controls.set_connection_factors", c.cf)
     c.rate = lambda name: c.q
     return c
+
+
+@pytest.fixture
+def ctl(monkeypatch):
+    """fake_controller of a DFM well."""
+    return fake_controller(monkeypatch, ms_well.MS_Type.DFM)
+
+
+@pytest.fixture
+def epm(monkeypatch):
+    """fake_controller of an EPM well, its BHP at its head block (X[4])."""
+    return fake_controller(monkeypatch, ms_well.MS_Type.EPM)
 
 
 def attempt(ctl, thp, bhp, q, t):
@@ -64,13 +80,13 @@ def test_controller_rate_and_limits(ctl):
     opened, its WIs come back and its pipe is reset (the rules of the testbench's DFMProducers)."""
     w, pipe = ctl.model.reservoir.wells[0], ctl.model.wells["P"]
     ctl.model.physics.engine.X[4] = 50.0
-    ctl.set("P", DFMWellControl(status="shut"))
+    ctl.set("P", WellControlSpec(status="shut"))
     ctl.cf.assert_called_once_with(ctl.model, "P", scale=0.0)
     assert ctl.log == [(BHP, 50.0, False)] and ctl.mode == {"P": "shut"}  # held
     assert np.asarray(w.phases_vels).tolist() == [0.0] * 4
     assert np.asarray(w.phases_vels_ders).tolist() == [0.0] * 16
     limits = dict(rate=100.0, thp=15.0, bhp=200.0)
-    ctl.set("P", DFMWellControl(**limits))
+    ctl.set("P", WellControlSpec(**limits))
     ctl.cf.assert_called_with(ctl.model, "P", cf=[0.0, 5.0])
     pipe.reset_pipe_state.assert_called_once()
     assert (ctl.mode["P"], ctl.datum["P"]) == ("rate", 2)
@@ -81,13 +97,13 @@ def test_controller_rate_and_limits(ctl):
     assert attempt(ctl, 15.0, 245.0, -87.5, 1.0) == (False, [])
     # below the BHP limit: the THP up by its violation, for the next step
     assert attempt(ctl, 15.0, 190.0, -75.0, 2.0) == (False, [(BHP, 25.0, False)])
-    ctl.set("P", DFMWellControl(**limits))  # a new interval: on its limit
+    ctl.set("P", WellControlSpec(**limits))  # a new interval: on its limit
     assert (ctl.mode["P"], ctl.log[-1]) == ("limit", (BHP, 25.0, False))
     # its rate over the target: back onto it, once
     assert attempt(ctl, 25.0, 200.0, -110.0, 3.0) == (True, [(RATE, 100.0, False)])
     assert attempt(ctl, 30.0, 210.0, -110.0, 3.0) == (False, [])
     assert ctl.switched == {"P": 3.0}
-    ctl.set("P", DFMWellControl(status="shut"))
+    ctl.set("P", WellControlSpec(status="shut"))
     ctl.cf.assert_called_with(ctl.model, "P", scale=0.0)
     assert (ctl.mode["P"], ctl.log[-1]) == ("shut", (BHP, 30.0, False))
 
@@ -95,20 +111,20 @@ def test_controller_rate_and_limits(ctl):
 def test_controller_stop(ctl):
     """A stopped well: its records open and its wellhead closed, a mass rate of 0 with the rows of a producer (an
     injector too), without switching; an open control reopens its wellhead only."""
-    ctl.set("P", DFMWellControl(status="shut"))
-    ctl.set("P", DFMWellControl(status="stop", is_inj=True))
+    ctl.set("P", WellControlSpec(status="shut"))
+    ctl.set("P", WellControlSpec(status="stop", is_inj=True))
     assert (ctl.cf.call_count, ctl.mode["P"]) == (2, "stop")
     assert ctl.log[-1] == (well_control_iface.MASS_RATE, 0.0, False)
     ctl.model.wells["P"].reset_pipe_state.assert_called_once()
     assert attempt(ctl, 10.0, 20.0, 0.0, 0.0) == (False, [])  # below both limits
-    ctl.set("P", DFMWellControl(rate=100.0, thp=15.0))
+    ctl.set("P", WellControlSpec(rate=100.0, thp=15.0))
     assert (ctl.cf.call_count, ctl.mode["P"]) == (2, "rate")
 
 
 def test_controller_thp_control(ctl):
     """Without a rate target a producer flows on its THP from the start, which its BHP limit raises, and never goes
     onto a rate."""
-    ctl.set("P", DFMWellControl(thp=40.0, bhp=200.0))
+    ctl.set("P", WellControlSpec(thp=40.0, bhp=200.0))
     assert (ctl.mode["P"], ctl.log[-1]) == ("limit", (BHP, 40.0, False))
     assert attempt(ctl, 40.0, 250.0, -110.0, 0.0) == (False, [(BHP, 40.0, False)])
     assert attempt(ctl, 40.0, 190.0, -110.0, 1.0) == (False, [(BHP, 50.0, False)])
@@ -118,7 +134,7 @@ def test_controller_injector(ctl):
     """The mirror of a producer: an injector's limits are maxima, its rate is its injection: above its THP limit it
     goes onto it, its BHP limit lowers the THP, and an injection over its target takes it back onto its rate."""
     inj = dict(is_inj=True, inj_composition=[0.5])
-    ctl.set("P", DFMWellControl(rate=100.0, thp=300.0, bhp=350.0, **inj))
+    ctl.set("P", WellControlSpec(rate=100.0, thp=300.0, bhp=350.0, **inj))
     assert ctl.log[-1] == (RATE, 100.0, True)
     assert attempt(ctl, 290.0, 340.0, 100.0, 0.0) == (False, [])
     assert attempt(ctl, 310.0, 340.0, 100.0, 1.0) == (True, [(BHP, 300.0, True)])
@@ -134,16 +150,19 @@ def test_controller_datum(ctl, order, raised, datum):
     res = ctl.model.reservoir
     res.mesh.depth[raised] = 980.0  # the block of CV raised - 2 above the other
     res.wells[0].perforations = [(0, 1, 3.0, 0.0), (1, 0, 5.0, 0.0)][::order]
-    ctl.set("P", DFMWellControl(rate=1.0, bhp=1.0))
+    ctl.set("P", WellControlSpec(rate=1.0, bhp=1.0))
     assert ctl.datum["P"] == datum
 
 
 @pytest.mark.parametrize("phase", ["G", "L", None])
 @pytest.mark.parametrize("inj", [False, True])
-def test_rate_formula(inj, phase):
-    """rate(): the rate operators of rate_type at the state of CV 1 (producer) or the wellhead (injector) times the
-    phase velocities across interface 0 times the pipe area, of phase_name or summed over the phases; here operator i
-    is (i + 1) times the pressure, 20 bar at CV 1 and 10 at the wellhead, and G and L cross interface 0 at 1 and 3."""
+@pytest.mark.parametrize("dfm", [True, False])
+def test_rate_formula(dfm, inj, phase):
+    """rate(): the rate operators of rate_type at the state of segment 1 (producer) or the wellhead (injector) times
+    the flow into the wellhead, of phase_name or summed over the phases: for a DFM well the phase velocities across
+    interface 0 times the pipe area, for an EPM well the wellhead pressure minus that of segment 1 times the link's
+    transmissibility; here operator i is (i + 1) times the pressure, 20 bar at segment 1 and 10 at the wellhead, and
+    G and L cross interface 0 of the pipe at 1 and 3."""
 
     def evaluate(x, ops):
         for i in range(len(ops)):
@@ -152,18 +171,73 @@ def test_rate_formula(inj, phase):
     ph = SimpleNamespace(n_vars=3, nph=2, phases=["G", "L"], n_well_ctrl_itor_ops=12)
     ph.engine = SimpleNamespace(X=[10.0, 0.5, 1.0, 20.0, 0.5, 1.0])  # p, z, T
     ph.well_ctrl_itor = SimpleNamespace(evaluate=evaluate)
-    ph.well_ctrl_operators = SimpleNamespace(dfm_rate_ctrl_ops_offset=4)
-    w = SimpleNamespace(name="P", ms_type=ms_well.MS_Type.DFM, well_head_idx=0)
-    w.Xhistory_well_default, w.well_transmissibility = [], 0.5  # the pipe area
+    offsets = dict(epm_rate_ctrl_ops_offset=0, dfm_rate_ctrl_ops_offset=4)
+    ph.well_ctrl_operators = SimpleNamespace(**offsets)
+    kind = ms_well.MS_Type.DFM if dfm else ms_well.MS_Type.EPM
+    w = SimpleNamespace(name="P", ms_type=kind, well_head_idx=0, well_body_idx=1)
+    w.Xhistory_well_default, w.well_transmissibility = [], 0.5  # pipe area, link
     w.phases_vels = [1.0, 7.0, 3.0, 9.0]  # G, L (phase-major) across interfaces 0, 1
-    model = SimpleNamespace(physics=ph, reservoir=SimpleNamespace(wells=[w]))
+    res = SimpleNamespace(wells=[w], mesh=SimpleNamespace(n_blocks=2))
     kw = dict(rate_type=well_control_iface.MASS_RATE, phase_name=phase, is_inj=inj)
-    c = DFMWellController(model)
-    c.controls["P"] = DFMWellControl(rate=1.0, **kw)
-    q = {"G": 7 * 1.0, "L": 8 * 3.0, None: 7 * 1.0 + 8 * 3.0}[
-        phase
-    ]  # operators 6 (G), 7 (L) of MASS_RATE
+    c = WellController(SimpleNamespace(physics=ph, reservoir=res))
+    c.controls["P"] = WellControlSpec(rate=1.0, **kw)
+    if dfm:  # operators 6 (G), 7 (L) of MASS_RATE
+        q = {"G": 7 * 1.0, "L": 8 * 3.0, None: 7 * 1.0 + 8 * 3.0}[phase]
+    else:  # operators 2 (G), 3 (L), across 10 - 20 bar
+        q = {"G": 3, "L": 4, None: 7}[phase] * (10.0 - 20.0)
     assert c.rate("P") == 0.5 * (10.0 if inj else 20.0) * q
+
+
+def test_controller_epm(epm):
+    """An EPM well without a rate is on its BHP limit, the pressure of its head block, from the start, without reading
+    the state; under a rate target and the limit it stays on the limit, at the limit itself, goes back onto its rate
+    when that exceeds the target, once per timestep start, and onto its limit when its BHP falls below it, where it
+    stays; shut, its WIs are zeroed under a mass rate of 0 (it has no pipe to rest), opened, they come back; a THP or
+    a BHP segment raises."""
+    x, mass = epm.model.physics.engine.X, well_control_iface.MASS_RATE
+    epm.model.physics.engine.X = None  # before the engine is initialized
+    epm.set("P", WellControlSpec(bhp=200.0))
+    assert (epm.mode["P"], epm.datum["P"]) == ("limit", 0)
+    assert epm.log == [(BHP, 200.0, False)]
+    epm.model.physics.engine.X = x
+    epm.set("P", WellControlSpec(rate=100.0, bhp=200.0))
+    assert (epm.mode["P"], epm.log[-1]) == ("limit", (BHP, 200.0, False))
+    assert attempt(epm, 210.0, 0.0, -110.0, 0.0) == (True, [(RATE, 100.0, False)])
+    assert attempt(epm, 190.0, 0.0, -100.0, 0.0) == (False, [])  # switched at 0 already
+    assert attempt(epm, 190.0, 0.0, -100.0, 1.0) == (True, [(BHP, 200.0, False)])
+    assert attempt(epm, 200.0, 0.0, -90.0, 2.0) == (False, [(BHP, 200.0, False)])
+    epm.set("P", WellControlSpec(status="shut"))
+    epm.cf.assert_called_once_with(epm.model, "P", scale=0.0)
+    assert (epm.mode["P"], epm.log[-1]) == ("shut", (mass, 0.0, False))
+    epm.set("P", WellControlSpec(rate=100.0))
+    epm.cf.assert_called_with(epm.model, "P", cf=[0.0, 5.0])
+    assert (epm.mode["P"], epm.log[-1]) == ("rate", (RATE, 100.0, False))
+    for kw in dict(thp=1.0), dict(bhp=1.0, bhp_segment=1):
+        with pytest.raises(ValueError, match="takes no thp or bhp_segment"):
+            epm.set("P", WellControlSpec(**kw))
+
+
+def test_controller_starts_by_type(epm):
+    """The control of a well waits for the start of its type: DartsModel.init starts the EPM wells before the engine
+    initializes their blocks and the DFM wells at its end; after that, a control takes effect at once."""
+    d = SimpleNamespace(**vars(epm.model.reservoir.wells[0]))
+    d.name, d.ms_type = "D", ms_well.MS_Type.DFM
+    epm.model.reservoir.wells.append(d)
+    epm.set("D", WellControlSpec(rate=1.0))
+    assert ("D" in epm.controls, "D" in epm.mode, epm.log) == (True, False, [])
+    epm.start(ms_well.MS_Type.DFM)
+    epm.set("D", WellControlSpec(rate=2.0))
+    assert epm.mode["D"] == "rate"
+    assert epm.log == [(RATE, 1.0, False), (RATE, 2.0, False)]
+
+
+def test_controller_bhp_only_dfm(ctl):
+    """A DFM well with a BHP limit only is on it from the start, at the THP that holds it with the column of the
+    current state: here a THP of 40 and a BHP of 100 bar at CV 2, a THP of 140 for a BHP of 200."""
+    ctl.model.physics.engine.X[[4, 8]] = 40.0, 100.0
+    ctl.set("P", WellControlSpec(bhp=200.0))
+    assert (ctl.mode["P"], ctl.datum["P"]) == ("limit", 2)
+    assert ctl.log[-1] == (BHP, 140.0, False)
 
 
 def test_controller_errors(ctl):
@@ -174,31 +248,31 @@ def test_controller_errors(ctl):
     bad = dict(status="closed"), dict(), dict(rate=-1.0), dict(rate=1.0, rate_type=BHP)
     for kw in bad:
         with pytest.raises(ValueError):
-            DFMWellControl(**kw)
-    with pytest.raises(ValueError, match="no DFM well"):
-        ctl.set("Q", DFMWellControl(thp=1.0))
+            WellControlSpec(**kw)
+    with pytest.raises(ValueError, match="no well 'Q'"):
+        ctl.set("Q", WellControlSpec(thp=1.0))
     with pytest.raises(IndexError, match="segments 0 to 2"):
         ctl.pressure("P", 3)
-    ctl.set("P", DFMWellControl(rate=1.0))
+    ctl.set("P", WellControlSpec(rate=1.0))
     ctl.model.physics.phases = ["G", "L"]
     state = lambda: [dict(d) for d in (ctl.controls, ctl.mode, ctl.open_wi)] + ctl.log
     before = state()
     with pytest.raises(ValueError, match="no phase 'O'"):
-        ctl.set("P", DFMWellControl(rate=1.0, phase_name="O"))
+        ctl.set("P", WellControlSpec(rate=1.0, phase_name="O"))
     ctl.cf.side_effect = ValueError("refused")
     with pytest.raises(ValueError, match="refused"):
-        ctl.set("P", DFMWellControl(status="shut"))
+        ctl.set("P", WellControlSpec(status="shut"))
     assert state() == before
     ctl.cf.side_effect = None
     ctl.model.reservoir.wells[0].perforations = [(1, 0, 0.0, 0.0)]
-    ctl.set("P", DFMWellControl(status="shut"))
+    ctl.set("P", WellControlSpec(status="shut"))
     before, n = state(), ctl.cf.call_count
     with pytest.raises(ValueError, match="no record with a WI > 0"):
-        ctl.set("P", DFMWellControl(rate=1.0, bhp=1.0))
+        ctl.set("P", WellControlSpec(rate=1.0, bhp=1.0))
     with pytest.raises(IndexError, match="segments 0 to 2"):
-        ctl.set("P", DFMWellControl(rate=1.0, bhp=1.0, bhp_segment=3))
+        ctl.set("P", WellControlSpec(rate=1.0, bhp=1.0, bhp_segment=3))
     with pytest.raises(ValueError, match="not nc - 1 = 1 entries"):
-        ctl.set("P", DFMWellControl(rate=1.0, is_inj=True, inj_composition=[]))
+        ctl.set("P", WellControlSpec(rate=1.0, is_inj=True, inj_composition=[]))
     assert state() == before and ctl.mode["P"] == "shut" and ctl.cf.call_count == n
 
 
@@ -206,7 +280,7 @@ def test_controller_errors(ctl):
 
 
 class Controlled(StaticPipe):
-    """StaticPipe in steps of 10 s with the solver of PipeWater, its well 'D' under set_dfm_well_control(**control)
+    """StaticPipe in steps of 10 s with the solver of PipeWater, its well 'D' under set_well_control(**control)
     from init(); initialized, with output to folder and the engine's fluxes."""
 
     def __init__(self, folder, **control):
@@ -221,7 +295,7 @@ class Controlled(StaticPipe):
         PipeWater.set_solver(self)
 
     def set_well_controls(self):
-        self.set_dfm_well_control("D", **self.control)
+        self.set_well_control("D", **self.control)
 
     def steps(self, n):
         """n steps; returns the THP and the BHP at CV 1 after each, and the error of the pipe's mass balance (its
@@ -238,7 +312,7 @@ class Controlled(StaticPipe):
             self.run(DT, **QUIET)
             f = fluxes(self)
             net, out = net - DT * (f[perf].sum() + f[head]), out + DT * f[head]
-            p.append([self.dfm_controller.pressure("D", s) for s in (0, 1)])
+            p.append([self.well_controller.pressure("D", s) for s in (0, 1)])
         return np.array(p), mass(e.op_vals_arr) - start - net, out
 
 
@@ -261,14 +335,14 @@ def test_thp_limit_and_back(tmp_path):
     pipe's mass balance (1e-6 of the outflow) and a rate below the target. A target below what the well delivers on
     its limit takes it back onto its rate (1e-4) at the next converged state, again with a repeat."""
     m = Controlled(tmp_path, rate=5000.0, thp=97.0)
-    c, stats, tried = m.dfm_controller, m.nonlinear_solver.stats, attempts(m)
+    c, stats, tried = m.well_controller, m.nonlinear_solver.stats, attempts(m)
     p, error, out = m.steps(5)
     assert tried[:2] == [(0.0, DT, False, True), (0.0, DT, True, False)]
     assert (len(tried), c.mode["D"], stats.n_control_switches) == (6, "limit", 1)
     np.testing.assert_allclose(p[:, 0], 97.0, rtol=0, atol=1e-6)
     assert 0 < -c.rate("D") < 5000.0 and abs(error) <= 1e-6 * out
     t = m.physics.engine.t
-    m.set_dfm_well_control("D", rate=1000.0, thp=97.0)
+    m.set_well_control("D", rate=1000.0, thp=97.0)
     assert c.mode["D"] == "limit"
     p, *_ = m.steps(2)
     assert tried[6:8] == [(t, DT, False, True), (t, DT, True, False)]
@@ -285,7 +359,7 @@ def test_rate_is_engine_control_quantity(tmp_path, inj):
     m = Controlled(tmp_path, rate=200.0, **kw)
     m.steps(3)
     w, rhs = m.reservoir.wells[0], np.asarray(m.physics.engine.RHS)
-    q, head = m.dfm_controller.rate("D"), w.well_head_idx
+    q, head = m.well_controller.rate("D"), w.well_head_idx
     residual = rhs[head * m.physics.n_vars]  # of the wellhead's control equation
     assert q == pytest.approx((200.0 if inj else -200.0) + residual, rel=0, abs=1e-9)
     assert q == pytest.approx(-fluxes(m)[link(m, w.well_body_idx, head)], rel=1e-9)
@@ -298,7 +372,7 @@ def test_bhp_limit_lag(tmp_path):
     1e-3 bar of the limit."""
     m = Controlled(tmp_path, rate=5000.0, bhp=97.9)
     p, *_ = m.steps(5)
-    c, stats = m.dfm_controller, m.nonlinear_solver.stats
+    c, stats = m.well_controller, m.nonlinear_solver.stats
     assert (c.datum["D"], c.mode["D"], stats.n_control_switches) == (1, "limit", 1)
     target = p[:-1, 0] + 97.9 - p[:-1, 1]  # the THP for the next step
     np.testing.assert_allclose(p[2:, 0], target[1:], rtol=0, atol=1e-8)
@@ -312,11 +386,11 @@ def test_stop(tmp_path):
     m.steps(2)
     tran, w = np.asarray(m.reservoir.mesh.tran), m.reservoir.wells[0]
     before, wi = tran.copy(), list(w.perforations)
-    m.set_dfm_well_control("D", status="stop")
+    m.set_well_control("D", status="stop")
     m.steps(3)
     head = link(m, w.well_body_idx, w.well_head_idx)
-    assert m.dfm_controller.mode["D"] == "stop" and abs(fluxes(m)[head]) < 1e-3
-    assert abs(m.dfm_controller.rate("D")) < 1e-3 and list(w.perforations) == wi
+    assert m.well_controller.mode["D"] == "stop" and abs(fluxes(m)[head]) < 1e-3
+    assert abs(m.well_controller.rate("D")) < 1e-3 and list(w.perforations) == wi
     np.testing.assert_array_equal(tran, before)
 
 
@@ -326,7 +400,7 @@ def test_shut_and_reopen(tmp_path):
     written with and its pipe starts at rest (Pipe.reset_pipe_state), on its liquid rate; shut and reopened between
     runs, mesh.tran is bitwise that before it was shut."""
     m = Controlled(tmp_path, status="shut")
-    c, w, pipe = m.dfm_controller, m.reservoir.wells[0], m.wells["D"]
+    c, w, pipe = m.well_controller, m.reservoir.wells[0], m.wells["D"]
     tran, cf = np.asarray(m.reservoir.mesh.tran), m.geometry.connections["cf_open"]
     back = [link(m, q[1], w.well_body_idx + q[0]) for q in w.perforations]
     links = well_links(m, "D")[0] + back  # both directions
@@ -337,17 +411,17 @@ def test_shut_and_reopen(tmp_path):
         assert not tran[links].any() and not np.asarray(w.phases_vels).any()
         assert not np.asarray(w.phases_vels_ders).any() and evaluated.call_count == 0
         np.testing.assert_allclose(p[:, 0], p0, rtol=0, atol=1e-9)
-        m.set_dfm_well_control("D", rate=200.0, phase_name="L")
+        m.set_well_control("D", rate=200.0, phase_name="L")
         np.testing.assert_array_equal(tran[links], np.r_[cf, cf])
         reset.assert_called_once()
         m.steps(3)
         assert evaluated.call_count > 0
         assert c.rate("D") == pytest.approx(-200.0, rel=1e-4)
         before, n = tran.copy(), evaluated.call_count
-        m.set_dfm_well_control("D", status="shut")
+        m.set_well_control("D", status="shut")
         m.steps(2)
         assert evaluated.call_count == n and not tran[links].any()
-        m.set_dfm_well_control("D", rate=200.0)
+        m.set_well_control("D", rate=200.0)
         np.testing.assert_array_equal(tran, before)
 
 
@@ -380,7 +454,7 @@ def test_legacy_shut_and_reopen(tmp_path):
     its pipe rests and its wellhead keeps its pressure; opened on its rate with a BHP limit, the links and records
     take the WIs it was written with, its BHP is at CV 1 (its shallowest record) and it flows its rate (1e-4)."""
     m = Legacy(tmp_path, status="shut")
-    c, w = m.dfm_controller, m.reservoir.wells[0]
+    c, w = m.well_controller, m.reservoir.wells[0]
     tran = np.asarray(m.reservoir.mesh.tran)
     assert "D" not in getattr(m.reservoir, "trajectory_wells", {}) and len(m.wi) == 3
     back = [link(m, q[1], w.well_body_idx + q[0]) for q in w.perforations]
@@ -388,7 +462,7 @@ def test_legacy_shut_and_reopen(tmp_path):
     p, *_ = m.steps(2)
     assert not tran[links].any() and not np.asarray(w.phases_vels).any()
     np.testing.assert_allclose(p[:, 0], p0, rtol=0, atol=1e-9)
-    m.set_dfm_well_control("D", rate=200.0, bhp=50.0)
+    m.set_well_control("D", rate=200.0, bhp=50.0)
     np.testing.assert_array_equal(tran[links], np.r_[m.wi, m.wi])
     assert [q[2] for q in w.perforations] == m.wi and c.datum["D"] == 1
     m.steps(3)
@@ -401,11 +475,123 @@ def test_injector_thp_limit(tmp_path):
     rate (1e-4) below the limit."""
     inj = dict(is_inj=True, inj_composition=[], inj_temp=330.0, thp=97.6)
     m = Controlled(tmp_path, rate=5000.0, **inj)
-    c, stats = m.dfm_controller, m.nonlinear_solver.stats
+    c, stats = m.well_controller, m.nonlinear_solver.stats
     p, *_ = m.steps(3)
     np.testing.assert_allclose(p[:, 0], 97.6, rtol=0, atol=1e-6)
     assert c.mode["D"] == "limit" and 0 < c.rate("D") < 5000.0
-    m.set_dfm_well_control("D", rate=1000.0, **inj)
+    m.set_well_control("D", rate=1000.0, **inj)
     p, *_ = m.steps(2)
     assert (c.mode["D"], stats.n_control_switches) == ("rate", 2)
     assert np.all(p[:, 0] < 97.6) and c.rate("D") == pytest.approx(1000.0, rel=1e-4)
+
+
+# --- EPM wells of a water box -------------------------------------------------------------------------------------
+
+DT_EPM = 1e-3  # [day]
+
+
+class EPMBox(Model):
+    """test_physics.Model: water at 250 bar in a 5 x 5 x 2 box of 20 x 20 x 10 m cells, the EPM producer E of add_well
+    and add_perforation through the middle column (WI 10 per cell) under set_well_control(**control) from init(), in
+    steps of DT_EPM; with legacy, E and the corner well L on a rate of 2000 kmol/day with a BHP constraint of legacy
+    bar from physics.set_well_controls first; initialized, with output to folder and the engine's fluxes."""
+
+    def __init__(self, folder, legacy=None, **control):
+        self.control, self.legacy = control, legacy
+        res = struct(5, 5, 2, 20.0, 20.0, 10.0)
+        super().__init__(res, self.add_wells, folder, dt=DT_EPM)
+        self.physics.engine.enable_flux_output()
+
+    def add_wells(self, res):
+        wells = {"E": (3, 3)} | ({"L": (1, 1)} if self.legacy is not None else {})
+        for name, (i, j) in wells.items():
+            res.add_well(name)
+            for k in (1, 2):
+                res.add_perforation(name, (i, j, k), well_index=10.0, well_indexD=0)
+
+    def set_well_controls(self):
+        rate = dict(control_type=RATE, target=2000.0)
+        bhp = dict(control_type=BHP, target=self.legacy)
+        for w in self.reservoir.wells if self.legacy is not None else ():
+            for wctrl, kw in ((w.control, rate), (w.constraint, bhp)):
+                self.physics.set_well_controls(wctrl=wctrl, is_inj=False, **kw)
+        self.set_well_control("E", **self.control)
+
+    def steps(self, n):
+        """n steps; returns the BHP of E after each."""
+        p = []
+        for _ in range(n):
+            self.run(DT_EPM, **QUIET)
+            p.append(self.well_controller.pressure("E"))
+        return np.array(p)
+
+
+def test_epm_bhp_limit_and_back(tmp_path):
+    """An EPM producer whose rate target its BHP limit cannot deliver: at the converged state of the first step its BHP
+    is below the limit, so the step is repeated with the same dt on the limit, which then holds exactly (a BHP control
+    of its head block) with a rate below the target. A target below what it delivers on the limit takes it back onto
+    its rate (1e-9) at the next converged state, again with a repeat."""
+    m = EPMBox(tmp_path, rate=2000.0, bhp=249.0)
+    c, stats, tried = m.well_controller, m.nonlinear_solver.stats, attempts(m)
+    p = m.steps(3)
+    assert tried[:2] == [(0.0, DT_EPM, False, True), (0.0, DT_EPM, True, False)]
+    assert (len(tried), c.mode["E"], stats.n_control_switches) == (4, "limit", 1)
+    np.testing.assert_array_equal(p, 249.0)
+    assert 0 < -c.rate("E") < 2000.0
+    t = m.physics.engine.t
+    m.set_well_control("E", rate=400.0, bhp=249.0)
+    assert c.mode["E"] == "limit"
+    p = m.steps(2)
+    assert tried[4:6] == [(t, DT_EPM, False, True), (t, DT_EPM, True, False)]
+    assert (c.mode["E"], stats.n_control_switches) == ("rate", 2)
+    assert np.all(p > 249.0) and c.rate("E") == pytest.approx(-400.0, rel=1e-9)
+
+
+@pytest.mark.parametrize("inj", [False, True])
+def test_epm_rate_is_engine_control_quantity(tmp_path, inj):
+    """The controller's rate of an EPM producer and injector is the engine's: that of the head block's rate control
+    equation, its target plus its residual (1e-9 kmol/day), and minus the flux from the body block into the head block
+    (1e-9)."""
+    injector = dict(is_inj=True, inj_composition=[]) if inj else {}
+    m = EPMBox(tmp_path, rate=500.0, **injector)
+    m.steps(2)
+    w, rhs = well(m, "E"), np.asarray(m.physics.engine.RHS)
+    q, head = m.well_controller.rate("E"), w.well_head_idx
+    residual = rhs[head * m.physics.n_vars]  # of the head block's control equation
+    assert q == pytest.approx((500.0 if inj else -500.0) + residual, rel=0, abs=1e-9)
+    assert q == pytest.approx(-fluxes(m)[link(m, w.well_body_idx, head)], rel=1e-9)
+
+
+def test_epm_shut_reopen_and_stop(tmp_path):
+    """An EPM producer shut from init(): both directions of its perforations' links have WI 0 and its head link carries
+    no flow; opened on a rate, the links take their WIs back and it flows the rate (1e-9); stopped, its head link
+    carries no flow (1e-6 kmol/day) while its perforations keep their WIs."""
+    m = EPMBox(tmp_path, status="shut")
+    c, w, tran = m.well_controller, well(m, "E"), np.asarray(m.reservoir.mesh.tran)
+    back = [link(m, q[1], w.well_body_idx + q[0]) for q in w.perforations]
+    links = well_links(m, "E")[0] + back
+    head = link(m, w.well_body_idx, w.well_head_idx)
+    m.steps(2)
+    assert c.mode["E"] == "shut" and not tran[links].any() and fluxes(m)[head] == 0.0
+    m.set_well_control("E", rate=500.0)
+    np.testing.assert_array_equal(tran[links], 10.0)
+    m.steps(2)
+    assert c.rate("E") == pytest.approx(-500.0, rel=1e-9)
+    m.set_well_control("E", status="stop")
+    m.steps(2)
+    assert c.mode["E"] == "stop" and abs(fluxes(m)[head]) < 1e-6
+    np.testing.assert_array_equal(tran[links], 10.0)
+
+
+def test_epm_engine_constraint_off(tmp_path):
+    """The engine constraint of a well of set_well_control is off: E and L both get a rate of 2000 kmol/day and a BHP
+    constraint of 249.9 bar, which their BHPs fall below; the engine switches L onto that BHP, while E, the
+    controller's, stays on its rate (1e-9)."""
+    m = EPMBox(tmp_path, legacy=249.9, rate=2000.0)
+    e, legacy = well(m, "E"), well(m, "L")
+    assert e.constraint.get_well_control_type() == well_control_iface.NONE
+    p = m.steps(2)
+    assert np.all(p < 249.9)
+    assert m.well_controller.rate("E") == pytest.approx(-2000.0, rel=1e-9)
+    assert e.control.get_well_control_type() == RATE
+    assert legacy.control.get_well_control_type() == BHP

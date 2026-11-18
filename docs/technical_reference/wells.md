@@ -161,6 +161,44 @@ An example is given below with two perforations:
 ![image.png](images/wells/ms_epm_true_func.png)
 ![image.png](images/wells/ms_epm_true_diagram.png)
 
+(well-controls)=
+## Well controls
+
+`DartsModel.set_well_control(name, **control)` gives a well, EPM or DFM, a status, a rate target and pressure limits
+(the fields of `darts.models.well_controls.WellControlSpec`), which the model switches on converged states:
+
+```python
+m.set_well_control("P1", rate=1000.0, bhp=150.0)  # on its rate, a BHP minimum
+m.set_well_control("P2", bhp=150.0)  # on its BHP
+m.set_well_control("P3", rate=1000.0, thp=15.0, bhp=35.0)  # a DFM producer: THP and BHP minima
+m.set_well_control("P4", thp=28.0)  # a DFM producer on its THP
+m.set_well_control("I1", rate=500.0, bhp=300.0, is_inj=True, inj_composition=[0.0])  # a BHP maximum
+m.set_well_control("P5", status="stop")  # wellhead closed, perforations open (Eclipse STOP)
+m.set_well_control("P6", status="shut")  # perforations closed (Eclipse SHUT)
+```
+
+- A well takes its control at its wellhead block. That of an EPM well is its head block, whose pressure is the BHP; an
+  EPM well has no tubing and so no THP. That of a DFM well is segment 0, the top of its pipe, whose pressure is the
+  THP; the BHP is that at `bhp_segment`, by default the CV of the shallowest record with a WI > 0. The rate is the
+  engine's rate-control quantity into the wellhead block (from an EPM well's body block, across the interface below a
+  DFM well's segment 0), in the units of the rate operators of `rate_type` (default `MOLAR_RATE`) in
+  `physics.well_ctrl_operators`, of `phase_name` or total. Calls before `init()` take effect in it, for EPM wells
+  before the engine initializes their blocks from their controls, for DFM wells at its end; later ones at once.
+- On every converged state of a timestep, a well on its rate that violates limits goes onto the most restrictive of
+  their targets for the pressure of its control: an EPM well onto a BHP control at its BHP limit, a DFM well onto a
+  THP control at its THP limit or, for its BHP limit, the THP plus the BHP limit minus the BHP of that state, so that a
+  DFM well's BHP limit holds one converged state later. A well on a limit whose rate exceeds its target goes back onto
+  its rate; a well that stays on a limit takes the target of this state for the next timestep. A well switches at
+  most once per timestep start, and a switch fails the attempt, which is repeated with the same dt up to
+  `NonlinearSolverSpec.max_control_repeats` (2) times before the timestep is cut. Limits are minima of a producer and
+  maxima of an injector.
+- A shut well's records get WI 0 (`set_connection_factors()`): an EPM well flows nothing, a DFM pipe rests with zero
+  phase velocities. Opened, it gets back its WIs, and a DFM pipe starts at rest. `m.well_controller` holds the `mode`
+  ('shut', 'stop', 'rate' or 'limit') of each well and gives `pressure(name, segment)` and `rate(name)`.
+- The controller owns the controls of its wells and turns off their engine constraints. The other wells keep the
+  controls and constraints that the model sets with `physics.set_well_controls()` or `set_well_controls_idata()`; the
+  engine switches them to their constraints in every Newton assembly.
+
 (wells-trajectories)=
 ## Wells along arbitrary trajectories
 
@@ -285,37 +323,6 @@ def set_wells(self):
   from the node TVDs, beyond 90° on rising legs, which need a closure for all inclinations such as
   `drift_flux_model='tang_2019'` (the default `'shi_t2well'` raises). The TVD intervals of the initial conditions are
   absolute. `LinearDFMWellIPR` raises for a perforated node more than 1 mm off its cell's depth.
-
-(dfm-well-controls)=
-### DFM well controls
-
-The engine checks no constraints of DFM wells. `DFMPipeModel.set_dfm_well_control(name, **control)` gives a DFM well
-a status, a rate target and limits (the fields of `darts.models.dfm_well_controls.DFMWellControl`), which the model
-switches on converged states:
-
-```python
-m.set_dfm_well_control("P1", rate=1000.0, thp=15.0, bhp=35.0)  # on its rate, THP and BHP minima
-m.set_dfm_well_control("P2", thp=28.0)  # on its THP
-m.set_dfm_well_control("I1", rate=500.0, thp=250.0, is_inj=True, inj_composition=[0.0])  # THP maximum
-m.set_dfm_well_control("P3", status="stop")  # wellhead closed, records open (Eclipse STOP)
-m.set_dfm_well_control("P4", status="shut")  # records closed, pipe at rest (Eclipse SHUT)
-```
-
-- The THP is the pressure at the node of segment 0, the BHP that at `bhp_segment`, by default the CV of the shallowest
-  record with a WI > 0. The rate is the engine's rate-control quantity across the interface below segment 0, in the
-  units of the rate operators of `rate_type` (default `MOLAR_RATE`) in `physics.well_ctrl_operators`, of `phase_name`
-  or total. Calls before `init()` take effect at its end, later ones at once.
-- On every converged state of a timestep, a well on its rate that violates limits goes onto a THP control at the most
-  restrictive of their THP targets: the THP limit, and for the BHP limit the THP plus the BHP limit minus the BHP of
-  that state, so a BHP limit holds one converged state later; a well on a limit whose rate exceeds its target goes
-  back onto its rate; a well that stays on a limit takes the THP target of this state for the next timestep. A well
-  switches at most once per timestep start, and a switch fails the attempt, which is repeated with the same dt up to
-  `NonlinearSolverSpec.max_control_repeats` (2) times before the timestep is cut. Limits are minima of a producer and
-  maxima of an injector.
-- A shut well's records get WI 0 (`set_connection_factors()`) and its pipe rests with zero phase velocities;
-  opened, it gets back its WIs and its pipe starts at rest. `m.dfm_controller` holds the `mode` ('shut', 'stop',
-  'rate' or 'limit') of each well and gives `pressure(name, segment)` and `rate(name)`.
-- The controller owns the controls of its wells; the other DFM wells keep the controls the model sets.
 
 ### Thermal wells and closed loops
 

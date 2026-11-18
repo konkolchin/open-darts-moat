@@ -19,6 +19,7 @@ from darts.linear_solvers import (
     LinearSolver,
 )
 from darts.models.output import Output
+from darts.models.well_controls import WellController, WellControlSpec
 from darts.nonlinear_solvers import ChopSpec, NewtonSolver, Norm, OBLBoundsSpec
 from darts.print_build_info import print_build_info as package_pbi
 from darts.timestep_control import TimestepControl
@@ -163,6 +164,9 @@ class DartsModel:
         # yet at this point). Read/write directly,
         # e.g. self.ts_control.dt_first = ..., self.ts_control.runtime = ....
         self.ts_control = TimestepControl()
+
+        # Controls of the wells of set_well_control, switched on converged states
+        self.well_controller = WellController(self)
 
         # Stop recording "initialization" time
         self.timer.node["initialization"].stop()
@@ -313,6 +317,8 @@ class DartsModel:
         self.set_op_list()
         self.set_boundary_conditions()
         self.set_well_controls()
+        # EPM wells before engine.init(), which initializes their blocks from their controls
+        self.well_controller.start(ms_well.MS_Type.EPM)
 
         # Materialize the solvers (and default specs/ts_control if the model did
         # not configure them) before the engine is initialized.
@@ -346,6 +352,8 @@ class DartsModel:
             self.initialize_history_fields()
         self.ts_control.print()
         self.linear_solver._warn_if_direct_solver_oversized()
+        # DFM wells from the initial states of their pipes
+        self.well_controller.start(ms_well.MS_Type.DFM)
 
         init_timer.stop()
 
@@ -765,6 +773,26 @@ class DartsModel:
         """
         pass
 
+    def set_well_control(self, name: str, **control):
+        """
+        Control a well, EPM or DFM, by a status, a rate target and pressure limits,
+        which :attr:`well_controller` switches on converged states
+        (:class:`~darts.models.well_controls.WellController`), with the engine
+        constraint of the well off. Calls before or in :meth:`init` take effect in it
+        (for EPM wells before the engine is initialized, for DFM wells at its end), later
+        ones at once. A well on a limit stays there under an open control with a rate
+        target and limits. The other wells keep the controls and constraints that the
+        model sets (``physics.set_well_controls``, :meth:`set_well_controls_idata`).
+
+        :param name: Name of a well
+        :param control: Fields of
+            :class:`~darts.models.well_controls.WellControlSpec`, e.g.
+            ``rate=1000.0, bhp=150.0`` (a producer on its rate with a BHP limit),
+            ``bhp=150.0`` (on its BHP), ``rate=1000.0, thp=15.0, bhp=35.0`` (a DFM
+            producer with a THP limit too), ``status='stop'`` or ``status='shut'``
+        """
+        self.well_controller.set(name, WellControlSpec(**control))
+
     def set_op_list(self):
         """
         Function to define list of operator interpolators for accumulation-flux regions and wells.
@@ -1063,17 +1091,19 @@ class DartsModel:
     def switch_well_controls(self, t: float) -> bool:
         """
         Hook of the Newton solver on each converged state, before the engine accepts it:
-        switch well controls on that state and return whether a well switched, which
-        fails the attempt, so that the nonlinear solver repeats the timestep with the same
-        dt (``NonlinearSolverSpec.max_control_repeats``). The state is that of the last
+        switch the wells of :meth:`set_well_control` on that state
+        (:meth:`WellController.switch <darts.models.well_controls.WellController.switch>`)
+        and return whether a well switched, which fails the attempt, so that the
+        nonlinear solver repeats the timestep with the same dt
+        (``NonlinearSolverSpec.max_control_repeats``). The state is that of the last
         assembly: a Newton solver whose ``converged()`` restores another iterate must
-        assemble it again first. This model switches nothing (the engine switches EPM
-        wells to their constraints in every assembly); DFMPipeModel switches its DFM wells.
+        assemble it again first. The engine switches the other EPM wells to their
+        constraints in every assembly.
 
         :param t: Simulation time at the start of the timestep [day]
         :return: Whether a well switched
         """
-        return False
+        return self.well_controller.switch(t)
 
     def do_after_step(self):
         """
@@ -1250,7 +1280,10 @@ class DartsModel:
             for w in self.reservoir.wells:
                 self.idata.well_data.wells_next_control_idx[w.name] = 0
 
+        owned = self.well_controller.controls  # the wells of set_well_control
         for w in self.reservoir.wells:
+            if w.name in owned:
+                continue
             # find next well control in controls list for different timesteps
             wctrl = None
             start_idx = self.idata.well_data.wells_next_control_idx[w.name]
@@ -1343,7 +1376,7 @@ class DartsModel:
                 )
 
         # check
-        for w in self.reservoir.wells:
+        for w in (w for w in self.reservoir.wells if w.name not in owned):
             assert w.control.get_well_control_type() != well_control_iface.NONE, (
                 "well control is not initialized for the well " + w.name
             )

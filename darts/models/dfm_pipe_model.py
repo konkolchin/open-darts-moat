@@ -2,7 +2,6 @@ import numpy as np
 
 from darts.engines import ms_well, timer_node, value_vector
 from darts.models.darts_model import DartsModel
-from darts.models.dfm_well_controls import DFMWellControl, DFMWellController
 
 
 class DFMPipeModel(DartsModel):
@@ -31,12 +30,11 @@ class DFMPipeModel(DartsModel):
     :class:`~darts.pipes.viz.plot_live.DartsModelWithLivePlots` first among the base
     classes: ``class Model(DartsModelWithLivePlots, DFMPipeModel)``.
 
-    :meth:`set_dfm_well_control` gives a DFM well a status, a rate target and THP and BHP
-    limits, which :attr:`dfm_controller` switches on converged states.
+    :meth:`DartsModel.set_well_control` gives a DFM well, as an EPM well, a status, a
+    rate target and limits, which :attr:`DartsModel.well_controller` switches on
+    converged states: a THP limit at its wellhead and a BHP limit at a CV down the pipe.
 
     :ivar wells: Pipe of each DFM well, keyed by well name
-    :ivar dfm_controller: :class:`~darts.models.dfm_well_controls.DFMWellController` of
-        the wells of :meth:`set_dfm_well_control`, with their modes, pressures and rates
     """
 
     def __init__(self):
@@ -45,7 +43,6 @@ class DFMPipeModel(DartsModel):
         """
         super().__init__()
         self.wells = {}
-        self.dfm_controller = DFMWellController(self)
 
     def init(self, discr_type: str = "tpfa", platform: str = "cpu", *args, **kwargs):
         """
@@ -64,35 +61,6 @@ class DFMPipeModel(DartsModel):
         self.timer.node["simulation"].node["jacobian assembly"].node[
             "eval_dfm_vels_and_ders"
         ] = timer_node()
-        self.dfm_controller.start()
-
-    def set_dfm_well_control(self, name: str, **control):
-        """
-        Control a DFM well at its wellhead by a status, a rate target and THP and BHP
-        limits, which :attr:`dfm_controller` switches on converged states
-        (:class:`~darts.models.dfm_well_controls.DFMWellController`). Before
-        :meth:`init` the control takes effect at its end, after it at once. A well on a
-        limit stays there under an open control with a rate target and limits. The other
-        DFM wells keep the controls that the model sets.
-
-        :param name: Name of a DFM well
-        :param control: Fields of
-            :class:`~darts.models.dfm_well_controls.DFMWellControl`, e.g.
-            ``rate=1000.0, thp=15.0, bhp=35.0`` (a producer on its rate with a THP and a
-            BHP limit), ``thp=28.0`` (on its THP), ``status='stop'`` or ``status='shut'``
-        """
-        self.dfm_controller.set(name, DFMWellControl(**control))
-
-    def switch_well_controls(self, t: float) -> bool:
-        """
-        Switch the controls of the wells of :meth:`set_dfm_well_control` on the converged
-        state (:meth:`DFMWellController.switch
-        <darts.models.dfm_well_controls.DFMWellController.switch>`).
-
-        :param t: Simulation time at the start of the timestep [day]
-        :return: Whether a well switched
-        """
-        return self.dfm_controller.switch(t)
 
     def set_output(self, *args, **kwargs):
         """
@@ -151,7 +119,7 @@ class DFMPipeModel(DartsModel):
         dfm_timer = assembly_timer.node["eval_dfm_vels_and_ders"]
         assembly_timer.start()
         dfm_timer.start()
-        modes = self.dfm_controller.mode
+        modes = self.well_controller.mode
         try:
             for w in self.reservoir.wells:
                 if w.ms_type == ms_well.MS_Type.DFM and modes.get(w.name) != "shut":
@@ -183,7 +151,7 @@ class DFMPipeModel(DartsModel):
         if not self.has_dfm_well:
             return
 
-        modes = self.dfm_controller.mode
+        modes = self.well_controller.mode
         for w in self.reservoir.wells:
             if w.ms_type == ms_well.MS_Type.DFM and modes.get(w.name) != "shut":
                 self.wells[w.name].accept_pipe_state()
