@@ -483,12 +483,47 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::init_jacobian_structure_pme(csr_m
 	std::vector<index_t> &block_m = mesh->block_m;
 	std::vector<index_t> &block_p = mesh->block_p;
 
+#ifdef _OPENMP
+	// 'first touch' rows_ptr and diag_ind so each thread's row range is placed on
+	// its own NUMA node (matches engine_base::init_jacobian_structure)
+#pragma omp parallel
+	{
+		int id = omp_get_thread_num();
+		int nt = omp_get_num_threads();
+		index_t start = row_thread_starts[id];
+		index_t end = row_thread_starts[id + 1];
+
+		numa_set(rows_ptr, 0, start, end);
+		// rows_ptr has n_blocks+1 entries; last thread owns the extra tail entry
+		if (id == nt - 1)
+			rows_ptr[n_blocks] = 0;
+		numa_set(diag_ind, -1, start, end);
+	}
+#else
 	rows_ptr[0] = 0;
 	memset(diag_ind, -1, n_blocks * sizeof(index_t)); // t_long <-----> index_t
+#endif
+
+	// compute rows_ptr as a prefix sum over per-cell stencil sizes (writes into the
+	// already-placed pages, so NUMA placement from the first-touch pass is preserved)
+	for (index_t i = 0; i < n_blocks; i++)
+		rows_ptr[i + 1] = rows_ptr[i] + index_t(mesh->cell_stencil[i].size());
+
+#ifdef _OPENMP
+	// now rows_ptr is known: 'first touch' cols_ind per thread
+#pragma omp parallel
+	{
+		int id = omp_get_thread_num();
+		index_t start = rows_ptr[row_thread_starts[id]];
+		index_t end = rows_ptr[row_thread_starts[id + 1]];
+		numa_set(cols_ind, 0, start, end);
+	}
+#endif
+
+	// fill cols_ind and diag_ind (each row is independent, writes into placed pages)
 	for (index_t i = 0; i < n_blocks; i++)
 	{
 		const auto &cur = mesh->cell_stencil[i];
-		rows_ptr[i + 1] = rows_ptr[i] + cur.size();
 		std::copy_n(cur.data(), cur.size(), cols_ind + rows_ptr[i]);
 		diag_ind[i] = rows_ptr[i] + index_t(find(cur.begin(), cur.end(), i) - cur.begin());
 	}
@@ -570,20 +605,30 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
   memset(Jac, 0, rows[end] * N_VARS_SQ * sizeof(value_t));
 #endif //_OPENMP
 
-  fill_n(Jac, N_VARS * N_VARS * mesh->n_links, 0.0);
-  fill(RHS.begin(), RHS.end(), 0.0);
-  fill(darcy_fluxes.begin(), darcy_fluxes.end(), 0.0);
-  fill(structural_movement_fluxes.begin(), structural_movement_fluxes.end(), 0.0);
-  fill(fick_fluxes.begin(), fick_fluxes.end(), 0.0);
-  fill(hooke_forces.begin(), hooke_forces.end(), 0.0);
-  fill(biot_forces.begin(), biot_forces.end(), 0.0);
+  // connections are sorted by block_m, so every thread processes the contiguous
+  // connection range [conn_start, conn_end) that belongs to its rows [start, end).
+  // (Under OpenMP each thread must start its running conn_id at its own first
+  // connection; starting at 0 would make every thread but the first match no
+  // connections -> cells left without Hooke/Biot/flux coupling.)
+  const index_t conn_start = static_cast<index_t>(std::lower_bound(mesh->block_m.begin(), mesh->block_m.end(), start) - mesh->block_m.begin());
+  const index_t conn_end = static_cast<index_t>(std::lower_bound(mesh->block_m.begin(), mesh->block_m.end(), end) - mesh->block_m.begin());
+
+  // zero only the thread-owned ranges (the per-thread numa_set/memset above already
+  // cleared this thread's Jac rows); a full-array fill here would race with, and
+  // clobber, other threads' accumulation inside the same parallel region.
+  fill(RHS.begin() + start * N_VARS, RHS.begin() + end * N_VARS, 0.0);
+  fill(darcy_fluxes.begin() + conn_start, darcy_fluxes.begin() + conn_end, 0.0);
+  fill(structural_movement_fluxes.begin() + conn_start, structural_movement_fluxes.begin() + conn_end, 0.0);
+  fill(fick_fluxes.begin() + conn_start, fick_fluxes.begin() + conn_end, 0.0);
+  fill(hooke_forces.begin() + ND * conn_start, hooke_forces.begin() + ND * conn_end, 0.0);
+  fill(biot_forces.begin() + ND * conn_start, biot_forces.begin() + ND * conn_end, 0.0);
   if constexpr (THERMAL)
   {
-	fill(fourier_fluxes.begin(), fourier_fluxes.end(), 0.0);
-	fill(thermal_forces.begin(), thermal_forces.end(), 0.0);
+	fill(fourier_fluxes.begin() + conn_start, fourier_fluxes.begin() + conn_end, 0.0);
+	fill(thermal_forces.begin() + ND * conn_start, thermal_forces.begin() + ND * conn_end, 0.0);
   }
 
-  index_t j, upwd_jac_idx[NP], nebr_jac_idx, upwd_idx[NP], diag_idx, conn_id = 0, st_id = 0, conn_st_id = 0,
+  index_t j, upwd_jac_idx[NP], nebr_jac_idx, upwd_idx[NP], diag_idx, conn_id = conn_start, st_id = 0, conn_st_id = 0,
 	  csr_idx_start, csr_idx_end;
   index_t l_ind, r_ind, l_ind1, r_ind1, l_ind2, r_ind2, r_ind3, r_ind4, r_ind5, r_ind6, r_ind7;
   value_t *cur_bc, *cur_bc_prev, *ref_bc, biot_mult, biot_cur, comp_mult, phi, phi_n, *buf, *buf_prev, *n;
@@ -1361,8 +1406,12 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::eval_stresses_and_velocities()
   const index_t n_wells = n_blocks - n_res_blocks;
   constexpr uint8_t n_sym = (ND + 1) * ND / 2;
 
+  // cells are independent: iteration i writes only its own slices of
+  // total_stresses / effective_stresses / darcy_velocities
+#pragma omp parallel
+  {
   linalg::Vector3 t_face, n;
-  index_t counter, conn_id = 0, j, tmp, tmp1;
+  index_t counter, conn_id, j, tmp, tmp1;
   value_t p_grad_vals[ND], p_face;
   value_t cur_total_tractions[ND * mesh::MAX_CONNS_PER_ELEM_GMSH];
   value_t cur_effective_tractions[ND * mesh::MAX_CONNS_PER_ELEM_GMSH];
@@ -1370,8 +1419,12 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::eval_stresses_and_velocities()
   value_t Ndelta[ND][n_sym] = {0.0};
   value_t w[n_sym];
 
+#pragma omp for schedule(dynamic, 64)
   for (index_t i = 0; i < n_matrix; i++)
   {
+	// first connection of cell i (connections are sorted by block_m)
+	conn_id = static_cast<index_t>(std::lower_bound(mesh->block_m.begin(), mesh->block_m.end(), i) - mesh->block_m.begin());
+
 	// evaluate pressure gradient
 	const auto& p_grad = discr->p_grads[i];
 
@@ -1472,6 +1525,7 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::eval_stresses_and_velocities()
 	  }
 	}
   }
+  } // end of omp parallel
 
   return 0;
 }
@@ -1480,12 +1534,10 @@ template <uint8_t NC, uint8_t NP, bool THERMAL>
 int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_linear_system(value_t deltat)
 {
 	newton_update_coefficient = 1.0;
-	// switch constraints if needed
+	// Check well constraints.
+	// Update injector wellhead states only when the prescribed injection compositions change.
 	timer->node["jacobian assembly"].start();
-	for (ms_well *w : wells)
-	{
-		w->check_constraints(deltat, X);
-	}
+	this->check_constraints_and_update_wellhead_states(deltat);
 
 	// evaluate all operators and their derivatives
 	timer->node["jacobian assembly"].node["interpolation"].start();
@@ -1630,6 +1682,7 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::solve_linear_equation()
 	timer->node["linear solver solve"].start();
 	r_code = linear_solver->solve(&RHS[0], &dX[0]);
 	timer->node["linear solver solve"].stop();
+	r_code = check_linear_solution(r_code);
 
 	if (print_linear_system) //changed this to write jacobian to file!
 	{
@@ -1807,19 +1860,19 @@ std::vector<value_t> engine_super_elastic_cpu<NC, NP, THERMAL>::calc_newton_dev_
 	// mass normalization
 	for (int c = 0; c < NC; c++)
 	{
-		dev_by_balance[0] = std::max(dev_by_balance[0], sqrt(dev[P_VAR + c] / norm[P_VAR + c]));
+		dev_by_balance[0] = max_keep_nan(dev_by_balance[0], sqrt(dev[P_VAR + c] / safe_denominator(norm[P_VAR + c])));
 	}
 	dev_p_prev = dev_p;		dev_p = dev_by_balance[0];
 	// energy normalization
 	if (THERMAL)
 	{
-		dev_by_balance[2] = std::max(dev_by_balance[2], sqrt(dev[T_VAR] / norm[T_VAR]));
+		dev_by_balance[2] = max_keep_nan(dev_by_balance[2], sqrt(dev[T_VAR] / safe_denominator(norm[T_VAR])));
 		dev_e_prev = dev_e;		dev_e = dev_by_balance[2];
 	}
 	// momentum normalization
 	for (int c = 0; c < ND; c++)
 	{
-		dev_by_balance[1] = std::max(dev_by_balance[1], sqrt(dev[U_VAR + c] / norm[U_VAR + c]));
+		dev_by_balance[1] = max_keep_nan(dev_by_balance[1], sqrt(dev[U_VAR + c] / safe_denominator(norm[U_VAR + c])));
 	}
 	dev_u_prev = dev_u;		dev_u = dev_by_balance[1];
 	if (getenv("DBG_MOM")) {
@@ -1884,7 +1937,7 @@ double engine_super_elastic_cpu<NC, NP, THERMAL>::calc_well_residual_L2()
 
 	for (int v = 0; v < NE; v++)
 	{
-		residual = std::max(residual, sqrt(res[v] / norm[v]));
+		residual = max_keep_nan(residual, sqrt(res[v] / safe_denominator(norm[v])));
 	}
 
 	well_residual_prev_dt = well_residual_last_dt;

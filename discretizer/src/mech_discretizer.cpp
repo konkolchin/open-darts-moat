@@ -36,7 +36,7 @@ namespace
 }
 
 template <MechDiscretizerMode MODE>
-const uint8_t MechDiscretizer<MODE>::n_unknowns = N_UNKNOWNS.at(MODE);
+const uint8_t MechDiscretizer<MODE>::n_unknowns = (MODE == THERMOPOROELASTIC) ? (ND + 2) : (ND + 1);
 
 // this matrix W helps to translate elasticity operator to simpler form
 template <MechDiscretizerMode MODE>
@@ -189,6 +189,28 @@ void MechDiscretizer<MODE>::init()
 template <MechDiscretizerMode MODE>
 void MechDiscretizer<MODE>::reconstruct_displacement_gradients_per_cell(const THMBoundaryCondition& bc_thm_new)
 {
+  // allocate memory for arrays
+  u_grads.resize(mesh->n_cells, ApproximationType<MODE>(ND * ND, MAX_STENCIL));
+
+  bc_thm = bc_thm_new;
+
+  steady_clock::time_point t1, t2;
+  t1 = steady_clock::now();
+
+  const index_t n_matrix_cells = mesh->region_ranges.at(mesh::MATRIX).second;
+
+  // Cells are independent: iteration i writes only u_grads[i] and inner[i] (entries pre-created in init()),
+  // so the loop runs in parallel with thread-private scratch matrices.
+  ParallelError par_err;
+#pragma omp parallel
+  {
+  // thread-private copies of the pre-allocated working matrices
+  auto grad_A_u = pre_grad_A_u;
+  auto grad_R_u = pre_grad_R_u;
+  auto grad_rhs_u = pre_grad_rhs_u;
+  auto cur_rhs_work = pre_cur_rhs;
+  std::pair<bool, size_t> res1, res2;
+
   // Variables
   std::vector<index_t> st;		st.reserve(MAX_STENCIL);
   std::vector<index_t> admissible_connections(4, 0);
@@ -220,17 +242,12 @@ void MechDiscretizer<MODE>::reconstruct_displacement_gradients_per_cell(const TH
   index_t n_inner_faces;
   std::vector<bool> is_bound_face;	is_bound_face.reserve(mesh::MAX_CONNS_PER_ELEM);
 
-  // allocate memory for arrays
-  u_grads.resize(mesh->n_cells, ApproximationType<MODE>(ND * ND, MAX_STENCIL));
-
-  bc_thm = bc_thm_new;
-
-  steady_clock::time_point t1, t2;
-  t1 = steady_clock::now();
-
   // loop through the adjacency matrix (matrix cells)
-  for (index_t i = 0; i < mesh->region_ranges.at(mesh::MATRIX).second; i++)
+#pragma omp for schedule(dynamic, 32)
+  for (index_t i = 0; i < n_matrix_cells; i++)
   {
+	if (par_err.failed()) continue;
+
 	st.clear();
 
 	// Build the system from the continuity at the interfaces
@@ -251,9 +268,9 @@ void MechDiscretizer<MODE>::reconstruct_displacement_gradients_per_cell(const TH
 	  else if (conn.type != mesh::MAT_FRAC || FAULT_FACES_GRAD_RECONSTRUCTION) n_cur_faces++;
 	}
 
-	auto& A = pre_grad_A_u[n_cur_faces];
-	auto& rhs_mult = pre_grad_R_u[n_cur_faces];
-	auto& rest = pre_grad_rhs_u[n_cur_faces];
+	auto& A = grad_A_u[n_cur_faces];
+	auto& rhs_mult = grad_R_u[n_cur_faces];
+	auto& rest = grad_rhs_u[n_cur_faces];
 	A.values = 0.;
 	rest.values = 0.;
 	rhs_mult.values = 0.;
@@ -268,8 +285,8 @@ void MechDiscretizer<MODE>::reconstruct_displacement_gradients_per_cell(const TH
 	  {
 		auto& cur = inner[i][conn_id];
 
-		const index_t& cell_id1 = i;
-		const index_t& cell_id2 = mesh->adj_matrix_cols[loop_face_id];
+		const index_t cell_id1 = i;
+		const index_t cell_id2 = mesh->adj_matrix_cols[loop_face_id];
 		const auto& c1 = mesh->centroids[cell_id1];
 		const auto& c2 = mesh->centroids[cell_id2];
 
@@ -462,7 +479,7 @@ void MechDiscretizer<MODE>::reconstruct_displacement_gradients_per_cell(const TH
 		// in-plane, so the fault-normal gradient is undetermined and the U-U block turns indefinite.
 		const auto& info = fault_info[i].at(conn_id);
 		const index_t f = info.frac_id;
-		const index_t& cell_id1 = i;
+		const index_t cell_id1 = i;
 		const index_t m2 = info.m2;
 		const auto& c1 = mesh->centroids[cell_id1];
 		const auto& c2 = mesh->centroids[m2];
@@ -661,7 +678,7 @@ void MechDiscretizer<MODE>::reconstruct_displacement_gradients_per_cell(const TH
 	  }
 	}
 
-	auto& cur_rhs = pre_cur_rhs[n_cur_faces][st.size()]; // take a slice from the pre-allocated matrix with actual size we have
+	auto& cur_rhs = cur_rhs_work[n_cur_faces][st.size()]; // take a slice from the pre-allocated matrix with actual size we have
 	cur_rhs.values = rhs_mult(0, { (size_t)cur_rhs.M, (size_t)cur_rhs.N }, { (size_t)rhs_mult.N, 1 });
 
 	// Equilibrate the rows of boundary faces. Rows of interior faces (continuity of displacements and
@@ -714,9 +731,12 @@ void MechDiscretizer<MODE>::reconstruct_displacement_gradients_per_cell(const TH
 	}
 	catch (const std::exception&)
 	{
-	  throw "Matrix is not invertible";
+	  par_err.set("Matrix is not invertible");
+	  continue;
 	}
   }
+  } // end of omp parallel
+  par_err.rethrow();
 
   keep_same_stencil_gradients();
 
@@ -813,6 +833,11 @@ void MechDiscretizer<MODE>::reconstruct_fracture_gap_gradients()
 template <MechDiscretizerMode MODE>
 void MechDiscretizer<MODE>::keep_same_stencil_gradients()
 {
+  const index_t n_cells_to_process = mesh->region_ranges.at(mesh::FRACTURE).second;
+
+  // every iteration touches only p_grads[cell_id] / u_grads[cell_id]
+#pragma omp parallel
+  {
   index_t i, j;
   std::vector<index_t> new_stencil;
   new_stencil.reserve(MAX_STENCIL);
@@ -839,7 +864,8 @@ void MechDiscretizer<MODE>::keep_same_stencil_gradients()
 	grad.stencil = new_stencil;
   };
 
-  for (index_t cell_id = 0; cell_id < mesh->region_ranges.at(mesh::FRACTURE).second; cell_id++)
+#pragma omp for schedule(dynamic, 64)
+  for (index_t cell_id = 0; cell_id < n_cells_to_process; cell_id++)
   {
 	// fracture cells have no displacement gradients (gap is piecewise-constant, contact
 	// mechanics provides their momentum equations) - nothing to align
@@ -864,6 +890,7 @@ void MechDiscretizer<MODE>::keep_same_stencil_gradients()
 
 	assert(p_grad.stencil == u_grad.stencil);
   }
+  } // end of omp parallel
 }
 
 template <MechDiscretizerMode MODE>
@@ -920,30 +947,147 @@ void MechDiscretizer<MODE>::calc_interface_approximations()
 
   thermal_traction.reserve(mesh->adj_matrix.size() * ND * est_stencil);
 
-  value_t sign;
-  index_t cell_id1, cell_id2;
   steady_clock::time_point t1, t2;
   t1 = steady_clock::now();
 
-  flux_offset.push_back(0);
-  for (index_t i = 0; i < mesh->region_ranges.at(mesh::MATRIX).second; i++)
+  // enumerate connections to be processed, in output order
+  struct ConnTask { index_t cell_id1, cell_id2, conn_idx, face_id; };
+  std::vector<ConnTask> conn_tasks;
+  conn_tasks.reserve(mesh->adj_matrix.size());
+  const index_t n_matrix_cells = mesh->region_ranges.at(mesh::MATRIX).second;
+  for (index_t i = 0; i < n_matrix_cells; i++)
   {
-	cell_id1 = i;
-
 	// loop through connections of particular element
 	for (index_t j = mesh->adj_matrix_offset[i], conn_id = 0; j < mesh->adj_matrix_offset[i + 1]; j++, conn_id++)
 	{
 	  const auto& conn = mesh->conns[mesh->adj_matrix[j]];
-	  cell_id2 = mesh->adj_matrix_cols[j];
+	  if (conn.type == mesh::MAT_MAT || conn.type == mesh::MAT_BOUND || conn.type == mesh::MAT_FRAC || conn.type == mesh::FRAC_MAT)
+		conn_tasks.push_back({ i, mesh->adj_matrix_cols[j], mesh->adj_matrix[j], conn_id });
+	}
+  }
+
+  // approximations of different connections are independent: compute them in parallel
+  // (chunked to bound memory), then write them out serially in the original connection order
+  const index_t n_tasks = static_cast<index_t>(conn_tasks.size());
+  const index_t chunk_size = 4096;
+  std::vector<MechApproximation<MODE>> chunk_fluxes(static_cast<size_t>(std::min(chunk_size, std::max(n_tasks, index_t(1)))),
+													MechApproximation<MODE>(MAX_STENCIL));
+
+  // fault crossing (MAT_FRAC / FRAC_MAT seen from matrix cell cell_id1) emits two connections:
+  // (a) the across-fault traction connection with the gap (fracture cell) in its stencil and
+  // (b) the matrix->fault fluid flow connection with the Biot u*n term. It writes into the shared
+  // mech_fluxes scratch, so it is called only from the serial write-out loop.
+  auto emit_fault_crossing = [&](const mesh::Connection& conn, const index_t cell_id1, const index_t conn_id)
+  {
+	const value_t sign = (conn.elem_id1 == cell_id1) ? 1.0 : -1.0;
+
+	const auto& info = fault_info[cell_id1].at(conn_id);
+	const index_t f = info.frac_id;
+	const index_t m2 = info.m2;
+
+	// 1) across-fault traction connection (cell_id1 -> m2), both-sided average
+	ApproximationType<MODE> h1(ND, MAX_STENCIL), h2(ND, MAX_STENCIL);
+	LinearApproximation<Pvar> b1(ND, 1), b2(ND, 1);
+	calc_contact_traction_mech(cell_id1, conn_id, h1, b1);
+	calc_contact_traction_mech(m2, info.conn_id2, h2, b2);
+
+	auto& flux = mech_fluxes[0];
+	flux.hooke = merge(h1 * 0.5, h2, -0.5);
+	flux.biot_traction = b1;
+
+	std::vector<index_t> st_union;
+	merge_stencils(flux.hooke.stencil, flux.biot_traction.stencil, st_union);
+	expand_to_stencil(flux.hooke, st_union);
+	expand_to_stencil(flux.biot_traction, st_union);
+	// zero flow parts on the same stencil (flow goes through the matrix->fault connection)
+	flux.vol_strain = ApproximationType<MODE>(1, static_cast<index_t>(st_union.size()));
+	flux.vol_strain.stencil = st_union;
+	flux.flow.darcy = LinearApproximation<Pvar>(1, static_cast<index_t>(st_union.size()));
+	flux.flow.darcy.stencil = st_union;
+	flux.flow.fick = LinearApproximation<Pvar>(1, static_cast<index_t>(st_union.size()));
+	flux.flow.fick.stencil = st_union;
+
+	if constexpr (MODE == THERMOPOROELASTIC) {
+		// no heat flux / thermal traction on the traction connection (heat crosses via the
+		// matrix->fault flow connection); zeroed but sized on the same stencil
+		flux.flow.fourier = LinearApproximation<Tvar>(1, static_cast<index_t>(st_union.size()));
+		flux.flow.fourier.stencil = st_union;
+		flux.thermal_traction = LinearApproximation<Tvar>(ND, static_cast<index_t>(st_union.size()));
+		flux.thermal_traction.stencil = st_union;
+	}
+	flux.hooke.a.values *= conn.area;
+	flux.hooke.rhs.values *= conn.area;
+	flux.biot_traction.a.values *= conn.area;
+	flux.biot_traction.rhs.values *= conn.area;
+
+	cell_m.push_back(cell_id1);
+	cell_p.push_back(m2);
+	write_trans_mech(flux);
+	flux_offset.push_back(static_cast<index_t>(flux_stencil.size()));
+
+	// 2) matrix -> fault fluid flow connection (continuous pressure) with Biot u*n term
+	auto& flux2 = mech_fluxes[1];
+	flux2.flow = FlowHeatApproximation(MAX_STENCIL);
+	calc_matrix_matrix(conn, flux2.flow);
+	ApproximationType<MODE> vs(1, MAX_STENCIL);
+	calc_fault_vol_strain_mech(cell_id1, conn_id, vs);
+	flux2.vol_strain = vs;
+
+	std::vector<index_t> st_union2;
+	merge_stencils(flux2.flow.darcy.stencil, flux2.vol_strain.stencil, st_union2);
+	expand_to_stencil(flux2.flow.darcy, st_union2);
+	expand_to_stencil(flux2.flow.fick, st_union2);
+	expand_to_stencil(flux2.vol_strain, st_union2);
+	flux2.hooke = ApproximationType<MODE>(ND, static_cast<index_t>(st_union2.size()));
+	flux2.hooke.stencil = st_union2;
+	flux2.biot_traction = LinearApproximation<Pvar>(ND, static_cast<index_t>(st_union2.size()));
+	flux2.biot_traction.stencil = st_union2;
+	if constexpr (MODE == THERMOPOROELASTIC) {
+		// two-point conductive heat flux across the fault (matrix<->fault); constrains the fault
+		// temperature so its energy row is non-singular. Thermal traction (thermal stress) is zero.
+		flux2.flow.fourier = LinearApproximation<Tvar>(1, static_cast<index_t>(st_union2.size()));
+		flux2.flow.fourier.stencil = st_union2;
+		calc_fault_fourier_twopoint(conn, st_union2, flux2.flow.fourier);
+		flux2.flow.fourier.a.values *= sign * conn.area;
+		flux2.thermal_traction = LinearApproximation<Tvar>(ND, static_cast<index_t>(st_union2.size()));
+		flux2.thermal_traction.stencil = st_union2;
+	}
+
+	flux2.flow.darcy.a.values *= sign * conn.area;
+	flux2.flow.darcy.rhs.values *= sign * conn.area;
+	flux2.flow.fick.a.values *= sign * conn.area;
+	flux2.flow.fick.rhs.values *= sign * conn.area;
+	flux2.vol_strain.a.values *= conn.area;
+	flux2.vol_strain.rhs.values *= conn.area;
+
+	cell_m.push_back(cell_id1);
+	cell_p.push_back(f);
+	write_trans_mech(flux2);
+	flux_offset.push_back(static_cast<index_t>(flux_stencil.size()));
+  };
+
+  flux_offset.push_back(0);
+  for (index_t chunk_start = 0; chunk_start < n_tasks; chunk_start += chunk_size)
+  {
+	const index_t chunk_end = std::min(chunk_start + chunk_size, n_tasks);
+
+#pragma omp parallel for schedule(dynamic, 8)
+	for (index_t k = chunk_start; k < chunk_end; k++)
+	{
+	  const auto& task = conn_tasks[k];
+	  const auto& conn = mesh->conns[task.conn_idx];
+	  // fault crossings are assembled in the serial write-out below
+	  if (conn.type == mesh::MAT_FRAC || conn.type == mesh::FRAC_MAT) continue;
+
+	  auto& flux = chunk_fluxes[k - chunk_start];
 	  // the connection stores only one-side normal, so need to use a sign
 	  // the normal for the elem_id1 points outside the cell
-	  sign = (conn.elem_id1 == cell_id1) ? 1.0 : -1.0;
+	  const value_t sign = (conn.elem_id1 == task.cell_id1) ? 1.0 : -1.0;
 
 	  if (conn.type == mesh::MAT_MAT)
 	  {
 		// assemble approximations
-		auto& flux = mech_fluxes[0];
-		calc_matrix_matrix_mech(conn, flux, cell_id1, conn_id); //!
+		calc_matrix_matrix_mech(conn, flux, task.cell_id1, task.face_id); //!
 		calc_matrix_matrix(conn, flux.flow, with_thermal);
 
 		// multiply matrix by area
@@ -962,109 +1106,11 @@ void MechDiscretizer<MODE>::calc_interface_approximations()
 		flux.flow.fick.rhs.values *= sign * conn.area;
 		flux.flow.fourier.rhs.values *= sign * conn.area;
 		flux.thermal_traction.rhs.values *= conn.area;
-
-		cell_m.push_back(cell_id1);
-		cell_p.push_back(cell_id2);
-		write_trans_mech(flux);
-
-		// offset
-		flux_offset.push_back(static_cast<index_t>(flux_stencil.size()));
 	  }
-	  else if (conn.type == mesh::MAT_FRAC || conn.type == mesh::FRAC_MAT)
-	  {
-		// fault crossing: emit (a) the across-fault traction connection with the gap (fracture cell)
-		// in its stencil and (b) the matrix->fault fluid flow connection with the Biot u*n term
-		{
-		  const auto& info = fault_info[cell_id1].at(conn_id);
-		  const index_t f = info.frac_id;
-		  const index_t m2 = info.m2;
-
-		  // 1) across-fault traction connection (cell_id1 -> m2), both-sided average
-		  ApproximationType<MODE> h1(ND, MAX_STENCIL), h2(ND, MAX_STENCIL);
-		  LinearApproximation<Pvar> b1(ND, 1), b2(ND, 1);
-		  calc_contact_traction_mech(cell_id1, conn_id, h1, b1);
-		  calc_contact_traction_mech(m2, info.conn_id2, h2, b2);
-
-		  auto& flux = mech_fluxes[0];
-		  flux.hooke = merge(h1 * 0.5, h2, -0.5);
-		  flux.biot_traction = b1;
-
-		  std::vector<index_t> st_union;
-		  merge_stencils(flux.hooke.stencil, flux.biot_traction.stencil, st_union);
-		  expand_to_stencil(flux.hooke, st_union);
-		  expand_to_stencil(flux.biot_traction, st_union);
-		  // zero flow parts on the same stencil (flow goes through the matrix->fault connection)
-		  flux.vol_strain = ApproximationType<MODE>(1, static_cast<index_t>(st_union.size()));
-		  flux.vol_strain.stencil = st_union;
-		  flux.flow.darcy = LinearApproximation<Pvar>(1, static_cast<index_t>(st_union.size()));
-		  flux.flow.darcy.stencil = st_union;
-		  flux.flow.fick = LinearApproximation<Pvar>(1, static_cast<index_t>(st_union.size()));
-		  flux.flow.fick.stencil = st_union;
-
-		  if constexpr (MODE == THERMOPOROELASTIC) {
-			// no heat flux / thermal traction on the traction connection (heat crosses via the
-			// matrix->fault flow connection); zeroed but sized on the same stencil
-			flux.flow.fourier = LinearApproximation<Tvar>(1, static_cast<index_t>(st_union.size()));
-			flux.flow.fourier.stencil = st_union;
-			flux.thermal_traction = LinearApproximation<Tvar>(ND, static_cast<index_t>(st_union.size()));
-			flux.thermal_traction.stencil = st_union;
-		  }
-		  flux.hooke.a.values *= conn.area;
-		  flux.hooke.rhs.values *= conn.area;
-		  flux.biot_traction.a.values *= conn.area;
-		  flux.biot_traction.rhs.values *= conn.area;
-
-		  cell_m.push_back(cell_id1);
-		  cell_p.push_back(m2);
-		  write_trans_mech(flux);
-		  flux_offset.push_back(static_cast<index_t>(flux_stencil.size()));
-
-		  // 2) matrix -> fault fluid flow connection (continuous pressure) with Biot u*n term
-		  auto& flux2 = mech_fluxes[1];
-		  flux2.flow = FlowHeatApproximation(MAX_STENCIL);
-		  calc_matrix_matrix(conn, flux2.flow);
-		  ApproximationType<MODE> vs(1, MAX_STENCIL);
-		  calc_fault_vol_strain_mech(cell_id1, conn_id, vs);
-		  flux2.vol_strain = vs;
-
-		  std::vector<index_t> st_union2;
-		  merge_stencils(flux2.flow.darcy.stencil, flux2.vol_strain.stencil, st_union2);
-		  expand_to_stencil(flux2.flow.darcy, st_union2);
-		  expand_to_stencil(flux2.flow.fick, st_union2);
-		  expand_to_stencil(flux2.vol_strain, st_union2);
-		  flux2.hooke = ApproximationType<MODE>(ND, static_cast<index_t>(st_union2.size()));
-		  flux2.hooke.stencil = st_union2;
-		  flux2.biot_traction = LinearApproximation<Pvar>(ND, static_cast<index_t>(st_union2.size()));
-		  flux2.biot_traction.stencil = st_union2;
-		  if constexpr (MODE == THERMOPOROELASTIC) {
-			// two-point conductive heat flux across the fault (matrix<->fault); constrains the fault
-			// temperature so its energy row is non-singular. Thermal traction (thermal stress) is zero.
-			flux2.flow.fourier = LinearApproximation<Tvar>(1, static_cast<index_t>(st_union2.size()));
-			flux2.flow.fourier.stencil = st_union2;
-			calc_fault_fourier_twopoint(conn, st_union2, flux2.flow.fourier);
-			flux2.flow.fourier.a.values *= sign * conn.area;
-			flux2.thermal_traction = LinearApproximation<Tvar>(ND, static_cast<index_t>(st_union2.size()));
-			flux2.thermal_traction.stencil = st_union2;
-		  }
-
-		  flux2.flow.darcy.a.values *= sign * conn.area;
-		  flux2.flow.darcy.rhs.values *= sign * conn.area;
-		  flux2.flow.fick.a.values *= sign * conn.area;
-		  flux2.flow.fick.rhs.values *= sign * conn.area;
-		  flux2.vol_strain.a.values *= conn.area;
-		  flux2.vol_strain.rhs.values *= conn.area;
-
-		  cell_m.push_back(cell_id1);
-		  cell_p.push_back(f);
-		  write_trans_mech(flux2);
-		  flux_offset.push_back(static_cast<index_t>(flux_stencil.size()));
-		}
-	  }
-	  else if (conn.type == mesh::MAT_BOUND)
+	  else // mesh::MAT_BOUND
 	  {
 		// assemble approximations
-		auto& flux = mech_fluxes[0];
-		calc_matrix_boundary_mech(conn, flux, conn_id);
+		calc_matrix_boundary_mech(conn, flux, task.face_id);
 		calc_matrix_boundary(conn, flux.flow, with_thermal);
 
 		// multiply matrix by area
@@ -1083,14 +1129,26 @@ void MechDiscretizer<MODE>::calc_interface_approximations()
 		flux.flow.fick.rhs.values *= conn.area;
 		flux.flow.fourier.rhs.values *= conn.area;
 		flux.thermal_traction.rhs.values *= conn.area;
-
-		cell_m.push_back(cell_id1);
-		cell_p.push_back(cell_id2);
-		write_trans_mech(flux);
-
-		// offset
-		flux_offset.push_back(static_cast<index_t>(flux_stencil.size()));
 	  }
+	}
+
+	// serial write-out keeps the output arrays identical to the sequential version
+	for (index_t k = chunk_start; k < chunk_end; k++)
+	{
+	  const auto& task = conn_tasks[k];
+	  const auto& conn = mesh->conns[task.conn_idx];
+	  if (conn.type == mesh::MAT_FRAC || conn.type == mesh::FRAC_MAT)
+	  {
+		emit_fault_crossing(conn, task.cell_id1, task.face_id);
+		continue;
+	  }
+
+	  cell_m.push_back(conn_tasks[k].cell_id1);
+	  cell_p.push_back(conn_tasks[k].cell_id2);
+	  write_trans_mech(chunk_fluxes[k - chunk_start]);
+
+	  // offset
+	  flux_offset.push_back(static_cast<index_t>(flux_stencil.size()));
 	}
   }
 
@@ -1099,6 +1157,8 @@ void MechDiscretizer<MODE>::calc_interface_approximations()
   // from the last two connections of each fracture cell
   {
 	const auto& frac_range = mesh->region_ranges.at(mesh::FRACTURE);
+	value_t sign;
+	index_t cell_id1, cell_id2;
 	for (index_t i = frac_range.first; i < frac_range.second; i++)
 	{
 	  cell_id1 = i;
@@ -1872,6 +1932,38 @@ void MechDiscretizer<MODE>::calc_matrix_boundary_mech(const mesh::Connection& co
 template <MechDiscretizerMode MODE>
 void MechDiscretizer<MODE>::calc_cell_centered_stress_velocity_approximations()
 {
+  const index_t n_matrix_cells = mesh->region_ranges.at(mesh::MATRIX).second;
+
+  // count contributing connections per cell and compute per-cell output offsets
+  std::vector<index_t> face_counts(n_matrix_cells);
+  std::vector<size_t> stress_offsets(n_matrix_cells + 1, 0), vel_offsets(n_matrix_cells + 1, 0);
+  for (index_t i = 0; i < n_matrix_cells; i++)
+  {
+	index_t n_faces = 0;
+	for (index_t loop_face_id = mesh->adj_matrix_offset[i]; loop_face_id < mesh->adj_matrix_offset[i + 1]; loop_face_id++)
+	{
+	  const auto& conn = mesh->conns[mesh->adj_matrix[loop_face_id]];
+	  if (conn.type != mesh::MAT_FRAC) { n_faces++; }
+	}
+	face_counts[i] = n_faces;
+	stress_offsets[i + 1] = stress_offsets[i] + static_cast<size_t>(SUM_N(ND)) * ND * n_faces;
+	vel_offsets[i + 1] = vel_offsets[i] + static_cast<size_t>(ND) * n_faces;
+  }
+  const size_t stress_base = stress_approx.size();
+  const size_t vel_base = velocity_approx.size();
+  stress_approx.resize(stress_base + stress_offsets[n_matrix_cells]);
+  velocity_approx.resize(vel_base + vel_offsets[n_matrix_cells]);
+
+  // cells are independent: each iteration writes its own slice of stress_approx / velocity_approx
+#pragma omp parallel
+  {
+  // thread-private copies of the pre-allocated working matrices
+  auto N_work = pre_N;
+  auto Nflux_work = pre_Nflux;
+  auto R_work = pre_R;
+  auto stress_approx_work = pre_stress_approx;
+  auto vel_approx_work = pre_vel_approx;
+
   index_t loop_face_id, face_id, n_faces;
   Matrix Ndelta(ND, SUM_N(ND)), Rdelta(ND, SUM_N(ND));
   Matrix sq_mat_flux(ND, ND), sq_mat_stress(SUM_N(ND), SUM_N(ND));
@@ -1879,22 +1971,17 @@ void MechDiscretizer<MODE>::calc_cell_centered_stress_velocity_approximations()
   bool res;
 
   // loop through the adjacency matrix (matrix cells)
-  for (index_t i = 0; i < mesh->region_ranges.at(mesh::MATRIX).second; i++)
+#pragma omp for schedule(dynamic, 32)
+  for (index_t i = 0; i < n_matrix_cells; i++)
   {
-	// count contributing connections
-	n_faces = 0;
-	for (loop_face_id = mesh->adj_matrix_offset[i]; loop_face_id < mesh->adj_matrix_offset[i + 1]; loop_face_id++)
-	{
-	  const auto& conn = mesh->conns[mesh->adj_matrix[loop_face_id]];
-	  if (conn.type != mesh::MAT_FRAC) { n_faces++; }
-	}
+	n_faces = face_counts[i];
 
 	// choose suitable working matrices
-	auto& N = pre_N[n_faces];
-	auto& Nflux = pre_Nflux[n_faces];
-	auto& R = pre_R[n_faces];
-	auto& st_approx = pre_stress_approx[n_faces];
-	auto& vel_approx = pre_vel_approx[n_faces];
+	auto& N = N_work[n_faces];
+	auto& Nflux = Nflux_work[n_faces];
+	auto& R = R_work[n_faces];
+	auto& st_approx = stress_approx_work[n_faces];
+	auto& vel_approx = vel_approx_work[n_faces];
 
 	// assemble matrices for approximation
 	for (loop_face_id = mesh->adj_matrix_offset[i], face_id = 0; loop_face_id < mesh->adj_matrix_offset[i + 1]; loop_face_id++)
@@ -1929,16 +2016,22 @@ void MechDiscretizer<MODE>::calc_cell_centered_stress_velocity_approximations()
 	res = sq_mat_stress.inv();
 	if (!res) { std::cout << "Inversion failed!\n";	exit(-1); };
 	st_approx.values = (sq_mat_stress * R.transpose()).values;
-	stress_approx.insert(std::end(stress_approx), std::begin(st_approx.values), std::end(st_approx.values));
+	std::copy(std::begin(st_approx.values), std::end(st_approx.values),
+			  stress_approx.begin() + stress_base + stress_offsets[i]);
 	// fluid flux reconstruction
 	sq_mat_flux = Nflux.transpose() * Nflux;
 	res = sq_mat_flux.inv();
 	if (!res) { std::cout << "Inversion failed!\n";	exit(-1); };
 	vel_approx.values = (sq_mat_flux * Nflux.transpose()).values;
-	velocity_approx.insert(std::end(velocity_approx), std::begin(vel_approx.values), std::end(vel_approx.values));
+	std::copy(std::begin(vel_approx.values), std::end(vel_approx.values),
+			  velocity_approx.begin() + vel_base + vel_offsets[i]);
   }
+  } // end of omp parallel
 }
 
 
+namespace dis
+{
 template class MechDiscretizer<POROELASTIC>;
 template class MechDiscretizer<THERMOPOROELASTIC>;
+}

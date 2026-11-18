@@ -1,4 +1,6 @@
-from typing import Any
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -9,6 +11,12 @@ from darts.physics.properties.hysteresis import (
     HistoryAwareCapPressure,
     HistoryAwareRelPerm,
 )
+
+if TYPE_CHECKING:
+    # Only for static analysis/type hints: darts.physics.base.physics imports (via
+    # operator_evaluator.py) this module, so importing it here for real would be
+    # circular. Methods that need PhysicsBase at runtime import it locally instead.
+    from darts.physics.base.physics import PhysicsBase
 
 
 class PropertyBatch:
@@ -28,7 +36,7 @@ class PropertyBatch:
     - ``rock_compr`` (n,): ``rock_compr_ev.evaluate(p)``, the rock compaction factor the reservoir operators apply
     """
 
-    def __init__(self, n_points: int, container: "PropertyContainer"):
+    def __init__(self, n_points: int, container: PropertyContainer):
         """
         Zero arrays (``evaluated`` True, ``rock_compr`` 1, ``temperature`` the container's constant temperature).
 
@@ -134,8 +142,9 @@ class PropertyContainer:
             self.thermal = True
             self.temperature = None
 
-        # In case of PH-formulation, PT flashes are required for calculating initial distribution (Initialize class)
-        self.evaluate_PT_bool = False  # set to True when PH-formulation but PT-flash needs to be calculated (Initialize)
+        # Flash and results of the most recent run_flash() call, generic over flash type
+        self.flash_ev: Flash = 0
+        self.flash_results = None
 
         # Allocate (empty) evaluators for functions
         self.density_ev = {}
@@ -154,7 +163,6 @@ class PropertyContainer:
         }
         self.kinetic_rate_ev = {}
         self.energy_source_ev = {}
-        self.flash_ev: Flash = 0
         self.permporo_mult_ev = ConstFunc(1.0)
 
         # passing arguments
@@ -187,10 +195,55 @@ class PropertyContainer:
 
         self.output_props = {"sat0": lambda: self.sat[0]}
 
-    def check_properties(self):
+    def check_properties(self, state_spec: PhysicsBase.StateSpecification = None):
         """
         Check consistency of input properties
+        - Normalize flash_ev into a dict keyed by PhysicsBase.StateSpecification:
+            ``{self.state_spec: <flash>}`` for a P/PT-formulation;
+            ``{PT: <PT-flash>, self.state_spec: <PH/PS-flash>}`` for a PH/PS one
+
+        All subclasses using this check follow the same dictionary convention,
+        including those overriding evaluate() or run_flash(). Custom flash
+        implementations select the evaluator using the requested state key.
+
+        :param state_spec: Physics state specification (P, PT, PH, PS). Default None is treated as PT.
+        :type state_spec: PhysicsBase.StateSpecification, optional
         """
+        from darts.physics.base.physics import PhysicsBase
+
+        self.state_spec = (
+            state_spec if state_spec is not None else PhysicsBase.StateSpecification.PT
+        )
+
+        if self.state_spec <= PhysicsBase.StateSpecification.PT:
+            # P/PT-formulation: flash_ev = {state_spec: Flash}
+            if not isinstance(self.flash_ev, dict):
+                assert self.flash_ev is not None and not isinstance(
+                    self.flash_ev, list | tuple | np.ndarray
+                ), (
+                    "flash_ev must be a single flash object (or a dict keyed by "
+                    "PhysicsBase.StateSpecification), not "
+                    f"{type(self.flash_ev).__name__}"
+                )
+                self.flash_ev = {self.state_spec: self.flash_ev}
+            required_keys = (self.state_spec,)
+        else:
+            # PH/PS-formulation: flash_ev = {PT: PT-flash, state_spec: PX-flash}
+            assert isinstance(self.flash_ev, dict), (
+                f"For a {self.state_spec.name} state specification, flash_ev "
+                "must be a dict with two entries: "
+                "{PhysicsBase.StateSpecification.PT: <PT-flash>, "
+                f"PhysicsBase.StateSpecification.{self.state_spec.name}: "
+                f"<{self.state_spec.name}-flash>}}"
+            )
+            required_keys = (PhysicsBase.StateSpecification.PT, self.state_spec)
+
+        for key in required_keys:
+            assert self.flash_ev.get(key), (
+                f"flash_ev is missing the {key.name}-flash entry "
+                f"(PhysicsBase.StateSpecification.{key.name})"
+            )
+
         # Check that all phases have a density and enthalpy/conductivity evaluator in case of thermal
         # and all mobile phases have a viscosity/diffusion/relperm evaluator
         acc_evs = {"density": self.density_ev} | (
@@ -324,8 +377,13 @@ class PropertyContainer:
             a[:] = 0
         for j in range(self.np_fl):
             self.x[j][:] = 0
+            self.x_mass[j][:] = 0
 
-    def compute_saturation(self, state_pt=None, evaluate_PT_from_PHflash: bool = False):
+    def compute_saturation(
+        self,
+        state_pt=None,
+        state_spec: PhysicsBase.StateSpecification = None,
+    ):
         """
         Compute phase saturations from molar phase fractions and phase densities.
 
@@ -338,17 +396,22 @@ class PropertyContainer:
           PT-state and computes phase densities before computing saturations.
 
         :param state_pt: State (pressure, [temperature], compositions) to flash; if
-                          ``None``, uses the already-computed ``self.ph``/``self.dens_m``
-        :param evaluate_PT_from_PHflash: Passed to :meth:`run_flash` when ``state_pt`` is
-                                          given, to evaluate PT-state from a PH-flash object
+                          ``None``, uses the already-computed ``self.ph``/``self.dens_m``.
+                          Its trailing scalar (when thermal) must already be a literal
+                          temperature, not enthalpy/entropy -- see ``state_spec`` below.
+        :param state_spec: Forwarded to :meth:`run_flash` when ``state_pt`` is given.
+                            Leave ``None`` for a P/PT container (resolves its own
+                            ``self.state_spec``, already a PT-flash). Pass
+                            ``PhysicsBase.StateSpecification.PT`` for a PH/PS container,
+                            to force the PT-flash entry instead of its native PH/PS one
+                            since ``state_pt`` carries a literal temperature.
+        :type state_spec: PhysicsBase.StateSpecification, optional
         :returns: Saturation of the first phase, ``self.sat[0]``
         """
         if state_pt is not None:
             pressure, temperature, zc = self.get_state(state_pt)
             self.clean_arrays()
-            self.ph = self.run_flash(
-                pressure, temperature, zc, evaluate_PT=evaluate_PT_from_PHflash
-            )
+            self.ph = self.run_flash(pressure, temperature, zc, state_spec)
 
             for j in self.ph:
                 M = np.sum(self.Mw * self.x[j][:])
@@ -367,50 +430,65 @@ class PropertyContainer:
 
     def compute_total_enthalpy(self, state_pt):
         # Evaluate flash at PT
+        from darts.physics.base.physics import PhysicsBase
+
         pressure, temperature, zc = self.get_state(state_pt)
-        flash_type = getattr(self.flash_ev, "flash_type", 0)
-        flash_type_value = getattr(flash_type, "value", flash_type)
         ph = self.run_flash(
-            pressure,
-            temperature,
-            zc,
-            evaluate_PT=self.evaluate_PT_bool or flash_type_value > 0,
+            pressure, temperature, zc, PhysicsBase.StateSpecification.PT
         )
 
         # Compute molar enthalpy of multiphase mixture
         enthalpy = 0.0
         for j in ph:
-            self.enthalpy_ev[self.phases_name[j]].evaluate_PT_bool = True
             enthalpy += self.nu[j] * self.enthalpy_ev[self.phases_name[j]].evaluate(
                 pressure, temperature, self.x[j, :]
             )  # kJ/kmol
-            self.enthalpy_ev[self.phases_name[j]].evaluate_PT_bool = False
 
         return enthalpy
 
-    def run_flash(self, pressure, state_spec_2, zc, evaluate_PT: bool = False):
+    def run_flash(
+        self,
+        pressure,
+        state_spec_2,
+        zc,
+        state_spec: PhysicsBase.StateSpecification = None,
+    ):
+        """
+        Run the flash at the given state and store its results (self.nu, self.x).
+
+        :param state_spec: Explicit flash_ev dict key  to force the PT-flash entry
+                            (e.g., Initialize, compute_total_enthalpy(), compute_saturation()).
+                            Only applicable for state_spec > PT; Default None uses self.state_spec.
+        :type state_spec: PhysicsBase.StateSpecification, optional
+        """
+        from darts.physics.base.physics import PhysicsBase
+
         # Normalize fluid compositions
         zc_norm = (
             zc if not self.ns else zc[: self.nc_fl] / (1.0 - np.sum(zc[self.nc_fl :]))
         )
 
-        # Evaluates flash, then uses getter for nu and x - for compatibility with DARTS-flash
-        if evaluate_PT:
-            # In case of PH-formulation, PT flashes are required for calculating initial distribution
-            error_output = self.flash_ev.evaluate(
-                pressure, state_spec_2, zc_norm, evaluate_PT=True
-            )
-            flash_results = self.flash_ev.get_flash_results(evaluate_PT=True)
-            self.temperature = state_spec_2
-        else:
-            error_output = self.flash_ev.evaluate(pressure, state_spec_2, zc_norm)
-            flash_results = self.flash_ev.get_flash_results()
-            self.temperature = flash_results.temperature
+        # Resolve the active flash key:
+        # PH/PS container carries flash_ev[PT] and flash_ev[PH/PS], P/PT only flash_ev[P/PT]
+        flash_key = self.state_spec if state_spec is None else state_spec
 
-        self.nu = np.array(flash_results.nu)
+        # Evaluates flash, then uses getter for nu and x - for compatibility with DARTS-flash
+        error_output = self.flash_ev[flash_key].evaluate(
+            pressure, state_spec_2, zc_norm
+        )
+        self.flash_results = self.flash_ev[flash_key].get_flash_results()
+
+        # Get temperature directly from state (P/PT) or flash results (PH/PS)
+        self.temperature = (
+            self.flash_results.temperature
+            if flash_key > PhysicsBase.StateSpecification.PT
+            else state_spec_2
+        )
+
+        self.nu = np.array(self.flash_results.nu)
 
         try:
-            self.x = np.array(flash_results.X).reshape(self.np_fl, self.nc_fl)
+            self.x = np.array(self.flash_results.X).reshape(self.np_fl, self.nc_fl)
         except ValueError as e:
             print(e.args[0], pressure, state_spec_2, zc)
             error_output += 1
@@ -433,23 +511,28 @@ class PropertyContainer:
 
         return self.mass_source
 
-    def evaluate(self, state: value_vector):
+    def evaluate(
+        self,
+        state: value_vector,
+        state_spec: PhysicsBase.StateSpecification = None,
+    ):
         """
         Evaluate the phase properties. Phase properties used only in the energy conservation equation
         are evaluated using a different method.
 
         :param state: state variables [pres, comp_0, ..., comp_N-1, temperature (optional)]
         :type state: value_vector
+        :param state_spec: Explicit flash_ev dict key  to force the PT-flash entry
+                            (e.g., Initialize, compute_total_enthalpy(), compute_saturation()).
+                            Only applicable for state_spec > PT; Default None uses self.state_spec.
+        :type state_spec: PhysicsBase.StateSpecification, optional
         """
         # Composition vector and pressure from state:
         pressure, state_spec_2, zc = self.get_state(state)
 
         self.clean_arrays()
 
-        # Run flash
-        self.ph = self.run_flash(
-            pressure, state_spec_2, zc, evaluate_PT=self.evaluate_PT_bool
-        )
+        self.ph = self.run_flash(pressure, state_spec_2, zc, state_spec)
         self.pressure = pressure
         assert self.pressure is not None, (
             "PropertyContainer does not specify self.pressure, should be set to "
@@ -520,6 +603,9 @@ class PropertyContainer:
 
         for j in range(self.ns):
             idx = self.np_fl + j
+            # a solid saturation is its state z_s, the solid's fraction of the whole pore volume, while the fluid
+            # saturations are fractions of the fluid volume phi_f = 1 - sum(z_s); reaction rates and outputs read
+            # the solid saturation on this basis
             self.sat[idx] = zc[self.nc_fl + j]
             self.dens[idx] = self.density_ev[self.phases_name[idx]].evaluate(
                 self.pressure, self.temperature
@@ -573,6 +659,9 @@ class PropertyContainer:
 
         for j in range(self.ns):
             idx = self.np_fl + j
+            # Explicit solids have no row in self.x, so self.x[0, :] is passed only as a
+            # required placeholder; the evaluator ignores it and uses its internally
+            # stored solid-phase composition.
             self.enthalpy[idx] = self.enthalpy_ev[self.phases_name[idx]].evaluate(
                 self.pressure, self.temperature, self.x[0, :]
             )

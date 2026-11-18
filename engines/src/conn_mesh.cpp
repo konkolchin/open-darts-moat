@@ -1,4 +1,5 @@
 #include "conn_mesh.h"
+#include <cmath>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -7,6 +8,7 @@
 #include <numeric>
 #include <stdexcept>
 #include <type_traits>
+#include <stdexcept>
 #include <stdlib.h>
 #include <assert.h>
 
@@ -2027,6 +2029,23 @@ int conn_mesh::add_wells(std::vector<ms_well *> &wells)
 	  else if (wells[iw]->ms_type == ms_well::MS_Type::DFM)
 	  {
 		  std::copy(wells[iw]->segment_depths.begin(), wells[iw]->segment_depths.end(), depth.begin() + well_head_idx);
+		  // DFM perforations must connect a well segment and reservoir block at the same depth.
+		  for (index_t p = 0; p < wells[iw]->perforations.size(); p++)
+		  {
+			  index_t i_w, r_i;
+			  value_t wi, wid;
+			  std::tie(i_w, r_i, wi, wid) = wells[iw]->perforations[p];
+			  const index_t w_i = well_head_idx + i_w + 1;
+			  if (std::fabs(depth[w_i] - depth[r_i]) > static_cast<value_t>(1.0e-3))
+			  {
+				  std::ostringstream msg;
+				  msg << "DFM well '" << wells[iw]->name << "' perforation " << p
+				      << " is not aligned with its reservoir cell: depth[" << w_i
+				      << "] = " << depth[w_i] << " m, depth[" << r_i
+				      << "] = " << depth[r_i] << " m.";
+				  throw std::runtime_error(msg.str());
+			  }
+		  }
 		  std::copy(wells[iw]->segment_volumes.begin(), wells[iw]->segment_volumes.end(), volume.begin() + well_head_idx);
 		  std::fill(poro.begin() + well_head_idx, poro.begin() + well_head_idx + wells[iw]->num_segments, 1);
 		  std::fill(op_num.begin() + well_head_idx, op_num.begin() + well_head_idx + wells[iw]->num_segments, 0);
@@ -2055,23 +2074,8 @@ void conn_mesh::add_connection_for_lateral_heat_exchange_for_dfm(ms_well* &well)
 		value_t wid;
 		std::tie(i_w, i_r, wid) = well->connections_for_lateral_heat_transfer[i];
 
-		bool i_w_in_perforations = false;
-		for (index_t p = 0; p < well->perforations.size(); p++)
-		{
-			index_t i_w_perf, i_r_perf;
-			value_t wi_perf, wid_perf;
-			std::tie(i_w_perf, i_r_perf, wi_perf, wid_perf) = well->perforations[p];
-			if (i_w + well->well_head_idx == i_w_perf + well->well_head_idx + 1)
-			{
-				i_w_in_perforations = true;
-				break;
-			}
-		}
-		if (i_w_in_perforations == false)
-		{
-			value_t wi = 0.0;
-			add_conn(i_w + well->well_head_idx, i_r, wi, wid, false);
-		}
+		value_t wi = 0.0;
+		add_conn(i_w + well->well_head_idx, i_r, wi, wid, false);
 	}
 }
 
@@ -2104,7 +2108,7 @@ void conn_mesh::store_wellhead_conn_idx(index_t n_res_conns, std::vector<ms_well
 			if (w->with_lateral_heat_transfer)
 			{
 				// Connections of lateral heat transfer
-				num_conns += w->num_segments - w->perforations.size();
+				num_conns += w->connections_for_lateral_heat_transfer.size();
 			}
 		}
 	}

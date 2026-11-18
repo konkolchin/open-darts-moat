@@ -1,8 +1,7 @@
 from model import Model
-from reservoir import file_sha256
+from reservoir import file_sha256, mesh_up_to_date, store_mesh_key
 from darts.tools.memory import print_allocated_memory
 from darts.tools.vtk_io import compare_vtk_with_ref, save_vtk_ref
-import json
 import numpy as np
 import os
 import shutil
@@ -48,30 +47,6 @@ def supports_mesh_generation(case):
     # a committed tetrahedral mesh with no generator in the repo (generate_box_3d
     # produces hexahedra), so they keep loading the committed file.
     return is_struct_like_case(case) or is_unstructured_generated_case(case)
-
-
-def mesh_key_file(mesh_filename):
-    # .cache/ is git-ignored
-    return os.path.join(os.path.dirname(mesh_filename), '.cache', 'mesh_key.json')
-
-
-def mesh_up_to_date(mesh_files, key):
-    """True when mesh_files were generated from `key` and have not changed since."""
-    try:
-        with open(mesh_key_file(mesh_files[0])) as f:
-            stored = json.load(f)
-        return stored['key'] == key and all(
-            stored['files'][os.path.basename(fn)] == file_sha256(fn) for fn in mesh_files)
-    except (OSError, ValueError, KeyError):
-        return False
-
-
-def store_mesh_key(mesh_files, key):
-    key_file = mesh_key_file(mesh_files[0])
-    os.makedirs(os.path.dirname(key_file), exist_ok=True)
-    with open(key_file, 'w') as f:
-        json.dump({'key': key, 'files': {os.path.basename(fn): file_sha256(fn) for fn in mesh_files}},
-                  f, indent=1)
 
 
 def generate_unstructured_mesh(case, idata=None, bulk_mesh_size=None, force=False):
@@ -276,10 +251,10 @@ def plot_results(model, time_data_dict, out_dir):
         save_plot('well_water_rate')
 
     # Cumulative extracted energy is meaningful only for a thermal case with
-    # at least one production well. Advective heat rate is stored in kJ/day;
+    # at least one production well. Energy rate is stored in kJ/day;
     # integration over days and 1e-12 convert it to PJ.
     if model.thermal and production_wells:
-        heat_suffix = '_advective_heat_rate_wat_at_wh'
+        heat_suffix = '_energy_rate_relative_to_ref_state_wat_at_wh'
         heat_keys = [
             f'well_{name}{heat_suffix}' for name in production_wells
             if f'well_{name}{heat_suffix}' in time_data
@@ -363,7 +338,7 @@ def run_python(m, days=0, restart_dt=0, init_step = False,
             if init_step:
                 # The equilibrium step is static (find_equilibrium): a smaller dt leaves the
                 # mechanical system and the state unchanged, so a retry repeats the same failed
-                # solve and cutting dt would loop forever.
+                # solve.
                 n_init_cuts += 1
                 if n_init_cuts >= max_init_cuts:
                     raise RuntimeError(
@@ -373,6 +348,9 @@ def run_python(m, days=0, restart_dt=0, init_step = False,
             new_time -= dt
             dt /= mult_dt
             print("Cut timestep to %.5e" % dt)
+            if dt <= m.ts_control.dt_min:
+                raise RuntimeError('Stop simulation. Reason: reached min. timestep '
+                                   + str(m.ts_control.dt_min) + ' dt=' + str(dt))
 
     # update current engine time
     m.e.t = runtime
@@ -466,13 +444,6 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     '''
 
     t_wall_start = time.time()
-
-    try:
-        # if compiled with OpenMP, set to run with 1 thread, as mech tests are not working in the multithread version yet
-        from darts.engines import set_num_threads
-        set_num_threads(1)
-    except:
-        pass
 
     idata = set_input_data(model_folder)
     print_idata(idata)
@@ -699,7 +670,9 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     m.print_timers()
     #m.print_stat()
     if save_well_time_data:
-        time_data_dict = m.output.store_well_time_data(save_output_files=True)
+        time_data_dict = m.output.store_well_time_data(
+            save_output_files=True, energy_rate_relative_to_ref_state=True
+        )
         plot_results(
             model=m,
             time_data_dict=time_data_dict,
@@ -708,7 +681,7 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     print('Output folder:', m.output_directory, 'Timesteps:', ith_step, 't=', m.physics.engine.t, 'days')
     print_allocated_memory()
 
-    #m.output.plot_well_time_data(phase_volumetric_rates=True)
+    #m.output.plot_well_time_data(phase_volumetric_rate=True)
 
     for tstep_to_plot in plot_vtk_timesteps:
         plot_vtk_pyvista(m.output_directory, tstep_to_plot=tstep_to_plot, idata=m.idata,
@@ -815,10 +788,10 @@ def run_ref_checks(cases=REF_CHECK_CASES):
         # only the files this case writes are compared, so snapshot before it runs
         snapshot = create_well_time_series_snapshot(BASE_DIR)
         failed, t = run_test(list(args))
-        if not failed:
-            failed_pkl, _, _ = compare_generated_well_time_series(
-                BASE_DIR, snapshot, overwrite=overwrite, pkl_suffix=get_pkl_suffix())
-            failed += failed_pkl
+        # compared even when the vtk check failed, as in the suite, so UPLOAD_PKL=1 refreshes both
+        failed_pkl, _, _ = compare_generated_well_time_series(
+            BASE_DIR, snapshot, overwrite=overwrite, pkl_suffix=get_pkl_suffix())
+        failed += failed_pkl
         results.append((args, failed, t))
 
     print('\n' + str_splitter + 'reference check summary (pkl suffix: %s)\n' % get_pkl_suffix() + str_splitter)
@@ -831,13 +804,6 @@ def run_ref_checks(cases=REF_CHECK_CASES):
 
 
 if __name__ == '__main__':
-    try:
-        # if compiled with OpenMP, set to run with 1 thread, as mech tests are not working in the multithread version yet
-        from darts.engines import set_num_threads
-        set_num_threads(1)
-    except:
-        pass
-
     # if True, ignore the case list below and instead run the CI reference check of this
     # model (run_ref_checks): the suite's cases with its own short settings, each compared
     # with ref/. Set UPLOAD_PKL=1 to regenerate the references instead of comparing them.

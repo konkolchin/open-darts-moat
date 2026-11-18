@@ -633,6 +633,6 @@ class ModelProperties(PropertyContainer):
         super().__init__(phases_name=phases_name, components_name=components_name, Mw=Mw,
                          temperature=None, eps_z=eps_z)
 
-    def evaluate(self, state):
-        super().evaluate(state)
+    def evaluate(self, state, state_spec=None):
+        super().evaluate(state, state_spec)
         return self.ph, self.sat, self.x, self.dens, self.dens_m, self.mu, self.kr, self.pc, self.mass_source

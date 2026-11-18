@@ -106,16 +106,18 @@ class Initialize:
         self.primary_specs = {}
         self.secondary_specs = {}
 
-        # If PH-formulation, evaluate_PT method must be called in the evaluate() during Initialize
-        self.evaluate_PT_bool = physics.state_spec > PhysicsBase.StateSpecification.PT
-
-        # Create PropertyOperators and interpolators
+        # Create PropertyOperators and interpolators, solving in the PT-domain
         self.etor = PropertyOperators(
             pc,
             self.thermal,
             self.props,
             extrapolation_flag=self.physics.extrapolation_flag,
             dz=self.physics.dz,
+            state_spec=(
+                PhysicsBase.StateSpecification.P
+                if physics.state_spec == PhysicsBase.StateSpecification.P
+                else PhysicsBase.StateSpecification.PT
+            ),
         )
         # PT-parametrization for the initialization itor: it evaluates properties from a
         # PT state, so it rides the physics' thermal-var grid -- the main grid for P/PT,
@@ -147,10 +149,6 @@ class Initialize:
         :returns: property_array
         :rtype: np.ndarray
         """
-        # Set flag to evaluate_PT in case of PH/PS-formulation
-        pc = self.physics.property_containers[region_idx]
-        pc.evaluate_PT_bool = self.evaluate_PT_bool
-
         # Interpolate values and derivatives in property_itor
         state_idxs = index_vector([0])
         values = value_vector(np.zeros(self.n_ops))
@@ -159,9 +157,6 @@ class Initialize:
         self.itor.evaluate_with_derivatives(
             value_vector(Xi), state_idxs, values, derivs
         )
-
-        # Switch evaluate_PT boolean off to flash.evaluate() during simulation again
-        pc.evaluate_PT_bool = False
 
         return values, derivs
 

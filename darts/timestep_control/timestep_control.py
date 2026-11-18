@@ -75,7 +75,7 @@ class TimestepControl:
         # Per-timestep run history (not configuration -- excluded from _FIELDS /
         # to_dict() / validate() / print()). Appended once per accepted timestep by
         # NewtonSolver.run_timestep(); read back for post-run plotting/diagnostics.
-        self.time = []  # accepted timestep end times [days]
+        self.time = []  # accepted timestep start times [days]
         self.time_step_size = []  # accepted timestep sizes [days]
 
     def resize(self, n_vars: int):

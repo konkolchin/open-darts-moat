@@ -10,6 +10,7 @@ from functools import total_ordering
 from typing import Any
 
 import numpy as np
+from scipy.interpolate import interp1d
 
 from darts.engines import *
 from darts.interpolators import *
@@ -21,7 +22,6 @@ from darts.physics.base.operator_evaluator import (
     WellCtrlOperators,
     WellOperators,
 )
-from darts.tools.interpolation import linear_interp_extrapolate
 from darts.tools.obl_cache import OblCacheCodec
 
 
@@ -292,15 +292,6 @@ class PhysicsBase:
         # presence of this attribute, which is always set.
         self.history = HistoryStateSupport(history_fields)
 
-    def check_properties(self):
-        """
-        Assert all properties have been specified for each phase in each region
-
-        """
-        for region in self.regions:
-            assert self.property_containers[region].check_properties()
-        return
-
     @property
     def has_history(self) -> bool:
         """
@@ -405,11 +396,6 @@ class PhysicsBase:
         # Set state specification in the engine
         self.set_state_spec(state_spec=self.state_spec)
 
-        # Run checks on Physics and PropertyContainer consistency:
-        # Assert all properties have been specified for each phase in each region
-        for region in self.regions:
-            self.property_containers[region].check_properties()
-
         # Set operators and interpolators
         self.set_operators()
         self.set_interpolators(
@@ -466,12 +452,28 @@ class PhysicsBase:
         self.regions.append(region)
         return
 
+    def check_property_containers(self) -> None:
+        """
+        Run :meth:`PropertyContainer.check_properties` on every region: assert that all properties have been
+        specified for each phase and normalize ``flash_ev`` into a dict keyed by the state specification.
+        Idempotent. Called by :meth:`set_operators` rather than :meth:`init_physics`, since the parallel evaluators
+        rebuild a model with ``set_physics()`` and ``set_operators()`` only (see ``ModelEvaluatorFactory``);
+        subclasses overriding :meth:`set_operators` must call it as well.
+        """
+        for region in self.regions:
+            self.property_containers[region].check_properties(
+                state_spec=self.state_spec
+            )
+
     def set_operators(self) -> None:
         """
         Build :class:`ReservoirOperators` for each region, :class:`WellOperators` for the well cells,
         :class:`WellCtrlOperators` for well controls, :class:`ThermalVarOperator` for the thermal
         state variable, and :class:`PropertyOperators` for property evaluation.
+
         """
+        self.check_property_containers()
+
         for region in self.regions:
             self.reservoir_operators[region] = ReservoirOperators(
                 self.property_containers[region],
@@ -941,22 +943,32 @@ class PhysicsBase:
         for ith_var, variable in enumerate(self.vars):
             if variable == "enthalpy" and "enthalpy" not in input_distribution.keys():
                 # Temperature was provided; interpolate P and T to compute enthalpies
-                pressure = linear_interp_extrapolate(
-                    depths, input_depth, input_distribution["pressure"]
+                p_itor = interp1d(
+                    input_depth,
+                    input_distribution["pressure"],
+                    kind="linear",
+                    fill_value="extrapolate",
                 )
+                pressure = p_itor(depths)
 
-                temperature = linear_interp_extrapolate(
-                    depths, input_depth, input_distribution["temperature"]
+                t_itor = interp1d(
+                    input_depth,
+                    input_distribution["temperature"],
+                    kind="linear",
+                    fill_value="extrapolate",
                 )
+                temperature = t_itor(depths)
 
-                zi = np.array(
-                    [
-                        linear_interp_extrapolate(
-                            depths, input_depth, input_distribution[comp]
-                        )
-                        for comp in self.components[:-1]
-                    ]
-                )
+                z_itors = [
+                    interp1d(
+                        input_depth,
+                        input_distribution[comp],
+                        kind="linear",
+                        fill_value="extrapolate",
+                    )
+                    for comp in self.components[:-1]
+                ]
+                zi = np.array([z_itor(depths) for z_itor in z_itors])
 
                 values = np.empty(mesh.n_res_blocks)
                 for j in range(mesh.n_res_blocks):
@@ -969,9 +981,13 @@ class PhysicsBase:
                     )
             else:
                 # Interpolate primary variable directly
-                values = linear_interp_extrapolate(
-                    depths, input_depth, input_distribution[variable]
+                itor = interp1d(
+                    input_depth,
+                    input_distribution[variable],
+                    kind="linear",
+                    fill_value="extrapolate",
                 )
+                values = itor(depths)
 
             values = np.resize(np.asarray(values), mesh.n_res_blocks)
             np.asarray(mesh.initial_state)[ith_var :: self.n_vars] = values
