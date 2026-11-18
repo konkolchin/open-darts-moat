@@ -171,6 +171,11 @@ class PipeWater(DFMPipeModel):
         kinds = dict(G="gas", L="oil")
         pc.rel_perm_ev = {p: PhaseRelPerm(k, 0, 0, 1.0) for p, k in kinds.items()}
         pc.IFT_ev = IFT_multicomponent_MCM(["H2O"])
+        pc.output_props = {  # the phase properties that DFM pipes interpolate
+            f"{q}{p}": lambda a=a, j=j: getattr(pc, a)[j]
+            for j, p in enumerate(phases)
+            for q, a in (("s", "sat"), ("rho", "dens"), ("mu", "mu"))
+        }
         self.physics.add_property_region(pc)
         self.ts_control.dt_first, self.ts_control.dt_max = 1 / 86400, 10 / 86400
 

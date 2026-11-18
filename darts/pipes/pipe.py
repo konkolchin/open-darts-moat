@@ -100,7 +100,7 @@ class Pipe:
         friction_model: str | None = None,
         Cmax: float = 1.2,
         Fv: float = 1.0,
-        prop_eval_method: str = "direct",
+        prop_eval_method: str = "OBL",
         diff_method: str = "OBL",
         eps_p: float = 1e-4,
         eps_temp: float = 0.1,
@@ -155,7 +155,7 @@ class Pipe:
                    to fit the observations.
         :type Fv: float
         :param prop_eval_method: Source of the segment phase properties of the phase velocities:
-                                 - "OBL": OBL interpolation. With diff_method="OBL", every Newton iteration
+                                 - "OBL" (default): OBL interpolation. With diff_method="OBL", every Newton iteration
                                    takes the saturations and densities from the values of the engine's well operators
                                    (SAT_OP, GRAV_OP; property container physics.regions[0]) of the segment blocks, whose
                                    derivatives it uses; the viscosities and mass fractions, which enter at the
@@ -165,8 +165,8 @@ class Pipe:
                                    with diff_method="numerical". It interpolates the output_props of property
                                    container 0, which need the keys s<phase>, rho<phase>, mu<phase> and, for more than
                                    one fluid component, x<component>_in_<phase>_mass of every mobile phase.
-                                 - "direct" (default): the property evaluators of property container 0, a flash per
-                                   segment in every evaluation
+                                 - "direct": the property evaluators of property container 0, a flash per segment in
+                                   every evaluation
                                  OBL interpolation can give an absent phase a small saturation next to a phase boundary,
                                  with a density pulled towards zero, which perturbs the phase velocities; a finer OBL
                                  resolution or "direct" avoids this.
