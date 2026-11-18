@@ -438,7 +438,8 @@ def test_m_well(mpfa_reservoir_module, monkeypatch, request, tmp_path):
     that model runs: its records, one per node in node order, pass the order rule of add_wells_mpfa; a datum raises;
     under an oil rate target for 3 steps, the target is met, and Output's well time data have the target at the
     wellhead and a rate per record, which add up to it at the last row (1e-3: the start-up storage of the well
-    blocks has decayed)."""
+    blocks has decayed). Taken as a well of add_well, set_connection_factors refuses it: the mesh keeps WIs in
+    stencils."""
     threads = getattr(darts.engines, "get_num_threads", lambda: 0)()
     if threads:  # OpenMP build: the MPFA engine needs one thread (its main.py)
         darts.engines.set_num_threads(1)
@@ -475,6 +476,9 @@ def test_m_well(mpfa_reservoir_module, monkeypatch, request, tmp_path):
     perf = np.array([out[f"well_P_perf_{i}_volumetric_rate_oil"] for i in range(n)])
     assert perf.shape == (n, 3)
     np.testing.assert_allclose(perf[:, -1].sum(), wellhead[-1], rtol=1e-3)
+    del m.reservoir.trajectory_wells["P"]  # as a well of add_well and add_perforation
+    with pytest.raises(NotImplementedError, match="stencils"):
+        set_connection_factors(m, "P", scale=0)
 
 
 # --- completions in time ----------------------------------------------------------------------------------------

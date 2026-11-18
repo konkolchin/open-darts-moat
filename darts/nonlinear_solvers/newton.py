@@ -388,8 +388,12 @@ class NewtonSolver(NonlinearSolver):
                 break
 
         # End of newton loop: the convergence decision is made here and the
-        # engine only commits (converged) or rolls back (failed) its state.
+        # engine only commits (converged) or rolls back (failed) its state. A well
+        # that switches its control on the converged state fails the attempt, which
+        # solve_timestep repeats with the same dt.
         converged = self.converged()
+        if converged and model.switch_well_controls(t):
+            converged, status.control_switched = False, True
         if not converged:
             write_to_log(self._failure_message(dt))
         converged = engine.post_newtonloop(dt, t, converged)

@@ -2,8 +2,8 @@
 Wells along arbitrary trajectories: build_well_geometry traces a well and computes its
 segments and connections (darts.wells.segments), write_well creates its engine well and
 appends it to reservoir.wells, as add_well and add_perforation do,
-add_trajectory_well(s) do both, and set_connection_factors changes the WIs of a written
-well in time.
+add_trajectory_well(s) do both, and set_connection_factors changes the WIs of a well in
+time.
 """
 
 import warnings
@@ -257,43 +257,53 @@ def add_trajectory_wells(reservoir, wells: dict, **common) -> dict:
 
 def set_connection_factors(model, name, cf=None, scale=None) -> None:
     """
-    Set the WIs of a written trajectory well's records between time steps, e.g. to shut
-    (scale=0), reopen (cf=connections['cf_open']) or rescale completions: cf (one per
-    record, in the order of geometry.connections; None: the current WIs) times scale.
-    They go to both directions of each record's link in mesh.tran (and to its device
-    copy on a GPU engine, which assembles from it), to well.perforations (one new list:
-    the binding returns copies), which the engine's time data and Output read, and to
-    connections['cf']; Output reports every stored step with the WIs current at its call.
+    Set the WIs of a well's records between time steps, e.g. to shut (scale=0), reopen
+    or rescale completions: cf (one per record, in the order of well.perforations, that
+    of geometry.connections for a well of write_well; None: the current WIs) times
+    scale. They go to both directions of each record's link in mesh.tran (and to its
+    device copy on a GPU engine, which assembles from it), to well.perforations (one new
+    list: the binding returns copies), which the engine's time data and Output read, and
+    for a well of write_well to connections['cf'] (cf=connections['cf_open'] reopens
+    it); Output reports every stored step with the WIs current at its call.
 
     :param model: The model after init().
-    :raises ValueError: for a well that write_well did not write.
+    :raises ValueError: for an unknown well, or a record without exactly one link.
+    :raises NotImplementedError: on a mesh that keeps WIs in stencils (MPFA, elastic).
     :raises RuntimeError: for a well that init() has not put in the mesh.
     """
     res = model.reservoir
+    names = [w.name for w in res.wells]
+    if name not in names:
+        raise ValueError(f"no well {name!r}")
     geometry = getattr(res, "trajectory_wells", {}).get(name)
-    if geometry is None:
-        raise ValueError(f"well {name!r} was not written by darts.wells.write_well")
-    if geometry.family == "M":  # the MPFA and elastic engines keep WIs in stencils
+    if geometry is not None and geometry.family == "M":
         msg = f"well {name!r} is on an M mesh; it needs TPFA engines"
         raise NotImplementedError(msg)
-    i, mesh = [w.name for w in res.wells].index(name), res.mesh
-    con, well, chain = geometry.connections, res.wells[i], res.wells[: i + 1]
+    i, mesh = names.index(name), res.mesh
+    well, chain = res.wells[i], res.wells[: i + 1]
     # init() lays the wells out after the cells in list order; before it, indices are -1
     ends = [mesh.n_res_blocks, *(w.well_bottom_idx + 1 for w in chain)]
     if [w.well_head_idx for w in chain] != ends[:-1] or ends[-1] > mesh.n_blocks:
         raise RuntimeError(f"well {name!r} is not in the mesh: call after init()")
-    cf, scale = con["cf"] if cf is None else cf, 1.0 if scale is None else scale
-    new = np.broadcast_to(np.multiply(cf, scale), con["cf"].shape).astype(float)
+    perfs, scale = list(well.perforations), 1.0 if scale is None else scale
+    cf = [q[2] for q in perfs] if cf is None else cf
+    new = np.broadcast_to(np.multiply(cf, scale), len(perfs)).astype(float)
     m, p = np.asarray(mesh.block_m, np.int64), np.asarray(mesh.block_p, np.int64)
-    span, perfs = int(max(m.max(), p.max())) + 1, list(well.perforations)
-    key, tran = m * span + p, np.asarray(mesh.tran)  # sorted by (block_m, block_p)
+    span, tran = int(max(m.max(), p.max())) + 1, np.asarray(mesh.tran)
+    if tran.size != m.size:  # the MPFA and elastic engines keep WIs in stencils
+        msg = f"well {name!r} is on a mesh of stencils; it needs TPFA engines"
+        raise NotImplementedError(msg)
     i_w, cell = np.array([q[:2] for q in perfs], np.int64).reshape(-1, 2).T
-    block = well.well_body_idx + i_w
-    for k in (block * span + cell, cell * span + block):
-        tran[np.searchsorted(key, k)] = new  # add_wells links every record both ways
+    block, key = well.well_body_idx + i_w, m * span + p  # sorted by (block_m, block_p)
+    k = np.r_[block * span + cell, cell * span + block]  # add_wells links both ways
+    j = np.searchsorted(key, k)
+    if np.any(np.searchsorted(key, k, "right") - j != 1):
+        raise ValueError(f"well {name!r}: a record has no single link in mesh.tran")
+    tran[j] = np.r_[new, new]
     rows = zip(perfs, new, strict=True)
     well.perforations = [(a, b, float(x), d) for (a, b, _, d), x in rows]
-    con["cf"] = new
+    if geometry is not None:
+        geometry.connections["cf"] = new
     device = getattr(model.physics.engine, "get_mesh_tran_d", lambda: None)()
     if device is not None:
         from darts.engines import copy_data_to_device

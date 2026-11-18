@@ -1060,6 +1060,21 @@ class DartsModel:
         """
         return self.nonlinear_solver.solve_timestep(dt, t, verbose)
 
+    def switch_well_controls(self, t: float) -> bool:
+        """
+        Hook of the Newton solver on each converged state, before the engine accepts it:
+        switch well controls on that state and return whether a well switched, which
+        fails the attempt, so that the nonlinear solver repeats the timestep with the same
+        dt (``NonlinearSolverSpec.max_control_repeats``). The state is that of the last
+        assembly: a Newton solver whose ``converged()`` restores another iterate must
+        assemble it again first. This model switches nothing (the engine switches EPM
+        wells to their constraints in every assembly); DFMPipeModel switches its DFM wells.
+
+        :param t: Simulation time at the start of the timestep [day]
+        :return: Whether a well switched
+        """
+        return False
+
     def do_after_step(self):
         """
         Hook for per-report-step actions (e.g. reporting, saving); can be

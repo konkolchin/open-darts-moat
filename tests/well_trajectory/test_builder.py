@@ -171,8 +171,9 @@ def test_set_connection_factors(monkeypatch):
     """A path A -> B -> A -> C gives cell A two records (one per visit), here written from a table of other code in
     reverse order: set_connection_factors writes both directions of every record's link, and nothing else, the WIs
     of well.perforations and connections['cf'], then pushes mesh.tran to a GPU engine; cf_open restores them; a well
-    without records takes nothing. A well not in the mesh (before init_wells, while its block indices are -1, or
-    written after it), a legacy well and an unknown name raise, as does a second 'T'."""
+    without records takes nothing; a legacy well (add_well, add_perforation) is shut and reopened the same way. A
+    record without a link, which changes nothing, a well not in the mesh (before init_wells, while its block indices
+    are -1, or written after it) and an unknown name raise, as does a second 'T'."""
     res = struct(2, 1, 2, 10.0, 10.0, 10.0, start_z=1000.0)
     res.add_well("L")
     res.add_perforation("L", (2, 1, 2))
@@ -192,26 +193,41 @@ def test_set_connection_factors(monkeypatch):
     res.init_wells()
     tran, cf = np.asarray(res.mesh.tran), g.connections["cf"].copy()
     before, scale = tran.copy(), np.arange(1.0, cf.size + 1)
+
+    def written(well):
+        """mesh.tran before, but with both directions of each record's link at its WI."""
+        new = {(well.well_body_idx + p[0], p[1]): p[2] for p in well.perforations}
+        new |= {(i_r, b): wi for (b, i_r), wi in new.items()}
+        links = zip(res.mesh.block_m, res.mesh.block_p, strict=True)
+        return [new.get(ab, t) for ab, t in zip(links, before, strict=True)]
+
     set_connection_factors(model, "T", scale=scale)
     eq([p[2] for p in w.perforations], cf * scale)
     eq(g.connections["cf"], cf * scale)
-    new = {(w.well_body_idx + i_w, i_r): wi for i_w, i_r, wi, _ in w.perforations}
-    new |= {(i_r, b): wi for (b, i_r), wi in new.items()}  # both directions
-    links = zip(res.mesh.block_m, res.mesh.block_p, strict=True)
-    eq(tran, [new.get(ab, t) for ab, t in zip(links, before, strict=True)])
+    eq(tran, written(w))
     set_connection_factors(model, "E")
     set_connection_factors(model, "T", cf=g.connections["cf_open"])
     eq(tran, before)
     assert [d for d, _ in pushed] == ["tran_d"] * 3
     eq(pushed[-1][1], before)  # mesh.tran after the write
+    legacy = res.wells[0]
+    wi = [p[2] for p in legacy.perforations]
+    set_connection_factors(model, "L", scale=0)
+    assert [p[2] for p in legacy.perforations] == [0.0] and wi[0] > 0
+    eq(tran, written(legacy))
+    set_connection_factors(model, "L", cf=wi)
+    eq(tran, before)
+    legacy.perforations = [*legacy.perforations, (0, 0, 1.0, 0.0)]  # cell 0: no link
+    with pytest.raises(ValueError, match="no single link"):
+        set_connection_factors(model, "L", scale=0)
+    eq(tran, before)
     with pytest.raises(ValueError, match="well of that name"):
         write_well(res, g)
     add_trajectory_well(res, "Q", Trajectory.from_xyz(ABAC))
     with pytest.raises(RuntimeError, match="after init"):
         set_connection_factors(model, "Q", scale=0)
-    for name in ("L", "X"):
-        with pytest.raises(ValueError, match="not written"):
-            set_connection_factors(model, name, scale=0)
+    with pytest.raises(ValueError, match="no well"):
+        set_connection_factors(model, "X", scale=0)
 
 
 def test_trajectory_pipe_geometry():

@@ -552,6 +552,44 @@ def test_fallback_solve_timestep_succeeds(make_newton):
     assert solver.stats.n_timesteps_wasted >= 1  # the primary attempt was wasted
 
 
+# ------------------------------------------------------- well control switches
+def test_control_switch_repeats_the_same_dt(make_newton, monkeypatch):
+    # a well that switches its control on the converged state fails the attempt,
+    # which solve_timestep repeats with the same dt and t
+    solver, model, engine, log = make_newton(res_seq=[1.0, 1e-9])
+    switches, runs, run, lines = [True, False], [], solver.run_timestep, []
+    monkeypatch.setattr("darts.nonlinear_solvers.base.write_to_log", lines.append)
+    model.switch_well_controls = lambda t: switches.pop(0)
+    solver.run_timestep = lambda dt, t, v=None: runs.append((dt, t)) or run(dt, t, v)
+    assert solver.solve_timestep(0.5, 2.0) is True
+    assert runs == [(0.5, 2.0)] * 2 and log.count("post_newtonloop:0") == 1
+    assert solver.stats.n_control_switches == solver.stats.n_timesteps_wasted == 1
+    assert lines.count("Well control switched: repeating DT = 0.5\n") == 1
+
+
+def test_control_switch_hook_on_converged_states_only(make_newton):
+    # an attempt that does not converge neither calls the hook nor is repeated
+    spec = NewtonSpec(max_iterations=3)
+    solver, model, engine, _ = make_newton(spec=spec, res_seq=[1.0])
+    calls, runs, run = [], [], solver.run_timestep
+    model.switch_well_controls = lambda t: calls.append(t) or True
+    solver.run_timestep = lambda dt, t, v=None: runs.append((dt, t)) or run(dt, t, v)
+    assert solver.solve_timestep(0.5, 2.0) is False
+    assert calls == [] and runs == [(0.5, 2.0)]
+    assert solver.stats.n_control_switches == 0
+
+
+@pytest.mark.parametrize("repeats", [0, 2])
+def test_control_switch_repeats_are_bounded(make_newton, repeats):
+    spec = NewtonSpec(max_control_repeats=repeats)
+    solver, model, engine, _ = make_newton(spec=spec, res_seq=[1.0, 1e-9])
+    model.switch_well_controls = lambda t: True
+    assert solver.solve_timestep(0.5, 2.0) is False
+    assert solver.stats.n_control_switches == repeats + 1
+    assert solver.status.control_switched
+    assert "(well control switched)" in solver._failure_message(0.5)
+
+
 # ------------------------------------------------------------ F9 NaN/Inf + serialization
 @pytest.mark.parametrize("bad", [np.inf, np.nan])
 def test_nonfinite_residual_rejected(make_newton, bad):
@@ -582,6 +620,8 @@ def test_spec_validation_errors():
         NewtonSpec(max_iterations=0)
     with pytest.raises(ValueError):
         NewtonSpec(coupled_well_res_norm_method=3)
+    with pytest.raises(ValueError):
+        NewtonSpec(max_control_repeats=-1)
     with pytest.raises(TypeError):
         NewtonSpec(norm="L2")  # must be a Norm, not a str
     with pytest.raises(ValueError):

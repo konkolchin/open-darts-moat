@@ -286,6 +286,37 @@ def set_wells(self):
   `drift_flux_model='tang_2019'` (the default `'shi_t2well'` raises). The TVD intervals of the initial conditions are
   absolute. `LinearDFMWellIPR` raises for a perforated node more than 1 mm off its cell's depth.
 
+(dfm-well-controls)=
+### DFM well controls
+
+The engine checks no constraints of DFM wells. `DFMPipeModel.set_dfm_well_control(name, **control)` gives a DFM well
+a status, a rate target and limits (the fields of `darts.models.dfm_well_controls.DFMWellControl`), which the model
+switches on converged states:
+
+```python
+m.set_dfm_well_control("P1", rate=1000.0, thp=15.0, bhp=35.0)  # on its rate, THP and BHP minima
+m.set_dfm_well_control("P2", thp=28.0)  # on its THP
+m.set_dfm_well_control("I1", rate=500.0, thp=250.0, is_inj=True, inj_composition=[0.0])  # THP maximum
+m.set_dfm_well_control("P3", status="stop")  # wellhead closed, records open (Eclipse STOP)
+m.set_dfm_well_control("P4", status="shut")  # records closed, pipe at rest (Eclipse SHUT)
+```
+
+- The THP is the pressure at the node of segment 0, the BHP that at `bhp_segment`, by default the CV of the shallowest
+  record with a WI > 0. The rate is the engine's rate-control quantity across the interface below segment 0, in the
+  units of the rate operators of `rate_type` (default `MOLAR_RATE`) in `physics.well_ctrl_operators`, of `phase_name`
+  or total. Calls before `init()` take effect at its end, later ones at once.
+- On every converged state of a timestep, a well on its rate that violates limits goes onto a THP control at the most
+  restrictive of their THP targets: the THP limit, and for the BHP limit the THP plus the BHP limit minus the BHP of
+  that state, so a BHP limit holds one converged state later; a well on a limit whose rate exceeds its target goes
+  back onto its rate; a well that stays on a limit takes the THP target of this state for the next timestep. A well
+  switches at most once per timestep start, and a switch fails the attempt, which is repeated with the same dt up to
+  `NonlinearSolverSpec.max_control_repeats` (2) times before the timestep is cut. Limits are minima of a producer and
+  maxima of an injector.
+- A shut well's records get WI 0 (`set_connection_factors()`) and its pipe rests with zero phase velocities;
+  opened, it gets back its WIs and its pipe starts at rest. `m.dfm_controller` holds the `mode` ('shut', 'stop',
+  'rate' or 'limit') of each well and gives `pressure(name, segment)` and `rate(name)`.
+- The controller owns the controls of its wells; the other DFM wells keep the controls the model sets.
+
 ### Thermal wells and closed loops
 
 - `thermal=True` gives every in-grid piece a heat link: cells without a completion get HEAT records (WI 0), so cased
@@ -311,9 +342,10 @@ def set_wells(self):
 ### Completion status in time and well rates
 
 - `set_connection_factors(model, name, cf=None, scale=None)`, after `init()` and between time steps, sets the WIs of
-  a well's records to `cf` (one per row of `connections`; default: the current) times `scale`: `scale=0` shuts,
-  `cf=g.connections['cf_open']` reopens, also SHUT completions. It writes both directions in `mesh.tran` (and the GPU
-  copy), `well.perforations` and `connections['cf']`; TPFA engines only.
+  a well's records to `cf` (one per record of `well.perforations`, the rows of `connections`; default: the current)
+  times `scale`: `scale=0` shuts, `cf=g.connections['cf_open']` reopens, also SHUT completions. It writes both
+  directions in `mesh.tran` (and the GPU copy), `well.perforations` and `connections['cf']`; TPFA engines only. Wells
+  of `add_well()` and `add_perforation()` take it too.
 - The engine's `time_data` component rates per perforation are `operators·(p_well − p_cell)·WI` without the node-cell
   head, so they are not the fluxes of nodes off their cells' depths. `Output.store_well_time_data()` includes gravity
   (fluxes for physics without capillary pressure and with one operator region), but recomputes all stored steps with

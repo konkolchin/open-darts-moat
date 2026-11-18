@@ -158,6 +158,9 @@ class NonlinearSolverSpec:
         state far off (out of the OBL box, into a failing flash) when the solve
         is poor. A hard linear failure (non-finite or growing residual) always
         cuts, regardless of this policy.
+    :ivar max_control_repeats: repeats of a timestep with the same dt after an
+        attempt that converged to a state on which a well switched its control
+        (``DartsModel.switch_well_controls``), before the fallbacks and the cut.
     """
 
     tolerance: float = 1e-3
@@ -173,6 +176,7 @@ class NonlinearSolverSpec:
     # positional argument the subclasses inherit (NewtonSpec's `chop` was the
     # 10th), silently rebinding existing call sites.
     on_linear_nonconvergence: str = field(default="cut", kw_only=True)
+    max_control_repeats: int = field(default=2, kw_only=True)
 
     def __post_init__(self):
         self.validate()
@@ -206,6 +210,10 @@ class NonlinearSolverSpec:
             raise ValueError(
                 "on_linear_nonconvergence must be 'accept' or 'cut', got "
                 f"{self.on_linear_nonconvergence!r}"
+            )
+        if self.max_control_repeats < 0:
+            raise ValueError(
+                f"max_control_repeats must be >= 0, got {self.max_control_repeats}"
             )
 
     def make_solver(self, model) -> "NonlinearSolver":
@@ -276,6 +284,8 @@ class NonlinearStatus:
         # set by the divergence guard of the Newton driver when it abandons the
         # timestep (see NewtonSpec.max_residual & co.); None otherwise
         self.divergence_reason = None
+        # a well switched its control on the converged state (DartsModel.switch_well_controls)
+        self.control_switched = False
 
     def reset(self):
         self.__init__()
@@ -294,6 +304,9 @@ class SolverStats:
         # timestep attempts abandoned by the divergence guard (a subset of
         # n_timesteps_wasted)
         self.n_divergence_aborts = 0
+        # timestep attempts on whose converged state a well switched its control (a
+        # subset of n_timesteps_wasted)
+        self.n_control_switches = 0
 
     def update(self, converged: bool, status: NonlinearStatus):
         if converged:
@@ -306,6 +319,7 @@ class SolverStats:
             self.n_linear_wasted += status.n_linear
             if getattr(status, "divergence_reason", None):
                 self.n_divergence_aborts += 1
+            self.n_control_switches += status.control_switched
 
     def format(self) -> str:
         """The one-line totals, as the C++ engine used to print them."""
@@ -402,11 +416,18 @@ class NonlinearSolver:
         raise NotImplementedError
 
     def solve_timestep(self, dt: float, t: float, verbose: int | None = None) -> bool:
-        """Solve one timestep: run the primary solver and, on divergence, try
-        the spec's fallbacks in order (each retries the SAME dt — the failed
-        attempt rolled the engine state back). Only when every fallback fails
-        does the caller cut the timestep."""
+        """Solve one timestep: run the primary solver, repeat it while a well
+        switches its control on the converged state (up to
+        ``spec.max_control_repeats`` times) and, on divergence, try the spec's
+        fallbacks in order (each retries the SAME dt — the failed attempt
+        rolled the engine state back). Only when every fallback fails does the
+        caller cut the timestep."""
         converged = self.run_timestep(dt, t, verbose)
+        for _ in range(self.spec.max_control_repeats):
+            if converged or not self.status.control_switched:
+                break
+            write_to_log(f"Well control switched: repeating DT = {dt:g}\n")
+            converged = self.run_timestep(dt, t, verbose)
         for fallback in self.spec.fallbacks:
             if converged:
                 break
@@ -525,7 +546,9 @@ class NonlinearSolver:
                 f"FAILED TO CONVERGE WITH DT = {dt:.3f} "
                 f"(divergence guard: {status.divergence_reason}) \n"
             )
-        if status.linear_solver_rc == 1:
+        if status.control_switched:
+            reason = "well control switched"
+        elif status.linear_solver_rc == 1:
             reason = "linear solver setup failed"
         elif status.linear_solver_rc == 2:
             reason = "linear solver solve failed"

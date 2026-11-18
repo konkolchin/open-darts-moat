@@ -191,6 +191,9 @@ class FakeModel:
     def apply_rhs_flux(self, dt, t):
         pass
 
+    def switch_well_controls(self, t):
+        return False
+
 
 @pytest.fixture
 def make_newton():

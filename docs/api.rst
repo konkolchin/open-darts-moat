@@ -175,6 +175,9 @@ Models
    :show-inheritance:
    :special-members: __init__
 
+.. automodule:: darts.models.dfm_well_controls
+   :members:
+
 Output
 ######
 .. autoclass:: darts.models.output.Output
