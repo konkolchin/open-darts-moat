@@ -74,6 +74,18 @@ namespace opendarts
           dst[k] = mults[k] * (b[rows[k]] - ax[k]);
       }
 
+      // dst[k] = b[rows[k]] - ax[k]; dst may alias ax.
+      void gather_residual_(const std::vector<index_t> &rows, const mat_float *b,
+                            const std::vector<mat_float> &ax, std::vector<mat_float> &dst)
+      {
+        const std::ptrdiff_t n = static_cast<std::ptrdiff_t>(rows.size());
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (std::ptrdiff_t k = 0; k < n; ++k)
+          dst[k] = b[rows[k]] - ax[k];
+      }
+
       // x[rows[k]] = src[k]
       void scatter_(const std::vector<index_t> &rows,
                     const std::vector<mat_float> &src, mat_float *x)
@@ -550,6 +562,10 @@ namespace opendarts
       const mat_float *vals = A.values();
       gg_inv_.assign(static_cast<std::size_t>(n_fracs_) * ND * ND, 0.0);
 
+      // every fracture cell writes only its own inverse block
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
       for (index_t f = 0; f < n_fracs_; ++f)
       {
         const index_t c = n_res_ + f;
@@ -618,7 +634,11 @@ namespace opendarts
       const index_t *s_diag = U_->get_diag_ind();
       mat_float *s_vals = U_->get_values();
       const index_t n_scalar = s_rows[U_->n_rows];
-      std::fill_n(s_vals, n_scalar, 0.0);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+      for (index_t k = 0; k < n_scalar; ++k)
+        s_vals[k] = 0.0;
       const int uoff = U_VAR_ * NB + U_VAR_;
 
       // dest[(R, C)] += sign * M (ND x ND, row-major with stride ld)
@@ -636,11 +656,15 @@ namespace opendarts
         }
       };
 
-      mat_float W[ND * ND], P[ND * ND];
-      index_t R = 0;
+      // A row r of A fills only row u_compact_(r) of S_U, so the rows are independent.
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 64)
+#endif
       for (index_t r = 0; r < n_rows; ++r)
       {
         if (is_frac_(r)) continue;
+        const index_t R = u_compact_(r);
+        mat_float W[ND * ND], P[ND * ND];
         for (index_t j = rows[r]; j < rows[r + 1]; ++j)
         {
           const index_t c = cols[j];
@@ -674,11 +698,14 @@ namespace opendarts
             add_block(R, u_compact_(c2), P, ND, -1.0);
           }
         }
-        ++R;
       }
 
       // Same row conditioning as extract_sub_block_to_scalar_csr.
-      for (index_t i = 0; i < U_->n_rows; ++i)
+      const index_t n_u_rows = U_->n_rows;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+      for (index_t i = 0; i < n_u_rows; ++i)
       {
         if (s_vals[s_diag[i]] < 0.0)
         {
@@ -703,11 +730,16 @@ namespace opendarts
         const mat_float *b_g, mat_float *x_u, mat_float *x_g, bool check_divergence)
     {
       const opendarts::linear_solvers::block_csr_matrix &A = *A_block_;
-      const std::size_t n_g = static_cast<std::size_t>(ND) * n_fracs_;
-      const std::size_t n_u = U_B_.size();
+      const std::ptrdiff_t n_g = static_cast<std::ptrdiff_t>(ND) * n_fracs_;
+      const std::ptrdiff_t n_u = static_cast<std::ptrdiff_t>(U_B_.size());
+      const index_t n_fracs = n_fracs_;
+      // out may alias in: each fracture cell reads its own entries into tmp first
       auto apply_dinv = [&](const mat_float *in, mat_float *out)
       {
-        for (index_t f = 0; f < n_fracs_; ++f)
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (index_t f = 0; f < n_fracs; ++f)
         {
           const mat_float *dinv = &gg_inv_[static_cast<std::size_t>(f) * ND * ND];
           mat_float tmp[ND];
@@ -723,12 +755,17 @@ namespace opendarts
 
       // U right-hand side of the Schur system: b_U - A_UG D_GG^{-1} b_G
       apply_dinv(b_g, G_T_.data());
-      std::fill(U_T_.begin(), U_T_.end(), 0.0);
+      zero_(U_T_);
       block_vector_product(A, UG_, G_T_.data(), U_T_.data());
-      for (std::size_t i = 0; i < n_u; ++i)
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+      for (std::ptrdiff_t i = 0; i < n_u; ++i)
+      {
         U_T_[i] = u_rhs_mults_[i] * (b_u[i] - U_T_[i]);
+        x_u[i] = 0.0;
+      }
 
-      std::fill(x_u, x_u + n_u, 0.0);
       int res = u_system_preconditioner_->solve(U_T_.data(), x_u);
       if (res) return res;
       if (check_divergence)
@@ -739,19 +776,28 @@ namespace opendarts
       }
 
       // Gap back-substitution: G_R = b_G - A_GU x_U, then block Jacobi on A_GG.
-      std::fill(G_R_.begin(), G_R_.end(), 0.0);
+      zero_(G_R_);
       block_vector_product(A, GU_, x_u, G_R_.data());
-      for (std::size_t i = 0; i < n_g; ++i)
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+      for (std::ptrdiff_t i = 0; i < n_g; ++i)
         G_R_[i] = b_g[i] - G_R_[i];
       apply_dinv(G_R_.data(), x_g);
       for (int sweep = 1; sweep < gap_sweeps_; ++sweep)
       {
-        std::fill(G_T_.begin(), G_T_.end(), 0.0);
+        zero_(G_T_);
         block_vector_product(A, GG_, x_g, G_T_.data());
-        for (std::size_t i = 0; i < n_g; ++i)
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (std::ptrdiff_t i = 0; i < n_g; ++i)
           G_T_[i] = G_R_[i] - G_T_[i];
         apply_dinv(G_T_.data(), G_T_.data());
-        for (std::size_t i = 0; i < n_g; ++i)
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (std::ptrdiff_t i = 0; i < n_g; ++i)
           x_g[i] += G_T_[i];
       }
       return 0;
@@ -1640,20 +1686,20 @@ namespace opendarts
       {
         // b'_U = B_U - A_U,flow P_X,  b'_G = B_G - A_G,flow P_X  (joint flow
         // columns, P_X interleaved at stride NE; NE == 1 is the same product)
-        std::fill(UPS_B_.begin(), UPS_B_.end(), 0.0);
+        zero_(UPS_B_);
         block_vector_product(A, UPS_, P_X_.data(), UPS_B_.data());
-        std::size_t i_loc = 0;
-        for (const auto &i : UU_.global_to_local_rows)
-        {
-          UPS_B_[i_loc] = B[i] - UPS_B_[i_loc];
-          ++i_loc;
-        }
-        std::fill(G_B_.begin(), G_B_.end(), 0.0);
+        gather_residual_(UU_.global_to_local_rows, B, UPS_B_, UPS_B_);
+        zero_(G_B_);
         block_vector_product(A, GPS_, P_X_.data(), G_B_.data());
-        for (index_t f = 0; f < n_fracs_; ++f)
+        const index_t n_fracs = n_fracs_, n_res = n_res_;
+        const std::uint8_t u_var = U_VAR_;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (index_t f = 0; f < n_fracs; ++f)
           for (int k = 0; k < ND; ++k)
           {
-            const index_t gi = N_BLOCK_SIZE * (n_res_ + f) + U_VAR_ + k;
+            const index_t gi = N_BLOCK_SIZE * (n_res + f) + u_var + k;
             G_B_[ND * f + k] = B[gi] - G_B_[ND * f + k];
           }
 
@@ -1661,24 +1707,14 @@ namespace opendarts
             /*check_divergence=*/true);
         if (res) return res;
 
-        if (NE > 1)
-        {
-          i_loc = 0;
-          for (const auto &i : PPSS_.global_to_local_rows)
-            X[i] = P_X_[i_loc++];
-        }
-        else
-        {
-          i_loc = 0;
-          for (const auto &i : PP_.global_to_local_rows)
-            X[i] = P_X_[i_loc++];
-        }
-        i_loc = 0;
-        for (const auto &i : UU_.global_to_local_rows)
-          X[i] = U_X_[i_loc++];
-        for (index_t f = 0; f < n_fracs_; ++f)
+        scatter_(NE > 1 ? PPSS_.global_to_local_rows : PP_.global_to_local_rows, P_X_, X);
+        scatter_(UU_.global_to_local_rows, U_X_, X);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (index_t f = 0; f < n_fracs; ++f)
           for (int k = 0; k < ND; ++k)
-            X[N_BLOCK_SIZE * (n_res_ + f) + U_VAR_ + k] = G_X_[ND * f + k];
+            X[N_BLOCK_SIZE * (n_res + f) + u_var + k] = G_X_[ND * f + k];
         return 0;
       }
 
