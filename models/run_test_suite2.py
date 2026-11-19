@@ -101,6 +101,8 @@ def run_testing(platform, overwrite, heavy_models, test_all_models):
             os.path.join('dfm_well', '1ph_1comp_u_shaped_well'),
             # Single-phase thermal flow in an integrated surface-pipe, well, reservoir model with a pump
             os.path.join('dfm_well', '1ph_1comp_coupled_surface_well_reservoir'),
+            # Single-phase CO2 surface pipe with a gas compressor
+            os.path.join('dfm_well', '1ph_1comp_co2_surface_pipe_with_compressor'),
         ]
 
     # Poromechanics. Every case runs the in-tree FS-CPR on the open-source

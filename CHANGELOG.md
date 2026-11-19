@@ -1,6 +1,5 @@
 # #.#.# [Future]
 - Make Macleod-Sugden interfacial tension available as a shared fluid property ([implementation](darts/physics/properties/interfacial_tension.py)).
-- Add the thermal single-component water [surface-line/aquifer doublet example](models/dfm_well/1ph_1comp_coupled_surface_well_reservoir/README.md): 30 kg/s injection through a 1-km line and 2-km well, a producer 1000 m away with a submersible pump, a pressure-controlled production surface outlet, and the U-shaped example's completion properties.
 - Pipe flow and equipment (uncommitted worktree; [implementation record](PIPE_FLOW_REFACTOR.md)):
   - Preserve outgoing phase momentum at controlled DFM outlets by extrapolating the adjacent accepted state instead of defaulting external momentum to zero. Explicit source and network momentum retain priority; inlet specifications and accepted-state lagging are preserved.
   - Introduce liquid pumps with native Suter head/power interpolation by default, requiring `rated_flow` in m3/s, with analytical derivatives and checks for head rises between curve points; provide direct linear head/efficiency interpolation through `interpolation='linear'` without requiring rated flow ([equipment](darts/pipes/equipment.py)).
@@ -26,6 +25,9 @@
 - Solvers:
   - Timestep and Newton-iteration histories contain only accepted steps, including successful solver fallbacks; `ts_control.time` stores their start times and `ts_control.time_step_size` preserves the exact sizes ([!350](https://gitlab.com/open-darts/open-darts/-/merge_requests/350)).
   - DFM wells: the phase-velocity derivatives use the operators of the current Newton iterate, evaluated after the injector wellhead update, so DFM models need fewer Newton iterations ([!380](https://gitlab.com/open-darts/open-darts/-/merge_requests/380)).
+- Models:
+  - Add the thermal single-component water [surface-pipeline/aquifer doublet example with a pump](models/dfm_well/1ph_1comp_coupled_surface_well_reservoir/README.md): 30 kg/s injection through a 1-km pipeline and 2-km well, a producer 1000 m away with a submersible pump, a pressure-controlled production surface outlet, and the U-shaped example's completion properties.
+  - Add a ten-second CO₂ [surface-pipeline example with a compressor](models/dfm_well/1ph_1comp_co2_surface_pipe_with_compressor/README.md).
 - Breaking changes:
   - Interfacial-tension imports move from darts.pipes.interfacial_tension to darts.physics.properties.interfacial_tension. The IFT_multicomponent_MCM class name and evaluate signature are retained; component parachor/molecular-weight tables move out of darts.pipes.library into the same property module.
   - Remove the unused Pipe.eval_phase_vels_and_ders() wrapper and lateral_heat_rate_eval placeholder. Simulation assembly uses Pipe.update_native(); saved-result velocity reconstruction continues to use Pipe.eval_phase_vels().
