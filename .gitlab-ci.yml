@@ -50,7 +50,7 @@ variables:
   #   "0" (default) -> not run
   #   "1" -> trigger-testbench starts a testbench pipeline that runs the variants of TESTBENCH_MODELS (empty: all
   #          models) in the tiers of TESTBENCH_TIER (both space-separated), on tahiti inside this pipeline's runtime
-  #          image, all on the GPU
+  #          image: on the GPU if their manifest lists it, else on the CPU after the GPU runs
   # Set RUN_TESTBENCH=1 in a scheduled, manual or API pipeline to run it.
   # On its own the testbench runs the full models of spe10 (tiers nightly and weekly without the smoke tests) without
   # VTK; the values below run them for all models, with VTK. Other variables of its gpu job, such as
@@ -58,7 +58,7 @@ variables:
   RUN_TESTBENCH: "0"
   TESTBENCH_MODELS: ""
   # all but the smoke tests (tier mr), the hours-long full tier and the unvalidated manual variants, licence-restricted
-  # ones included (about 1 h 40 min with TESTBENCH_VTK)
+  # ones included
   TESTBENCH_TIER: "nightly weekly"
   # "1": a VTK snapshot of every DartsModel.run() call and an animation (video) per variant, kept as testbench
   # artefacts. The runs get slower, but not the open-DARTS simulation timer, so their performance is still tested
