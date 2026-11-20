@@ -203,6 +203,24 @@ class UnstructReservoirCustom(UnstructReservoirMech):
             # init_heterogeneous_properties applies them per cell using self.tags.
             super().set_props_tags(idata=idata, matrix_tags=idata.mesh.matrix_tags)
             super().init_heterogeneous_properties()
+            # Only damage-zone permeability varies; other properties/tags stay fixed.
+            if getattr(idata.other, 'heter_damage_zone_perm', False):
+                from cases.damage_zone import generate_damage_zone_permeability
+                tags = np.asarray(self.tags[:self.n_matrix])
+                dz_tags = np.asarray(idata.mesh.matrix_tags)[3:5]
+                ids = np.flatnonzero(np.isin(tags, dz_tags))
+                if ids.size:
+                    centers = np.asarray([self.centroids[int(i)].values for i in ids])
+                    k_reference = float(idata.rock.permx[3])
+                    k = generate_damage_zone_permeability(
+                        centers, k_reference,
+                        seed=getattr(idata.other, 'heter_perm_seed', 20501),
+                        std=getattr(idata.other, 'heter_perm_std', 0.4),
+                        spectral_power=getattr(idata.other, 'heter_perm_power', 2.0))
+                    for i, ki in zip(ids, k):
+                        self.discr.perms[int(i)] = disc_matrix33(float(ki), float(ki), float(ki) * 0.1)
+                    print('Heterogeneous damage-zone permeability: %d cells, %.4g–%.4g mD'
+                          % (ids.size, k.min(), k.max()))
         else:  # don't use mesh tags, set by interpolation
             self.set_heterogeneous_props_by_interpolation(
                 idata=idata, generate_mesh=generate_structured_mesh

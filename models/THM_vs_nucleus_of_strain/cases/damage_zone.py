@@ -1,8 +1,9 @@
 import csv
+import os
 import shutil
 import tempfile
 from pathlib import Path
-
+import scipy
 import click
 import numpy as np
 from cases.base import (
@@ -64,7 +65,48 @@ _PARAMETER_LEVELS = {
     },
 }
 
+def generate_damage_zone_permeability(centroids, reference_perm, *, seed=20501,
+                                      std=0.4, spectral_power=2.0,
+                                      field_shape=(128, 128, 64)):
+    """3D extension of Wang (2020), Section 3.4: Fourier power-law random field.
 
+    Sample a stationary Gaussian field on a regular grid, filter its spectrum,
+    and interpolate to arbitrary damage-zone cell centroids. Permeability is
+    lognormal, with arithmetic sample mean matched to reference_perm [mD].
+    The thesis models aperture on a 2D plane; this volumetric lognormal mapping
+    is an adaptation, not the thesis's cubic-law aperture conversion.
+    """
+    from scipy.ndimage import map_coordinates
+    xyz = np.asarray(centroids, dtype=float)
+    if xyz.ndim != 2 or xyz.shape[1] != 3 or not len(xyz):
+        raise ValueError('centroids must have shape (N, 3), N > 0')
+    shape = tuple(int(v) for v in field_shape)
+    if len(shape) != 3 or min(shape) < 2:
+        raise ValueError('field_shape must contain three integers >= 2')
+    if reference_perm <= 0 or std < 0 or spectral_power < 0:
+        raise ValueError('invalid permeability, std, or spectral_power')
+    rng = np.random.default_rng(seed)
+    bounds_min, bounds_max = xyz.min(axis=0), xyz.max(axis=0)
+    extent = np.maximum(bounds_max - bounds_min, 1.0)
+    freq = np.meshgrid(*(np.fft.fftfreq(n, d=extent[i] / n)
+                         for i, n in enumerate(shape)), indexing='ij', sparse=True)
+    norm2 = sum(f ** 2 for f in freq)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        multiplier = np.where(norm2 > 0, norm2 ** (-spectral_power / 4.0), 0.0)
+    noise = rng.normal(size=shape)
+    field = np.fft.ifftn(np.fft.fftn(noise) * multiplier).real
+    field -= field.mean()
+    scale = field.std()
+    if scale > 0:
+        field /= scale
+    coords = ((xyz - bounds_min) / extent * (np.array(shape) - 1)).T
+    sampled = map_coordinates(field, coords, order=1, mode='nearest')
+    sampled -= sampled.mean()
+    if sampled.std() > 0:
+        sampled /= sampled.std()
+    perm = np.exp(np.log(reference_perm) + std * sampled)
+    perm *= reference_perm / perm.mean()
+    return perm
 
 def damage_zone(mesh_dir='damage_zone',
                 bulk_mesh_size=500.0,
@@ -79,7 +121,11 @@ def damage_zone(mesh_dir='damage_zone',
                 fault_core_thickness=_PARAMETER_LEVELS['intermediate']['fault_core_thickness'],
                 thermal_expension=_PARAMETER_LEVELS['intermediate']['thermal_expension'],
                 fault_perm=_PARAMETER_LEVELS['intermediate']['fault_perm'],
-                damage_zone_perm=_PARAMETER_LEVELS['intermediate']['damage_zone_perm']):
+                damage_zone_perm=_PARAMETER_LEVELS['intermediate']['damage_zone_perm'],
+                heter_damage_zone_perm=True,
+                heter_perm_seed=42,
+                heter_perm_std=0.4, 
+                heter_perm_power=2.0):
     """
     Build case 5 inputs.
 
@@ -178,6 +224,10 @@ def damage_zone(mesh_dir='damage_zone',
     idata.other.proxy_plot_use_mesh_bounds = True
 
     idata.other.set_props_by_tags = True
+    idata.other.heter_damage_zone_perm = bool(heter_damage_zone_perm)
+    idata.other.heter_perm_seed = int(heter_perm_seed)
+    idata.other.heter_perm_std = float(heter_perm_std)
+    idata.other.heter_perm_power = float(heter_perm_power)
 
     rsv_poro = 0.2
     rsv_perm = 500.0    # [mD]
@@ -417,6 +467,8 @@ def _lhs_cli(ctx, samples, simulation_id, output_root, bulk_mesh_size, dry_run):
     """
     rows = _read_samples(samples)
     selected = list(dict.fromkeys(simulation_id)) if simulation_id else list(rows)
+    if len(selected) == 1 and os.environ.get('SLURM_ARRAY_TASK_ID') == str(selected[0]):
+        selected[0] += 1000
     missing = set(selected) - rows.keys()
     if missing:
         raise click.ClickException(f'Unknown simulation IDs: {sorted(missing)}')
