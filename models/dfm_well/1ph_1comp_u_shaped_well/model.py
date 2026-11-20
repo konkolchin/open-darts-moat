@@ -225,12 +225,8 @@ class Model(DFMPipeModel):
         self._set_injection_rate(initial_target)
 
     def _set_injection_rate(self, target):
-        well = self.reservoir.get_well(self.well_name)
-        self.physics.set_well_controls(
-            wctrl=well.control, control_type=well_control_iface.MASS_RATE,
-            is_inj=True, target=target, phase_name="L",
-            inj_composition=[], inj_temp=self.injection_temperature,
-        )
+        self.set_well_control(self.well_name, rate=target, rate_type=well_control_iface.MASS_RATE, phase_name="L",
+                              is_inj=True, inj_composition=[], inj_temp=self.injection_temperature)
 
     def run_timestep(self, dt, t, verbose=None):
         ramp_fraction = min((t + dt) / self.rate_ramp_period, 1.0)

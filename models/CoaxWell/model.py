@@ -163,9 +163,6 @@ class Model(DartsModel):
     def set_well_controls(self):
         for i, w in enumerate(self.reservoir.wells):
             if i == 0:
-                self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP,
-                                               is_inj=True, target=205, phase_name='L',
-                                               inj_composition=[], inj_temp=300.)
+                self.set_well_control(w.name, bhp=205, is_inj=True, inj_composition=[], inj_temp=300.)
             else:
-                self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP,
-                                               is_inj=False, target=195., phase_name='L')
+                self.set_well_control(w.name, bhp=195.)

@@ -717,8 +717,7 @@ class Model(DartsModel):
     def set_boundary_conditions(self):
         # New boundary condition by adding wells:
         w = self.reservoir.wells[0]
-        self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP, is_inj=False,
-                                       target=self.pressure_init)
+        self.set_well_control(w.name, bhp=self.pressure_init)
 
     def run_timestep(self, dt: float, t: float, verbose: bool = True):
         """

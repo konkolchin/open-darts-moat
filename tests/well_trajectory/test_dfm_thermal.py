@@ -14,7 +14,6 @@ import numpy as np
 import pytest
 
 import darts.engines
-from darts.engines import well_control_iface
 from darts.physics.base.physics import PhysicsBase
 from darts.wells import (
     Completion,
@@ -151,9 +150,10 @@ class Conduction(RunModel):
         self.ts_control.dt_max = 100.0
 
     def set_well_controls(self):
-        bhp = dict(control_type=well_control_iface.BHP, is_inj=True, target=200.0)
-        bhp |= dict(inj_composition=[], inj_temp=T_W)
-        self.physics.set_well_controls(self.reservoir.wells[0].control, **bhp)
+        w = self.reservoir.wells[0].name
+        self.set_well_control(
+            w, bhp=200.0, is_inj=True, inj_composition=[], inj_temp=T_W
+        )
 
 
 def test_thermal_geometry(tmp_path):

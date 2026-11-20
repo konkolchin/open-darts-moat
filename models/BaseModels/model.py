@@ -337,12 +337,10 @@ class Model(DartsModel):
         nc = self.physics.nc
         for i, w in enumerate(self.reservoir.wells):
             if i == 0:
-                self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP,
-                                               is_inj=True, target=230,
-                                               inj_composition=self.inj_comp, inj_temp=self.inj_temp)
+                self.set_well_control(w.name, bhp=230, is_inj=True, inj_composition=self.inj_comp,
+                                      inj_temp=self.inj_temp)
             else:
-                self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP,
-                                               is_inj=False, target=170)
+                self.set_well_control(w.name, bhp=170)
 
 
 from darts.physics.base.property_container import PropertyContainer

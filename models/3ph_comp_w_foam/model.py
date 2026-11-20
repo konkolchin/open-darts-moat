@@ -104,13 +104,8 @@ class Model(DartsModel):
                                                               input_distribution=input_distribution)
 
     def set_well_controls(self):
-        from darts.engines import well_control_iface
-        w = self.reservoir.wells[0]
-        self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP,
-                                       is_inj=False, target=50.)
-        w = self.reservoir.wells[1]
-        self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP,
-                                       is_inj=False, target=50.)
+        for w in self.reservoir.wells[:2]:
+            self.set_well_control(w.name, bhp=50.)
 
 
 class ModelProperties(PropertyContainer):

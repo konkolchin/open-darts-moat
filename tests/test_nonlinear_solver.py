@@ -729,6 +729,17 @@ def test_mechanics_per_component_convergence(make_mechanics):
     assert "apply_newton_update" in engine.log  # C++ composite, not the Python update
 
 
+def test_mechanics_control_switch_fails_the_attempt(make_mechanics):
+    """A well that switches its control on the converged state fails the attempt and marks it, as in NewtonSolver."""
+    solver, model, engine, _ = make_mechanics(
+        dev_seq=[(1.0, 1.0), (1e-9, 1e-9)], well_seq=[0.0, 0.0]
+    )
+    calls = []
+    model.switch_well_controls = lambda t, failed=False: calls.append(t) or True
+    assert not solver.run_timestep(1.0, 0.0)
+    assert solver.status.control_switched and calls == [0.0]
+
+
 def test_mechanics_break_before_update_on_failed_solve(make_mechanics):
     solver, model, engine, _ = make_mechanics(
         dev_seq=[(1.0, 1.0)], well_seq=[0.0], solve_rcs=[1]

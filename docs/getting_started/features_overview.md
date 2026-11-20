@@ -59,8 +59,8 @@ See [Reservoir](../technical_reference/reservoir.md) for details.
 
 ## Wells
 
-* Wells with BHP and molar, mass, volumetric or advective-heat rate controls and
-  constraints, which may change in time.
+* Wells with BHP and molar, mass, volumetric or advective-heat rate controls and pressure
+  limits (`DartsModel.set_well_control`), which may change in time.
 * **Drift-flux pipe model** (`DFMPipeModel`, `darts.pipes`) for multiphase flow in the
   wellbore coupled to the reservoir (`dfm_well`).
 * **Wells along arbitrary trajectories** (`darts.wells`): EPM and DFM wells along deviated,

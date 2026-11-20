@@ -288,17 +288,13 @@ class Model(DartsModel):
         from darts.engines import well_control_iface
         for i, w in enumerate(self.reservoir.wells):
             if "INJ_GAS" in w.name:
-                self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.MOLAR_RATE,
-                                               is_inj=True, phase_name='gas', target=self.inj_gas_rate,
-                                               inj_composition=self.inj_composition_gas)
+                self.set_well_control(w.name, rate=self.inj_gas_rate, rate_type=well_control_iface.MOLAR_RATE,
+                                      phase_name='gas', is_inj=True, inj_composition=self.inj_composition_gas)
             elif "INJ_WAT" in w.name:
-                self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.MOLAR_RATE,
-                                               is_inj=True, phase_name='wat', target=self.inj_wat_rate,
-                                               inj_composition=self.inj_composition_wat,
-                                               )
+                self.set_well_control(w.name, rate=self.inj_wat_rate, rate_type=well_control_iface.MOLAR_RATE,
+                                      phase_name='wat', is_inj=True, inj_composition=self.inj_composition_wat)
             else:
-                self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP,
-                                               is_inj=False, target=95.)
+                self.set_well_control(w.name, bhp=95.)
 
     def set_op_list(self):
         self.op_num = np.array(self.reservoir.mesh.op_num, copy=False)

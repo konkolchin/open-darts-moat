@@ -89,10 +89,7 @@ class Model(DartsModel):
         from darts.engines import well_control_iface
         for i, w in enumerate(self.reservoir.wells):
             if i == 0:
-                self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.MOLAR_RATE,
-                                               is_inj=True, target=200., phase_name='oil', inj_composition=self.inj)
-                self.physics.set_well_controls(wctrl=w.constraint, control_type=well_control_iface.BHP,
-                                               is_inj=True, target=450., inj_composition=self.inj)
+                self.set_well_control(w.name, rate=200., rate_type=well_control_iface.MOLAR_RATE, phase_name='oil',
+                                      bhp=450., is_inj=True, inj_composition=self.inj)
             else:
-                self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP,
-                                               is_inj=False, target=350.)
+                self.set_well_control(w.name, bhp=350.)

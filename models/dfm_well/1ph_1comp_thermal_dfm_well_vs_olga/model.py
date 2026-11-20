@@ -235,5 +235,5 @@ class Model(DFMPipeModel):
 
         # Constant injection mass rate of gaseous phase
         target_inj_rate = 2 * 24 * 3600  # in kg/day
-        self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.MASS_RATE, phase_name="G",
-                                       is_inj=True, target=target_inj_rate, inj_composition=inj_composition, inj_temp=293.15)
+        self.set_well_control(w.name, rate=target_inj_rate, rate_type=well_control_iface.MASS_RATE, phase_name="G",
+                              is_inj=True, inj_composition=inj_composition, inj_temp=293.15)

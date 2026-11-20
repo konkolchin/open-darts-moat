@@ -359,20 +359,14 @@ class Model(DartsModel):
 
     def set_well_controls(self):
         from darts.engines import well_control_iface
-        injector = self.reservoir.get_well('I1')
-        producer = self.reservoir.get_well('P1')
-
-        zero = self.physics.axes_origin[1]
         if self.reservoir_type == '1D':
-            self.physics.set_well_controls(wctrl=injector.control, control_type=well_control_iface.MOLAR_RATE,
-                                           is_inj=True, target=1., phase_name='gas', inj_composition=self.inj_composition)
-            self.physics.set_well_controls(wctrl=producer.control, control_type=well_control_iface.BHP,
-                                           is_inj=False, target=50.)
+            self.set_well_control('I1', rate=1., rate_type=well_control_iface.MOLAR_RATE, phase_name='gas',
+                                  is_inj=True, inj_composition=self.inj_composition)
+            self.set_well_control('P1', bhp=50.)
         elif self.reservoir_type == '2D':
-            self.physics.set_well_controls(wctrl=injector.control, control_type=well_control_iface.MOLAR_RATE,
-                                           is_inj=True, target=300., phase_name='gas', inj_composition=self.inj_composition)
-            self.physics.set_well_controls(wctrl=producer.control, control_type=well_control_iface.BHP,
-                                           is_inj=False, target=50.)
+            self.set_well_control('I1', rate=300., rate_type=well_control_iface.MOLAR_RATE, phase_name='gas',
+                                  is_inj=True, inj_composition=self.inj_composition)
+            self.set_well_control('P1', bhp=50.)
 
     def set_rhs_flux(self, t: float = None, dt: float = None):
         nv = self.physics.n_vars

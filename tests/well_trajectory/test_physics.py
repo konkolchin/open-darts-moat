@@ -84,9 +84,12 @@ def well(model, name):
 
 
 def control(model, name, kind, target, **kw):
-    """Set the control of a producer: BHP or a rate (well_control_iface types)."""
-    prod = dict(control_type=kind, is_inj=False, target=target)
-    model.physics.set_well_controls(wctrl=well(model, name).control, **prod, **kw)
+    """Set the control of a producer: the pressure of segment 0 (BHP: an EPM well's BHP, a DFM wellhead's THP) or a
+    rate (well_control_iface types)."""
+    if kind == BHP:
+        dfm = well(model, name).ms_type == darts.engines.ms_well.MS_Type.DFM
+        return model.set_well_control(name, **{"thp" if dfm else "bhp": target}, **kw)
+    model.set_well_control(name, rate=abs(target), rate_type=kind, **kw)
 
 
 class Model(RunModel):
@@ -195,8 +198,7 @@ class PipeWater(DFMPipeModel):
             self.reservoir.get_well(name).init_state = value_vector(ic)
 
     def set_well_controls(self):
-        whp = dict(control_type=well_control_iface.BHP, is_inj=False, target=90.0)
-        self.physics.set_well_controls(wctrl=self.reservoir.wells[0].control, **whp)
+        control(self, self.reservoir.wells[0].name, BHP, 90.0)
 
 
 def add_pipe(model, traj, completions=None, rules=None):

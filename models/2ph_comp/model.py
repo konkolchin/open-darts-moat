@@ -245,11 +245,8 @@ class Model(DartsModel):
         inj_composition = [1.0 - 2 * zero*10, zero*10]
         for i, w in enumerate(self.reservoir.wells):
             if i == 0:
-                self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP,
-                                               is_inj=True, target=140., inj_composition=inj_composition)
+                self.set_well_control(w.name, bhp=140., is_inj=True, inj_composition=inj_composition)
             else:
-                self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP,
-                                               is_inj=False, target=50.)
+                self.set_well_control(w.name, bhp=50.)
                 # Control total mass rate of the produced fluid
-                # self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.MASS_RATE,
-                #                                is_inj=False, target=4000)
+                # self.set_well_control(w.name, rate=4000, rate_type=well_control_iface.MASS_RATE)

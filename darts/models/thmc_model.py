@@ -6,6 +6,7 @@ from darts.engines import (
     contact_solver,
     linear_solver_params,
     mech_operators,
+    ms_well,
     sim_params,
     timer_node,
 )
@@ -312,6 +313,8 @@ class THMCModel(DartsModel):
         self.set_boundary_conditions()
         self.set_initial_conditions()
         self.set_well_controls()
+        # EPM wells before the engine initializes their blocks from their controls
+        self.well_controller.start(ms_well.MS_Type.EPM)
         self.reset()  # engine is created here
         # TODO replace the lines above with this;
         # remove self.physics.engine arg from self.physics.init_wells as engine is located is in self.physics in the current dev branch

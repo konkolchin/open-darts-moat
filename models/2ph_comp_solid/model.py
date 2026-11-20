@@ -126,12 +126,10 @@ class Model(DartsModel):
         from darts.engines import well_control_iface
         for i, w in enumerate(self.reservoir.wells):
             if i == 0:
-                self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.MOLAR_RATE,
-                                               is_inj=True, target=0.2, phase_name='gas',
-                                               inj_composition=self.inj_composition)
+                self.set_well_control(w.name, rate=0.2, rate_type=well_control_iface.MOLAR_RATE, phase_name='gas',
+                                      is_inj=True, inj_composition=self.inj_composition)
             else:
-                self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP,
-                                               is_inj=False, target=50.)
+                self.set_well_control(w.name, bhp=50.)
 
     def print_and_plot(self, filename):
         import matplotlib.pyplot as plt

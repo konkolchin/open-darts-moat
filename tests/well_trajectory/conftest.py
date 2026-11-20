@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from darts.engines import well_control_iface
+from darts.engines import ms_well
 from darts.models.darts_model import DartsModel
 from darts.wells import Trajectory, add_trajectory_well, mesh_view
 from darts.wells.segments import well_segments
@@ -363,10 +363,14 @@ class RunModel(DartsModel):
         depth = np.asarray(mesh.depth)[: mesh.n_res_blocks]
         self.physics.set_initial_conditions_from_array(mesh, self.state(depth))
 
-    def set_well_controls(self):
-        bhp = dict(control_type=well_control_iface.BHP, is_inj=False, target=self.bhp)
+    def set_well_controls(
+        self,
+    ):  # the pressure of segment 0: an EPM well's BHP, a DFM wellhead's THP
         for w in self.reservoir.wells:
-            self.physics.set_well_controls(wctrl=w.control, **bhp)
+            self.set_well_control(
+                w.name,
+                **{"thp" if w.ms_type == ms_well.MS_Type.DFM else "bhp": self.bhp},
+            )
 
     def steps(self, n):
         self.run(n * self.dt, **QUIET)

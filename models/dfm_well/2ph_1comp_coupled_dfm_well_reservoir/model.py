@@ -282,18 +282,17 @@ class Model(DFMPipeModel):
         w = self.reservoir.wells[0]
 
         # # Constant WHP
-        # self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP,
-        #                                is_inj=True, target=60.0, inj_composition=inj_composition, inj_temp=283.15)
+        # self.set_well_control(w.name, thp=60.0, is_inj=True, inj_composition=inj_composition, inj_temp=283.15)
 
         # # Constant injection mass rate of gaseous phase
         # # Don't inject at a constant liquid rate because it fails readily. The reason is that there is no liquid available in
         # # the wellhead cell. There are methods to overcome this later, e.g., use a high initial pressure for the wellhead cell to
         # # have liquid CO2 available in it from the beginning.
         # target_inj_rate = 1 * 24 * 3600  # in kg/day
-        # self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.MASS_RATE, phase_name="G",
-        #                                is_inj=True, target=target_inj_rate, inj_composition=inj_composition, inj_temp=283.15)
+        # self.set_well_control(w.name, rate=target_inj_rate, rate_type=well_control_iface.MASS_RATE, phase_name="G",
+        #                       is_inj=True, inj_composition=inj_composition, inj_temp=283.15)
 
         # # Constant total injection mass rate
         # target_inj_rate = 5 * 24 * 3600  # in kg/day
-        # self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.MASS_RATE,
-        #                                is_inj=True, target=target_inj_rate, inj_composition=inj_composition, inj_temp=283.15)
+        # self.set_well_control(w.name, rate=target_inj_rate, rate_type=well_control_iface.MASS_RATE,
+        #                       is_inj=True, inj_composition=inj_composition, inj_temp=283.15)

@@ -283,14 +283,9 @@ class Model(DartsModel):
     def set_well_controls(self):
         if self.specs['RHS'] is False:
             for i, w in enumerate(self.reservoir.wells):
-                self.physics.set_well_controls(wctrl = w.control,
-                                               control_type = well_control_iface.MASS_RATE,
-                                               is_inj = True,
-                                               target = self.inj_rate[i],
-                                               phase_name = 'V',
-                                               inj_composition = self.inj_stream[:-1],
-                                               inj_temp = self.inj_stream[-1]
-                                               )
+                self.set_well_control(w.name, rate=self.inj_rate[i], rate_type=well_control_iface.MASS_RATE,
+                                      phase_name='V', is_inj=True, inj_composition=self.inj_stream[:self.physics.nc - 1],
+                                      inj_temp=self.inj_stream[-1])
                 print(f'Set well {w.name} to {self.inj_rate[i]} kg/day with {self.inj_stream[:-1]} {self.components[:-1]} at 10°C...')
             return
         else:
@@ -916,28 +911,18 @@ class Model(DartsModel):
         if self.physics.engine.t >= 25 * Dt and self.physics.engine.t < 50 * Dt and event1:
             print('At 25 years, start injecting in the second well')
             self.inj_rate = [inj_rate, inj_rate]
-            self.physics.set_well_controls(wctrl=self.reservoir.wells[1].control,
-                                            control_type=well_control_iface.MASS_RATE,
-                                            is_inj=True,
-                                            target=self.inj_rate[1],
-                                            phase_name='V',
-                                            inj_composition=self.inj_stream[:-1],
-                                            inj_temp=self.inj_stream[-1]
-                                        )
+            self.set_well_control(self.reservoir.wells[1].name, rate=self.inj_rate[1],
+                                  rate_type=well_control_iface.MASS_RATE, phase_name='V', is_inj=True,
+                                  inj_composition=self.inj_stream[:self.physics.nc - 1], inj_temp=self.inj_stream[-1])
             event1 = False
 
         elif self.physics.engine.t >= 50 * Dt and event2:
             print('At 50 years, stop injection in both wells')
             self.inj_rate = [self.zero, self.zero]
             for i in range(2):
-                self.physics.set_well_controls(wctrl=self.reservoir.wells[i].control,
-                                            control_type=well_control_iface.MASS_RATE,
-                                            is_inj=True,
-                                            target=self.inj_rate[i],
-                                            phase_name='V',
-                                            inj_composition=self.inj_stream[:-1],
-                                            inj_temp=self.inj_stream[-1]
-                                            )
+                self.set_well_control(self.reservoir.wells[i].name, rate=self.inj_rate[i],
+                                      rate_type=well_control_iface.MASS_RATE, phase_name='V', is_inj=True,
+                                      inj_composition=self.inj_stream[:self.physics.nc - 1], inj_temp=self.inj_stream[-1])
             self.specs['check_rates'] = False  # after injection stop checking rates
             event2 = False
 

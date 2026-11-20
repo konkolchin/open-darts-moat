@@ -674,11 +674,9 @@ class Model(DartsModel, OptModuleSettings):
         from darts.engines import well_control_iface
         for i, w in enumerate(self.reservoir.wells):
             if "I" in w.name:
-                self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP,
-                                               is_inj=True, target=140., inj_composition=self.inj_composition)
+                self.set_well_control(w.name, bhp=140., is_inj=True, inj_composition=self.inj_composition)
             else:
-                self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP,
-                                               is_inj=False, target=50.)
+                self.set_well_control(w.name, bhp=50.)
 
     def set_op_list(self):
         if self.customize_new_operator:
@@ -738,14 +736,12 @@ class Model(DartsModel, OptModuleSettings):
             from darts.engines import well_control_iface
             for i, w in enumerate(self.reservoir.wells):
                 if "I1" in w.name:
-                    self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.MOLAR_RATE,
-                                                   is_inj=True, target=40., phase_name='gas', inj_composition=self.inj_composition)
+                    self.set_well_control(w.name, rate=40., rate_type=well_control_iface.MOLAR_RATE, phase_name='gas',
+                                          is_inj=True, inj_composition=self.inj_composition)
                 elif "I" in w.name:
-                    self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP,
-                                                   is_inj=True, target=140., inj_composition=self.inj_composition)
+                    self.set_well_control(w.name, bhp=140., is_inj=True, inj_composition=self.inj_composition)
                 else:
-                    self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP,
-                                                   is_inj=False, target=50.)
+                    self.set_well_control(w.name, bhp=50.)
 
             DartsModel.run(self, ts, save_well_data=False, save_reservoir_data=False, verbose=export_to_vtk)
             self.physics.engine.report()

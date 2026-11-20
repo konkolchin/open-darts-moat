@@ -249,12 +249,11 @@ class Model(DartsModel):
         # Both formulations label the liquid phase 'L'.
         for i, w in enumerate(self.reservoir.wells):
             if i == 0:
-                self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.VOLUMETRIC_RATE,
-                                               is_inj=True, target=8000., phase_name='L',
-                                               inj_composition=[], inj_temp=300.)
+                self.set_well_control(w.name, rate=8000., rate_type=well_control_iface.VOLUMETRIC_RATE,
+                                      phase_name='L', is_inj=True, inj_composition=[], inj_temp=300.)
             else:
-                self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.VOLUMETRIC_RATE,
-                                               is_inj=False, target=8000., phase_name='L')
+                self.set_well_control(w.name, rate=8000., rate_type=well_control_iface.VOLUMETRIC_RATE,
+                                      phase_name='L')
 
     def set_input_data(self):
         #init_type = 'uniform'

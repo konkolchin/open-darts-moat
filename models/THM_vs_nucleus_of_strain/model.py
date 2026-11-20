@@ -311,9 +311,7 @@ class Model(THMCModel):
 
     def set_boundary_conditions(self): # for initial mechanical equilibrium initialization, wells are switched off
         for i, w in enumerate(self.reservoir.wells):
-                self.physics.set_well_controls(w.control,
-                                               control_type=well_control_iface.MOLAR_RATE,
-                                               is_inj=False, target=0., phase_name='wat')
+                self.set_well_control(w.name, rate=0., rate_type=well_control_iface.MOLAR_RATE, phase_name='wat')
 
 
     def set_boundary_conditions_after_initialization(self): # set well controls
@@ -337,10 +335,8 @@ class Model(THMCModel):
             if 'PRD' in w.name:
                 target = p_cell - delta_p if wctrl_type == well_control_iface.BHP else well_rate
                 print('prod well', w.name, 'control', wctrl_type, 'target', fmt(target))
-                self.physics.set_well_controls(wctrl=w.control,
-                                               control_type=wctrl_type,
-                                               is_inj=False,
-                                               target=target)
+                bhp = wctrl_type == well_control_iface.BHP
+                self.set_well_control(w.name, **(dict(bhp=target) if bhp else dict(rate=abs(target), rate_type=wctrl_type)))
             elif 'INJ' in w.name:
                 inj = []
                 inj_temp = None
@@ -348,12 +344,9 @@ class Model(THMCModel):
                     inj_temp = t_cell - delta_temp_inj
                 target = p_cell + delta_p if wctrl_type == well_control_iface.BHP else well_rate
                 print('inj well', w.name, 'control', wctrl_type, 'target ' + fmt(target), 'inj_temp = ' + fmt(inj_temp))
-                self.physics.set_well_controls(wctrl=w.control,
-                                               control_type=wctrl_type,
-                                               is_inj=True,
-                                               target=target,
-                                               inj_composition=inj,
-                                               inj_temp=inj_temp)
+                bhp = wctrl_type == well_control_iface.BHP
+                self.set_well_control(w.name, **(dict(bhp=target) if bhp else dict(rate=abs(target), rate_type=wctrl_type)),
+                                      is_inj=True, inj_composition=inj, inj_temp=inj_temp)
         return 0
 
     def shut_in_wells(self):

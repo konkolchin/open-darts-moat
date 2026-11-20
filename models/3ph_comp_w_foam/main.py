@@ -21,13 +21,11 @@ if __name__ == '__main__':
     n.init()
     n.set_output()
     w = n.reservoir.wells[0]
-    n.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.MOLAR_RATE, is_inj=True,
-                                target=200, phase_name='wat', inj_composition=[n.zero, 0.8, 0.2 - 2 * n.zero],
-                                inj_temp=300)
+    n.set_well_control(w.name, rate=200, rate_type=well_control_iface.MOLAR_RATE, phase_name='wat', is_inj=True,
+                       inj_composition=[n.zero, 0.8, 0.2 - 2 * n.zero], inj_temp=300)
     n.run(1000)
-    n.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.MOLAR_RATE, is_inj=True,
-                                target=20, phase_name='gas', inj_composition=[1.0 - 3 * n.zero, n.zero, n.zero],
-                                inj_temp=350)
+    n.set_well_control(w.name, rate=20, rate_type=well_control_iface.MOLAR_RATE, phase_name='gas', is_inj=True,
+                       inj_composition=[1.0 - 3 * n.zero, n.zero, n.zero], inj_temp=350)
     n.run(1000, restart_dt=1e-8)
 
 

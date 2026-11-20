@@ -92,12 +92,10 @@ class Model(DartsModel):
         from darts.engines import well_control_iface
         for i, w in enumerate(self.reservoir.wells):
             if i == 0:
-                self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.MASS_RATE,
-                                               is_inj=True, target=100., phase_name='wat',
-                                               inj_composition=[1 - self.zero], inj_temp=300)
+                self.set_well_control(w.name, rate=100., rate_type=well_control_iface.MASS_RATE, phase_name='wat',
+                                      is_inj=True, inj_composition=[1 - self.zero], inj_temp=300)
             else:
-                self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP,
-                                               is_inj=False, target=180.)
+                self.set_well_control(w.name, bhp=180.)
 
 # Simplified property evaluation for single-phase model`
 class ModelProperties(PropertyContainer):

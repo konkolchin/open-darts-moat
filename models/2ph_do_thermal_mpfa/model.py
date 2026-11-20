@@ -157,15 +157,12 @@ class Model(DartsModel):
                                                               input_distribution=input_distribution)
 
     def set_boundary_conditions(self):
-        from darts.engines import well_control_iface
         for i, w in enumerate(self.reservoir.wells):
             if i == 0:
-                self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP,
-                                               is_inj=False, target=self.p_init-10.)
+                self.set_well_control(w.name, bhp=self.p_init-10.)
             else:
-                self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP,
-                                               is_inj=True, target=self.p_init+10., inj_composition=self.inj[:-1],
-                                               inj_temp=self.inj[-1])
+                self.set_well_control(w.name, bhp=self.p_init+10., is_inj=True, inj_composition=self.inj[:-1],
+                                      inj_temp=self.inj[-1])
 
 
 class ModelProperties(DeadOilProperties):

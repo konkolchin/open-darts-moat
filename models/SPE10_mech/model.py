@@ -292,9 +292,8 @@ class Model(THMCModel):
 
     def set_boundary_conditions(self):
         from darts.engines import well_control_iface
-        self.physics.set_well_controls(wctrl=self.reservoir.wells[0].control,
-                                       control_type=well_control_iface.MOLAR_RATE,
-                                       is_inj=False, target=0., phase_name='wat')
+        self.set_well_control(self.reservoir.wells[0].name, rate=0., rate_type=well_control_iface.MOLAR_RATE,
+                              phase_name='wat')
         if len(self.reservoir.wells) > 1:
             inj = []
             inj_temp = None
@@ -305,9 +304,8 @@ class Model(THMCModel):
             elif self.physics_type == 'dead_oil_thermal':
                 inj = [1.0 - self.idata.obl.zero]
                 inj_temp = np.mean(self.reservoir.t_init[self.well_cell_ids[1]])
-            self.physics.set_well_controls(wctrl=self.reservoir.wells[1].control,
-                                           control_type=well_control_iface.MOLAR_RATE,
-                                           is_inj=True, target=0., phase_name='wat', inj_composition=inj, inj_temp=inj_temp)
+            self.set_well_control(self.reservoir.wells[1].name, rate=0., rate_type=well_control_iface.MOLAR_RATE,
+                                  phase_name='wat', is_inj=True, inj_composition=inj, inj_temp=inj_temp)
 
     def set_boundary_conditions_after_initialization(self):
         """
@@ -316,12 +314,10 @@ class Model(THMCModel):
         """
         # Takes care of well controls, argument of the function is (in case of bhp) the bhp pressure and (in case of
         # rate) water/oil rate:
-        from darts.engines import well_control_iface
         for i, w in enumerate(self.reservoir.wells):
             p_cell = self.reservoir.p_init[self.well_cell_ids[i]]
             if i == 0:
-                self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP,
-                                               is_inj=False, target=np.min(p_cell)-50)
+                self.set_well_control(w.name, bhp=np.min(p_cell)-50)
             else:
                 inj = []
                 inj_temp = None
@@ -332,9 +328,8 @@ class Model(THMCModel):
                 elif self.physics_type == 'dead_oil_thermal':
                     inj = [1.0 - self.idata.obl.zero]
                     inj_temp = np.mean(self.reservoir.t_init[self.well_cell_ids[1]]) - 25
-                self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP,
-                                               is_inj=True, target=np.max(p_cell) + 50., inj_composition=inj,
-                                               inj_temp=inj_temp)
+                self.set_well_control(w.name, bhp=np.max(p_cell) + 50., is_inj=True, inj_composition=inj,
+                                      inj_temp=inj_temp)
         return 0
 
     def set_initial_conditions(self):

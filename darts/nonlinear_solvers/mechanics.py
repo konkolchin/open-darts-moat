@@ -139,6 +139,10 @@ class MechanicsNewtonSolver(NewtonSolver):
         # dynamic-mode / model-specific post-loop gating, then the engine commit/
         # rollback. The mech post_newtonloop does not veto `converged`.
         converged = self.finalize_convergence(converged)
+        # a well that switches its control on the converged state fails the attempt,
+        # which solve_timestep repeats with the same dt, as in NewtonSolver
+        if converged and model.switch_well_controls(t):
+            converged, status.control_switched = False, True
         converged = engine.post_newtonloop(dt, t, converged)
         self.stats.update(converged, status)
         self.timer.node["simulation"].stop()

@@ -62,7 +62,7 @@ model_specs = [
 | `check_rates`  | If `True`, checks mass per component in place before and after each timestep.                                                                                      |
 | `temperature`  | Temperature in Kelvin specified at the top boundary of the reservoir; if specified the model runs isothermally. if `None` the model will be non-isothermal.        |
 | `1000years`    | Integer value that represents the no. of years for initialization.                                                                                                 |
-| `RHS`          | If `True`, uses a right-hand side correction to introduce mass to the well block. If `False`, `DartsModel.physics.set_well_controls()` is used with mass rates.    |
+| `RHS`          | If `True`, uses a right-hand side correction to introduce mass to the well block. If `False`, `DartsModel.set_well_control()` is used with mass rates.             |
 | `components`   | List of components in the simulation (e.g., `['CO2', 'H2O']`).                                                                                                     |
 | `inj_stream`   | List with component injection molar compositions and injection temperature. Note: the injection temperature is ignored in isothermal conditions.                   |
 | `inj_rate`     | Injection rate of the well in `kg/day`.                                                    |
@@ -129,19 +129,14 @@ entry the injection temperature.
     self.inj_stream = [0.01, 0.99, 283.15] # [zH20, zCO2, Injection temp. in Kelvin]
     self.inj_rate = [inj_rate, inj_rate] # [mass rate well 'I1', mass rate well 'I2'] in kg/day
 ```
-Two options, are included for controling CO2 injection, RHS-correction and ``DartsModel.physics.set_well_controls()``.
+Two options, are included for controling CO2 injection, RHS-correction and ``DartsModel.set_well_control()``.
 If ``self.specs['RHS'] = True``, boundary conditions are applied directly using ``DartsModel.set_rhs_flux()``.
 Otherwise the `DartsModel.set_well_controls()` function,
 ```python
     for i, w in enumerate(self.reservoir.wells):
-        self.physics.set_well_controls(wctrl = w.control,
-                                       control_type = well_control_iface.MASS_RATE,
-                                       is_inj = True,
-                                       target = self.inj_rate[i],
-                                       phase_name = 'V',
-                                       inj_composition = self.inj_stream[:-1],
-                                       inj_temp = self.inj_stream[-1]
-                                       )
+        self.set_well_control(w.name, rate=self.inj_rate[i], rate_type=well_control_iface.MASS_RATE,
+                              phase_name='V', is_inj=True, inj_composition=self.inj_stream[:self.physics.nc - 1],
+                              inj_temp=self.inj_stream[-1])
         print(f'Set well {w.name} to {self.inj_rate[i]} kg/day with {self.inj_stream[:-1]} {self.components[:-1]} at 10°C...')
 ```
 is used where each well object gets its own explicit control and is represented by a well block connected to the reservoir block.

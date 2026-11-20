@@ -426,15 +426,8 @@ class Model(DartsModel):
 
     def set_well_controls(self, rate=None) -> None:
         del rate
-        from darts.engines import well_control_iface
-
         for well in self.reservoir.wells:
-            self.physics.set_well_controls(
-                wctrl=well.control,
-                control_type=well_control_iface.BHP,
-                is_inj=False,
-                target=self.p_prod,
-            )
+            self.set_well_control(well.name, bhp=self.p_prod)
 
     def set_rhs_flux(self, t: float | None = None) -> np.ndarray:
         del t

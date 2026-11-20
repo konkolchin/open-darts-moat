@@ -455,87 +455,18 @@ class OptModuleSettings:
         self.time_step_arr = time_arr[1:] - time_arr[0:-1]
 
     def make_single_forward_simulation(self, x: np.array, *args) -> int:
-        '''
-        The preparation of the last time results for generating heuristic rate control
-        :param x: model control variables
-        :param *args: extra argument. This is usually kept empty
-        :return: 0
-        '''
-        # print(args[0])
-        self.x_temp = x
+        """
+        The forward run of the heuristic rate control (``heuristic_rate_control``), which
+        is not supported: it set engine controls and constraints directly and ran the
+        engine's own time loop, and needs a port to ``DartsModel.set_well_control`` and
+        ``DartsModel.run``.
 
-        self.forward_temp_time -= time.time()
-
-        # 1. Update model----------------------
-        self.modifier.set_x_by_du_dT(self, x)
-        # self.modifier.set_x(self, x)
-
-        # self.set_boundary_conditions()
-        for _i, w in enumerate(self.reservoir.wells):
-            if "I" in w.name:
-                w.control = self.physics.new_rate_water_inj(
-                    0
-                )  # will be set some new value next
-                w.constraint = self.physics.new_bhp_water_inj(
-                    190
-                )  # set this BHP constraint in reasonable range
-            else:
-                w.control = self.physics.new_rate_oil_prod(
-                    0
-                )  # will be set some new value next
-                w.constraint = self.physics.new_bhp_prod(
-                    20
-                )  # set this BHP constraint in reasonable range
-
-        # 2. Reset------------------------------
-        self.reset()
-
-        # 3. Run-------------------------------
-        # only need to prepare input data once
-        if self.prepare_input_data:
-            self.input_data_assembly()
-            self.prepare_input_data = False
-
-        # this is where we actually apply rate control as input (e.g., your field data or synthetic data),
-        # though we will soon convert these rate information to BHP information
-        for ts in range(0, len(self.prod_oil_rate)):
-            for w in self.reservoir.wells:
-                if 'I' in w.name:
-                    col = w.name + ' : water rate (m3/day)'
-                    if isinstance(w.control, rate_inj_well_control):
-                        c = w.control
-                    else:
-                        c = w.constraint
-                    if self.inj_water_rate[col][ts] != -1:
-                        c.target_rate = self.inj_water_rate[col][ts]
-                    else:
-                        c.target_rate = 0
-                else:
-                    col = w.name + ' : oil rate (m3/day)'
-                    if isinstance(w.control, rate_prod_well_control):
-                        c = w.control
-                    else:
-                        c = w.constraint
-                    if self.prod_oil_rate[col][ts] != -1:
-                        c.target_rate = self.prod_oil_rate[col][ts]
-                    else:
-                        c.target_rate = 0
-
-            self.physics.engine.run(self.time_step_arr[ts])
-            self.physics.engine.report()
-
-        self.forward_temp_time += time.time()
-        self.n_forward_temp += 1
-
-        print(
-            ', %f s/forward_temp' % (self.forward_temp_time / self.n_forward_temp),
-            end='',
-            flush=True,
+        :raises NotImplementedError: always
+        """
+        raise NotImplementedError(
+            "heuristic_rate_control is not supported: its forward run needs a port to "
+            "DartsModel.set_well_control and DartsModel.run"
         )
-
-        self.forward_temp_result = pd.DataFrame.from_dict(self.physics.engine.time_data)
-
-        return 0
 
     def set_observation_data_string(
         self,
