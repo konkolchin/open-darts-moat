@@ -38,9 +38,11 @@ variables:
   #   "1" -> enable all four BOS twins for an explicitly opted-in pipeline
   # Set RUN_BOS_JOBS=1 in a manual or scheduled pipeline to run them.
   RUN_BOS_JOBS: "0"
+  # One LLVM version for the whole TSan toolchain.
+  TSAN_LLVM_VERSION: "23.1.3"
   # Set by workflow:rules above: "1" only for merge-request pipelines whose MR is NOT a draft.
   # Enables the longer valgrind job in MR pipelines and the test_all_models selection in models/run_test_suite2.py.
-  # Marking an MR ready does not start a pipeline by itself: play the manual build-linux-valgrind job
+  # Marking an MR ready does not start a pipeline by itself: play the manual build-linux-valgrind-tsan job
   # in the existing pipeline, or push a commit / run a new pipeline to also get test_all_models.
   MR_NON_DRAFT: "0"
   # pip reads PIP_CONSTRAINT as `-c`: every pip install in CI resolves within these exact
@@ -69,9 +71,7 @@ stages:
     - build_images
     - build
     - test
-    # Valgrind: present in EVERY merge-request pipeline. In a draft pipeline
-    # build-linux-valgrind is a blocking manual job, so the pipeline stays
-    # "blocked" (not green) until it is played.
+    # Valgrind and TSan: in a draft MR the build is a blocking manual job.
     - final_validation
     - deploy
     - ingest
@@ -91,9 +91,6 @@ include:
   - local: '.cicd/jobs/build-windows.yml'
     rules:
       - if: $MCP_TRIGGER_TAHITI_GPU != "1"
-  - local: '.cicd/jobs/build-linux-valgrind.yml'
-    rules:
-      - if: $MCP_TRIGGER_TAHITI_GPU != "1"
   - local: '.cicd/jobs/test-linux.yml'
     rules:
       - if: $MCP_TRIGGER_TAHITI_GPU != "1"
@@ -107,6 +104,12 @@ include:
     rules:
       - if: $MCP_TRIGGER_TAHITI_GPU != "1"
   - local: '.cicd/jobs/valgrind-check.yml'
+    rules:
+      - if: $MCP_TRIGGER_TAHITI_GPU != "1"
+  - local: '.cicd/jobs/build-linux-valgrind-tsan.yml'
+    rules:
+      - if: $MCP_TRIGGER_TAHITI_GPU != "1"
+  - local: '.cicd/jobs/tsan-check.yml'
     rules:
       - if: $MCP_TRIGGER_TAHITI_GPU != "1"
   # - local: '.cicd/jobs/vtune-profile.yml'

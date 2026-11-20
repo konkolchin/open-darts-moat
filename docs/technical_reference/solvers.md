@@ -196,7 +196,7 @@ All specs inherit `tolerance` (`1e-5`), `max_iterations` (`50`) and `print_level
 | `GMRESSolverSpec` | solver | open-DARTS | restarted FGMRES, right-preconditioned | `restart` (Krylov subspace dimension, dataclass default `30`; the model default passes `50`), `prec` (a preconditioner spec, e.g. `CPRSolverSpec()`) |
 | `CPRSolverSpec` | preconditioner | open-DARTS + HYPRE | two-stage CPR | `weight_scheme` (`1` = True-IMPES), `amg_max_iters` (V-cycles on the pressure stage), `stage2_type` (`1` = in-tree block ILU(0), the default; `0` = HYPRE scalar ILU(k)), `ilu_fill_level` (fill level for the `stage2_type=0` path only — inert at the default), plus the full BoomerAMG configuration (`amg_coarsen_type=8` PMIS, `amg_interp_type=8` extended+i, `amg_relax_type=3`, `amg_strong_threshold=0.75`, `amg_max_coarse_size=100`, …) and hierarchy reuse (`reuse_amg_hierarchy`, `adaptive_amg_rebuild`, `adaptive_iter_threshold`, `adaptive_consecutive_bad`) |
 | `MGRSolverSpec` | preconditioner, assigned as a solver | HYPRE | MGR multigrid reduction + its own FlexGMRES/GMRES | `kdim` (Krylov dimension, `30`), `use_flex_gmres`, `use_physics_scaling`, level controls (`enable_well_level`, `enable_composition_level`, `pressure_level`, `custom_levels`), `use_bcsr_cpr`, `bilu0`, `local_correction`, `pressure_amg` |
-| `FSCPRSolverSpec` | preconditioner | HYPRE | FS-CPR poromechanics preconditioner | `u_amg_max_iters`, `p_amg_max_iters`, `stage_growth_cap` (divergence guard, default `1e12` -- see *FS-CPR flow stage* below), `p_stage_type` (flow-block strategy when `NE = N_VARS - 3 > 1`: `2` = block-diagonal-decoupled systems AMG, the default; `1` = nested block CPR; `0` = raw systems AMG, diagnostic only — see *FS-CPR flow stage* below), `force_amg_asymmetric`, and the problem layout `n_res` / `n_fracs` / `n_wells` / `p_var` / `z_var` / `u_var` / `nc` |
+| `FSCPRSolverSpec` | preconditioner | HYPRE | FS-CPR poromechanics preconditioner | `u_amg_max_iters`, `p_amg_max_iters`, `stage_growth_cap` (divergence guard, default `1e12` -- see *FS-CPR flow stage* below), `p_stage_type` (flow-block strategy when `NE = N_VARS - 3 > 1`: `2` = block-diagonal-decoupled systems AMG, the default; `1` = nested block CPR; `0` = raw systems AMG, diagnostic only — see *FS-CPR flow stage* below), `force_amg_asymmetric`, the problem layout `n_res` / `n_fracs` / `n_wells` / `p_var` / `z_var` / `u_var` / `nc`, and `u_amg_relax_type` / `p_amg_relax_type` (BoomerAMG smoother of the U / flow stage; the U stage defaults to `18`, l1-Jacobi; `None` keeps the stage default, hybrid symmetric Gauss-Seidel `6` (`3` in the nested CPR of `p_stage_type=1`), whose convergence depends on the thread count; `13`/`14` (l1-Gauss-Seidel) and `18` keep converging with many threads) |
 | `SuperLUSolverSpec` | solver / preconditioner | SuperLU | sparse direct | none beyond the inherited fields (a direct solve takes no tolerance) |
 | `PETScSolverSpec` | solver | PETSc | Krylov, Python-resident | `variant` (default `'cpr'`); builds a scalar PETSc `AIJ` matrix |
 | `PardisoSolverSpec` | solver | Pardiso | direct, Python-resident | none beyond the inherited fields |
@@ -388,10 +388,71 @@ Mixing is not supported in either of two ways:
 Choose the family once, in `set_solver()`. Within a family you may retune the current solver with
 `model.linear_solver.update_solver(...)`.
 
+## Spec field notes
+
+Details behind the short comments in `darts/linear_solvers/specs.py`.
+
+**`LinearSolverSpec.proprietary_linear_type`.** The `darts.engines.linear_solver_t` enum that the
+engine factory selects in builds without the open-source solver registry (the proprietary `-a`
+build), where `build()` is unavailable. It lets a model declare its solver only through
+`self.linear_solver` in every build: on the proprietary path `LinearSolver._apply_solver` writes
+it to `params.linear_type`, but only for a spec the model chose, not for the platform default.
+`None` leaves `params.linear_type` as `init()` set it (the engine or GPU default). The
+open-source CPU build ignores it, because there the spec itself is built.
+
+**`MGRSolverSpec` composite knobs** (`scaling_type`, `composite_mode`, `local_solver` and the
+fields after them). Each one is applied only when set; `None` keeps the built-in behaviour of
+`linsolv_mgr`, so a bare `MGRSolverSpec()` is the plain MGR solver. Setting them reproduces the
+composite-model configuration that was otherwise built as a raw C++ solver.
+
+**`GMRESSolverSpec(prec=MGRSolverSpec(...))` raises `ValueError`.** MGR runs its own
+FlexGMRES / MGR cycle to a tolerance, so as a preconditioner it is a varying operator. The outer
+in-tree GMRES is not flexible, its Krylov relations no longer hold, and the solve diverges into
+HYPRE NaNs. Assign `MGRSolverSpec` directly to `self.linear_solver`; it contains its own flexible
+Krylov driver (see the note under the CPU table).
+
+**`FSCPRSolverSpec` layout fields** (`p_var`, `z_var`, `u_var`, `nc`). `None` is passed to C++ as
+`-1`, and the factory then derives the `engine_super_elastic_cpu` layout from the block size.
+`engine_pm_cpu` (displacement first, no composition variable) needs them set explicitly;
+`THMCModel` does this for the pm discretizer.
+
+**`SchurEliminationSpec` normalizes the inner CPR pressure rows.** Condensing a cell-local
+equation changes the True-IMPES reference equation, so every pressure row of the reduced system
+carries an arbitrary per-cell factor: the reduced and full pressure operators are the same
+operator up to that factor. `build()` therefore sets `normalize_pressure_rows = 1` on every
+`CPRSolverSpec` reachable from `inner` (unless already set), dividing each pressure row by its
+diagonal. The GPU Schur chain (`make_gpu_schur_elim_chain`) does the same. It is not a CPR
+default because without the elimination it harms convergence.
+
+**`GPUSolverSpec.schur_elim_count`.** `K > 0` wraps the GPU chain in an exact per-cell
+block-Schur elimination (`linsolv_schur_elim`) of `K` cell-local equation/unknown pairs, i.e.
+pairs coupled only through the diagonal block. The chain is then built at the reduced block size
+`N - K`. `schur_elim_rows` / `schur_elim_cols` (length `K` each) give the eliminated
+(row, column) pairs explicitly. The AMGX-CPR family honours it; it is the GPU counterpart of
+`SchurEliminationSpec`.
+
+**`GPUSolverSpec.gmres_restart`.** Krylov subspace dimension of the outer restarted GMRES (the CPU
+equivalent is `GMRESSolverSpec.restart`). `0` keeps the engine default of 50. Only the open-source
+GMRES + AMGX-CPR chain reads it (`AMGXCPRSolverSpec`, with or without `schur_elim_count`); the
+other GPU chains ignore it.
+
+**`GPUSolverSpec.block_row_perm`.** Block-local equation order handed to the GPU chain (`None` =
+off). Entry `r` is the original local equation placed in local row `r`; the chain solves
+`P A x = P b`, which has the same solution `x`. DARTS puts local equation `k` on the diagonal of
+unknown `k-1` (equation 0 on pressure). That is harmless for flowing components, but not when
+equation 0 is a non-flowing mineral balance: unpivoted block ILU(0) then divides by
+`d(mineral)/dp -> 0`, and the chain returns updates whose true residual is far from zero while
+GMRES reports convergence (see `linear_solvers/include/linsolv_block_row_perm.hpp`). The natural
+order is the cyclic shift `[n_vars-1, 0, .., n_vars-2]`. For combining it with
+`schur_elim_count`, see the GPU section above.
+
 ## Build availability
 
 The open-source solver stack is in-tree and needs no proprietary library. The proprietary
 BOS backends remain optional behind the CMake switch `ENABLE_BOS_SOLVERS` (default `OFF`).
+Builds that link the prebuilt proprietary `darts-linear-solvers` library have no compiled
+`darts.linear_solvers.linear_solvers` extension; the spec classes still import, and only their
+`build()` calls fail.
 For fine control, a model may build a raw C++ solver object directly into
 `self.linear_solver.handle` (for example `linear_solvers.create_mgr_solver_for_block_size(...)`);
 this is valid only in the open-source build, so guard it with

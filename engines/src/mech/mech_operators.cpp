@@ -192,7 +192,7 @@ void mech_operators::eval_stresses(const vector<value_t>& fluxes, const vector<v
 		fill_n(begin(Q.values), Q.values.size(), 0.0);
 
 		counter = 0;
-		for (face_id = 0; block_m[conn_id] == i && conn_id < n_conns;)
+		for (face_id = 0; conn_id < n_conns && block_m[conn_id] == i;)
 		{
 			j = block_p[conn_id];
 			// skip connection
@@ -325,7 +325,7 @@ void mech_operators::eval_porosities(vector<value_t>& X, vector<value_t>& bc_rhs
 	{
 		biot_mult = 0.0;
 		const auto& cur_faces = faces[i];
-		for (; block_m[conn_id] == i && conn_id < n_conns; conn_id++)
+		for (; conn_id < n_conns && block_m[conn_id] == i; conn_id++)
 		{
 			j = block_p[conn_id];
 			if (j >= n_res_blocks && j < n_blocks) continue;
