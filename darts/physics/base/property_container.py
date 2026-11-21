@@ -154,7 +154,6 @@ class PropertyContainer:
         self.IFT_ev = {}
 
         self.rel_perm_ev = []
-        self.rel_well_perm_ev = []
         self.rock_compr_ev = RockCompactionEvaluator(compres=rock_comp)
         self.rock_density_ev = ConstFunc(2650.0)
         self.capillary_pressure_ev = ConstFunc(np.zeros(self.np_fl))
