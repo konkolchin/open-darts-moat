@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Parse args: -e (editable), --with-deps (install dependencies)
+# Parse args: -e (editable), --with-deps (install dependencies), -j N / -jN / --jobs N (make threads)
 EDITABLE=0
 WITH_DEPS=0
 JOBS=8
@@ -46,26 +46,35 @@ PY
   conda install -y -c conda-forge -p "${CONDA_PREFIX}" reaktoro 2>&1 | tee -a "$reaktoro_log"
 }
 
-for arg in "$@"; do
-  case "$arg" in
+while [[ $# -gt 0 ]]; do
+  case "$1" in
     -e|--editable)
       EDITABLE=1
       ;;
     -j|--jobs)
-      # support -j N and -jN
-      if [[ -n "${2:-}" && "$2" =~ ^[0-9]+$ ]]; then
+      # -j N / --jobs N
+      if [[ "${2:-}" =~ ^[0-9]+$ ]]; then
         JOBS=$2
-        shift 2
+        shift
       else
         echo "Error: -j requires a numeric argument"
         exit 1
       fi
-      shift
+      ;;
+    -j*)
+      # -jN
+      if [[ "${1#-j}" =~ ^[0-9]+$ ]]; then
+        JOBS=${1#-j}
+      else
+        echo "Error: -j requires a numeric argument"
+        exit 1
+      fi
       ;;
     --with-deps)
       WITH_DEPS=1
       ;;
   esac
+  shift
 done
 
 cp CHANGELOG.md darts
@@ -92,6 +101,8 @@ else
   WHEEL_PATH=$(ls -t dist/*.whl | head -n1)
   if [ $WITH_DEPS -eq 1 ]; then
     python3 -m pip install "file://$PWD/${WHEEL_PATH}"
+    # pip skips a wheel whose version is already installed: replace the package itself
+    python3 -m pip install --no-deps --force-reinstall "file://$PWD/${WHEEL_PATH}"
     # Ensure Conda-level deps (Reaktoro) are present if possible
     ensure_reaktoro_conda
   else

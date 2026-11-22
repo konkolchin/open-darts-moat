@@ -403,14 +403,15 @@ class LinearSolver:
         if not linear_type_name:
             if isinstance(spec, LinearSolverSpec):
                 # A CPU registry spec (MGR / GMRES+CPR / SuperLU / ...) on the
-                # GPU platform cannot be honoured -- the GPU engine factory
-                # selects from params.linear_type. Previously this was silent
-                # and the model ran the GPU default while the user believed
-                # their spec was active.
+                # GPU platform cannot be honoured: the GPU engine factory runs
+                # its default chain from params.linear_type. Only the spec's
+                # tolerance and max_iterations, which _sync_solver_to_sim_params()
+                # has already mirrored, still reach that chain.
                 warnings.warn(
                     f"self.linear_solver.spec = {type(spec).__name__} is a CPU registry "
-                    "spec; on platform='gpu' the engine uses the GPU factory "
-                    "(params.linear_type) and this spec is ignored. Use a "
+                    "spec; on platform='gpu' the engine runs its default GPU chain "
+                    "(params.linear_type) with only this spec's tolerance and "
+                    "max_iterations (max_iterations also caps the GMRES restart). Use a "
                     "GPUSolverSpec subclass (AMGXCPRSolverSpec, CuDSSSolverSpec, ...) "
                     "or run on platform='cpu'.",
                     stacklevel=2,
