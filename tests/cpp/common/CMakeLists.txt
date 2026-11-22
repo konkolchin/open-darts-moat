@@ -34,6 +34,23 @@ target_include_directories(linear_solvers_test_common
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
 )
 
+# generate_tridiagonal_matrix<N> for every block size the solvers are built for
+# (OD_LINSOLV_NMAX, top-level CMakeLists.txt), through the
+# OD_INSTANTIATE_TEST_COMMON_FOR macro of test_common.cpp.
+include(${CMAKE_SOURCE_DIR}/linear_solvers/cmake/od_emit_template_instantiations.cmake)
+set(_od_test_common_gen_dir ${CMAKE_CURRENT_BINARY_DIR}/generated)
+file(MAKE_DIRECTORY ${_od_test_common_gen_dir})
+od_emit_template_instantiations(
+  CLASS test_common
+  MACRO OD_INSTANTIATE_TEST_COMMON_FOR
+  MAX_N ${OD_LINSOLV_NMAX}
+  OUTPUT_FILE ${_od_test_common_gen_dir}/test_common_instantiations.inc
+)
+target_include_directories(linear_solvers_test_common
+  PRIVATE
+    $<BUILD_INTERFACE:${_od_test_common_gen_dir}>
+)
+
 # Setup IDE directory structure for opendarts_linear_solvers_test_common
 set_property(TARGET linear_solvers_test_common PROPERTY FOLDER "tests//common")
 source_group(src FILES ${OD_LINEAR_SOLVERS_COMMON_SRC_FILES})
