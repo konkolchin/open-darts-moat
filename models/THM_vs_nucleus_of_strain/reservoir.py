@@ -8,7 +8,7 @@ import meshio
 from darts.discretizer import elem_type, elem_loc
 from darts.discretizer import matrix33 as disc_matrix33
 from darts.discretizer import Stiffness as disc_stiffness
-from darts.reservoirs.unstruct_reservoir_mech import set_domain_tags, get_lambda_mu, get_biot_modulus
+from darts.reservoirs.unstruct_reservoir_mech import set_domain_tags, get_lambda_mu, get_biot_modulus, get_rock_compressibility
 from darts.reservoirs.unstruct_reservoir_mech import UnstructReservoirMech
 from darts.input.input_data import InputData
 from darts.engines import timer_node, ms_well, ms_well_vector
@@ -203,6 +203,32 @@ class UnstructReservoirCustom(UnstructReservoirMech):
             # init_heterogeneous_properties applies them per cell using self.tags.
             super().set_props_tags(idata=idata, matrix_tags=idata.mesh.matrix_tags)
             super().init_heterogeneous_properties()
+            if getattr(idata.other, 'fluvial_facies', False):
+                from cases.damage_zone import generate_reservoir_facies
+                tags = np.asarray(self.tags[:self.n_matrix])
+                ids = np.flatnonzero(tags == 1)
+                if not ids.size:
+                    raise ValueError('Fluvial facies require reservoir cells with physical tag 1')
+                centers = np.asarray([self.centroids[int(i)].values for i in ids])
+                codes = generate_reservoir_facies(centers, idata.other)
+                permeability = idata.other.fluvial_permeability
+                porosity = idata.other.fluvial_porosity
+                for name, values in (('permeability', permeability), ('porosity', porosity)):
+                    unknown = set(np.unique(codes)) - set(values)
+                    if unknown:
+                        raise ValueError('No %s configured for facies codes %s' % (name, sorted(unknown)))
+                self.fluvial_facies = np.full(self.n_matrix, -1, dtype=np.int32)
+                self.fluvial_facies[ids] = codes
+                props = self.props[1]
+                for i, code in zip(ids, codes):
+                    k = float(permeability[int(code)])
+                    phi = float(porosity[int(code)])
+                    if not np.isfinite(k) or k <= 0 or not np.isfinite(phi) or not 0 < phi < 1:
+                        raise ValueError('Invalid permeability or porosity for facies code %s' % code)
+                    self.discr.perms[int(i)] = disc_matrix33(k, k, k * 0.1)
+                    self.porosity[int(i)] = phi
+                    self.cs[int(i)] = get_rock_compressibility(kd=props['kd'], biot=props['biot'], poro0=phi)
+                print('Fluvial reservoir facies: %s' % dict(zip(*np.unique(codes, return_counts=True))))
             # Only damage-zone permeability varies; other properties/tags stay fixed.
             if getattr(idata.other, 'heter_damage_zone_perm', False):
                 from cases.damage_zone import generate_damage_zone_permeability
@@ -212,15 +238,21 @@ class UnstructReservoirCustom(UnstructReservoirMech):
                 if ids.size:
                     centers = np.asarray([self.centroids[int(i)].values for i in ids])
                     k_reference = float(idata.rock.permx[3])
+                    seed = getattr(idata.other, 'heter_perm_seed', 20501)
+                    std = getattr(idata.other, 'heter_perm_std', 0.4)
+                    power = getattr(idata.other, 'heter_perm_power', 2.0)
+                    field_shape = (128, 128, 64)
                     k = generate_damage_zone_permeability(
-                        centers, k_reference,
-                        seed=getattr(idata.other, 'heter_perm_seed', 20501),
-                        std=getattr(idata.other, 'heter_perm_std', 0.4),
-                        spectral_power=getattr(idata.other, 'heter_perm_power', 2.0))
+                        centers, k_reference, seed=seed, std=std,
+                        spectral_power=power, field_shape=field_shape)
                     for i, ki in zip(ids, k):
                         self.discr.perms[int(i)] = disc_matrix33(float(ki), float(ki), float(ki) * 0.1)
-                    print('Heterogeneous damage-zone permeability: %d cells, %.4g–%.4g mD'
-                          % (ids.size, k.min(), k.max()))
+                    print('Spectral damage-zone permeability: %d cells; '
+                          'horizontal %.6g–%.6g mD, vertical %.6g–%.6g mD; '
+                          'reference mean %.6g mD, log std %.6g, spectral power %.6g, '
+                          'seed %d, field shape %s'
+                          % (ids.size, k.min(), k.max(), 0.1 * k.min(), 0.1 * k.max(),
+                             k_reference, std, power, seed, field_shape))
         else:  # don't use mesh tags, set by interpolation
             self.set_heterogeneous_props_by_interpolation(
                 idata=idata, generate_mesh=generate_structured_mesh
@@ -518,6 +550,9 @@ class UnstructReservoirCustom(UnstructReservoirMech):
                 cell_ids = np.array(self.discr_mesh.elem_type_map[available_matrix_geometries[cell_block.type]], dtype=np.int64)
                 if 'tag' not in cell_data: cell_data['tag'] = []
                 cell_data['tag'].append(self.tags[cell_ids])
+                if hasattr(self, 'fluvial_facies'):
+                    if 'facies' not in cell_data: cell_data['facies'] = []
+                    cell_data['facies'].append(self.fluvial_facies[cell_ids])
                 for i in range(props_num):
                     if self.cell_property[i] in ['ux', 'uy', 'uz']:
                         if self.cell_property[i] not in self.displs_initial:

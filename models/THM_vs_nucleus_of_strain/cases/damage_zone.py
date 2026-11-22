@@ -1,7 +1,11 @@
 import csv
+import hashlib
+import inspect
+import json
 import os
 import shutil
 import tempfile
+import zipfile
 from pathlib import Path
 import scipy
 import click
@@ -108,8 +112,145 @@ def generate_damage_zone_permeability(centroids, reference_perm, *, seed=20501,
     perm *= reference_perm / perm.mean()
     return perm
 
+def generate_reservoir_facies(centroids: np.ndarray, other) -> np.ndarray:
+    """
+    Generate independent FLUVSIM realizations on the two sides of the fault.
+
+    :param centroids: Tag-1 cell centres in mesh coordinates [m], shape (N, 3).
+    :param other: Damage-zone case geometry and facies settings.
+    :return: FLUVSIM facies codes in the input centroid order.
+    """
+    try:
+        from geomodpy.wrapper.fluvsim import FLUVSIM
+    except ImportError as exc:
+        raise ImportError('Fluvial facies require geomodpy.wrapper.fluvsim in the active environment') from exc
+
+    xyz = np.asarray(centroids, dtype=float)
+    if xyz.ndim != 2 or xyz.shape[1] != 3 or not np.isfinite(xyz).all():
+        raise ValueError('centroids must be finite and have shape (N, 3)')
+    if not len(xyz):
+        return np.empty(0, dtype=np.int32)
+    spacing = np.asarray(other.fluvial_spacing, dtype=float)
+    if spacing.shape != (3,) or not np.isfinite(spacing).all() or np.any(spacing <= 0):
+        raise ValueError('fluvial_spacing must contain three positive spacings')
+    dip = np.deg2rad(other.fault_dip_degrees)
+    c0 = other.fault_offset + other.rsv_xy / 2 + (other.rsv_top - 80.0) / np.tan(dip)
+    side = xyz[:, 1] + xyz[:, 2] / np.tan(dip) > c0
+    facies = np.empty(len(xyz), dtype=np.int32)
+    # Anchor the simulation grid to case geometry, not mesh-dependent centroids.
+    z_bounds = np.array([other.rsv_top - abs(other.reservoir_block_offset),
+                         other.rsv_bottom + abs(other.reservoir_block_offset)])
+    fault_y = c0 - z_bounds / np.tan(dip)
+    for block in (0, 1):
+        ids = np.flatnonzero(side == block)
+        if not len(ids):
+            raise ValueError('Both reservoir blocks must contain tag-1 cells')
+        points = xyz[ids]
+        y_bounds = (0.0, min(other.rsv_xy, fault_y.max())) if block == 0 else (
+            max(0.0, fault_y.min()), other.rsv_xy)
+        lower = np.array([0.0, y_bounds[0], z_bounds[0]])
+        upper = np.array([other.rsv_xy, y_bounds[1], z_bounds[1]])
+        if np.any(upper < lower) or np.any(points < lower - 1e-7) or np.any(points > upper + 1e-7):
+            raise ValueError('Reservoir centroids lie outside the configured facies domain')
+        origin = np.floor(lower / spacing) * spacing
+        shape = np.maximum(2, np.ceil((upper - origin) / spacing).astype(int) + 1)
+        params = dict(
+            channel_orientation=(30.0, 30.0, 90.0),
+            channel_amplitude=(200., 250., 300.),
+            channel_wavelength=(2000., 2400., 2500.),
+            channel_thickness=(15., 20., 30.),
+            channel_thickness_undulation=1.,
+            channel_thickness_undulation_wavelength=0.,
+            channel_width_thickness_ratio=(40., 40., 40.),
+            channel_width_undulation=1.,
+            channel_width_undulation_wavelength=250.,
+            levee_width=(320., 480., 640.),
+            levee_height=(0.1, 0.2, 0.4),
+            levee_depth_below_top=(0.2, 0.3, 0.4),
+            crevasse_attach_length=(80., 100., 120.),
+            crevasse_relative_thickness=(0.25, 0.5, 0.75),
+            crevasse_diameter=(1000., 1500., 2000.),
+            channel_prop=0.30, levee_prop=0.20, crevasse_prop=0.05,
+            shape=tuple(int(v) for v in shape), spacing=tuple(spacing),
+            origin=tuple(origin), 
+            seed=int(other.fluvial_seed) + block, max_channels=300, max_iter=10
+        )
+        model = FLUVSIM(**params)
+        # Include the wrapper and executable in the key so upgrades regenerate the field.
+        digest = hashlib.sha256(json.dumps(params, sort_keys=True).encode())
+        for path in (Path(inspect.getfile(FLUVSIM)),
+                     Path(inspect.getfile(FLUVSIM.__mro__[1])),
+                     Path(model.executable_path)):
+            digest.update(path.read_bytes())
+        cache_dir = Path(__file__).resolve().parents[1] / 'results' / '.cache' / 'fluvsim'
+        cache_file = cache_dir / (digest.hexdigest() + '.npz')
+        cached = None
+        try:
+            with np.load(cache_file, allow_pickle=False) as saved:
+                values = saved['values']
+                grids = [saved[name] for name in ('x', 'y', 'z')]
+                if (values.shape == tuple(shape) and all(grid.shape == (shape[i],)
+                        and np.isfinite(grid).all() and np.all(np.diff(grid) > 0)
+                        for i, grid in enumerate(grids)) and np.isfinite(values).all()
+                        and np.equal(values, np.rint(values)).all()):
+                    cached = (values, grids)
+        except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
+            pass
+        if cached is not None:
+            values, grids = cached
+            print(f'Using cached FLUVSIM block {block}: {cache_file}')
+        else:
+            print(f'Generating FLUVSIM block {block}; cache: {cache_file}', flush=True)
+            field = model.run()[model.variable_name]
+            coords = {name.upper(): name for name in field.coords}
+            if not all(axis in coords and field.coords[coords[axis]].ndim == 1
+                       for axis in ('X', 'Y', 'Z')):
+                raise ValueError('FLUVSIM output must have one-dimensional X, Y and Z coordinates')
+            axes = tuple(field.coords[coords[axis]].dims[0] for axis in ('X', 'Y', 'Z'))
+            if len(set(axes)) != 3:
+                raise ValueError('FLUVSIM spatial coordinates must use different dimensions')
+            extra = [name for name in field.dims if name not in axes]
+            if any(field.sizes[name] != 1 for name in extra):
+                raise ValueError('Expected exactly one FLUVSIM realization')
+            field = field.isel({name: 0 for name in extra}).transpose(*axes)
+            values = np.asarray(field.values)
+            if values.shape != tuple(shape):
+                raise ValueError('FLUVSIM output shape does not match its input grid')
+            grids = [np.asarray(field.coords[coords[name]].values, dtype=float)
+                     for name in ('X', 'Y', 'Z')]
+            if (not np.isfinite(values).all() or not np.equal(values, np.rint(values)).all()
+                    or any(not np.isfinite(grid).all() or np.any(np.diff(grid) <= 0) for grid in grids)):
+                raise ValueError('FLUVSIM returned invalid facies or coordinates')
+            tmp_path = None
+            try:
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(dir=cache_dir, suffix='.npz', delete=False) as tmp:
+                    tmp_path = Path(tmp.name)
+                    np.savez_compressed(tmp, values=values, x=grids[0], y=grids[1], z=grids[2])
+                os.replace(tmp_path, cache_file)
+            except OSError as exc:
+                print(f'Could not save FLUVSIM cache: {exc}')
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
+        indices = []
+        for axis, name in enumerate(('X', 'Y', 'Z')):
+            grid = grids[axis]
+            if not np.isfinite(grid).all() or np.any(np.diff(grid) <= 0):
+                raise ValueError('FLUVSIM coordinates must be finite and strictly increasing')
+            if np.any(points[:, axis] < grid[0]) or np.any(points[:, axis] > grid[-1]):
+                raise ValueError('Reservoir centroids lie outside the FLUVSIM grid')
+            right = np.clip(np.searchsorted(grid, points[:, axis]), 1, len(grid) - 1)
+            left = right - 1
+            indices.append(np.where(points[:, axis] - grid[left] <= grid[right] - points[:, axis], left, right))
+        sampled = values[tuple(indices)]
+        if not np.isfinite(sampled).all() or not np.equal(sampled, np.rint(sampled)).all():
+            raise ValueError('FLUVSIM returned invalid facies codes')
+        facies[ids] = sampled.astype(np.int32)
+    return facies
+
+
 def damage_zone(mesh_dir='damage_zone',
-                bulk_mesh_size=500.0,
+                bulk_mesh_size=400.0,
                 fault_dip_degrees=_PARAMETER_LEVELS['intermediate']['fault_dip_degrees'],
                 injector_fault_distance=_PARAMETER_LEVELS['intermediate']['injector_fault_distance'],
                 well_plane_strike=_PARAMETER_LEVELS['intermediate']['well_plane_strike'],
@@ -125,7 +266,9 @@ def damage_zone(mesh_dir='damage_zone',
                 heter_damage_zone_perm=True,
                 heter_perm_seed=42,
                 heter_perm_std=0.4, 
-                heter_perm_power=2.0):
+                heter_perm_power=2.0,
+                fluvial_facies=True, fluvial_seed=45,
+                fluvial_spacing=(100.0, 100.0, 5.0)):
     """
     Build case 5 inputs.
 
@@ -154,6 +297,8 @@ def damage_zone(mesh_dir='damage_zone',
     :return: Case 5 input data.
     """
     idata = base_THM()
+    n_temperature_points = 500
+    idata.obl.t_step = 100.0 / (n_temperature_points - 1)  # K; reference span -50 to 50
     idata.other.runtime_years = 60
     idata.other.wells_type = 'doublet'
 
@@ -222,6 +367,13 @@ def damage_zone(mesh_dir='damage_zone',
     # Plot proxy/THM slices over the complete physical mesh domain.  Other
     # cases retain the historical reservoir-focused slice bounds.
     idata.other.proxy_plot_use_mesh_bounds = True
+
+    idata.other.fluvial_facies = bool(fluvial_facies)
+    idata.other.fluvial_seed = int(fluvial_seed)
+    idata.other.fluvial_spacing = tuple(fluvial_spacing)
+    # FLUVSIM codes: floodplain 0, channel fill 1–2, levee 3, crevasse 4.
+    idata.other.fluvial_permeability = {0: 0.001, 1: 500.0, 2: 500.0, 3: 200.0, 4: 100.0}
+    idata.other.fluvial_porosity = {0: 0.001, 1: 0.20, 2: 0.20, 3: 0.08, 4: 0.04}
 
     idata.other.set_props_by_tags = True
     idata.other.heter_damage_zone_perm = bool(heter_damage_zone_perm)
