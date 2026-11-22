@@ -1521,9 +1521,6 @@ namespace opendarts
       return mgr_solver.get_residual();
     }
 
-    // Explicit template instantiations
-    // Based on MAX_NC = 8 and THERMAL = 1, max N_VARS = 9
-    // Instantiate up to 13 to match other solvers (linsolv_superlu)
     template <uint8_t N_BLOCK_SIZE>
     int linsolv_mgr<N_BLOCK_SIZE>::reconfigure(
         const opendarts::linear_solvers::solver_config &config)

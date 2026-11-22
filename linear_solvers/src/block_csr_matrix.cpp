@@ -216,6 +216,9 @@ namespace opendarts
     void block_csr_matrix::sync_to_device() const
     {
       structure_->sync_structure_to_device();
+      // a host-dirty structure is re-uploaded into the same device buffers
+      if (gpu_spmv_)
+        gpu_spmv_->invalidate_custom();
       values_.sync_to_device();
     }
 
@@ -281,6 +284,9 @@ namespace opendarts
       // first-time !device_populated_ path.
       structure_->mark_structure_modified();
       structure_->sync_structure_to_device();
+      // the custom SpMV kernel's long-row list describes the structure being replaced
+      if (gpu_spmv_)
+        gpu_spmv_->invalidate_custom();
       return 0;
     }
 

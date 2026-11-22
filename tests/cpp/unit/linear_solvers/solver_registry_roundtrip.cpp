@@ -7,16 +7,22 @@
 //   3. SuperLU consumes a block_csr_matrix directly (the scalar_csr_adapter
 //      path) and produces an exact solve;
 //   4. GMRES+CPR solve_transposed (CPRA) solves A^T x = b -- verified against
-//      a dense transpose assembled by probing the forward SpMV.
+//      a dense transpose assembled by probing the forward SpMV;
+//   5. every factory builds its solver at the smallest block size it supports
+//      and at OD_LINSOLV_NMAX, the block-size ceiling of the build, and
+//      rejects the next block size with an exception.
 // Before this test the new solver line-up had no unit coverage at all
 // (MR280_MASTER_PLAN.md workstream B6).
 
 #include <cmath>
+#include <exception>
 #include <iostream>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "block_csr_matrix.hpp"
+#include "linsolv_block_sizes.hpp"
 #include "solver_configs.hpp"
 #include "solver_factories.hpp"
 #include "solver_registry.hpp"
@@ -392,6 +398,65 @@ namespace
     ok = ok && std::sqrt(nrm / bn) < 1e-8;
     return report("FGMRES+CPRA transposed solve", ok);
   }
+
+  int test_block_size_range()
+  {
+    namespace ls = opendarts::linear_solvers;
+    ls::gmres_solver_config gmres_cfg;
+    ls::cpr_solver_config cpr_cfg;
+    ls::mgr_solver_config mgr_cfg;
+    ls::fs_cpr_solver_config fs_cfg;
+    ls::solver_config base_cfg;
+    ls::schur_elim_solver_config se_cfg;
+    se_cfg.elim_rows = {1};
+    se_cfg.elim_cols = {1};
+    struct factory
+    {
+      const char *name;
+      const ls::solver_config *config;
+      int n_min;
+    };
+    const std::vector<factory> factories = {{"gmres", &gmres_cfg, 1}, {"cpr", &cpr_cfg, 1}, {"mgr", &mgr_cfg, 1},
+        {"superlu", &base_cfg, 1}, {"schur_elim", &se_cfg, 2}, {"fs_cpr", &fs_cfg, 4}};
+    bool ok = true;
+    for (const factory &f : factories)
+    {
+      for (const int bs : {f.n_min, ls::linsolv_nmax})
+      {
+        std::string why = "returned null";
+        bool built = false;
+        try
+        {
+          built = ls::create_linear_solver(f.name, *f.config, bs) != nullptr;
+        }
+        catch (const std::exception &e)
+        {
+          why = e.what();
+        }
+        if (!built)
+        {
+          std::cout << "  " << f.name << " at block size " << bs << ": " << why << std::endl;
+          ok = false;
+        }
+      }
+      bool threw = false;
+      try
+      {
+        ls::create_linear_solver(f.name, *f.config, ls::linsolv_nmax + 1);
+      }
+      catch (const std::exception &)
+      {
+        threw = true;
+      }
+      if (!threw)
+      {
+        std::cout << "  " << f.name << " accepted block size " << ls::linsolv_nmax + 1 << std::endl;
+        ok = false;
+      }
+    }
+    return report(("every factory spans its block sizes up to OD_LINSOLV_NMAX = " +
+                      std::to_string(ls::linsolv_nmax)).c_str(), ok);
+  }
 } // namespace
 
 int main()
@@ -406,6 +471,7 @@ int main()
   errors += test_schur_elim_propagates_usable_status();
   errors += test_superlu_block_csr();
   errors += test_gmres_cpr_transposed();
+  errors += test_block_size_range();
 
   if (errors == 0)
     std::cout << "solver_registry_roundtrip: all tests passed" << std::endl;
