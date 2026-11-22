@@ -327,6 +327,26 @@ def test_reservoir_residual_stalled_above_the_tolerance_fails_the_step(make_newt
     assert log.count("solve_linear:0") == 3
 
 
+@pytest.mark.parametrize("repeats, solves", [(0, 1), (1, 2), (4, 5)])
+def test_stationary_point_repeats_sets_how_soon_a_stall_ends_the_step(
+    make_newton, repeats, solves
+):
+    # a flat residual repeats once per iterate: the loop stops after repeats + 1 linear solves
+    solver, model, engine, log = make_newton(
+        spec=NewtonSpec(stationary_point_repeats=repeats),
+        res_seq=[2e-3],
+        well_seq=[0.0],
+    )
+    assert solver.run_timestep(1.0, 0.0) is False
+    assert log.count("solve_linear:0") == solves
+
+
+@pytest.mark.parametrize("repeats", [-1, 1.5, True, None])
+def test_stationary_point_repeats_must_be_a_nonnegative_int(repeats):
+    with pytest.raises(ValueError, match="stationary_point_repeats"):
+        NewtonSpec(stationary_point_repeats=repeats)
+
+
 # ----------------------------------------------------------------- F3 hooks
 def test_on_iteration_called_once_per_iteration(make_newton):
     calls = []
@@ -738,3 +758,440 @@ def test_stats_line_goes_to_the_darts_stream_and_to_stdout(capsys, monkeypatch):
     assert capsys.readouterr().out == ""
     stats.print()
     assert capsys.readouterr().out == line + "\n"  # console
+
+
+# --------------------------------------------------------------- phase stop
+def _phase_stop_solver(
+    make_newton, boundary, X, dX, res_seq=(1.0, 1e-9), platform="cpu", **spec_kwargs
+):
+    """A NewtonSolver with a PhaseStopSpec over the fake engine holding the reservoir
+    state and update ``X``, ``dX`` (n_res_blocks x n_vars) and two zero operators per
+    block."""
+    from types import SimpleNamespace
+
+    from darts.nonlinear_solvers import PhaseStopSpec
+
+    X, dX = np.asarray(X, float), np.asarray(dX, float)
+    nb, nv = X.shape
+    spec = NewtonSpec(phase_stop=PhaseStopSpec(boundary=boundary, **spec_kwargs))
+    solver, model, engine, log = make_newton(
+        spec=spec, res_seq=list(res_seq), n_vars=nv
+    )
+    model.reservoir.mesh = SimpleNamespace(n_res_blocks=nb)
+    model.physics.n_ops, model.physics.nc = 2, nv
+    engine.X, engine.dX = X.ravel().copy(), dX.ravel().copy()
+    engine.op_vals_arr = np.zeros(nb * 2)
+    if platform == "gpu":
+        from darts.models.darts_model import DartsModel
+
+        # the GPU branch of run_timestep compares set_rhs_flux with the base class's
+        model.__class__ = type(
+            "GpuFakeModel", (type(model),), {"set_rhs_flux": DartsModel.set_rhs_flux}
+        )
+        model.platform = "gpu"
+    return solver, model, engine, log
+
+
+def _floor(level):
+    """Boundary z_1 = level: z_1 must not fall below it in one iteration."""
+
+    def boundary(solver, X, dX, ops):
+        return X[:, 1] - level, dX[:, 1]
+
+    return boundary
+
+
+def test_phase_stop_is_off_by_default(make_newton):
+    # no correction step and nothing read, not even the GPU operators: dX unchanged
+    solver, model, engine, log = _phase_stop_solver(
+        make_newton, None, [[100.0, 0.5, 0.3]], [[1.0, 0.6, -0.2]], platform="gpu"
+    )
+    names = {getattr(s, "__name__", "partial") for s in solver.build_corrections()}
+    assert not names & {"correct_phase_stop", "recheck_phase_stop"}
+    before = engine.dX.copy()
+    assert solver.run_timestep(1.0, 0.0) is True
+    assert np.array_equal(engine.dX, before)
+    assert engine.n_op_vals_syncs == 0 and solver.status.n_phase_stops == 0
+
+
+def test_phase_stop_scales_a_crossing_block_onto_the_boundary(make_newton):
+    X = [[100.0, 0.5, 0.3], [100.0, 0.5, 0.3], [100.0, 0.1, 0.3]]
+    dX = [[1.0, 0.6, -0.2], [1.0, 0.1, -0.2], [1.0, 0.6, -0.2]]
+    stop = _floor(0.2)
+
+    def logged(solver, X, dX, ops):
+        solver.engine.log.append("phase_stop")
+        return stop(solver, X, dX, ops)
+
+    solver, model, engine, log = _phase_stop_solver(make_newton, logged, X, dX)
+    assert solver.run_timestep(1.0, 0.0) is True
+    d = engine.dX.reshape(3, 3)
+    assert np.allclose(d[0], [1.0, 0.3, -0.1])  # alpha 0.5 on the compositions only
+    assert np.array_equal(d[1:], np.asarray(dX)[1:])  # not crossing / already past
+    assert solver.status.n_phase_stops == 1
+    order = [
+        e for e in log if e in ("phase_stop", "correct_composition", "apply_update")
+    ]
+    assert order == ["phase_stop", "correct_composition", "apply_update"]
+
+
+@pytest.mark.parametrize("as_list", [False, True])
+def test_phase_stop_applies_the_smallest_alpha(make_newton, as_list):
+    def ceiling(solver, X, dX, ops):  # z_2 must not reach 0
+        return X[:, 2], dX[:, 2]
+
+    if as_list:
+        boundary = [_floor(0.2), ceiling]
+    else:
+
+        def boundary(solver, X, dX, ops):
+            pairs = _floor(0.2)(solver, X, dX, ops), ceiling(solver, X, dX, ops)
+            return tuple(np.column_stack([p[i] for p in pairs]) for i in (0, 1))
+
+    solver, model, engine, _ = _phase_stop_solver(
+        make_newton,
+        boundary,
+        [[100.0, 0.5, 0.3]],
+        [[1.0, 0.6, 1.0]],
+        variables=[0, 1, 2],
+    )
+    solver.run_timestep(1.0, 0.0)
+    assert np.allclose(engine.dX, [0.3, 0.18, 0.3])  # min(0.3 / 0.6, 0.3 / 1.0) on all
+
+
+def test_phase_stop_limits_the_stops_per_cell_and_attempt(make_newton):
+    calls = []
+
+    # block 0 always crosses halfway, block 1 from the second call on
+    def boundary(solver, X, dX, ops):
+        calls.append(None)
+        return np.ones(2), np.array([2.0, 2.0 if len(calls) > 1 else 0.5])
+
+    X, dX = [[1.0, 0.5, 0.3]] * 2, [[0.0, 0.1, 0.1]] * 2
+    residuals = [1.0, 0.5, 0.25, 0.125, 1e-9]  # no stationary point
+    solver, model, engine, _ = _phase_stop_solver(
+        make_newton, boundary, X, dX, res_seq=residuals, max_stops_per_cell=1
+    )
+    assert solver.run_timestep(1.0, 0.0) is True
+    # four updates: block 0 stopped in the first, block 1 in the second
+    assert len(calls) == 4
+    assert solver.status.n_phase_stops == 2
+    assert np.allclose(engine.dX.reshape(2, 3)[:, 1:], 0.05)
+    engine._res_i = 0  # a new attempt counts from zero again
+    assert solver.run_timestep(1.0, 0.0) is True
+    assert solver.status.n_phase_stops == 2
+
+
+def test_phase_stop_refreshes_gpu_operators_once_per_assembly(make_newton):
+    class HookSolver(NewtonSolver):  # a residual hook that reads the operators too
+        def compute_reservoir_residual(self):
+            self.iterate_op_vals()
+            return super().compute_reservoir_residual()
+
+    def reads_twice(solver, X, dX, ops):
+        solver.iterate_op_vals()
+        return _floor(0.2)(solver, X, dX, ops)
+
+    args = make_newton, reads_twice, [[100.0, 0.5, 0.3]], [[0.0, 0.0, 0.0]]
+    solver, model, engine, _ = _phase_stop_solver(
+        *args, res_seq=[1.0, 1.0, 1e-9], platform="gpu"
+    )
+    assert solver.run_timestep(1.0, 0.0) is True
+    # one per update; the converged iterate reads none
+    assert engine.n_op_vals_syncs == 2
+    solver, model, engine, _ = _phase_stop_solver(
+        *args, res_seq=[1.0, 1.0, 1e-9], platform="gpu"
+    )
+    hook = HookSolver(solver.spec).bind(model)
+    assert hook.run_timestep(1.0, 0.0) is True
+    # one per assembly, shared by the hook and the stop
+    assert engine.n_op_vals_syncs == 3
+
+
+@pytest.mark.parametrize(
+    "mode, n_solid, after_chop",
+    [("local", 0, False), (None, 0, False), ("global", 0, True), ("global", 1, False)],
+)
+def test_phase_stop_pipeline_order(make_newton, mode, n_solid, after_chop):
+    # the global chop without solids scales all of dX by one factor: the stop then
+    # judges the chopped update; otherwise it judges the raw Newton direction. The
+    # recheck follows every correction that can move a stopped block.
+    solver, model, engine, _ = _phase_stop_solver(
+        make_newton, _floor(0.2), [[100.0, 0.5, 0.3]], [[1.0, 0.6, -0.2]]
+    )
+    solver.spec.chop.mode, solver.spec.obl_bounds.mode = mode, "obl_axes"
+    engine.n_solid = n_solid
+    names = [s.__name__.removeprefix("correct_") for s in solver.build_corrections()]
+    chop = ["composition"] + ([f"chop_{mode}"] if mode else [])
+    first = [*chop, "phase_stop"] if after_chop else ["phase_stop", *chop]
+    assert names == [*first, "obl_axes", "recheck_phase_stop", "thermal"]
+
+
+def test_phase_stop_rechecks_a_landing_the_composition_correction_moves(make_newton):
+    # blocks 0 and 1 are stopped at z_1 = 0.2; the composition correction then moves
+    # the landing of block 0 (as off the simplex), which is stopped again on the
+    # corrected update, while block 2 that it moves without a stop keeps the move
+    X = [[100.0, 0.5, 0.3]] * 3
+    dX = [[1.0, 0.6, -0.2], [1.0, 0.6, -0.2], [1.0, 0.1, -0.2]]
+    solver, model, engine, _ = _phase_stop_solver(make_newton, _floor(0.2), X, dX)
+
+    def correct_composition():
+        d = engine.dX.reshape(3, 3)
+        d[0, 1:] += [0.1, 0.05]
+        d[2, 1:] += [0.3, 0.05]
+
+    engine.correct_composition = correct_composition
+    assert solver.run_timestep(1.0, 0.0) is True
+    d = engine.dX.reshape(3, 3)
+    alpha = 0.3 / (0.3 + 0.1)  # the fraction to the boundary of the corrected update
+    assert np.allclose(d[0, 1:], alpha * np.array([0.4, -0.05]))
+    assert np.allclose(d[1], [1.0, 0.3, -0.1])  # the plain stop
+    assert np.allclose(d[2], [1.0, 0.4, -0.15])  # not stopped: the move stays
+    assert d[0, 0] == 1.0 and solver.status.n_phase_stops == 2  # one stop each
+
+
+def test_phase_stop_rechecks_a_landing_the_obl_clamp_moves(make_newton):
+    # the closure z_2 = 1 - z_0 - z_1 must not fall below 0.1: the stop takes the
+    # iterate (0.2, 0.5) to (0.1, 0.8), the clamp z_0 >= 0.15 then to (0.15, 0.8), past
+    # the target; the recheck stops the clamped update on it, inside the box
+    def closure(solver, X, dX, ops):
+        return 0.9 - X[:, 1] - X[:, 2], -dX[:, 1] - dX[:, 2]
+
+    solver, model, engine, _ = _phase_stop_solver(
+        make_newton, closure, [[100.0, 0.2, 0.5]], [[1.0, 0.2, -0.6]]
+    )
+    solver.spec.chop.mode, solver.spec.obl_bounds.mode = None, "obl_axes"
+
+    def clamp():
+        engine.dX[1] = min(engine.dX[1], engine.X[1] - 0.15)
+
+    engine.correct_obl_axes = clamp
+    assert solver.run_timestep(1.0, 0.0) is True
+    assert np.allclose(engine.dX, [1.0, 0.04, -0.24])  # to (0.16, 0.74): z_2 = 0.1
+    assert solver.status.n_phase_stops == 1
+
+
+def test_phase_stop_rechecks_a_composition_chop_of_a_pressure_stop(make_newton):
+    # the boundary z = 0.2 - 1e-3 (p - 100) moves with pressure: the stop scales the
+    # update of p and z by 5/6, the chop that of z alone by 0.6, which carries the
+    # landing across; the recheck stops the chopped update on the boundary
+    def boundary(solver, X, dX, ops):
+        return X[:, 1] - 0.2 + 1e-3 * (X[:, 0] - 100.0), dX[:, 1] + 1e-3 * dX[:, 0]
+
+    solver, model, engine, _ = _phase_stop_solver(
+        make_newton, boundary, [[100.0, 0.25]], [[80.0, -0.02]], variables=[0, 1]
+    )
+
+    def chop():  # of the composition, to a change of 0.01
+        engine.dX[1] *= min(1.0, 0.01 / abs(engine.dX[1]))
+
+    engine.correct_chop_local = chop
+    assert solver.run_timestep(1.0, 0.0) is True
+    assert np.allclose(engine.dX, [80.0 * 5 / 6 * 15 / 17, -0.01 * 15 / 17])
+    assert solver.status.n_phase_stops == 1
+
+
+def test_phase_stop_overridden_by_a_smaller_chop_is_refunded(make_newton):
+    # z_1 = 0.35 must not fall below 0.2, one stop per block. Iteration 1: the stop cuts
+    # the decrement 0.5 to 0.15 and the chop to 0.1, so the block lands at 0.25 as with
+    # the chop alone and keeps its stop; iteration 2 spends it: the decrement 0.1 ends
+    # at 0.2 instead of 0.15
+    args = make_newton, _floor(0.2), [[100.0, 0.35]], [[0.0, 0.0]]
+    solver, model, engine, _ = _phase_stop_solver(
+        *args, res_seq=(1.0, 0.5, 1e-9), max_stops_per_cell=1
+    )
+    decrements, landings = iter([0.5, 0.1]), []
+
+    def solve():  # the Newton update of the iteration
+        engine.dX[:] = [0.0, next(decrements)]
+        return 0
+
+    def chop():  # of the composition, to a change of 0.1
+        engine.dX[1] *= min(1.0, 0.1 / abs(engine.dX[1]))
+
+    def apply_update(dt):
+        engine.X -= engine.dX
+        landings.append(engine.X[1])
+
+    engine.solve_linear_equation, engine.correct_chop_local = solve, chop
+    engine.apply_update = apply_update
+    assert solver.run_timestep(1.0, 0.0) is True
+    assert np.allclose(landings, [0.25, 0.2]) and solver.status.n_phase_stops == 1
+
+
+def test_phase_stop_lands_on_the_boundary_of_a_damped_update(make_newton):
+    # the engine applies X - c dX: with c = 0.5 the decrement 0.8 of z_1 = 0.5 is cut to
+    # 0.6, which lands on 0.2 and spends the block's one stop
+    args = make_newton, _floor(0.2), [[100.0, 0.5]], [[0.0, 0.0]]
+    solver, model, engine, _ = _phase_stop_solver(*args, max_stops_per_cell=1)
+    landings = []
+
+    def solve():
+        engine.dX[:] = [0.0, 0.8]
+        engine.newton_update_coefficient = 0.5  # e.g. set by a pre-routine
+        return 0
+
+    def apply_update(dt):
+        engine.X -= engine.newton_update_coefficient * engine.dX
+        landings.append(engine.X[1])
+
+    engine.solve_linear_equation, engine.apply_update = solve, apply_update
+    assert solver.run_timestep(1.0, 0.0) is True
+    assert np.allclose(landings, [0.2]) and solver.status.n_phase_stops == 1
+
+
+@pytest.mark.parametrize(
+    "variables, state, match",
+    [([1], None, "all or none of the fluid"), ([1, 2], "PH", "thermal variable")],
+)
+def test_phase_stop_variables_validation(make_newton, variables, state, match):
+    # the composition correction projects the fluid compositions as one group, and the
+    # thermal correction of a PH/PS state rewrites the thermal variable after the stop
+    from darts.physics.base.physics import PhysicsBase
+
+    args = make_newton, _floor(0.2), [[100.0, 0.5, 0.3]], [[0.0] * 3]
+    solver, model, *_ = _phase_stop_solver(*args, variables=variables)
+    if state:
+        model.physics.nc = 2  # [p, z_0, h]
+        model.physics.state_spec = PhysicsBase.StateSpecification[state]
+    with pytest.raises(ValueError, match=match):
+        solver.build_corrections()
+
+
+@pytest.mark.parametrize("norm, syncs", [("L2", 1), ("L1", 0), ("LINF", 0)])
+def test_phase_stop_reuses_the_operators_the_residual_copied(make_newton, norm, syncs):
+    # the L1 and LINF norms of a GPU engine copy op_vals_arr to the host themselves
+    from darts.nonlinear_solvers import Norm
+
+    solver, model, engine, _ = _phase_stop_solver(
+        make_newton, _floor(0.2), [[100.0, 0.5, 0.3]], [[0.0, 0.0, 0.0]], platform="gpu"
+    )
+    solver.spec.norm = Norm[norm]
+    assert solver.run_timestep(1.0, 0.0) is True
+    assert engine.n_apply_update == 1 and engine.n_op_vals_syncs == syncs
+
+
+def test_phase_stop_refreshes_gpu_operators_after_an_update(make_newton):
+    class TrialSolver(NewtonSolver):  # a trial assembly of the updated state
+        def update(self, dt):
+            super().update(dt)
+            self.engine.assemble_linear_system(dt)
+            self.iterate_op_vals()
+
+    solver, model, engine, _ = _phase_stop_solver(
+        make_newton, _floor(0.2), [[100.0, 0.5, 0.3]], [[0.0, 0.0, 0.0]], platform="gpu"
+    )
+    trial = TrialSolver(solver.spec).bind(model)
+    assert trial.run_timestep(1.0, 0.0) is True
+    # one copy for the stop and one for the trial assembly
+    assert engine.n_apply_update == 1 and engine.n_op_vals_syncs == 2
+    trial.iterate_op_vals()  # the converged iterate's assembly: one copy, then current
+    trial.iterate_op_vals()
+    assert engine.n_op_vals_syncs == 3
+    trial.invalidate_op_vals()  # e.g. after an assembly of its own
+    trial.iterate_op_vals()
+    assert engine.n_op_vals_syncs == 4
+
+
+def test_phase_stop_cpu_reads_the_operators_in_place(make_newton):
+    solver, model, engine, _ = _phase_stop_solver(
+        make_newton, _floor(0.2), [[100.0, 0.5, 0.3]], [[0.0, 0.0, 0.0]]
+    )
+    assert np.shares_memory(solver.iterate_op_vals(), engine.op_vals_arr)
+    solver.run_timestep(1.0, 0.0)
+    assert engine.n_op_vals_syncs == 0
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_phase_stop_gpu_refresh_without_the_binding_uses_the_l1_norm(
+    make_newton, fails
+):
+    from darts.engines import sim_params
+
+    L1, L2 = int(sim_params.L1), int(sim_params.L2)
+    solver, model, engine, _ = _phase_stop_solver(
+        make_newton, _floor(0.2), [[100.0, 0.5, 0.3]], [[0.0, 0.6, 0.0]], platform="gpu"
+    )
+    engine.sync_op_vals_to_host = None  # an engine build without the binding
+    norms, residual = [], engine.calc_newton_residual
+
+    def recording():
+        norms.append(engine.residual_norm_type)
+        if engine.residual_norm_type != L1:
+            return residual()
+        if fails:
+            raise RuntimeError("device copy failed")
+        return 0.0
+
+    engine.calc_newton_residual = recording
+    if fails:
+        with pytest.raises(RuntimeError, match="device copy"):
+            solver.run_timestep(1.0, 0.0)
+        assert norms == [L2, L1]
+    else:
+        assert solver.run_timestep(1.0, 0.0) is True
+        assert norms == [L2, L1, L2]  # residual, refresh for the stop, residual
+    assert engine.residual_norm_type == L2
+
+
+@pytest.mark.parametrize(
+    "kwargs, error",
+    [
+        (dict(boundary=1.0), TypeError),
+        (dict(boundary=[]), TypeError),
+        (dict(boundary=[_floor(0.2), None]), TypeError),
+        (dict(variables=[]), ValueError),
+        (dict(variables=[-1]), ValueError),
+        (dict(variables=[1, 1]), ValueError),
+        (dict(variables=[True]), ValueError),
+        (dict(variables=1), ValueError),
+        (dict(max_stops_per_cell=0), ValueError),
+        (dict(max_stops_per_cell=1.5), ValueError),
+        (dict(max_stops_per_cell=True), ValueError),
+    ],
+)
+def test_phase_stop_spec_validation(kwargs, error):
+    from darts.nonlinear_solvers import PhaseStopSpec
+
+    with pytest.raises(error):
+        PhaseStopSpec(**kwargs)
+
+
+def test_phase_stop_spec_is_revalidated_per_timestep(make_newton):
+    solver, *_ = _phase_stop_solver(
+        make_newton, _floor(0.2), [[1.0, 0.5, 0.3]], [[0.0] * 3]
+    )
+    solver.spec.phase_stop.max_stops_per_cell = 0  # bypasses __post_init__
+    with pytest.raises(ValueError, match="max_stops_per_cell"):
+        solver.run_timestep(1.0, 0.0)
+
+
+@pytest.mark.parametrize("variables, nc", [([3], 3), (None, 1)])
+def test_phase_stop_variables_must_be_state_variables(make_newton, variables, nc):
+    solver, model, *_ = _phase_stop_solver(
+        make_newton, _floor(0.2), [[1.0, 0.5, 0.3]], [[0.0] * 3], variables=variables
+    )
+    model.physics.nc = nc
+    with pytest.raises(ValueError, match="below n_vars"):
+        solver.build_corrections()
+
+
+def test_phase_stop_serializes_with_its_boundary():
+    from darts.nonlinear_solvers import PhaseStopSpec
+
+    g = _floor(0.2)
+    d = NewtonSpec(phase_stop=PhaseStopSpec(boundary=g, variables=[1, 2])).to_dict()
+    assert d["phase_stop"]["boundary"] is g and d["phase_stop"]["variables"] == [1, 2]
+    assert d["phase_stop"]["max_stops_per_cell"] is None
+
+
+def test_mechanics_solver_ignores_the_phase_stop(make_mechanics):
+    from darts.nonlinear_solvers import PhaseStopSpec
+
+    def never(solver, X, dX, ops):
+        raise AssertionError("the mechanics update has no correction pipeline")
+
+    spec = NewtonSpec(phase_stop=PhaseStopSpec(boundary=never))
+    solver, model, engine, _ = make_mechanics(spec=spec)
+    assert solver.run_timestep(1.0, 0.0)
+    assert "apply_newton_update" in engine.log

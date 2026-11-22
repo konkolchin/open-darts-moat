@@ -13,7 +13,18 @@ from darts.physics.base.operator_evaluator import (
     WellOperators,
 )
 from darts.physics.base.property_container import PropertyBatch, PropertyContainer
-from darts.physics.properties.basic import RockCompactionEvaluator
+from darts.physics.chemistry.operator_evaluator import (
+    ReservoirOperators as ChemistryOperators,
+)
+from darts.physics.chemistry.property_container import (
+    PropertyContainer as ChemistryContainer,
+)
+from darts.physics.properties.basic import (
+    PhaseRelPerm,
+    RockCompactionEvaluator,
+    TortuosityPowerLaw,
+    TortuosityRelPerm,
+)
 
 EPS_Z = 1e-11
 
@@ -235,6 +246,63 @@ def test_batch_matches_scalar_bitwise(cls, extra_ops):
     assert_bitwise_equal(
         batch_values(ops, states, n_ops), scalar_values(ops, states, n_ops)
     )
+
+
+@pytest.mark.parametrize(
+    'ev',
+    [
+        TortuosityPowerLaw(m=4 / 3, n=10 / 3, poro=0.2),  # Millington and Quirk
+        TortuosityRelPerm(PhaseRelPerm('wat', swc=0.1), tau0=0.5),
+    ],
+)
+def test_tortuosity_scales_diffusion_weight(ev):
+    """
+    A tortuosity evaluator multiplies the diffusion weight UPSAT of its phase and changes no other operator, in the
+    vector path bitwise as in evaluate(); thermal operator sets refuse it.
+
+    :param ev: tortuosity evaluator of the water phase
+    :type ev: Tortuosity
+    """
+    ref = ReservoirOperators(ImmiscibleBatchContainer(), thermal=False, dz=0.01)
+    container = ImmiscibleBatchContainer()
+    container.tortuosity_ev['wat'] = ev
+    ops = ReservoirOperators(container, thermal=False, dz=0.01)
+    states = random_states(400)
+    values = scalar_values(ops, states, ops.n_ops)
+    assert_bitwise_equal(batch_values(ops, states, ops.n_ops), values)
+
+    wat = ops.UPSAT_OP + 2
+    plain = scalar_values(ref, states, ref.n_ops)
+    assert_bitwise_equal(np.delete(values, wat, axis=1), np.delete(plain, wat, axis=1))
+    same = 1.0 - (states[:, 1] + states[:, 2]) >= EPS_Z  # not extrapolated
+    tau = [ev.evaluate(s, 1.0) for s in plain[same, ops.SAT_OP + 2]]  # no solids
+    assert 0.0 < max(tau) < 1.0
+    assert_bitwise_equal(values[same, wat], plain[same, wat] * tau)
+    with pytest.raises(AssertionError, match='isothermal'):
+        ReservoirOperators(container, thermal=True, dz=0.01)
+
+
+def test_chemistry_operators_refuse_tortuosity():
+    """The chemistry operators, whose diffusion weight has no tortuosity factor, refuse a tortuosity evaluator."""
+    container = ChemistryContainer(
+        {'gas': 0, 'aq': 1},
+        ['CO2', 'H2O'],
+        {'CO2': 44.01, 'H2O': 18.015},
+        None,
+        fc_mask=np.ones(2, dtype=bool),
+    )
+    ChemistryOperators(container, thermal=False)
+    container.tortuosity_ev['aq'] = TortuosityPowerLaw(m=4 / 3, n=10 / 3)
+    with pytest.raises(AssertionError, match='chemistry'):
+        ChemistryOperators(container, thermal=False)
+
+
+def test_tortuosity_closures():
+    """Millington and Quirk: tau = (poro phi_f)^(1/3) s^(7/3); no diffusion through an absent phase."""
+    mq = TortuosityPowerLaw(m=4 / 3, n=10 / 3, poro=0.2)
+    assert mq.evaluate(0.5, 0.9) == pytest.approx(0.18 ** (1 / 3) * 0.5 ** (7 / 3))
+    assert mq.evaluate(0.0, 0.9) == 0.0
+    assert TortuosityRelPerm(PhaseRelPerm('wat', swc=0.1)).evaluate(0.0, 0.9) == 0.0
 
 
 def test_container_without_batch_support_uses_evaluate():
