@@ -83,9 +83,9 @@ Cases named as `rect_NXxNYxNZ` (HM) or `thm_rect_NXxNYxNZ` (THM) (e.g. `rect_17x
 - **Single mesh tag** (`99991`) covers the entire domain.
 - Rock properties (permeability, porosity, Young's modulus) are assigned per cell by coordinate-based interpolation: reservoir-layer values inside the bounding box `[rsv_top, rsv_bottom] × [rsv_x1, rsv_x2] × [rsv_y1, rsv_y2]`, non-reservoir values elsewhere.
 - Cell coordinates are refined near the reservoir and near well locations; the refinement pattern for each `NX` value is defined in `cases/base.py::_xc_from_nx`.
-- Analytical-check cases (`cases/check_analytical.py`), for checking the uniaxial-strain formulas above, on the `rect_17x17x15`, `rect_41x41x66` and `rect_71x71x66` meshes (`rect_<mesh>_check_analytical` HM, `thm_rect_<mesh>_check_analytical` THM): a 1000 mD reservoir in practically impermeable rock (1e-6 mD). `_rect` sets the reservoir width: `rsv_xy = 10000` covers the whole mesh, which with the roller side boundaries is a laterally infinite layer (THM then matches the poroelastic formula); `rsv_xy = 1000` gives a 2 × 2 km reservoir, for which the nucleus-of-strain solution is comparable (see `notes/THM_stress_spike.md`). Each case sets its own duration (`idata.other.runtime_years`); the THM one also a shut-in time (`idata.other.shut_in_time`), after which the wells run at rate 0 so the pressure equilibrates.
-  - `thm_rect_17x17x15_check_analytical` (thermoelastic, THM): injector at (0, 2 km), producer at (0, -2 km), 100 years of injection, 5 years shut in; the cooled zone stays.
-  - `rect_17x17x15_check_analytical` (poroelastic, HM): one injector in the centre under BHP control, 10 years of injection without shut-in; the pressure change is nearly uniform.
+- Analytical-check cases (`cases/check_analytical.py`), for checking the uniaxial-strain formulas above, on the `rect_17x17x15`, `rect_41x41x66` and `rect_71x71x66` meshes (`rect_<mesh>_check_analytical` HM, `thm_rect_<mesh>_check_analytical` THM): a 1000 mD reservoir in practically impermeable rock (1e-6 mD). `_rect` sets the reservoir width: `rsv_xy = 10000` covers the whole mesh, which with the roller side boundaries is a laterally infinite layer (THM then matches the poroelastic formula); `rsv_xy = 1000` gives a 2 × 2 km reservoir, for which the nucleus-of-strain solution is comparable (see `notes/THM_stress_spike.md`). Each case sets its own duration (`idata.other.runtime_years`); the THM one also a stop time (`idata.other.stop_time`), after which the wells are stopped (wellhead closed, perforations open) so the pressure equilibrates.
+  - `thm_rect_17x17x15_check_analytical` (thermoelastic, THM): injector at (0, 2 km), producer at (0, -2 km), 100 years of injection, 5 years stopped; the cooled zone stays.
+  - `rect_17x17x15_check_analytical` (poroelastic, HM): one injector in the centre under BHP control, 10 years of injection, the well never stopped; the pressure change is nearly uniform.
 
 ### Pre-generated mesh with multiple tags (`case_1` ... `case_4`)
 
@@ -119,7 +119,7 @@ Using `set_props_by_tags=True` lets each tag carry its own full rock-property se
 
 Variants of `homog` (and `heter` where it applies): `_offset0` (no reservoir offset across the fault), `_dip80` / `_dip89`, `_biot07`, `_coupled` (mechanics feeds back into the flow), `_1layer` (one layer along Y, plane strain) and `_1layer_lc50` (finer background mesh, lc = 50 m).
 
-`homog_zero_rate` is `homog` with the wells shut in (initialisation check); `homog_deeper1km` puts the reservoir, the fault and the wells of `homog` 1 km deeper (`set_zero_rate` and `set_depth_shift` in `cases/base.py` can be applied to other cases the same way).
+`homog_zero_rate` is `homog` with the wells stopped (initialisation check); `homog_deeper1km` puts the reservoir, the fault and the wells of `homog` 1 km deeper (`set_zero_rate` and `set_depth_shift` in `cases/base.py` can be applied to other cases the same way).
 
 **Which generator is used** follows from the name: `rect_*` is a box mesh built in the reservoir, `damage*` uses `gen_fault_msh.py`, `case_*` loads an existing mesh, every other name uses `gen_fault_msh_no_damage_zone.py`. A new case is a function in `cases/*.py` that takes no arguments; there is no list to update.
 

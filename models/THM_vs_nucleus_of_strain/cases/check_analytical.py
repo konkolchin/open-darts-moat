@@ -2,8 +2,8 @@ from cases.base import input_data_struct_like, _set_reservoir_bounds
 
 # Cases whose stress change can be compared with the uniaxial-strain formulas of the README:
 # poroelastic (HM, injection into a closed reservoir) and thermoelastic (THM, injection, then the
-# wells shut in (rate 0) so the pressure equilibrates while the cooled zone stays; run() switches the
-# wells off at idata.other.shut_in_time).
+# wells stopped (wellhead closed, perforations open) so the pressure equilibrates while the cooled zone
+# stays; run() stops the wells at idata.other.stop_time).
 # The names start with rect_ (thm_rect_ for THM), so the box mesh is generated on the fly
 
 
@@ -19,7 +19,7 @@ def _rect(mesh, thermal):
 
 
 def _check_thermoelastic(mesh):
-    # thermoelastic check (THM): the doublet injects cold water for 100 years; after 5 years shut in
+    # thermoelastic check (THM): the doublet injects cold water for 100 years; after 5 years stopped
     # the pressure change is ~0 and the cooled zone remains.
     idata = _rect(mesh, thermal=True)
 
@@ -33,7 +33,7 @@ def _check_thermoelastic(mesh):
     # zone does not grow into the over- and underburden and stays a layer
     idata.rock.thermal_conductivity_non_rsv = 2.6  # [kJ/m/day/K]
 
-    idata.other.shut_in_time = 100 * 365.25  # [days] wells switched to rate 0 at this time
+    idata.other.stop_time = 100 * 365.25  # [days] wells stopped at this time
     idata.other.runtime_years = 105
     return idata
 
@@ -42,7 +42,7 @@ def _check_poroelastic(mesh):
     # poroelastic check (HM): one injector in the reservoir centre under BHP control (initial
     # pressure + bhp_delta_p) pressurizes the closed reservoir for 10 years (base_HM); with 1000 mD inside and
     # an impermeable surrounding the pressure change is nearly uniform, and no temperature change
-    # is involved, so the well is not shut in.
+    # is involved, so the well is not stopped.
     idata = _rect(mesh, thermal=False)
     return idata
 

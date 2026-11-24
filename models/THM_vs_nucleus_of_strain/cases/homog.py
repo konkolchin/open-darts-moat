@@ -113,7 +113,7 @@ def homog():
     return idata
 
 def homog_zero_rate():
-    # homog with the wells shut in (rate 0): checks the initial state, nothing should change
+    # homog with the wells stopped (rate 0): checks the initial state, nothing should change
     return set_zero_rate(homog())
 
 

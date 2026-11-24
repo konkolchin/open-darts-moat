@@ -151,7 +151,7 @@ def input_data_base(thermal=True):
     # which of plot_vtk_pyvista's 2D slices ('xz', 'yz', 'xy') to plot; XY is left out
     # to avoid tripling the plotting cost/output
     idata.other.plot_slices = ['xz', 'yz']
-    # if False, plot_vtk skips the well marker lines (e.g. for zero-rate/shut-in cases,
+    # if False, plot_vtk skips the well marker lines (e.g. for zero-rate/stopped cases,
     # where the wells do nothing and drawing them is misleading)
     idata.other.plot_wells = True
     # if True, run() post-processes the fault vtu files (FSP, Coulomb) and writes the
@@ -191,11 +191,11 @@ def input_data_base(thermal=True):
 
 
 def set_zero_rate(idata):
-    """Shut the wells in: rate control with a zero target.
+    """Stop the wells (wellhead closed, perforations open): rate control with a zero target.
 
     Isothermal cases default to BHP control in _set_wells (target = p_cell +/- delta_p),
     which ignores well_rate, so the control type has to change for the well to be genuinely
-    shut in. Thermal already uses rate control, which makes this consistent for both.
+    stopped. Thermal already uses rate control, which makes this consistent for both.
 
     Returns idata so it can wrap a case builder.
     """

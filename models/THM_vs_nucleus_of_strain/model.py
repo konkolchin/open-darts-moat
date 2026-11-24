@@ -349,12 +349,10 @@ class Model(THMCModel):
                                       is_inj=True, inj_composition=inj, inj_temp=inj_temp)
         return 0
 
-    def shut_in_wells(self):
-        # rate control with a zero target for all wells, from the next timestep on
-        self.idata.other.wctrl_type = well_control_iface.MASS_RATE
-        self.idata.other.delta_p = None
-        self.idata.other.well_rate = 0.
-        self.set_boundary_conditions_after_initialization()
+    def stop_wells(self):
+        # every well stopped from the next timestep on: wellhead closed, perforations open (Eclipse STOP)
+        for w in self.reservoir.wells:
+            self.set_well_control(w.name, status='stop')
 
     def set_initial_conditions(self):
 

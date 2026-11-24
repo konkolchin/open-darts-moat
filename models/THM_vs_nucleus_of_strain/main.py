@@ -620,20 +620,20 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
 
     m.time_steps = []
     data = []
-    # a case can shut the wells in during the run (cases/check_analytical.py); the report
-    # steps end exactly at shut_in_time, so the switch happens at that time
-    shut_in_time = getattr(m.idata.other, 'shut_in_time', None)
+    # a case can stop the wells during the run (cases/check_analytical.py); the report
+    # steps end exactly at stop_time, so the switch happens at that time
+    stop_time = getattr(m.idata.other, 'stop_time', None)
     # Run over all reporting time-steps:
     ith_step = 0
     t_wall_tsteps_start = time.time()
     while m.physics.engine.t < sim_time:
         days = report_step
-        if shut_in_time is not None and m.physics.engine.t < shut_in_time:
-            days = min(days, shut_in_time - m.physics.engine.t)
+        if stop_time is not None and m.physics.engine.t < stop_time:
+            days = min(days, stop_time - m.physics.engine.t)
         run_python(m=m, days=days)
-        if shut_in_time is not None and abs(m.physics.engine.t - shut_in_time) < 1e-6:
-            print('t = %g days: wells shut in (rate 0)' % m.physics.engine.t)
-            m.shut_in_wells()
+        if stop_time is not None and abs(m.physics.engine.t - stop_time) < 1e-6:
+            print('t = %g days: wells stopped (wellhead closed, perforations open)' % m.physics.engine.t)
+            m.stop_wells()
         # state-dependent viscosity [cP] per reservoir block, from the live engine state.
         #
         # output.output_properties(engine=True) cannot be used here. It slices engine.X with
@@ -832,7 +832,7 @@ if __name__ == '__main__':
     # HM: one injector in the reservoir centre, 10 years, for the poroelastic formula
     #cases += ['rect_17x17x15_check_analytical']
     cases += ['rect_41x41x66_check_analytical']
-    # THM: doublet at (0, +-2 km), 100 years of injection then 5 years shut in (cases/check_analytical.py)
+    # THM: doublet at (0, +-2 km), 100 years of injection then 5 years stopped (cases/check_analytical.py)
     #cases += ['thm_rect_17x17x15_check_analytical']
     #cases += ['thm_rect_41x41x66_check_analytical']
 
