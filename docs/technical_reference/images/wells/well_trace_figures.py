@@ -1,5 +1,6 @@
 """
-Figures of docs/technical_reference/wells.md, section "How the tracer intersects the mesh".
+Figures of docs/technical_reference/wells.md, sections "How the tracer intersects the mesh"
+(figures 1-4) and "How the well index is computed" (figures 5-6).
 
 Run from the repository root with an installed open-DARTS (the figures are written next to
 this script):
@@ -9,7 +10,8 @@ this script):
 The pieces, rows and counters come from the C++ tracer (darts.discretizer.WellCellSource).
 The tracer does not expose its bounding-volume hierarchy, so `Tree` below rebuilds it with
 the same rules as discretizer/src/mesh/well_trace.cpp (struct Tree) to draw its nodes; the
-OpenMP schedule is simulated from per-chord counters of the real tracer.
+OpenMP schedule is simulated from per-chord counters of the real tracer. The well-index
+figures use darts.wells.well_index and build_well_geometry() on a StructReservoir.
 """
 
 import os
@@ -697,8 +699,344 @@ def figure_parallel():
     return threads, times, n_chords
 
 
+# Figure 5: projection well index of one cell --------------------------------------------------
+def axis_cfs(L, k, D, rw, skin=0.0):
+    """CF_1, CF_2, CF_3 and their quadrature sum, from well_index.projection_cf."""
+    from darts.wells.well_index import projection_cf
+
+    parts = [projection_cf(L * np.eye(3)[d], k, D, rw, skin)[0] for d in range(3)]
+    return np.column_stack(parts + [projection_cf(L, k, D, rw, skin)[0]])
+
+
+def figure_wi_projection():
+    from darts.wells.well_index import projection_lengths
+
+    fig = plt.figure(figsize=(12, 4.6))
+
+    # (a) a dipping hexahedron: hex_ecl frame and sizes, and the projections of a traced piece
+    dip, th, w = np.deg2rad(15.0), 8.0, 40.0
+    top = lambda x: 10.0 + x * np.tan(dip)  # noqa: E731
+    xs = [0.0, w, w, 0.0]
+    nodes = []
+    for dz in (0.0, th):  # VTK: 0-3 the -K face, 4-7 the +K face (z = depth)
+        for x, y in zip(xs, [0.0, 0.0, 20.0, 20.0], strict=True):
+            nodes.append((x, y, top(x) + dz))
+    nodes = np.array(nodes)
+    src = WellCellSource.cells(
+        nodes, np.array([0, 8], dtype=np.int64), np.arange(8, dtype=np.int64)
+    )
+    f = src.frames(np.array([0], dtype=np.int64), "hex_ecl")
+    R, D = f["R"][0], f["D"][0]
+    P, Q = np.array([-6.0, 10.0, 12.0]), np.array([46.0, 10.0, 27.0])
+    r = trace(src, [np.array([P, Q])])
+    i = int(np.flatnonzero(r["cell"] == 0)[0])
+    p0, p1 = P + r["t0"][i] * (Q - P), P + r["t1"][i] * (Q - P)
+    dP = R @ (p1 - p0)
+    ax = fig.add_axes([0.04, 0.12, 0.3, 0.72])
+    sec = nodes[[0, 1, 5, 4]][:, [0, 2]]
+    ax.add_patch(Polygon(sec, fc="#f3f3f3", ec="k"))
+    ax.plot([P[0], Q[0]], [P[2], Q[2]], color=C_CHORD, lw=1, ls="--")
+    ax.plot([p0[0], p1[0]], [p0[2], p1[2]], color=C_CHORD, lw=2.5)
+    c = sec.mean(0)
+    for e, name in ((R[0], "e1"), (R[2], "e3")):
+        ax.annotate("", c + 9 * e[[0, 2]], c, arrowprops=dict(arrowstyle="->", lw=1.6))
+        ax.text(*(c + 10.5 * e[[0, 2]] + [0, 1.5]), name, fontsize=9)
+    a = p0[[0, 2]]
+    b = a + dP[0] * R[0][[0, 2]]
+    ax.plot(*np.array([a, b]).T, color=C_PASS, lw=2)
+    ax.plot(*np.array([b, p1[[0, 2]]]).T, color=C_CROSS, lw=2)
+    ax.text(2, 8.5, f"L1 = {abs(dP[0]):.1f} m (along e1)", color=C_PASS, fontsize=8)
+    ax.text(30, 31.5, f"L3 = {abs(dP[2]):.1f} m\n(along e3)", color=C_CROSS, fontsize=8)
+    ax.set_xlim(-8, 48)
+    ax.set_ylim(36, 2)
+    ax.set_aspect("equal")
+    ax.set_xlabel("x [m]")
+    ax.set_ylabel("depth z [m]")
+    ax.set_title(
+        "(a) Cell frame (hex_ecl): e3 normal to the face-centre\nvectors I, J; "
+        f"DX, DY, DZ = {D[0]:.0f}, {D[1]:.0f}, {D[2]:.0f} m (OPM getCellDims).\n"
+        "Traced piece (red) projected on the axes",
+        fontsize=9,
+    )
+
+    # (b) the transverse section of axis 1: Peaceman's anisotropic radius
+    k2, k3, D2, D3, rw = 100.0, 10.0, 20.0, 8.0, 0.1
+    q = (k3 / k2) ** 0.25
+    r0 = 0.28 * np.hypot(q * D2, D3 / q) / (q + 1 / q)
+    ax = fig.add_axes([0.38, 0.12, 0.26, 0.72])
+    ax.add_patch(Rectangle((-D2 / 2, -D3 / 2), D2, D3, fc="#f3f3f3", ec="k"))
+    from matplotlib.patches import Ellipse
+
+    ax.add_patch(Ellipse((0, 0), 2 * r0 / q, 2 * r0 * q, fill=False, ec=C_PASS, lw=1.8))
+    ax.plot(0, 0, "o", color=C_CHORD, ms=5)
+    ax.annotate("", (r0 / q, 0), (0, 0), arrowprops=dict(arrowstyle="->", color=C_PASS))
+    ax.text(0.4, -0.35, f"r0 = {r0:.2f} m", color=C_PASS, fontsize=8)
+    ax.text(
+        -D2 / 2 + 0.4,
+        -D3 / 2 + 1.6,
+        f"k2 = {k2:.0f} mD along e2\nk3 = {k3:.0f} mD along e3",
+        fontsize=8,
+    )
+    ax.text(-0.5, 2.6, f"well (rw = {rw} m)", fontsize=8, color=C_CHORD, ha="center")
+    ax.annotate(
+        "",
+        (0, 0.15),
+        (-0.5, 2.1),
+        arrowprops=dict(arrowstyle="->", color=C_CHORD, lw=0.8),
+    )
+    ax.set_xlim(-D2 / 2 - 1, D2 / 2 + 1)
+    ax.set_ylim(D3 / 2 + 1, -D3 / 2 - 1)
+    ax.set_aspect("equal")
+    ax.set_xlabel(f"e2: DY = {D2:.0f} m")
+    ax.set_ylabel(f"e3: DZ = {D3:.0f} m")
+    ax.set_title(
+        "(b) Section across axis 1: Peaceman r0 of D2, D3, k2, k3\n"
+        "(ellipse: the isobar of r0 in the anisotropic medium)\n"
+        r"$CF_1 = 2\pi c_D \sqrt{k_2 k_3}\, L_1 / (\ln(r_0/r_w) + S)$",
+        fontsize=9,
+    )
+
+    # (c) one 25 x 25 x 5 m cell: CF of the straight piece through its centre vs inclination
+    dx, dz, kh, kv, rw = 25.0, 5.0, 100.0, 10.0, 0.1
+    box = WellCellSource.box(
+        np.array([0.0, dx]), np.array([0.0, dx]), np.array([[[0.0, dz]]])
+    )
+    k = np.diag([kh, kh, kv])[None]
+    inc = np.linspace(0.0, 90.0, 181)
+    rows, length = [], []
+    for a in np.deg2rad(inc):
+        u = np.array([np.sin(a), 0.0, np.cos(a)])
+        c0 = np.array([dx / 2, dx / 2, dz / 2])
+        rr = trace(box, [np.array([c0 - 100 * u, c0 + 100 * u])])
+        j = int(np.flatnonzero(rr["cell"] == 0)[0])
+        piece = 200 * u * (rr["t1"][j] - rr["t0"][j])
+        L = projection_lengths(piece[None], k)
+        rows.append(axis_cfs(L, k, np.array([[dx, dx, dz]]), rw)[0])
+        length.append(np.linalg.norm(piece))
+    rows = np.array(rows)
+    ax = fig.add_axes([0.7, 0.12, 0.25, 0.72])
+    ax.plot(inc, rows[:, 0], color=C_PASS, label="CF1 (piece along x)")
+    ax.plot(inc, rows[:, 2], color=C_CROSS, label="CF3 (piece along z)")
+    ax.plot(inc, rows[:, 3], color="k", lw=2, label="CF = |(CF1, CF2, CF3)|")
+    ax.set_xlabel("inclination [deg] (0 = vertical)")
+    ax.set_ylabel("CF [m³·cP/(day·bar)]")
+    ax2 = ax.twinx()
+    ax2.plot(inc, length, color="0.5", ls=":", label="in-cell length")
+    ax2.set_ylabel("in-cell length [m]", color="0.4")
+    h1, l1 = ax.get_legend_handles_labels()
+    h2, l2 = ax2.get_legend_handles_labels()
+    ax.legend(h1 + h2, l1 + l2, loc="upper left", fontsize=7)
+    ax.set_title(
+        f"(c) One {dx:.0f}×{dx:.0f}×{dz:.0f} m cell, kh = {kh:.0f}, kv = {kv:.0f} mD,\n"
+        "piece through its centre (tracer + projection_cf):\n"
+        "corner to corner (78.7°) it has length on both axes",
+        fontsize=9,
+    )
+    fig.savefig(os.path.join(OUT, "well_index_projection.png"))
+    plt.close(fig)
+
+
+# Figure 6: well indices of a real well ------------------------------------------------------
+def figure_wi_example():
+    import warnings
+
+    from darts.engines import timer_node
+
+    from darts.reservoirs.struct_reservoir import StructReservoir
+    from darts.wells import Completion, Trajectory, build_well_geometry
+    from darts.wells.segments import FLOW, SHUT
+
+    t = timer_node()
+    t.node["initialization"] = timer_node()
+    nx, ny, nz, dx, dz = 40, 3, 20, 25.0, 5.0
+    k_layer = np.array(
+        [
+            60,
+            80,
+            120,
+            200,
+            300,
+            250,
+            150,
+            90,
+            60,
+            40,
+            30,
+            50,
+            120,
+            400,
+            600,
+            500,
+            300,
+            150,
+            80,
+            50.0,
+        ]
+    )
+    kx = np.repeat(k_layer, nx * ny)
+    res = StructReservoir(
+        t, nx, ny, nz, dx, dx, dz, kx, kx, 0.1 * kx, 0.2, start_z=1000.0
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res.init_reservoir()
+    traj = Trajectory.from_xyz(
+        [[60, 37.5, 985], [60, 37.5, 1015], [160, 37.5, 1068], [960, 37.5, 1080]]
+    )
+    comps = [
+        Completion(40, 260),
+        Completion(420, 700, skin=3.0),
+        Completion(760, 980, open=False),
+    ]
+    g = build_well_geometry(res, "P1", traj, comps)
+    con, iv = g.connections, g.intervals
+
+    fig = plt.figure(figsize=(12, 8.2))
+    # (a) pipeline
+    ax = fig.add_axes([0.03, 0.84, 0.94, 0.12])
+    ax.axis("off")
+    ax.set_title(
+        "(a) From traced pieces to connection factors (darts.wells.segments, well_index)",
+        loc="left",
+    )
+    steps = [
+        "trace()\npieces (cell, MD range,\np0, p1) per chord",
+        "group per cell:\nbranch, completion\n(pieces of one completion)",
+        "lengths along the cell\naxes: L_d = |R ΔP|_d\n(summed per group)",
+        "per axis d: Peaceman r0,\nCF_d; CF = |(CF_1, CF_2, CF_3)|",
+        "record per cell:\ncf = Σ multiplier·CF\nover open groups",
+    ]
+    for n, s in enumerate(steps):
+        x0 = 0.005 + n * 0.2
+        ax.add_patch(
+            Rectangle(
+                (x0, 0.05), 0.17, 0.9, fc="#eef4fb", ec=C_PASS, transform=ax.transAxes
+            )
+        )
+        ax.text(
+            x0 + 0.085,
+            0.5,
+            s,
+            ha="center",
+            va="center",
+            fontsize=8,
+            transform=ax.transAxes,
+        )
+        if n:
+            ax.annotate(
+                "",
+                (x0, 0.5),
+                (x0 - 0.03, 0.5),
+                xycoords="axes fraction",
+                arrowprops=dict(arrowstyle="->"),
+            )
+
+    # (b) section with permeability, trajectory and completions
+    ax = fig.add_axes([0.07, 0.47, 0.86, 0.32])
+    j = 1
+    im = ax.imshow(
+        np.tile(k_layer[:, None], (1, nx)),
+        extent=(0, nx * dx, 1000 + nz * dz, 1000),
+        aspect="auto",
+        cmap="YlGn",
+        norm=matplotlib.colors.LogNorm(),
+    )
+    cells_con = con["cell"]
+    for cell, kind in zip(cells_con, con["kind"], strict=True):
+        i, kk = cell % nx, cell // (nx * ny)
+        assert (cell // nx) % ny == j
+        style = (
+            dict(ec="k", lw=1.1) if kind == FLOW else dict(ec="0.4", lw=0.8, ls="--")
+        )
+        ax.add_patch(Rectangle((i * dx, 1000 + kk * dz), dx, dz, fill=False, **style))
+    xyz = np.vstack([iv["p0"], iv["p1"][-1:]])
+    ax.plot(xyz[:, 0], xyz[:, 2], color="0.3", lw=1)
+    colours = {0: C_PASS, 1: C_CROSS, 2: "0.55"}
+    labels = {
+        0: "completion 1 (open)",
+        1: "completion 2 (open, skin 3)",
+        2: "completion 3 (shut)",
+    }
+    for n, cp in enumerate(comps):
+        sel = (iv["md1"] > cp.md_top) & (iv["md0"] < cp.md_bottom)
+        for a, b in zip(iv["p0"][sel], iv["p1"][sel], strict=True):
+            ax.plot(
+                [a[0], b[0]],
+                [a[2], b[2]],
+                color=colours[n],
+                lw=3.5,
+                solid_capstyle="butt",
+            )
+        ax.plot([], [], color=colours[n], lw=3.5, label=labels[n])
+    ax.set_xlim(0, nx * dx)
+    ax.set_ylim(1000 + nz * dz, 1000)
+    ax.set_xlabel("x [m]")
+    ax.set_ylabel("TVD [m]")
+    ax.legend(loc="lower left", fontsize=8, ncol=3)
+    cb = fig.colorbar(im, ax=ax, pad=0.01, fraction=0.03)
+    cb.set_label("kx = ky [mD] (kz = 0.1 kx)")
+    cb.set_ticks(
+        [30, 60, 100, 200, 400, 600], labels=["30", "60", "100", "200", "400", "600"]
+    )
+    cb.minorticks_off()
+    ax.set_title(
+        f"(b) StructReservoir {nx}×{ny}×{nz}, {dx:.0f}×{dx:.0f}×{dz:.0f} m cells, layered k; section j = {j}: "
+        "the well's connection cells (solid: FLOW, dashed: SHUT)"
+    )
+
+    # (c) CF per connection along MD
+    ax = fig.add_axes([0.07, 0.07, 0.86, 0.3])
+    for cell, kind, cf, cfo in zip(
+        cells_con, con["kind"], con["cf"], con["cf_open"], strict=True
+    ):
+        sel = iv["cell"] == cell
+        m0, m1 = iv["md0"][sel].min(), iv["md1"][sel].max()
+        n = next(
+            n for n, cp in enumerate(comps) if cp.md_top < m1 and cp.md_bottom > m0
+        )
+        if kind == SHUT:
+            ax.bar(
+                m0,
+                cfo,
+                m1 - m0,
+                align="edge",
+                fc="none",
+                ec="0.45",
+                hatch="///",
+                lw=0.8,
+            )
+        else:
+            ax.bar(m0, cf, m1 - m0, align="edge", color=colours[n], ec="k", lw=0.4)
+    for cp in comps:
+        ax.axvspan(cp.md_top, cp.md_bottom, color="0.92", zorder=-1)
+    big = int(np.argmax(con["cf"]))
+    sel = iv["cell"] == cells_con[big]
+    L = con["L"][big]
+    ax.annotate(
+        f"cell k = {cells_con[big] // (nx * ny)}: L = ({L[0]:.1f}, {L[1]:.1f}, {L[2]:.1f}) m,\n"
+        f"Kh = {con['kh'][big]:.0f} mD·m, r0 = {con['r0'][big][0]:.2f} m, CF = {con['cf'][big]:.1f}",
+        (iv["md0"][sel].min(), con["cf"][big]),
+        (330, 0.92 * con["cf"][big]),
+        fontsize=8,
+        arrowprops=dict(arrowstyle="->"),
+    )
+    ax.set_xlim(0, iv["md1"].max())
+    ax.set_xlabel("MD [m]")
+    ax.set_ylabel("CF [m³·cP/(day·bar)]")
+    ax.set_title(
+        "(c) CF of every connection over its MD range (build_well_geometry): the build section crosses "
+        "layers, so short pieces;\nskin 3 lowers completion 2; the shut completion keeps WI 0 "
+        "and its CF in cf_open (hatched) for set_connection_factors()"
+    )
+    fig.savefig(os.path.join(OUT, "well_index_example.png"))
+    plt.close(fig)
+    return g
+
+
 if __name__ == "__main__":
     figure_bvh()
     src, stations, r = figure_columns()
     figure_exact(src, stations, r)
     print(figure_parallel())
+    figure_wi_projection()
+    figure_wi_example()
