@@ -231,25 +231,32 @@ class UnstructReservoirCustom(UnstructReservoirMech):
         if self.thermoporoelasticity: # specify initial temperature
             self.t_init = self.get_reservoir_initial_temperature(self.depths[:self.n_matrix])
 
-        if idata.other.set_props_by_tags:
+        if getattr(idata.other, 'rock_props_file', None):
+            # per-cell rock properties from the cell data of a file (rock_props.py), on top of the case's
+            # scalar or per-tag values for the properties the file does not hold
+            rock_cells = self.rock_props_from_file(idata)
+            idata_cells = copy.copy(idata)
+            idata_cells.rock = rock_cells
+            self.init_heterogeneous_properties(idata=idata_cells)
+            self.biot_cell = rock_cells.biot
+        elif idata.other.set_props_by_tags:
             # per-tag rock properties: the parent's set_props_tags builds self.props
             # from idata.rock arrays (one value per matrix tag), and its
             # init_heterogeneous_properties applies them per cell using self.tags.
             super().set_props_tags(idata=idata, matrix_tags=idata.mesh.matrix_tags)
             super().init_heterogeneous_properties()
+            # per-cell biot array used by write_to_vtk (eff_stress = tot_stress - biot * pressure):
+            # the per-tag values expanded to the matrix cells so it broadcasts against pressure
+            if np.isscalar(idata.rock.biot):
+                self.biot_cell = idata.rock.biot
+            else:
+                self.biot_cell = np.array([self.props[tag]['biot'] for tag in self.tags[:self.n_matrix]])
         else:  # don't use mesh tags, set by interpolation
             self.set_heterogeneous_props_by_interpolation(
                 idata=idata, generate_mesh=generate_structured_mesh
             )
             self.init_heterogeneous_properties(idata=idata)
-
-        # per-cell biot array used by write_to_vtk (eff_stress = tot_stress - biot * pressure).
-        # idata.rock.biot may be a scalar (homogeneous) or a per-tag array (e.g. case_4);
-        # expand the per-tag case to one value per matrix cell so it broadcasts against pressure.
-        if np.isscalar(idata.rock.biot):
             self.biot_cell = idata.rock.biot
-        else:
-            self.biot_cell = np.array([self.props[tag]['biot'] for tag in self.tags[:self.n_matrix]])
 
         self.init_arrays_boundary_condition()
         self.update_boundary_conditions()
@@ -460,14 +467,54 @@ class UnstructReservoirCustom(UnstructReservoirMech):
                 self.bc_rhs[self.n_bc_vars * id + self.u_bc_var:self.n_bc_vars * id + self.u_bc_var + self.n_dim] = \
                     bc['mech']['rn'] * n + bc['mech']['rt']
 
+    def rock_props_from_file(self, idata: InputData):
+        """
+        A copy of idata.rock with one value per matrix cell for the properties of idata.other.rock_props_file
+        (rock_props.py): the case's per-tag arrays expanded to the cells, the file fields mapped onto them, and
+        the derived properties (kd, compressibility, stiffness, th_expn) recomputed per cell. idata.rock itself
+        is left as the case set it, so what reads it elsewhere (the K0 initial stress) keeps the case's values.
+        """
+        from rock_props import read_cell_fields, map_to_cells, expand_per_tag, set_rock_from_fields
+        from cases.base import recompute_rock_derived
+        filename = idata.other.rock_props_file
+        if not os.path.isabs(filename):
+            filename = os.path.join(BASE_DIR, filename)
+        field_map = getattr(idata.other, 'rock_props_fields', None)
+        if not field_map:
+            raise ValueError('idata.other.rock_props_file is set but idata.other.rock_props_fields is empty')
+        mapping = getattr(idata.other, 'rock_props_mapping', 'match')
+
+        rock = copy.deepcopy(idata.rock)
+        if getattr(idata.other, 'set_props_by_tags', False):
+            expand_per_tag(rock, self.tags[:self.n_matrix], idata.mesh.matrix_tags)
+        src_centroids, src_sizes, src_fields = read_cell_fields(filename, sorted(set(field_map.values())))
+        centroids = np.array([c.values for c in self.centroids[:self.n_matrix]])
+        fields = map_to_cells(src_centroids, src_sizes, src_fields, centroids, mapping=mapping)
+        set_rock_from_fields(rock, fields, field_map)
+        idata_cells = copy.copy(idata)
+        idata_cells.rock = rock
+        recompute_rock_derived(idata_cells)
+        for prop, name in sorted(field_map.items()):
+            v = fields[name]
+            print('[INFO] rock %s from %s:%s (%s): %.4g .. %.4g' % (prop, os.path.basename(filename), name, mapping,
+                                                                      np.min(v), np.max(v)))
+        return rock
+
     def init_heterogeneous_properties(self, idata: InputData):
         '''
-        set matrix properties using InputData
-        :return:
+        Set the matrix properties from idata.rock, each a scalar or one value per matrix cell
+        (in the discretizer's cell order).
         '''
+        def per_cell(val):  # a scalar for every cell, or the per-cell array as it is
+            return np.full(self.n_matrix, float(val)) if np.isscalar(val) else np.asarray(val, dtype=float)
+
         self.porosity = idata.rock.porosity
-        lam, mu = get_lambda_mu(E=idata.rock.E, nu=idata.rock.nu)
+        lam, mu = (per_cell(v) for v in get_lambda_mu(E=idata.rock.E, nu=idata.rock.nu))
         self.cs = idata.rock.compressibility
+        biot = per_cell(idata.rock.biot)
+        permx, permy, permz = (per_cell(k) for k in (idata.rock.permx, idata.rock.permy, idata.rock.permz))
+        if self.thermoporoelasticity:
+            cond, th_expn = per_cell(idata.rock.thermal_conductivity), per_cell(idata.rock.th_expn)
 
         # rock volumetric heat capacity [kJ/m3/K], copied to mesh.heat_capacity by init_arrays: scalar or one
         # value per matrix cell; fracture cells (none in these meshes) get zero
@@ -475,19 +522,12 @@ class UnstructReservoirCustom(UnstructReservoirMech):
         self.hcap[:self.n_matrix] = idata.rock.heat_capacity
         for i, cell_id in enumerate(range(self.discr_mesh.region_ranges[elem_loc.MATRIX][0],
                                           self.discr_mesh.region_ranges[elem_loc.MATRIX][1])):
-            #permx = idata.rock.permx[3 * cell_id]
-            #permy = idata.rock.permy[3 * cell_id + 1]
-            #permz = idata.rock.permz[3 * cell_id + 2]
-            permx = idata.rock.permx[cell_id]
-            permy = idata.rock.permy[cell_id]
-            permz = idata.rock.permz[cell_id]
-            self.discr.perms.append(disc_matrix33(permx, permy, permz))
-            self.discr.biots.append(disc_matrix33(idata.rock.biot))
+            self.discr.perms.append(disc_matrix33(permx[cell_id], permy[cell_id], permz[cell_id]))
+            self.discr.biots.append(disc_matrix33(biot[cell_id]))
             self.discr.stfs.append(disc_stiffness(lam[cell_id], mu[cell_id]))
             if self.thermoporoelasticity:
-                cond = idata.rock.thermal_conductivity
-                self.discr.heat_conductions.append(disc_matrix33(cond if np.isscalar(cond) else cond[cell_id]))
-                self.discr.thermal_expansions.append(disc_matrix33(idata.rock.th_expn))#[cell_id]))
+                self.discr.heat_conductions.append(disc_matrix33(cond[cell_id]))
+                self.discr.thermal_expansions.append(disc_matrix33(th_expn[cell_id]))
 
     def write_to_vtk(self, output_directory, ith_step, engine, viscosity=None):
         """

@@ -138,6 +138,18 @@ def heter_k0_lc200_y250():
     return refine_mesh_along_strike(refine_mesh(heter_k0(), 200.))
 
 
+def heter_k0_2D_rock_file():
+    # heter_k0_2D with the rock properties per cell from a file on its mesh (rock_props.py): permeability,
+    # porosity, E, nu, biot, heat capacity, conductivity and thermal expansion. check_rock_props_file.py writes the
+    # file from the per-tag values of heter_k0_2D and checks that both cases set the same cell properties.
+    idata = heter_k0_2D()
+    idata.other.rock_props_file = 'results/single_phase_thermal_doublet_heter_k0_2D_rock_file/rock_props.vtu'
+    idata.other.rock_props_fields = {'perm': 'PERM', 'porosity': 'PORO', 'E': 'YOUNG', 'nu': 'POISSON',
+                                     'biot': 'BIOT', 'heat_capacity': 'HCAP', 'thermal_conductivity': 'RCOND',
+                                     'th_expn_orig': 'ALPHA'}
+    return idata
+
+
 def heter_k0_2D_swap():
     # heter_k0_2D with the wells swapped, as in homog_k0_2D_swap
     return _swap_wells(heter_k0_2D())

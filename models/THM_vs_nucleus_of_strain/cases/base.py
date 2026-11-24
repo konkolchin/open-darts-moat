@@ -121,6 +121,11 @@ def input_data_base(thermal=True):
     # --- mesh tags ---
     idata.other.matrix_tags = (99991,)   # single tag for structured-like meshes; override for named cases
     idata.other.set_props_by_tags = False  # if True, rock props assigned per Gmsh physical tag
+    # per-cell rock properties from the cell data of a mesh file (rock_props.py); they replace the case's
+    # values of the listed properties, the others stay as set (per tag if set_props_by_tags)
+    idata.other.rock_props_file = None     # .vtu / .vtk / .msh, relative to the model folder
+    idata.other.rock_props_fields = {}     # idata.rock attribute ('perm' for permx/y/z) -> file cell-data name
+    idata.other.rock_props_mapping = 'match'  # 'match' (the simulation mesh), 'nearest' or 'linear'
 
     _set_rock_data(idata)
     _set_reservoir_bounds(idata)
