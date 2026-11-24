@@ -1001,6 +1001,16 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 										op_vals_arr[j * N_OPS + SAT_OP + p] * op_vals_arr[j * N_OPS + GRAV_OP + p]) / 2;
 				density_cond = 0;
 			  }
+			  // the same average at the previous time step, for the time difference of the Biot accumulation below
+			  if (op_vals_arr_n[i * N_OPS + SAT_OP + p] < EQUALITY_TOLERANCE && op_vals_arr_n[j * N_OPS + SAT_OP + p] < EQUALITY_TOLERANCE)
+				avg_weigthed_density_n = 0.0;
+			  else if (op_vals_arr_n[i * N_OPS + SAT_OP + p] < EQUALITY_TOLERANCE)
+				avg_weigthed_density_n = op_vals_arr_n[j * N_OPS + SAT_OP + p] * op_vals_arr_n[j * N_OPS + GRAV_OP + p];
+			  else if (op_vals_arr_n[j * N_OPS + SAT_OP + p] < EQUALITY_TOLERANCE)
+				avg_weigthed_density_n = op_vals_arr_n[i * N_OPS + SAT_OP + p] * op_vals_arr_n[i * N_OPS + GRAV_OP + p];
+			  else
+				avg_weigthed_density_n = (op_vals_arr_n[i * N_OPS + SAT_OP + p] * op_vals_arr_n[i * N_OPS + GRAV_OP + p] +
+										  op_vals_arr_n[j * N_OPS + SAT_OP + p] * op_vals_arr_n[j * N_OPS + GRAV_OP + p]) / 2;
 			  // store derivatives of 'avg_density' coming with (gravitational) free term
 			  if (density_cond == 0)
 			  {
@@ -1035,7 +1045,10 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 				  r_ind4 = (j * N_OPS + GRAV_OP + p) * N_STATE;
 				  r_ind5 = (j * N_OPS + SAT_OP + p) * N_STATE;
 
-				  RHS[l_ind2] += avg_weigthed_density * biot_vol_strain_rhs[conn_id] * op_vals_arr[i * N_OPS + ACC_OP + c];
+				  // gravity part of the Biot volumetric strain in the accumulation: a time difference like the
+				  // displacement part; without the old-time term every step would add the same mass
+				  RHS[l_ind2] += biot_vol_strain_rhs[conn_id] * (avg_weigthed_density * op_vals_arr[i * N_OPS + ACC_OP + c] -
+																 avg_weigthed_density_n * op_vals_arr_n[i * N_OPS + ACC_OP + c]);
 				  for (v = 0; v < NE; v++)
 				  {
 					  // 1. mobility derivative
