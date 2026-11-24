@@ -733,9 +733,8 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
 
 	std::fill_n(ZEROS, NP * NE, 0.0);
 
-	// each thread zeroes only its own part of RHS and fluxes (Jac is cleared above), as
-	// clearing the whole arrays here would wipe entries already accumulated by other threads;
-	// connections are ordered by block_m, so thread's connections are [conn_id, conn_end)
+	// Each thread clears only its own rows of Jac (above), RHS and fluxes, and walks only its own
+	// connections [conn_id, conn_end), which are contiguous because connections are sorted by block_m.
 	conn_id = std::lower_bound(block_m, block_m + n_conns, start) - block_m;
 	const index_t conn_end = std::lower_bound(block_m, block_m + n_conns, end) - block_m;
 	numa_set(RHS.data(), 0, start * N_VARS, end * N_VARS);

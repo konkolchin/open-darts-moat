@@ -46,13 +46,6 @@
 
 namespace
 {
-// mirrors the file-local helper in engine_base.cpp
-inline value_t safe_denominator_gpu(value_t denom)
-{
-  value_t abs_denom = std::fabs(denom);
-  return abs_denom > value_t(0) ? abs_denom : std::numeric_limits<value_t>::min();
-}
-
 constexpr int NORM_MAX_VARS = 16;
 constexpr int NORM_BLOCK = 256;
 
@@ -148,6 +141,14 @@ engine_base_gpu::~engine_base_gpu()
   free_device_data(PV_d);
   free_device_data(mesh_tran_d);
   free_device_data(jac_wells_d);
+  free_device_data(jac_well_head_idxs_d);
+  // velocity reconstruction and dispersion buffers, allocated from Python (allocate_device_data)
+  free_device_data(molar_weights_d);
+  free_device_data(darcy_velocities_d);
+  free_device_data(mesh_velocity_appr_d);
+  free_device_data(mesh_velocity_offset_d);
+  free_device_data(mesh_op_num_d);
+  free_device_data(dispersivity_d);
   free_device_data(op_vals_arr_d);
   free_device_data(op_vals_arr_n_d);
   free_device_data(op_ders_arr_d);
@@ -286,7 +287,7 @@ double engine_base_gpu::calc_newton_residual_L2()
 
 	double residual = 0;
 	for (int c = 0; c < n_vars; c++)
-		residual = std::max(residual, sqrt(acc[c] / safe_denominator_gpu(acc[n_vars + c])));
+		residual = max_keep_nan(residual, sqrt(acc[c] / safe_denominator(acc[n_vars + c])));
 	return residual;
 }
 
@@ -357,6 +358,7 @@ int engine_base_gpu::solve_linear_equation()
 	timer->node["host<->device_overhead"].start_gpu();
 	copy_data_to_host(dX, dX_d);
 	timer->node["host<->device_overhead"].stop_gpu();
+	r_code = check_linear_solution(r_code);
 
   if (print_linear_system) //changed this to write jacobian to file!
   {

@@ -51,10 +51,9 @@ def run_simulation(domain: str, max_ts: float, nx: int = 100, mesh_filename: str
     m.init(itor_type=interpolator, platform=platform, n_solid=len(minerals),
            parallel_evaluation=parallel_evaluation, n_workers=n_workers)
 
-    # Persistent OBL-axis box (MR327-equivalent correct_obl_axes): every Newton
-    # update is clamped into the parametrization region on CPU and GPU, which
-    # prevents excursions that trigger PHREEQC dilution fallbacks, wasted
-    # iterations and unbounded adaptive-cache growth.
+    # Set the engine's OBL-axis bounds to the parametrization box. Nothing clamps the
+    # Newton updates to them: the model's NewtonSolver has no obl_bounds (OBLBoundsSpec),
+    # so the iterates may leave the box.
     from darts.engines import value_vector
     m.physics.engine.correct_obl_axes(value_vector(list(map(float, m.axes_min))),
                                       value_vector(list(map(float, m.axes_max))))

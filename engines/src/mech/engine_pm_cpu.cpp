@@ -380,12 +380,47 @@ int engine_pm_cpu::init_jacobian_structure_pm(csr_matrix_base *jacobian)
 	std::vector<index_t> &block_m = mesh->block_m;
 	std::vector<index_t> &block_p = mesh->block_p;
 
+#ifdef _OPENMP
+	// 'first touch' rows_ptr and diag_ind so each thread's row range is placed on
+	// its own NUMA node (matches engine_base::init_jacobian_structure)
+#pragma omp parallel
+	{
+		int id = omp_get_thread_num();
+		int nt = omp_get_num_threads();
+		index_t start = row_thread_starts[id];
+		index_t end = row_thread_starts[id + 1];
+
+		numa_set(rows_ptr, 0, start, end);
+		// rows_ptr has n_blocks+1 entries; last thread owns the extra tail entry
+		if (id == nt - 1)
+			rows_ptr[n_blocks] = 0;
+		numa_set(diag_ind, -1, start, end);
+	}
+#else
 	rows_ptr[0] = 0;
 	memset(diag_ind, -1, n_blocks * sizeof(index_t)); // t_long <-----> index_t
+#endif
+
+	// compute rows_ptr as a prefix sum over per-cell stencil sizes (writes into the
+	// already-placed pages, so NUMA placement from the first-touch pass is preserved)
+	for (index_t i = 0; i < n_blocks; i++)
+		rows_ptr[i + 1] = rows_ptr[i] + index_t(mesh->cell_stencil[i].size());
+
+#ifdef _OPENMP
+	// now rows_ptr is known: 'first touch' cols_ind per thread
+#pragma omp parallel
+	{
+		int id = omp_get_thread_num();
+		index_t start = rows_ptr[row_thread_starts[id]];
+		index_t end = rows_ptr[row_thread_starts[id + 1]];
+		numa_set(cols_ind, 0, start, end);
+	}
+#endif
+
+	// fill cols_ind and diag_ind (each row is independent, writes into placed pages)
 	for (index_t i = 0; i < n_blocks; i++)
 	{
 		const auto &cur = mesh->cell_stencil[i];
-		rows_ptr[i + 1] = rows_ptr[i] + cur.size();
 		std::copy_n(cur.data(), cur.size(), cols_ind + rows_ptr[i]);
 		diag_ind[i] = rows_ptr[i] + index_t(find(cur.begin(), cur.end(), i) - cur.begin());
 	}
@@ -440,6 +475,7 @@ int engine_pm_cpu::assemble_jacobian_array_time_dependent_discr(value_t _dt, std
 	const value_t *eps_vol_ref = mesh->ref_eps_vol.data();
 
 #ifdef _OPENMP
+	CFL_max = 0;
 	//#pragma omp parallel reduction (max: CFL_max)
 #pragma omp parallel
 	{
@@ -451,15 +487,22 @@ int engine_pm_cpu::assemble_jacobian_array_time_dependent_discr(value_t _dt, std
 	index_t end = n_blocks;
 #endif //_OPENMP
 
-	std::fill_n(Jac, N_VARS * N_VARS * mesh->n_links, 0.0);
-	std::fill(RHS.begin(), RHS.end(), 0.0);
-	std::fill(fluxes.begin(), fluxes.end(), 0.0);
-	std::fill(fluxes_biot.begin(), fluxes_biot.end(), 0.0);
+	// connections are sorted by block_m, so every thread owns the contiguous
+	// connection range [conn_start, conn_end) for its rows [start, end).
+	const index_t conn_start = static_cast<index_t>(std::lower_bound(mesh->block_m.begin(), mesh->block_m.end(), start) - mesh->block_m.begin());
+	const index_t conn_end = static_cast<index_t>(std::lower_bound(mesh->block_m.begin(), mesh->block_m.end(), end) - mesh->block_m.begin());
+
+	// zero only the thread-owned ranges (a full-array fill inside the parallel
+	// region would race with and clobber other threads' accumulation)
+	std::fill(Jac + rows[start] * N_VARS_SQ, Jac + rows[end] * N_VARS_SQ, 0.0);
+	std::fill(RHS.begin() + start * N_VARS, RHS.begin() + end * N_VARS, 0.0);
+	std::fill(fluxes.begin() + conn_start * N_VARS, fluxes.begin() + conn_end * N_VARS, 0.0);
+	std::fill(fluxes_biot.begin() + conn_start * N_VARS, fluxes_biot.begin() + conn_end * N_VARS, 0.0);
 
 	int connected_with_well;
-	index_t i, j, upwd_jac_idx, upwd_idx, diag_idx, jac_idx = 0, conn_id = 0, st_id = 0, conn_st_id = 0, idx, csr_idx_start, csr_idx_end;
+	index_t i, j, upwd_jac_idx, upwd_idx, diag_idx, jac_idx = 0, conn_id = conn_start, st_id = 0, conn_st_id = 0, idx, csr_idx_start, csr_idx_end;
 	value_t CFL_mech[ND_];
-	value_t CFL_max_global = 0, CFL_max_local;
+	value_t CFL_max_global = 0, CFL_max_local = 0;
 	const value_t *cur_bc, *cur_bc_n, *ref_bc, *buf, *buf_n;
 	value_t p_diff, gamma, biot_mult, comp_mult, phi, phi_n, p_ref_cur, *n;
 	uint8_t d, v;
@@ -479,7 +522,7 @@ int engine_pm_cpu::assemble_jacobian_array_time_dependent_discr(value_t _dt, std
 
 		//jac_idx = N_VARS_SQ * csr_idx_start;
 		CFL_mech[0] = CFL_mech[1] = CFL_mech[2] = biot_mult = 0.0;
-		for (; block_m[conn_id] == i && conn_id < n_conns; conn_id++)
+		for (; conn_id < n_conns && block_m[conn_id] == i; conn_id++)
 		{
 			j = block_p[conn_id];
 			if (j >= n_res_blocks && j < n_blocks)
@@ -521,8 +564,7 @@ int engine_pm_cpu::assemble_jacobian_array_time_dependent_discr(value_t _dt, std
 			else
 			{
 				upwd_idx = j;
-				if (j > n_blocks)
-					upwd_jac_idx = csr_idx_end;
+				upwd_jac_idx = csr_idx_end;  // the stencil loop below sets it for j < n_blocks
 				fluxes[N_VARS * conn_id + P_VAR] = gamma * op_vals_arr[j * N_OPS + FLUX_OP] / op_vals_arr[j * N_OPS + ACC_OP];
 			}
 
@@ -710,8 +752,7 @@ int engine_pm_cpu::assemble_jacobian_array_time_dependent_discr(value_t _dt, std
 #ifdef _OPENMP
 #pragma omp critical
 		{
-			if (CFL_max < CFL_max_local)
-				CFL_max = CFL_max_local;
+			CFL_max = std::max(CFL_max, CFL_max_global);
 		}
 	}
 #else
@@ -781,6 +822,7 @@ int engine_pm_cpu::assemble_jacobian_array(value_t _dt, std::vector<value_t> &X,
 	const value_t *eps_vol_ref = mesh->ref_eps_vol.data();
 
 #ifdef _OPENMP
+	CFL_max = 0;
 	//#pragma omp parallel reduction (max: CFL_max)
 #pragma omp parallel
 	{
@@ -792,13 +834,20 @@ int engine_pm_cpu::assemble_jacobian_array(value_t _dt, std::vector<value_t> &X,
 	index_t end = n_blocks;
 #endif //_OPENMP
 
-	std::fill_n(Jac, N_VARS * N_VARS * mesh->n_links, 0.0);
-	std::fill(RHS.begin(), RHS.end(), 0.0);
-	std::fill(fluxes.begin(), fluxes.end(), 0.0);
-	std::fill(fluxes_biot.begin(), fluxes_biot.end(), 0.0);
+	// connections are sorted by block_m, so every thread owns the contiguous
+	// connection range [conn_start, conn_end) for its rows [start, end).
+	const index_t conn_start = static_cast<index_t>(std::lower_bound(mesh->block_m.begin(), mesh->block_m.end(), start) - mesh->block_m.begin());
+	const index_t conn_end = static_cast<index_t>(std::lower_bound(mesh->block_m.begin(), mesh->block_m.end(), end) - mesh->block_m.begin());
+
+	// zero only the thread-owned ranges (a full-array fill inside the parallel
+	// region would race with and clobber other threads' accumulation)
+	std::fill(Jac + rows[start] * N_VARS_SQ, Jac + rows[end] * N_VARS_SQ, 0.0);
+	std::fill(RHS.begin() + start * N_VARS, RHS.begin() + end * N_VARS, 0.0);
+	std::fill(fluxes.begin() + conn_start * N_VARS, fluxes.begin() + conn_end * N_VARS, 0.0);
+	std::fill(fluxes_biot.begin() + conn_start * N_VARS, fluxes_biot.begin() + conn_end * N_VARS, 0.0);
 
 	int connected_with_well;
-	index_t i, j, upwd_jac_idx, upwd_idx, diag_idx, jac_idx = 0, conn_id = 0, st_id = 0, conn_st_id = 0, idx, csr_idx_start, csr_idx_end, cur_conn_id;
+	index_t i, j, upwd_jac_idx, upwd_idx, diag_idx, jac_idx = 0, conn_id = conn_start, st_id = 0, conn_st_id = 0, idx, csr_idx_start, csr_idx_end, cur_conn_id;
 	value_t CFL_mech[ND_];
 	value_t CFL_max_global = 0, CFL_max_local = 0;
 	value_t p_diff, gamma, *cur_bc, *cur_bc_prev, *ref_bc, biot_mult, comp_mult, phi, phi_n, *buf, *buf_prev, p_ref_cur, *n;
@@ -819,7 +868,7 @@ int engine_pm_cpu::assemble_jacobian_array(value_t _dt, std::vector<value_t> &X,
 
 		//jac_idx = N_VARS_SQ * csr_idx_start;
 		CFL_mech[0] = CFL_mech[1] = CFL_mech[2] = biot_mult = 0.0;
-		for (; block_m[conn_id] == i && conn_id < n_conns; conn_id++)
+		for (; conn_id < n_conns && block_m[conn_id] == i; conn_id++)
 		{
 			j = block_p[conn_id];
 			if (j >= n_res_blocks && j < n_blocks)
@@ -860,8 +909,7 @@ int engine_pm_cpu::assemble_jacobian_array(value_t _dt, std::vector<value_t> &X,
 			else
 			{
 				upwd_idx = j;
-				if (j > n_blocks)
-					upwd_jac_idx = csr_idx_end;
+				upwd_jac_idx = csr_idx_end;  // the stencil loop below sets it for j < n_blocks
 				fluxes[N_VARS * conn_id + P_VAR] = gamma * op_vals_arr[j * N_OPS + FLUX_OP] / op_vals_arr[j * N_OPS + ACC_OP];
 			}
 
@@ -1042,8 +1090,7 @@ int engine_pm_cpu::assemble_jacobian_array(value_t _dt, std::vector<value_t> &X,
 #ifdef _OPENMP
 #pragma omp critical
 	{
-		if (CFL_max < CFL_max_local)
-			CFL_max = CFL_max_local;
+		CFL_max = std::max(CFL_max, CFL_max_global);
 	}
 	}
 #else
@@ -1114,6 +1161,7 @@ int engine_pm_cpu::solve_explicit_scheme(value_t _dt)
 	const value_t* eps_vol_ref = mesh->ref_eps_vol.data();
 
 #ifdef _OPENMP
+	CFL_max = 0;
 	//#pragma omp parallel reduction (max: CFL_max)
 #pragma omp parallel
 	{
@@ -1125,14 +1173,21 @@ int engine_pm_cpu::solve_explicit_scheme(value_t _dt)
 	index_t end = n_blocks;
 #endif //_OPENMP
 
-	std::fill(RHS.begin(), RHS.end(), 0.0);
-	std::fill(fluxes.begin(), fluxes.end(), 0.0);
-	std::fill(fluxes_biot.begin(), fluxes_biot.end(), 0.0);
+	// connections are sorted by block_m, so every thread owns the contiguous
+	// connection range [conn_start, conn_end) for its rows [start, end).
+	const index_t conn_start = static_cast<index_t>(std::lower_bound(mesh->block_m.begin(), mesh->block_m.end(), start) - mesh->block_m.begin());
+	const index_t conn_end = static_cast<index_t>(std::lower_bound(mesh->block_m.begin(), mesh->block_m.end(), end) - mesh->block_m.begin());
+
+	// zero only the thread-owned ranges (a full-array fill inside the parallel
+	// region would race with and clobber other threads' accumulation)
+	std::fill(RHS.begin() + start * N_VARS, RHS.begin() + end * N_VARS, 0.0);
+	std::fill(fluxes.begin() + conn_start * N_VARS, fluxes.begin() + conn_end * N_VARS, 0.0);
+	std::fill(fluxes_biot.begin() + conn_start * N_VARS, fluxes_biot.begin() + conn_end * N_VARS, 0.0);
 
 	int connected_with_well;
-	index_t i, j, upwd_jac_idx, upwd_idx, diag_idx, jac_idx = 0, conn_id = 0, st_id = 0, conn_st_id = 0, idx, csr_idx_start, csr_idx_end, cur_conn_id;
+	index_t i, j, upwd_jac_idx, upwd_idx, diag_idx, jac_idx = 0, conn_id = conn_start, st_id = 0, conn_st_id = 0, idx, csr_idx_start, csr_idx_end, cur_conn_id;
 	value_t CFL_mech[ND_];
-	value_t CFL_max_global = 0, CFL_max_local;
+	value_t CFL_max_global = 0, CFL_max_local = 0;
 	value_t p_diff, gamma, * cur_bc, * cur_bc_prev, * ref_bc, biot_mult, comp_mult, phi, phi_n, * buf, * buf_prev, p_ref_cur, * n;
 	uint8_t d, v;
 	value_t tmp;
@@ -1151,7 +1206,7 @@ int engine_pm_cpu::solve_explicit_scheme(value_t _dt)
 
 		//jac_idx = N_VARS_SQ * csr_idx_start;
 		CFL_mech[0] = CFL_mech[1] = CFL_mech[2] = biot_mult = 0.0;
-		for (; block_m[conn_id] == i && conn_id < n_conns; conn_id++)
+		for (; conn_id < n_conns && block_m[conn_id] == i; conn_id++)
 		{
 			j = block_p[conn_id];
 			if (j >= n_res_blocks && j < n_blocks)
@@ -1192,8 +1247,7 @@ int engine_pm_cpu::solve_explicit_scheme(value_t _dt)
 			else
 			{
 				upwd_idx = j;
-				if (j > n_blocks)
-					upwd_jac_idx = csr_idx_end;
+				upwd_jac_idx = csr_idx_end;  // the stencil loop below sets it for j < n_blocks
 				fluxes[N_VARS * conn_id + P_VAR] = gamma * op_vals_arr[j * N_OPS + FLUX_OP] / op_vals_arr[j * N_OPS + ACC_OP];
 			}
 
@@ -1319,7 +1373,7 @@ int engine_pm_cpu::solve_explicit_scheme(value_t _dt)
 				for (d = 0; d < ND_; d++)
 				{
 					RHS[i * N_VARS + U_VAR + d] += momentum_inertia * mesh->volume[i] * (X[i * N_VARS + U_VAR + d] - Xn[i * N_VARS + U_VAR + d]) / dt / dt / engine_pm_cpu::BAR_DAY2_TO_PA_S2;
-					jacobian_explicit_scheme[i * N_VARS + U_VAR + d] += momentum_inertia * mesh->volume[i] / dt / dt / engine_pm_cpu::BAR_DAY2_TO_PA_S2;
+					jacobian_explicit_scheme[i * N_VARS + U_VAR + d] = momentum_inertia * mesh->volume[i] / dt / dt / engine_pm_cpu::BAR_DAY2_TO_PA_S2;
 				}
 
 				if (dt1 > 0.0)
@@ -1371,8 +1425,7 @@ int engine_pm_cpu::solve_explicit_scheme(value_t _dt)
 #ifdef _OPENMP
 #pragma omp critical
 	{
-		if (CFL_max < CFL_max_local)
-			CFL_max = CFL_max_local;
+		CFL_max = std::max(CFL_max, CFL_max_global);
 	}
 	}
 #else
@@ -1520,7 +1573,7 @@ engine_pm_cpu::calc_newton_dev_L2()
 	two_dev[0] = 0.0;
 	for (int c = 0; c < NC_; c++)
 	{
-		two_dev[0] = std::max(two_dev[0], sqrt(dev[P_VAR + c] / norm[P_VAR + c]));
+		two_dev[0] = max_keep_nan(two_dev[0], sqrt(dev[P_VAR + c] / safe_denominator(norm[P_VAR + c])));
 	}
 	dev_p_prev = dev_p;
 	dev_p = two_dev[0];
@@ -1528,7 +1581,7 @@ engine_pm_cpu::calc_newton_dev_L2()
 	two_dev[1] = 0.0;
 	for (int c = 0; c < ND_; c++)
 	{
-		two_dev[1] = std::max(two_dev[1], sqrt(dev[U_VAR + c] / norm[U_VAR + c]));
+		two_dev[1] = max_keep_nan(two_dev[1], sqrt(dev[U_VAR + c] / safe_denominator(norm[U_VAR + c])));
 	}
 	dev_u_prev = dev_u;
 	dev_u = two_dev[1];
@@ -1576,7 +1629,7 @@ engine_pm_cpu::calc_well_residual_L2()
 
 	for (int v = 0; v < n_vars; v++)
 	{
-		residual = std::max(residual, sqrt(res[v] / norm[v]));
+		residual = max_keep_nan(residual, sqrt(res[v] / safe_denominator(norm[v])));
 	}
 
 	well_residual_prev_dt = well_residual_last_dt;
@@ -1727,6 +1780,7 @@ int engine_pm_cpu::solve_linear_equation()
 	timer->node["linear solver solve"].start();
 	r_code = linear_solver->solve(&RHS[0], &dX[0]);
 	timer->node["linear solver solve"].stop();
+	r_code = check_linear_solution(r_code);
 
 	if (print_linear_system) // changed this to write jacobian to file!
 	{

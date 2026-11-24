@@ -16,6 +16,7 @@
 #include "csr_matrix.hpp"
 #include "csr_matrix_base.hpp"
 #include "data_types.hpp"
+#include "dual_array.hpp"
 #include "linsolv_iface_bos.hpp"
 
 namespace opendarts
@@ -125,7 +126,8 @@ namespace opendarts
       int n_iters_;
       double final_resid_;
       bool last_converged_ = false;
-      std::vector<opendarts::config::mat_float> wksp_;
+      // allocated uninitialised and first-touched by the thread team (NUMA placement)
+      std::vector<opendarts::config::mat_float, default_init_allocator<opendarts::config::mat_float>> wksp_;
     };
   } // namespace linear_solvers
 } // namespace opendarts

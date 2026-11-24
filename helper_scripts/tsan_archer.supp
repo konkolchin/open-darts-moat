@@ -1,0 +1,18 @@
+# ThreadSanitizer suppressions of helper_scripts/tsan_check.py (Clang build, LLVM libomp, Archer).
+#
+# With Archer, TSan sees OpenMP fork/join/barrier ordering, so a report in open-DARTS code is a
+# finding to investigate, not to suppress: do not add application-code rules here.
+#
+# `race:<pattern>` matches any frame of either stack. Every OpenMP worker stack passes through
+# libomp's __kmp_invoke_microtask, so a wildcard such as `race:__kmp_*` hides every race inside a
+# parallel region. Use exact function names, or `race_top:` (top frame only).
+
+# libomp racing with itself: lazy initialization of the suspend mutex, also reported for a bare
+# OpenMP program without application code.
+race:__kmp_lock_suspend_mx*
+
+# HYPRE is not checked: build_darts_cmake.sh builds it with OpenMP but without -fsanitize=thread,
+# so TSan sees it only through intercepted libc calls and does not report races inside it. With
+# HYPRE instrumented, hypre_BoomerAMGCoarsenPMISHost (par_coarsen.c) and, with MGR,
+# hypre_ParCSRMatrixGenerateFFFCHost (gen_fffc.c) report races, which would need race_top: rules
+# on those functions, not race:hypre_*.

@@ -8,6 +8,7 @@
 #endif // OPENDARTS_LINEAR_SOLVERS
 
 #include <fstream>
+#include <string>
 #include <vector>
 
 #include <cstdint>
@@ -131,6 +132,9 @@ public:
     schur_elim_rows.clear();
     schur_elim_cols.clear();
     block_row_perm.clear();
+    cell_order.clear();
+    ilu0_decouple_rows = 0;
+    spmv_kernel.clear();
 
     finalize_mpi = 1;
 
@@ -190,6 +194,25 @@ public:
                                // the original numbering (translated here), the reduced system keeps
                                // the permuted order and the Schur chain then uses the sign-only
                                // pressure scaling of the default chain (see engine_base_gpu.h).
+  std::vector<int> cell_order; // Block-row (cell) order handed to the GPU linear solver (empty =
+                               // natural order): cell_order[k] = ORIGINAL block row placed at
+                               // position k, length n_blocks (reservoir + well blocks). The chain
+                               // then works on the symmetrically permuted system P A P^T (block
+                               // rows AND columns) and scatters the solution back, so the engine
+                               // keeps its own numbering. A tile red-black order (see
+                               // darts.linear_solvers.orderings) shortens the level chain of the
+                               // cuSPARSE triangular solves of the block ILU(0). Combines with
+                               // block_row_perm (equation order inside each block).
+  int ilu0_decouple_rows;      // GPU block ILU(0): block rows with more than this many blocks
+                               // (and the matching columns) keep only their diagonal block in the
+                               // factorised structure (0 = off). Removes the serial level that a
+                               // well row with many perforations adds to the triangular solves.
+  std::string spmv_kernel;     // Device block SpMV of the GPU Jacobian and of the matrices the
+                               // solver wrappers derive from it: "" or "cusparse" = cusparseDbsrmv
+                               // (default), "custom" = the in-tree thread-per-component kernel with
+                               // a long-row kernel for well rows and a fused linear combination
+                               // (linear_solvers/include/gpu_spmv_custom.hpp); an unknown name
+                               // fails init. Set on the Jacobian by the GPU engine (engine_base_gpu.h).
 
   linear_solver_t linear_type;          // Linear solver type
   int linear_print_level;               // Linear solver verbosity (HYPRE print level)

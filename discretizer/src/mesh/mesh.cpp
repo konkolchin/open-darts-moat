@@ -352,19 +352,45 @@ void Mesh::gmsh_mesh_reading(string filename, const PhysicalTags& tags)
 	elem_nodes_sorted.reserve(MAX_PTS_PER_3D_ELEM * num_of_elements);
 	std::vector<index_t> num_elems_of_node(num_of_nodes, 0);
 
-	// lambda function to find specific entity tag
-	auto findInVector = [](auto& vec, index_t entity_tag) -> index_t
+	// Region of an element block: block -> its gmsh entity (point / curve / surface / volume,
+	// named by entity_dim and entity_tag) -> the entity's physical tag -> region in `tags`.
+	// The physical tag of each block is looked up once, in a hash map per dimension: a file that
+	// stores every element as its own entity has as many blocks as entities, so a linear search
+	// of the entity list per block would be quadratic.
+
+	// entity tag -> first physical group tag of that entity, -1 if it has none
+	auto entity_to_physical = [](const auto& entities)
 	{
-		auto it = std::find_if(vec.begin(), vec.end(), [entity_tag](const auto& ent)
-		  { return ent.tag == entity_tag; });
-		if (it == vec.end())
-		{
-		  printf("Entity tag %d not found\n", entity_tag);
-		  return -1;
-		}
-		else
-		  return it->physical_group_tags[0];
+		unordered_map<index_t, index_t> map;
+		map.reserve(entities.size());
+		for (const auto& ent : entities)
+			// emplace keeps an existing key: if a malformed file repeats a tag within one
+			// dimension, the entity listed first decides (valid gmsh files have unique tags)
+			map.emplace(ent.tag, ent.physical_group_tags.empty() ? -1 : ent.physical_group_tags[0]);
+		return map;
 	};
+	// indexed by entity_dim: tags are unique only within a dimension (point 1 and volume 1 differ)
+	const unordered_map<index_t, index_t> physical_of_dim[4] = {
+		entity_to_physical(spec.entities.points), entity_to_physical(spec.entities.curves),
+		entity_to_physical(spec.entities.surfaces), entity_to_physical(spec.entities.volumes) };
+
+	// physical tag per element block; -1 (no region matches) for an unknown entity or dimension
+	std::vector<int> block_tags(spec.elements.entity_blocks.size(), -1);
+	for (size_t b = 0; b < block_tags.size(); b++)
+	{
+		const auto& block = spec.elements.entity_blocks[b];
+		if (block.entity_dim < 0 || block.entity_dim > 3)
+		{
+			printf("Element block %zu: invalid entity dimension %d\n", b, static_cast<int>(block.entity_dim));
+			continue;
+		}
+		const auto& map = physical_of_dim[block.entity_dim];
+		const auto it = map.find(block.entity_tag);
+		if (it == map.end())
+			printf("Entity tag %d not found\n", static_cast<int>(block.entity_tag));
+		else
+			block_tags[b] = it->second;
+	}
 
 	// create all the elements
 	uint8_t stride;
@@ -372,19 +398,11 @@ void Mesh::gmsh_mesh_reading(string filename, const PhysicalTags& tags)
 	for (const auto& region : elem_order)
 	{
 		region_ranges[region].first = counter;
-		for (const auto& block : spec.elements.entity_blocks)
+		const auto& loc_tags = tags.at(region);
+		for (size_t b = 0; b < block_tags.size(); b++)
 		{
-			const auto& loc_tags = tags.at(region);
-
-			int block_tag;
-			if (block.entity_dim == 0)
-				block_tag = findInVector(spec.entities.points, block.entity_tag);
-			else if (block.entity_dim == 1)
-				block_tag = findInVector(spec.entities.curves, block.entity_tag);
-			else if (block.entity_dim == 2)
-				block_tag = findInVector(spec.entities.surfaces, block.entity_tag);
-			else if (block.entity_dim == 3)
-				block_tag = findInVector(spec.entities.volumes, block.entity_tag);
+			const auto& block = spec.elements.entity_blocks[b];
+			const int block_tag = block_tags[b];
 
 			if (loc_tags.find(block_tag) == loc_tags.end()) continue;
 

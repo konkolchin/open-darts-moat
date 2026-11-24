@@ -3,7 +3,8 @@
 This module holds everything that is common to all nonlinear solution methods:
 
 - the residual :class:`Norm` enum,
-- the composable sub-specs (:class:`ChopSpec`, :class:`OBLBoundsSpec`),
+- the composable sub-specs (:class:`ChopSpec`, :class:`OBLBoundsSpec`,
+  :class:`PhaseStopSpec`),
 - the divergence-fallback spec (:class:`FallbackSpec`),
 - the base solver spec :class:`NonlinearSolverSpec`,
 - the runtime base classes :class:`NonlinearStatus`, :class:`SolverStats` and
@@ -15,6 +16,7 @@ Method-specific specs and solvers live in sibling modules (e.g.
 :mod:`darts.nonlinear_solvers.newton`).
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -105,6 +107,91 @@ class OBLBoundsSpec:
                     )
 
 
+def _is_index(value) -> bool:
+    return (
+        isinstance(value, int | np.integer)
+        and not isinstance(value, bool)
+        and value >= 0
+    )
+
+
+@dataclass
+class PhaseStopSpec:
+    """Stop the Newton update of a block at a phase boundary instead of letting it jump
+    across.
+
+    A reservoir block whose update would carry it across the boundary given by
+    :attr:`boundary` gets its update of :attr:`variables` scaled by
+    ``alpha = g0 / dg`` in (0, 1): the fraction to the boundary along the raw Newton
+    direction. It is the first dX correction, ahead of the composition correction, the
+    chop and the OBL-axes clamp, except that it follows the global chop of a fluid
+    without solids (``ChopSpec(mode='global')``, ``engine.n_solid == 0``), which scales
+    the whole update by one factor: either way a stopped block gets the smaller of the
+    two factors. The last composition correction, ahead of the thermal one, checks the
+    stopped blocks on the final update: one that a later correction carried across its
+    boundary (the projection of a path that left the composition simplex, the clamp, a
+    chop of part of :attr:`variables`) is stopped again on it, which keeps it inside
+    the simplex and the OBL box; one that a later correction left short of its boundary
+    (a chop to a smaller step) does not count as stopped (``status.n_phase_stops``,
+    :attr:`max_stops_per_cell`). It changes the iteration path only, not the converged
+    state. Off by default (no correction step, nothing read);
+    ``MechanicsNewtonSolver`` ignores it.
+
+    :ivar boundary: ``None`` (off) or a function
+        ``boundary(solver, X, dX, ops) -> (g0, dg)`` of the reservoir blocks' state
+        ``X`` and proposed update ``dX`` (the update moves the state to ``X - dX``),
+        both ``[n_res_blocks, n_vars]``, and the operator values of the iterate ``ops``
+        (``[n_res_blocks, n_ops]``, from :meth:`NonlinearSolver.iterate_op_vals`).
+        ``g`` is affine in :attr:`variables`, the only state variables it may depend
+        on, and positive on the iterate's side of the boundary: ``g0 = g(X)``,
+        ``dg = g(X) - g(X - dX)``. A block crosses where ``g0 > 0`` and ``dg > g0``;
+        NaN exempts it. ``[n_res_blocks, m]`` arrays give ``m`` boundaries, and so does
+        a list of functions; the smallest ``alpha`` applies.
+        :func:`~darts.nonlinear_solvers.phase_disappearance` builds the boundary of a
+        disappearing phase. A custom boundary is a plain function or closure, which
+        ``to_dict`` keeps by reference; with ``ChopSpec(log_transform=True)`` it reads
+        the logarithms of the compositions in ``X`` and ``dX`` (which
+        ``phase_disappearance`` refuses).
+    :ivar variables: distinct state-variable indices scaled in a stopped block;
+        ``None``: the fluid compositions, the variables the local chop scales.
+    :ivar max_stops_per_cell: ``None`` (unlimited) or how many times one block may be
+        stopped in a timestep attempt; its later crossings in that attempt take the
+        full update.
+    """
+
+    boundary: Callable | list | None = None
+    variables: list | None = None
+    max_stops_per_cell: int | None = None
+
+    def __post_init__(self):
+        f = self.boundary
+        if f is not None and not (
+            callable(f)
+            or (isinstance(f, list | tuple) and len(f) > 0 and all(map(callable, f)))
+        ):
+            raise TypeError(
+                "PhaseStopSpec.boundary must be None, a function or a list of "
+                f"functions, got {f!r}"
+            )
+        v = self.variables
+        if v is not None and not (
+            isinstance(v, list | tuple | range)
+            and len(v) > 0
+            and all(map(_is_index, v))
+            and len(set(v)) == len(v)
+        ):
+            raise ValueError(
+                "PhaseStopSpec.variables must be distinct state-variable indices >= 0, "
+                f"got {v!r}"
+            )
+        m = self.max_stops_per_cell
+        if m is not None and not (_is_index(m) and m >= 1):
+            raise ValueError(
+                "PhaseStopSpec.max_stops_per_cell must be an int >= 1 or None, "
+                f"got {m!r}"
+            )
+
+
 # ------------------------------------------------------------------ solver specs
 
 
@@ -138,7 +225,14 @@ class NonlinearSolverSpec:
     :ivar well_tolerance_multiplier: well-block tolerance = ``tolerance * well_tolerance_multiplier``.
     :ivar max_iterations: maximum nonlinear iterations per timestep.
     :ivar stationary_point_tolerance: relative residual-stagnation tolerance
-        used for stationary-point detection.
+        used for stationary-point detection; only a reservoir residual at or above
+        ``tolerance`` can be stationary.
+    :ivar stationary_point_repeats: how many earlier residuals of the timestep may
+        lie within ``stationary_point_tolerance`` of the current one before the
+        iteration counts as stationary and the timestep is cut. ``2`` (default)
+        stops it at the earliest on the fourth residual, ``0`` on the second; a
+        smaller value saves the iterations of an attempt stuck at a residual floor
+        or in a cycle.
     :ivar norm: residual norm type (:class:`Norm`).
     :ivar coupled_well_res_norm_method: norm evaluation method (1 or 2) for the
         coupled well-reservoir residual of DFM wells.
@@ -172,6 +266,7 @@ class NonlinearSolverSpec:
     # positional argument the subclasses inherit (NewtonSpec's `chop` was the
     # 10th), silently rebinding existing call sites.
     on_linear_nonconvergence: str = field(default="cut", kw_only=True)
+    stationary_point_repeats: int = field(default=2, kw_only=True)
 
     def __post_init__(self):
         self.validate()
@@ -195,6 +290,11 @@ class NonlinearSolverSpec:
         if self.stationary_point_tolerance <= 0:
             raise ValueError(
                 f"stationary_point_tolerance must be > 0, got {self.stationary_point_tolerance}"
+            )
+        repeats = self.stationary_point_repeats
+        if isinstance(repeats, bool) or not isinstance(repeats, int) or repeats < 0:
+            raise ValueError(
+                f"stationary_point_repeats must be an int >= 0, got {repeats!r}"
             )
         if self.coupled_well_res_norm_method not in (1, 2):
             raise ValueError(
@@ -272,6 +372,9 @@ class NonlinearStatus:
         self.linear_solver_rc = 0
         self.n_linear_nonconverged = 0
         self.residual_history = []
+        # blocks whose final update PhaseStopSpec landed on a phase boundary, summed
+        # over the iterations
+        self.n_phase_stops = 0
         # set by the divergence guard of the Newton driver when it abandons the
         # timestep (see NewtonSpec.max_residual & co.); None otherwise
         self.divergence_reason = None
@@ -377,6 +480,9 @@ class NonlinearSolver:
         # extra routines injected by a FallbackSpec retry (empty on the primary solver)
         self.extra_pre_routines = []
         self.extra_post_routines = []
+        # whether the host op_vals_arr of a GPU engine holds the operators of the last
+        # assembly (see iterate_op_vals and invalidate_op_vals)
+        self._op_vals_current = False
 
     def bind(self, model):
         """Attach this (possibly detached) solver to a model; returns self."""
@@ -444,20 +550,20 @@ class NonlinearSolver:
             routine(self, dt, t, iteration)
 
     def apply_corrections(self):
-        """Apply the spec-assembled dX-correction pipeline (composition
-        correction, chopping, OBL-bounds constraints, thermal correction) to the
-        engine's ``dX``. Applied before every ``apply_update`` — the main Newton
-        step and each line-search trial alike."""
+        """Apply the spec-assembled dX-correction pipeline (phase stop,
+        composition correction, chopping, OBL-bounds constraints, thermal
+        correction) to the engine's ``dX``. Applied before every
+        ``apply_update``."""
         for step in self._corrections:
             step()
 
     def update(self, dt: float):
         """Nonlinear update: apply the spec-assembled dX corrections, then the
-        plain step ``X -= newton_update_coefficient * dX``. Used by both the
-        main loop and every line-search trial."""
+        plain step ``X -= newton_update_coefficient * dX``."""
         self.timer.node["newton update"].start()
         self.apply_corrections()
         self.engine.apply_update(dt)
+        self.invalidate_op_vals()  # the next assembly is of the updated state
         self.timer.node["newton update"].stop()
 
     def post_iteration(self, dt: float, t: float, iteration: int):
@@ -484,7 +590,16 @@ class NonlinearSolver:
             return engine.calc_coupled_well_reservoir_residual(
                 self.spec.coupled_well_res_norm_method
             )
-        return engine.calc_newton_residual()
+        residual = engine.calc_newton_residual()
+        if self.model.platform == "gpu":
+            from darts.engines import sim_params
+
+            # the L1 and LINF norms of a GPU engine reduce on the host, from a fresh copy
+            # of op_vals_arr that iterate_op_vals can reuse
+            norm = engine.residual_norm_type
+            if norm in (int(sim_params.L1), int(sim_params.LINF)):
+                self._op_vals_current = True
+        return residual
 
     def compute_well_residual(self) -> float:
         """Well nonlinear residual for the current state (overridable)."""
@@ -493,11 +608,43 @@ class NonlinearSolver:
     def compute_residuals(self) -> tuple:
         """Return ``(reservoir_residual, well_residual)`` for the current state.
         NOTE the main Newton loop calls :meth:`compute_reservoir_residual` and
-        :meth:`compute_well_residual` separately (the reservoir residual is
-        needed for stationary-point detection before the well residual is
-        computed); this composite is used where both are needed at once (line
-        search)."""
+        :meth:`compute_well_residual` separately."""
         return self.compute_reservoir_residual(), self.compute_well_residual()
+
+    def iterate_op_vals(self) -> np.ndarray:
+        """Operator values of the last assembly (the current Newton iterate's until
+        its update) for the reservoir blocks: an ``[n_res_blocks, n_ops]`` view of
+        ``engine.op_vals_arr``. A GPU assembly leaves that host array stale (the
+        default residual norm reduces on the device), so on the GPU it is refreshed
+        here unless it is known to be current: in the Newton loop at most once per
+        iteration, shared by a residual hook and a dX correction that both read it, and
+        not at all when the residual norm (L1, LINF) copied it already. The refreshed
+        copy counts as current until the next :meth:`update` or Newton iteration of
+        ``NewtonSolver.run_timestep``; code that assembles before either (its own Newton
+        loop, a trial assembly in a hook) calls :meth:`invalidate_op_vals` after the
+        assembly."""
+        model, engine = self.model, self.engine
+        if model.platform == "gpu" and not self._op_vals_current:
+            sync = getattr(engine, "sync_op_vals_to_host", None)
+            if sync is not None:
+                sync()
+            else:  # the L1 residual norm of a GPU engine refreshes the host copy first
+                from darts.engines import sim_params
+
+                norm = engine.residual_norm_type
+                engine.residual_norm_type = int(sim_params.L1)
+                try:
+                    engine.calc_newton_residual()
+                finally:
+                    engine.residual_norm_type = norm
+            self._op_vals_current = True
+        nb, n_ops = model.reservoir.mesh.n_res_blocks, model.physics.n_ops
+        return np.asarray(engine.op_vals_arr)[: nb * n_ops].reshape(nb, n_ops)
+
+    def invalidate_op_vals(self):
+        """Mark the host operator values of a GPU engine as stale after an assembly, so
+        that the next :meth:`iterate_op_vals` refreshes them."""
+        self._op_vals_current = False
 
     def on_iteration(self, iteration: int, dt: float, t: float):
         """Hook called after residual evaluation of every nonlinear iteration."""

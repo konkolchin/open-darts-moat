@@ -15,6 +15,45 @@ from darts.reservoirs.mesh.struct_discretizer import StructDiscretizer
 from darts.reservoirs.reservoir_base import ReservoirBase
 
 
+def _grid_to_vtk(*args, **kwargs):
+    """pyevtk.hl.gridToVTK with the binary data blocks written by numpy.
+
+    pyevtk's writers call struct.pack in Python for every value, and for every point of
+    the interleaved coordinates. Plain contiguous arrays of one dtype are written with
+    tobytes() instead: the same bytes, except that float32 signalling NaNs stay
+    signalling (pyevtk makes them quiet). Other input goes to pyevtk's writers, which
+    keep their checks. pyevtk's writers are restored on return.
+    """
+    import pyevtk.vtk as vtk
+    from pyevtk.hl import gridToVTK
+
+    write_array, write_arrays = vtk.writeArrayToFile, vtk.writeArraysToFile
+
+    def plain(a, like):
+        same = type(a) is np.ndarray and (a.dtype, a.size) == (like.dtype, like.size)
+        return same and (a.flags.c_contiguous or a.flags.f_contiguous)
+
+    def fast_array(stream, data):
+        if not plain(data, data):
+            return write_array(stream, data)
+        data = np.ravel(data, order="F")
+        stream.write(data.astype(data.dtype.newbyteorder("="), copy=False).tobytes())
+
+    def fast_arrays(stream, x, y, z):
+        if not all(plain(a, x) for a in (x, y, z)):
+            return write_arrays(stream, x, y, z)
+        xyz = np.empty((x.size, 3), dtype=x.dtype.newbyteorder("="))  # x0 y0 z0 x1 ...
+        for i, a in enumerate((x, y, z)):
+            xyz[:, i] = np.ravel(a, order="F")
+        stream.write(xyz.tobytes())
+
+    vtk.writeArrayToFile, vtk.writeArraysToFile = fast_array, fast_arrays
+    try:
+        return gridToVTK(*args, **kwargs)
+    finally:
+        vtk.writeArrayToFile, vtk.writeArraysToFile = write_array, write_arrays
+
+
 class StructReservoir(ReservoirBase):
     def __init__(
         self,
@@ -523,8 +562,6 @@ class StructReservoir(ReservoirBase):
         :param export_grid_data: Switch for mesh properties output, default is True
         :type export_grid_data: bool
         """
-        from pyevtk.hl import gridToVTK
-
         self.vtk_initialized = True
         self.vtk_z = 0
         self.vtk_y = 0
@@ -572,7 +609,7 @@ class StructReservoir(ReservoirBase):
             mesh_filename = output_directory + "/mesh"
 
             if self.vtk_grid_type == 0:
-                gridToVTK(
+                _grid_to_vtk(
                     mesh_filename,
                     self.vtk_x,
                     self.vtk_y,
@@ -612,7 +649,6 @@ class StructReservoir(ReservoirBase):
         :param data: Data for output
         :type data: dict
         """
-        from pyevtk.hl import gridToVTK
         from pyevtk.vtk import VtkGroup
 
         # only for the first export call
@@ -632,7 +668,7 @@ class StructReservoir(ReservoirBase):
             cell_data[prop_names[name]] = global_array
 
         if self.vtk_grid_type == 0:
-            vtk_file_name = gridToVTK(
+            vtk_file_name = _grid_to_vtk(
                 vtk_file_name, self.vtk_x, self.vtk_y, self.vtk_z, cellData=cell_data
             )
         else:

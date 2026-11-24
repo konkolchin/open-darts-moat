@@ -18,7 +18,7 @@ class DisplacedFaultNewtonSolver(MechanicsNewtonSolver):
         res = engine.calc_newton_dev()
         engine.dev_p = res[0]
         engine.dev_u = res[1]
-        engine.dev_g = res[2] if len(res) > 2 and res[2] == res[2] else 0.0
+        engine.dev_g = res[2] if len(res) > 2 else 0.0
         return res[0], res[1], engine.dev_g
 
     def on_mech_iteration(self, i, dev_p, dev_u, dev_third, well_residual):
@@ -28,7 +28,7 @@ class DisplacedFaultNewtonSolver(MechanicsNewtonSolver):
         )
 
     def check_early_break(self, i) -> bool:
-        if self.engine.dev_g > self.model.cut_off_gap_residual:
+        if not self.engine.dev_g <= self.model.cut_off_gap_residual:  # a NaN gap fails too
             print(
                 'Restart newton iterations due to exceed of contact residual '
                 'cut-off exceeded!!!'
