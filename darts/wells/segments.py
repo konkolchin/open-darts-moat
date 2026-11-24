@@ -648,7 +648,8 @@ def _split(t, cuts):
         n = np.searchsorted(c, t["md1"][r], "left") - lo
         rows.append(np.repeat(r, n))
         at.append(c[np.repeat(lo - np.cumsum(n) + n, n) + np.arange(n.sum())])
-    owner, at = np.r_[np.arange(t["md0"].size), *rows], np.concatenate(at)
+    owner = np.concatenate([np.arange(t["md0"].size), *rows])
+    at = np.concatenate(at)
     md0, md1 = np.r_[t["md0"], at], np.r_[t["md1"], at]
     o0, o1 = np.lexsort((md0, owner)), np.lexsort((md1, owner))
     i = owner[o0]
