@@ -216,8 +216,9 @@ the instance or overridden in a subclass of the class that defines its
 `evaluate_batch`; and when an operator-set subclass or instance overrides a method
 the vectorised assembly repeats (`evaluate`, `apply_extrapolation`, and
 `_fill_rate_ctrl_ops` for the well controls). They call
-`diffusion_ev[phase].evaluate()` once per batch and
-`permporo_mult_ev.evaluate(phi_f)` once per distinct `phi_f`.
+`diffusion_ev[phase].evaluate()` once per batch,
+`permporo_mult_ev.evaluate(phi_f)` once per distinct `phi_f`, and a
+`tortuosity_ev[phase]` other than the default point by point.
 
 Only points that reach `evaluate_batch` are vectorised: a point an interpolator
 generates through `evaluate()` is evaluated alone. `tests/test_batch_operators.py`

@@ -11,6 +11,7 @@ sections "Spec field notes" and "Build availability".
 
 from __future__ import annotations
 
+import operator
 from dataclasses import dataclass, field
 from typing import ClassVar
 
@@ -567,7 +568,9 @@ class FSCPRSolverSpec(LinearSolverSpec):
     (U) subsystem followed by a second BoomerAMG correction on the flow /
     pressure (P or PPSS) subsystem driven by a Schur-complement approximation.
     The in-tree replacement for the proprietary ``linsolv_bos_fs_cpr``. Block
-    size 4..8 (ND = 3 hard-coded; NE = block_size - 3 in 1..5).
+    size 4 up to the block-size ceiling of the build, OPENDARTS_MAX_DIMS + 1 or the
+    poromechanics block size min(OPENDARTS_MAX_DIMS, 3) + 4 where that is larger
+    (ND = 3 hard-coded; NE = block_size - 3 flow equations).
 
     .. note::
        The ``(n_res, n_fracs, n_wells)`` partition is normally set by the
@@ -899,6 +902,54 @@ class GPUSolverSpec(LinearSolverSpec):
 
     #: Local equation order for the GPU chain; see docs.
     block_row_perm: list[int] | None = None
+
+    #: Block-row (cell) order handed to the GPU chain (``None`` or empty =
+    #: natural order): entry k is the ORIGINAL block row placed at position k,
+    #: one entry per block of the mesh (reservoir cells and well blocks). The
+    #: chain works on the symmetrically permuted system P A P^T and the wrapper
+    #: scatters the solution back, so the engine keeps its own numbering. The
+    #: level-scheduled cuSPARSE triangular solves of the block ILU(0) stage are
+    #: latency-bound on a structured grid (nx + ny + nz - 2 levels in natural
+    #: order); on such a grid, the tile red-black order of
+    #: :func:`darts.linear_solvers.orderings.tile_red_black_permutation` cuts the
+    #: chain to at most 3 T - 1 levels on one layer (3 T - 2 + min(nz, T) on nz
+    #: layers) for a few percent more iterations. Combines with
+    #: :attr:`block_row_perm` (equation order inside each block). Honoured by
+    #: every chain of the open-source GPU build for block sizes > 1 (a direct
+    #: solver factorises the permuted system); the engine prints a notice when a
+    #: set option cannot be applied to the chain it built.
+    cell_order: list[int] | None = None
+
+    #: Block ILU(0) stage: block rows with more than this many blocks (and the
+    #: matching columns) keep only their diagonal block in the factorised
+    #: structure (``0`` = off). A well with many perforations is otherwise one
+    #: serial level of the triangular solves.
+    ilu0_decouple_rows: int = 0
+
+    #: Device block SpMV of the Jacobian, i.e. of the Krylov matvec and the CPR
+    #: residual update of every GPU chain (``None`` = engine default, the cuSPARSE
+    #: ``bsrmv``): ``'cusparse'`` or ``'custom'``, an in-tree fp64 kernel with one
+    #: thread per (block row, component), a separate kernel for block rows with
+    #: more than 64 blocks (wells) and the linear combination fused in. Its
+    #: products agree with cuSPARSE to round-off (the iteration counts do not
+    #: change). The speed-up depends on the GPU and the matrix: it is largest on
+    #: long well rows and on a Jacobian that stays in the L2 cache, and a grid
+    #: Jacobian streamed from DRAM can be slower than with cuSPARSE, so time it on
+    #: the model. Applies to the matrices the :attr:`block_row_perm` /
+    #: :attr:`cell_order` and :attr:`schur_elim_count` wrappers derive from the
+    #: Jacobian as well.
+    spmv_kernel: str | None = None
+
+    #: names :attr:`spmv_kernel` accepts (``None`` = engine default = cusparse)
+    SPMV_KERNELS: ClassVar[tuple[str, ...]] = ("cusparse", "custom")
+
+    def __setattr__(self, name, value):
+        # cell_order is stored as a list of ints on every assignment (constructor,
+        # spec.cell_order = ...): an array (tile_red_black_permutation) would break
+        # the dataclass equality and to_dict(); a non-integer entry is an error
+        if name == "cell_order" and value is not None:
+            value = [operator.index(k) for k in value]
+        super().__setattr__(name, value)
 
     def build(self, block_size: int):
         raise NotImplementedError(

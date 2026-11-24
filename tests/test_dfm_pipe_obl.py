@@ -49,6 +49,7 @@ def run(
     accepted=None,
     steps=STEPS,
     model=MODEL,
+    before_init=None,
     **pipe_kw,
 ):
     """
@@ -56,6 +57,7 @@ def run(
     iteration(model, pipe) after every evaluation of the pipe, accepted(model, pipe) after every accepted timestep.
 
     :param engine_ops: False: the pipe interpolates property_itor[0] in every iteration
+    :param before_init: called with the model before its init()
     :return: Velocities and their derivatives of every assembly, the model and its pipe
     """
     shutil.copytree(model, work, ignore=shutil.ignore_patterns("ref"))
@@ -74,6 +76,8 @@ def run(
     module = load(work / "model.py", patch)
     redirect_darts_output("run.log")
     m = module.Model()
+    if before_init is not None:
+        before_init(m)
     m.init(platform="cpu")
     m.set_output(save_initial=False)
     w, calls, n_steps = m.reservoir.wells[0], [], [0]
@@ -241,10 +245,22 @@ def test_interpolation_outside_assembly(tmp_path, monkeypatch):
 
 
 def test_single_component_without_mass_fractions(tmp_path, monkeypatch):
-    """The U-shaped CI model, of water without x<component>_in_<phase>_mass in its output_props, runs with 'OBL' and
-    mass fractions 1."""
+    """The U-shaped CI model of water, with the x<component>_in_<phase>_mass of its output_props removed, runs with
+    'OBL' and mass fractions 1."""
     load(U_SHAPED / "completion.py", monkeypatch)
-    _, m, pipe = run(tmp_path / "run", monkeypatch, steps=3, model=U_SHAPED)
+
+    def drop_mass_fractions(m):
+        props = m.physics.property_containers[0].output_props
+        for key in [k for k in props if k.endswith("_mass")]:
+            del props[key]
+
+    _, m, pipe = run(
+        tmp_path / "run",
+        monkeypatch,
+        steps=3,
+        model=U_SHAPED,
+        before_init=drop_mass_fractions,
+    )
     pc = m.physics.property_containers[0]
     assert pc.nc_fl == 1 and not any(key.endswith("_mass") for key in pc.output_props)
     xG, xL = pipe.iter_phases_props[:2]

@@ -154,23 +154,14 @@ class Pipe:
         :param Fv: A multiplier on the flooding velocity fraction, set to be 1 by default, and its value can be tuned
                    to fit the observations.
         :type Fv: float
-        :param prop_eval_method: Source of the segment phase properties of the phase velocities:
-                                 - "OBL" (default): OBL interpolation. With diff_method="OBL", every Newton iteration
-                                   takes the saturations and densities from the values of the engine's well operators
-                                   (SAT_OP, GRAV_OP; property container physics.regions[0]) of the segment blocks, whose
-                                   derivatives it uses; the viscosities and mass fractions, which enter at the
-                                   previous time level only, come from physics.property_itor[0] once per accepted
-                                   timestep. property_itor[0] gives all of them at the previous time level of the
-                                   first timestep after initialization or reset_pipe_state, and in every evaluation
-                                   with diff_method="numerical". It interpolates the output_props of property
-                                   container 0, which need the keys s<phase>, rho<phase>, mu<phase> and, for more than
-                                   one fluid component, x<component>_in_<phase>_mass of every mobile phase.
-                                 - "direct": the property evaluators of property container 0, a flash per segment in
-                                   every evaluation
-                                 OBL interpolation can give an absent phase a small saturation next to a phase boundary,
-                                 with a density pulled towards zero, which perturbs the phase velocities; a finer OBL
-                                 resolution or "direct" avoids this.
-        :type prop_eval_method: str
+        :param prop_eval_method: Method for evaluating phase properties for wellbore velocities.
+                                 Use ``"OBL"`` (default) to interpolate properties or ``"direct"``
+                                 to call the property evaluators directly. OBL requires the property
+                                 container's ``output_props`` to define ``s{phase}``, ``rho{phase}``,
+                                 ``mu{phase}``, and ``x{component}_in_{phase}_mass`` for the
+                                 mobile phases and fluid components. Near phase boundaries, interpolated
+                                 saturations can differ from 0 or 1 and destabilize the velocity calculation.
+                                 Increase OBL resolution or use direct evaluation in that case.
         :param diff_method: Method for differentiation of wellbore phase velocities with respect to the primary
                             variables: "OBL" (default) takes the derivatives of the engine's well operators of the
                             segment blocks, "numerical" differentiates by perturbing the segment states

@@ -75,6 +75,7 @@ The nonlinear default is a `NewtonSolver` with:
 | `well_tolerance_multiplier` | `100.0` | well tolerance = `tolerance × this` |
 | `max_iterations` | `20` | max Newton iterations per timestep |
 | `stationary_point_tolerance` | `1e-3` | residual-stagnation detection |
+| `stationary_point_repeats` | `2` | earlier residuals within `stationary_point_tolerance` of the current one that are tolerated before the iteration counts as stationary and the timestep is cut (`0`: the first repeat) |
 | `norm` | `Norm.L2` | residual norm |
 | `coupled_well_res_norm_method` | `1` | DFM coupled well-residual norm (`1` or `2`) |
 | `chop` | `ChopSpec(mode='local', factor=0.1, log_transform=False)` | update limiting; `mode` is `'local'`, `'global'` or `None`, `factor` is the max composition change per iteration |
@@ -87,6 +88,7 @@ The nonlinear default is a `NewtonSolver` with:
 | `residual_growth_floor` | `None` (= `100 × tolerance`) | residuals at or below this are never judged by growth |
 | `max_update_ratio` | `None` | divergence guard: bound on `max|dX_i| / ts_control.eta[i]` of the *proposed* update; scalar or one entry per state variable (`inf`/`None` exempts one) |
 | `max_hypercube_jump` | `None` | divergence guard: bound on the number of OBL hypercubes any block may hop along an axis in one update; scalar or per variable |
+| `phase_stop` | `PhaseStopSpec(boundary=None)` | off; stops the update of a block at a phase boundary instead of letting it jump across (see below) |
 
 `NewtonSolver` also takes `pre_routines`, `post_routines` and `fallbacks` (all empty by
 default) for user procedures around each nonlinear iteration.
@@ -177,6 +179,98 @@ relative to the step just accepted (a controller-driven decrease lowers the refe
 the last step of a `run()` interval, clipped to the stop time, does not). `dt_max` itself is
 never modified — `run()` applies the bound through `ts_control.effective_dt_max()` — so a
 model may change `ts_control.dt_max` at any time.
+
+### Phase stop of the Newton update
+
+A Newton update can make a phase vanish from a block in one iteration — the last free water
+of a drying block, the gas of a block at a dissolution front — while the converged state of
+the timestep still holds it; Newton then cycles across the phase boundary until
+`max_iterations`. The chop does not catch it when the change of composition is small and
+the change of saturation is large. `NewtonSpec.phase_stop` (off by default) scales the
+update of such a block so that it ends at the boundary instead: the fraction to the boundary
+along the raw Newton direction, applied to the fluid compositions before the composition
+correction, the chop and the OBL clamp. The global chop of a fluid without solids
+(`ChopSpec(mode='global')`, `engine.n_solid == 0`) scales the whole update by one factor;
+there the stop follows the composition correction and the chop. Either way a stopped block
+gets the smaller of the stop and chop factors. The last composition correction, after the
+OBL clamp and before the thermal one, checks the stopped blocks on the final update. A block
+that a later correction carried across its boundary — the composition correction where the
+straight path to the boundary left the composition simplex (three or more fluid
+components), the OBL clamp, a chop of only some of the stopped variables — is stopped again
+on the final update; a factor below 1 moves the landing towards the iterate, so it stays
+inside the simplex and the OBL box. Only the iteration path changes, not the converged
+state. The blocks that end on a boundary are counted in `status.n_phase_stops` and logged
+as `Phase stop applied in N block(s)`; a stopped block that a later correction left short
+of its boundary (a chop to a smaller step) is not counted and keeps its allowance of
+`max_stops_per_cell`, so that its next crossing is stopped.
+
+```python
+from darts.nonlinear_solvers import PhaseStopSpec, phase_disappearance
+
+def set_solver(self):
+    super().set_solver()
+    # the dew point of the aqueous phase of an H2O-CO2 fluid
+    self.nonlinear_solver.spec.phase_stop = PhaseStopSpec(
+        boundary=phase_disappearance(self.physics, 'Aq', 'V', key='H2O'))
+```
+
+`phase_disappearance(physics, phase, remaining, ...)` takes the boundary from the tie-line
+of the iterate — the phase compositions `FLUX / DENS` of its operator values, frozen within
+the iteration — and the lever rule: `lever='key'` (the fraction of one component, by
+default per block the one the disappearing phase is most enriched in), `'rr'` (the
+frozen-K Rachford-Rice boundary, exact for constant K values) or `'ls'` (the tie-line
+direction). The operator layout comes from the physics' reservoir operators, the state map
+from the state: the solids are the first components when `engine.n_solid > 0` (as in the
+element-based chemistry models) and the last ones with `nc_sol`; `state_map=(cols, A, b)`
+covers other formulations. A list of boundaries (e.g. a dew and a bubble point) applies the
+smallest scaling factor; a custom boundary is any function
+`boundary(solver, X, dX, ops) -> (g0, dg)` (see `PhaseStopSpec`).
+
+- **`margin`** (default `1e-3`, relative to the remaining phase's lever value; for
+  `lever='ls'` the phase fraction itself) sets where a stopped block lands. `margin > 0`
+  lands it just past the boundary: the phase has gone, so the next iteration normally
+  leaves the block alone. `margin < 0` lands it just inside, with a small amount of the
+  phase left; the next iterations can stop it again and again, so combine it with
+  `max_stops_per_cell=1`, which lets each block be stopped once per timestep attempt.
+- **`saturation`** (default `None`) replaces the margin by a landing just inside at that
+  saturation of the disappearing phase, through the molar densities of the iterate: a gas
+  that a brine dissolves at a bubble point keeps a few percent of saturation whatever its
+  solubility, and the next iteration starts on the two-phase side. Like `margin < 0` it
+  needs `max_stops_per_cell`.
+- `PhaseStopSpec.variables` (default: the fluid compositions) must hold all or none of the
+  fluid compositions, which the composition correction projects as one group, and not the
+  thermal variable of a PH or PS state, which the thermal correction rewrites afterwards.
+  The stop and its count use the update the engine applies,
+  `X - newton_update_coefficient * dX`.
+- A block is left alone where the remaining phase is absent, where the disappearing phase
+  is a trace (frozen-tie-line phase fraction ≤ `presence`, default `1e-6`), where it
+  already lies on its target to round-off, and where the boundary lies on the composition
+  floor (`face_tol`), whatever the sign of the margin: e.g. a brine with dissolved salt
+  next to a salt-free gas disappears only when the salt is gone, which the composition
+  correction handles. It is also left alone where another fluid phase (one of the first
+  `np_fl` phases of the property container) is present with some of the components of the
+  two, e.g. the liquid CO2 of an Aq-V-L model: it holds a share of the fluid amounts that
+  the lever rule of two phases leaves out. A solid phase, or an immobile phase that holds
+  only components the two lack (the hydrate of a molar formulation), does not count.
+- `phase_disappearance` reads the compositions of the state, so it refuses
+  `ChopSpec(log_transform=True)`, which solves in their logarithms, with a `ValueError`.
+- **Cost.** The stop runs on the host. With `phase_disappearance` it adds, per Newton
+  iteration on one core, about 4 ms for 2.3·10⁵ blocks of which none holds both phases,
+  8 ms when 5 % do and 20-35 ms when all do, and as much again in an iteration in which a
+  later correction (e.g. the chop) changes a stopped block, whose boundary the final check
+  evaluates again. It reads the operator values of the iterate,
+  which a GPU assembly leaves stale on the host: `NonlinearSolver.iterate_op_vals()`
+  refreshes them at most once per Newton iteration (through `engine.sync_op_vals_to_host()`
+  where the engine binds it, otherwise through the L1 residual norm, which copies them
+  first), shared with a residual hook that reads them too. With the default `Norm.L2`
+  that is one device-to-host copy of `op_vals_arr` per Newton iteration,
+  `n_blocks × n_ops × 8` bytes, e.g. 108 MB or about 4 ms for 2.3·10⁵ blocks with 58
+  operators; `Norm.L1` and `Norm.LINF` copy them for the residual already, and the stop
+  adds none. The refreshed copy counts as current until the next `update()` or Newton
+  iteration; code that assembles before either (its own Newton loop, a trial assembly in
+  a hook) calls `invalidate_op_vals()` after the assembly.
+
+`MechanicsNewtonSolver` applies the C++ update directly and ignores `phase_stop`.
 
 ## Solvers and preconditioners
 
@@ -319,7 +413,7 @@ inherited three plus local Schur elimination.
 
 | Spec | Role | Library | Type | Most important parameters |
 |---|---|---|---|---|
-| `AMGXCPRSolverSpec` | solver | AMGX + open-DARTS | GMRES + AMGX-CPR (**GPU default**) | `tolerance`, `max_iterations`, `print_level`, `schur_elim_count` / `schur_elim_rows` / `schur_elim_cols` |
+| `AMGXCPRSolverSpec` | solver | AMGX + open-DARTS | GMRES + AMGX-CPR (**GPU default**) | `tolerance`, `max_iterations`, `print_level`, `schur_elim_count` / `schur_elim_rows` / `schur_elim_cols`, `cell_order`, `ilu0_decouple_rows`, `spmv_kernel` |
 | `GPUBiCGStabCPRSolverSpec` | solver | AMGX + open-DARTS | BiCGStab + AMGX-CPR | as above |
 | `GPUGMRESILU0SolverSpec` | solver | cuSPARSE + open-DARTS | GMRES + cuSPARSE-ILU(0), single-stage fallback when the GPU build has no AMGX | as above |
 | `CuDSSSolverSpec` | solver | cuDSS | sparse **direct** solver | as above; `WITH_CUDSS` is ON by default, but the GPU build silently omits cuDSS if the prebuilt library is not found |
@@ -333,6 +427,65 @@ pressure reference equation is the retained flowing balance, and the chain uses 
 default sign-only pressure scaling. Without the permutation the reduced reference row has
 an arbitrary scale and the chain normalizes every pressure row by its diagonal, which costs
 AMG its effectiveness.
+
+`cell_order` (`None` or empty = natural order) hands the chain a block-row (cell) order: entry k
+is the original block row placed at position k, one entry per mesh block (cells + well blocks).
+The chain works on the symmetrically permuted system P A P^T and scatters the solution back, so
+the engine keeps its numbering. The cuSPARSE triangular solves of the block ILU(0) are
+level-scheduled and latency-bound: natural order on an `nx x ny x nz` grid is a diagonal sweep of
+`nx + ny + nz - 2` levels. `darts.linear_solvers.tile_red_black_permutation(nx, ny, nz, tile,
+n_extra)` colours cubic tiles of `tile` cells like a chessboard and lists the colour-0 tiles
+first (well blocks last): at most `3 tile - 1` levels on one layer whatever `nx`, `3 tile - 2 +
+min(nz, tile)` on `nz` layers, for a few percent more iterations, e.g. `spec.cell_order =
+tile_red_black_permutation(nx, ny, 1, 16, n_extra=mesh.n_blocks - mesh.n_res_blocks)`; a mesh
+with inactive cells also passes its `local_to_global` (grid cell of every reservoir block).
+On SPE10 (60 x 220 x 85, tiles of 8: 30 levels instead of 363) it takes 13 % off the GMRES
+solve of the complete 2000-day run. Combines with `block_row_perm`. The label of the chain
+carries `+ CELL_ORDER`.
+
+`tile_red_black_permutation` needs a structured grid, and its level bound assumes a stencil that
+couples face neighbours only: MPFA or fault (non-neighbour) connections couple tiles of one
+colour, which keeps the order valid but adds levels. An unstructured mesh can pass any
+permutation as `cell_order`, e.g. a multicolour order of graph partitions; open-DARTS does not
+generate one yet.
+
+`ilu0_decouple_rows` (0 = off) keeps only the diagonal block of every block row with more than
+that many blocks -- and of the matching columns -- in the structure the block ILU(0)
+factorises, so a well row with many perforations is no longer one serial level of the
+triangular solves. The label of the chain carries `+ ILU0_DECOUPLE(<rows>)` when it is active.
+It pays when a well row is long against the level count of the ordered grid: -8 % wall time
+on a 2D 200^2 OBL model whose producer perforates a 200-cell column, for 1.4 % more linear
+iterations. On SPE10 (five 85-perforation wells, tile-ordered) the well couplings the ILU(0)
+loses cost 15 % more linear and 9 % more Newton iterations, which gives back most of the gain
+of the ordering, so it is a per-model setting.
+
+In the open-source GPU build `cell_order` is honoured by every chain at block sizes > 1 (a direct
+solver factorises the permuted system) and `ilu0_decouple_rows` by the chains with a block ILU(0)
+stage: the AMGX-CPR chains (also with `schur_elim_count`) and the BiCGStab + ILU(0) fallback.
+Both change only the speed, so the engine prints a warning when a set option is not applied to
+the chain it built; an unhonoured `block_row_perm`, without which an unpivoted ILU(0) can break
+down, fails the init instead.
+
+`spmv_kernel` (`None` = engine default = `'cusparse'`) selects the device block SpMV of the
+Jacobian, which every GPU chain runs twice per Krylov iteration (the GMRES matvec / initial
+residual and the CPR residual update). `'custom'` replaces `cusparseDbsrmv` by an in-tree fp64
+kernel (`linear_solvers/include/gpu_spmv_custom.hpp`): one thread per (block row, output
+component) with a fixed summation order, a second kernel that spreads a block row with more
+than 64 blocks (a well perforating many cells) over a whole thread block, and the linear
+combination `r = alpha A u + beta v` fused in, so the staging copy of `v` disappears. The two
+kernels agree to round-off (1e-15 relative on random block matrices), so a run changes only as
+much as round-off changes it (the same counts on SPE10). On an A100 at 800^2 cells with a well
+row the custom kernel is 1.3x (2x2 blocks), 3.0x (5x5) and 1.6x (8x8) faster per product, as
+`cusparseDbsrmv` reaches about a quarter of the memory bandwidth with 5x5 blocks; in a run that
+is -14 % of the GMRES time per linear iteration and -6 % wall time at 200^2 cells with 5x5 blocks
+in tile order, and -2.6 % of the GMRES solve of the complete SPE10 run (2x2 blocks). The gain
+depends on the GPU: where `cusparseDbsrmv` already streams at the memory bandwidth the custom
+kernel is not faster, so `'cusparse'` stays the default. Kernels exist for every block size up
+to the block-size ceiling of the build, `OD_LINSOLV_NMAX` (see Build availability). The setting
+is a property of the Jacobian: the `block_row_perm` / `cell_order` and `schur_elim_count`
+wrappers copy it onto the permuted and reduced matrices they build, so it applies to every
+chain; the label of the chain carries `+ SPMV_CUSTOM`. `DARTS_SPMV_VERBOSE=1` prints the
+long-row statistics of every matrix the custom kernel binds.
 
 
 `GMRESSolverSpec` is the only spec exposing a `prec` field, so it is the composition point
@@ -458,3 +611,14 @@ For fine control, a model may build a raw C++ solver object directly into
 this is valid only in the open-source build, so guard it with
 `self.linear_solver.open_source_solvers_available()` and name it via
 `self.linear_solver.label` for the log.
+
+Block sizes: every block-size template of `linear_solvers` is built for block sizes up to
+`OD_LINSOLV_NMAX`, the largest block size an engine is compiled for: `OPENDARTS_MAX_DIMS + 1`
+(the thermal flow engines; 9 in the default build), or the poromechanics block size
+`min(OPENDARTS_MAX_DIMS, 3) + 4` (components capped at 3, plus 3 displacements and
+temperature) where that is larger, i.e. when `OPENDARTS_MAX_DIMS < 6`. The
+top-level CMake computes it and linear_solvers passes it on as a compile definition; the solver
+factories, the Python `MGRSolver_N` / `LinearSolverBOS_N` bindings and
+`create_mgr_solver_for_block_size` accept the same range (the GPU CPR and Schur elimination
+from 2, FS-CPR from 4). A solver for a larger block size needs a larger `OPENDARTS_MAX_DIMS`.
+The HYPRE scalar preconditioners are built for block size 1 only.

@@ -66,6 +66,11 @@ class FakeEngine:
         self._dev_i = 0
         self.RHS = []
         self.n_apply_update = 0
+        # operator values and solid count read by the phase stop; counted refreshes of
+        # the host operator values
+        self.op_vals_arr = np.zeros(0)
+        self.n_solid = 0
+        self.n_op_vals_syncs = 0
 
     # --- residuals
     def calc_newton_residual(self):
@@ -116,6 +121,10 @@ class FakeEngine:
         self.log.append("apply_newton_update")
         self.n_apply_update += 1
         return 0
+
+    def sync_op_vals_to_host(self):
+        """GPU engine: copy the device operator values to the host op_vals_arr."""
+        self.n_op_vals_syncs += 1
 
     # --- linear solve
     def solve_linear_equation(self):

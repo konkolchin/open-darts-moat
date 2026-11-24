@@ -935,6 +935,10 @@ namespace opendarts
     {
       cudaError_t cudaStat;
 
+      // the long-row list of the custom kernel describes the structure being replaced
+      if (spmv_custom_)
+        spmv_custom_->reset();
+
       cudaStat = cudaMemcpy(rows_ptr_d, this->rows_ptr.data(),
         sizeof(opendarts::config::index_t) * (this->n_rows + 1), cudaMemcpyHostToDevice);
       if (cudaStat != cudaSuccess)
@@ -1024,10 +1028,29 @@ namespace opendarts
     }
 
     template <uint8_t N_BLOCK_SIZE>
+    int csr_matrix<N_BLOCK_SIZE>::bsrmv_custom_d(double alpha, const double *x, double beta, const double *v,
+      double *y)
+    {
+      static_assert(std::is_same<opendarts::config::index_t, int>::value &&
+                      std::is_same<opendarts::config::mat_float, double>::value,
+        "gpu_spmv_custom takes int indices and double values");
+      if (!spmv_custom_)
+        spmv_custom_ = std::make_unique<gpu_spmv_custom>();
+      return spmv_custom_->bsrmv(N_BLOCK_SIZE, this->n_rows, this->rows_ptr[this->n_rows], rows_ptr_d, cols_ind_d,
+        values_d, alpha, x, beta, v, y);
+    }
+
+    template <uint8_t N_BLOCK_SIZE>
     int csr_matrix<N_BLOCK_SIZE>::matrix_vector_product_d(const double *v_d, double *r_d)
     {
       double alpha = 1;
       double beta = 1;
+      if (this->spmv_kernel() == spmv_kernel_t::custom)
+      {
+        const int rc = bsrmv_custom_d(alpha, v_d, beta, r_d, r_d);
+        if (rc != gpu_spmv_custom::unsupported)
+          return rc;
+      }
       cusparseStatus_t status = cusparseDbsrmv(cus_handle, CUSPARSE_DIRECTION_ROW,
         CUSPARSE_OPERATION_NON_TRANSPOSE, this->n_rows, this->n_rows, this->rows_ptr[this->n_rows],
         &alpha, cus_descr, values_d, rows_ptr_d, cols_ind_d, N_BLOCK_SIZE, v_d, &beta, r_d);
@@ -1044,6 +1067,12 @@ namespace opendarts
     {
       double alpha = 1;
       double beta = 0;
+      if (this->spmv_kernel() == spmv_kernel_t::custom)
+      {
+        const int rc = bsrmv_custom_d(alpha, v_d, beta, nullptr, r_d);
+        if (rc != gpu_spmv_custom::unsupported)
+          return rc;
+      }
       cusparseStatus_t status = cusparseDbsrmv(cus_handle, CUSPARSE_DIRECTION_ROW,
         CUSPARSE_OPERATION_NON_TRANSPOSE, this->n_rows, this->n_rows, this->rows_ptr[this->n_rows],
         &alpha, cus_descr, values_d, rows_ptr_d, cols_ind_d, N_BLOCK_SIZE, v_d, &beta, r_d);
@@ -1070,6 +1099,12 @@ namespace opendarts
     template <uint8_t N_BLOCK_SIZE>
     int csr_matrix<N_BLOCK_SIZE>::calc_lin_comb_d(double alpha, double *v_d, double beta, double *r_d)
     {
+      if (this->spmv_kernel() == spmv_kernel_t::custom)
+      {
+        const int rc = bsrmv_custom_d(alpha, v_d, beta, r_d, r_d);
+        if (rc != gpu_spmv_custom::unsupported)
+          return rc;
+      }
       cusparseStatus_t status = cusparseDbsrmv(cus_handle, CUSPARSE_DIRECTION_ROW,
         CUSPARSE_OPERATION_NON_TRANSPOSE, this->n_rows, this->n_rows, this->rows_ptr[this->n_rows],
         &alpha, cus_descr, values_d, rows_ptr_d, cols_ind_d, N_BLOCK_SIZE, v_d, &beta, r_d);
@@ -1085,6 +1120,13 @@ namespace opendarts
     int csr_matrix<N_BLOCK_SIZE>::calc_lin_comb_d(const double alpha, const double beta,
       double *u, double *v, double *r)
     {
+      if (this->spmv_kernel() == spmv_kernel_t::custom)
+      {
+        // fused: the kernel reads v and writes r in one pass
+        const int rc = bsrmv_custom_d(alpha, u, beta, v, r);
+        if (rc != gpu_spmv_custom::unsupported)
+          return rc;
+      }
       cudaMemcpy(r, v, sizeof(double) * this->n_rows * N_BLOCK_SIZE, cudaMemcpyDeviceToDevice);
       cusparseStatus_t status = cusparseDbsrmv(cus_handle, CUSPARSE_DIRECTION_ROW,
         CUSPARSE_OPERATION_NON_TRANSPOSE, this->n_rows, this->n_rows, this->rows_ptr[this->n_rows],
@@ -1123,6 +1165,7 @@ namespace opendarts
 
       delete[] r_check;
       r_check = nullptr;
+      spmv_custom_.reset();
 
       cusparseStatus_t status = cusparseDestroyMatDescr(cus_descr);
       cus_descr = nullptr;
@@ -1152,19 +1195,10 @@ namespace opendarts
     // Edit the block-size range there, not here.
 #include "csr_matrix_instantiations.inc"
 
-    template int csr_matrix<1>::to_nb_1<1>(const csr_matrix<1>*);
-    template int csr_matrix<1>::to_nb_1<2>(const csr_matrix<2>*);
-    template int csr_matrix<1>::to_nb_1<3>(const csr_matrix<3>*);
-    template int csr_matrix<1>::to_nb_1<4>(const csr_matrix<4>*);
-    template int csr_matrix<1>::to_nb_1<5>(const csr_matrix<5>*);
-    template int csr_matrix<1>::to_nb_1<6>(const csr_matrix<6>*);
-    template int csr_matrix<1>::to_nb_1<7>(const csr_matrix<7>*);
-    template int csr_matrix<1>::to_nb_1<8>(const csr_matrix<8>*);
-    template int csr_matrix<1>::to_nb_1<9>(const csr_matrix<9>*);
-    template int csr_matrix<1>::to_nb_1<10>(const csr_matrix<10>*);
-    template int csr_matrix<1>::to_nb_1<11>(const csr_matrix<11>*);
-    template int csr_matrix<1>::to_nb_1<12>(const csr_matrix<12>*);
-    template int csr_matrix<1>::to_nb_1<13>(const csr_matrix<13>*);
+    // csr_matrix<1>::to_nb_1<N> for the same block sizes, generated likewise.
+#define OD_INSTANTIATE_TO_NB_1_FOR(N) template int csr_matrix<1>::to_nb_1<N>(const csr_matrix<N> *);
+#include "csr_matrix_to_nb_1_instantiations.inc"
+#undef OD_INSTANTIATE_TO_NB_1_FOR
 
   } // namespace linear_solvers
 } // namespace opendarts
