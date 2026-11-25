@@ -1,18 +1,20 @@
-"""Convergence of the quarter five-spot schemes under grid and time-step refinement, and
-profiles along the diagonal.
+"""Convergence of TPFA/MPFA with SPU/WENO2 on the quarter five-spot under grid and time-step
+refinement, and profiles of the transported fields along the diagonal.
 
-    python study.py jobs space > space.txt     # n = 16..256 at a fixed Courant number
-    python study.py jobs time > time.txt       # n = 64, steps = 32..1024
+    python study.py jobs space > space.txt     # n = 16..128, and MPFA references on n = 256
+    python study.py jobs time > time.txt       # MPFA + WENO2, n = 64, steps = 32..1024
     xargs -P 16 -L 1 python quarter_five_spot.py --out results < space.txt
     python study.py space results
     python study.py time results
+    python study.py extrema results
     python study.py profiles results
 
-Errors are L1 norms of the differences between successive refinement levels of one scheme, so no
-single reference biases the observed orders, and against the finest level of that scheme. Two
-runs are compared on the cells of the coarser one, to which the finer is averaged through a common
-fine sampling grid (wedge grids are not nested). Pressure is in bar; water mass fraction z and
-saturation Sw are fractions.
+Errors are L1 norms against the reference, the finest MPFA + WENO2 run of the same mesh family and
+case: TPFA does not converge to the right limit on the rotated bands, so its own finest run cannot
+be the reference. Differences between successive refinement levels of one scheme give observed
+orders that no single reference biases. Two runs are compared on the cells of the coarser one, to
+which the finer is averaged through a common fine sampling grid (wedge grids are not nested).
+Pressure is in bar, temperature in K; water mass fraction z and saturation Sw are fractions.
 """
 
 import argparse
@@ -28,27 +30,29 @@ import numpy as np
 from quarter_five_spot import RUNTIME, L, mesh_name
 from scipy.spatial import cKDTree
 
-MESHES = ("hex", "wedge")
+MESHES, FLUXES, SCHEMES = ("hex", "wedge"), ("tpfa", "mpfa"), ("spu", "weno2")
 N_SAMPLES = 1024  # per side of the sampling grid
-FIELDS = ("p", "z", "sw")
+FIELDS = ("p", "z", "sw", "t")
 REPORTS = (16, 32)  # report steps of quarter_five_spot.run_case: 1000 and 2000 days
-SCHEMES = ("spu", "weno2")
-SPACE_LEVELS, TIME_N, TIME_STEPS, TIME_TOL = (16, 32, 64, 128, 256), 64, (32, 64, 128, 256, 512, 1024), 1e-6
-# Profile series of the MPFA runs: SPU dashed, WENO2 solid
-PROFILE_STYLE = {"spu": dict(color="#eb6834", dashes=(6, 4)), "weno2": dict(color="#eb6834")}
-T_INIT, DT_INJ = 350.0, 30.0  # [K]
+SPACE_LEVELS, REF_LEVEL = (16, 32, 64, 128), 256
+TIME_N, TIME_STEPS, TIME_TOL = 64, (32, 64, 128, 256, 512, 1024), 1e-6
+# Profile series: TPFA blue, MPFA orange; SPU dashed, WENO2 solid
+FLUX_COLOR = {"tpfa": "#2a78d6", "mpfa": "#eb6834"}
+SCHEME_DASHES = {"spu": (6, 4), "weno2": ()}
+T_INIT, DT_INJ, SW_INIT = 350.0, 30.0, 0.1  # [K], [K], [-]
 
 
 def jobs(kind):
     for mesh, layers in product(MESHES, (False, True)):
-        case = f"--mesh {mesh} --flux mpfa" + " --layers" * layers
+        case = f"--mesh {mesh}" + " --layers" * layers
         if kind == "space":
-            for scheme, n in product(SCHEMES, SPACE_LEVELS):
-                threads = 4 if n == 256 else 1
-                print(f"{case} --n {n} --scheme {scheme} --threads {threads}")
+            for flux, scheme, n in product(FLUXES, SCHEMES, SPACE_LEVELS):
+                print(f"{case} --flux {flux} --n {n} --scheme {scheme} --threads 1")
+            for scheme in SCHEMES:
+                print(f"{case} --flux mpfa --n {REF_LEVEL} --scheme {scheme} --threads 8")
         else:
             for steps in TIME_STEPS:
-                print(f"{case} --n {TIME_N} --scheme weno2 --steps {steps} --tol {TIME_TOL:g}")
+                print(f"{case} --flux mpfa --n {TIME_N} --scheme weno2 --steps {steps} --tol {TIME_TOL:g}")
 
 
 def cell_at(mesh_file, centroids, x, y):
@@ -112,84 +116,108 @@ def orders(values, ratio=2.0):
     return [np.log(a / b) / np.log(ratio) if a > 0 and b > 0 else np.nan for a, b in zip(values, values[1:])]
 
 
-def table(groups, sample, key, title):
-    """Successive differences, their orders and the difference from the finest run, per group of
-    runs that differ in `key` only; one block per report time."""
+def table(groups, references, sample, key, title):
+    """Per group of runs that differ in `key` only: the difference from the reference (with no
+    references, the finest run of the group) and its order, and the difference of successive runs
+    and its order; one block per report time."""
     for r in REPORTS:
-        print(f"\n{title}, {r * RUNTIME / 32:.0f} days: |u_k - u_2k|, order, |u_k - u_finest|")
-        print(f"{'mesh':6s}{'case':7s}{'scheme':8s}{key:>6s}{'NI':>7s}{'cuts':>5s}" + "".join(f"{f:>24s}" for f in FIELDS))
-        for (mesh, layers, scheme), runs in sorted(groups.items()):
+        print(f"\n{title}, {r * RUNTIME / 32:.0f} days: |u_k - u_ref|, order, |u_k - u_2k|, order")
+        head = f"{'mesh':6s}{'case':7s}{'flux':5s}{'scheme':7s}{key:>6s}{'NI':>7s}{'cuts':>5s}"
+        print(head + "".join(f"{f:>30s}" for f in FIELDS))
+        for (mesh, layers, flux, scheme), runs in sorted(groups.items()):
             runs = sorted(runs, key=lambda run: run[key])
+            ref = runs[-1] if references is None else references.get((mesh, layers))
+            errors = {f: [l1(sample, run, ref, f"{f}_{r}") if ref and run is not ref else np.nan for run in runs] for f in FIELDS}
             diffs = {f: [l1(sample, a, b, f"{f}_{r}") for a, b in zip(runs, runs[1:])] for f in FIELDS}
             for k, run in enumerate(runs):
-                row = f"{mesh:6s}{'layers' if layers else 'homog':7s}{scheme.upper():8s}"
+                row = f"{mesh:6s}{'layers' if layers else 'homog':7s}{flux.upper():5s}{scheme.upper():7s}"
                 row += f"{run[key]:6d}{run['newton']:7d}{run['wasted_timesteps']:5d}"
                 for f in FIELDS:
+                    e, oe = errors[f][k], orders(errors[f])[k - 1] if k > 0 else np.nan
                     d = diffs[f][k] if k < len(runs) - 1 else np.nan
                     o = orders(diffs[f])[k - 1] if 0 < k < len(runs) - 1 else np.nan
-                    e = l1(sample, run, runs[-1], f"{f}_{r}") if k < len(runs) - 1 else np.nan
-                    row += f"{d:10.2e}{o:6.2f}{e:8.1e}".replace("nan", "  -")
+                    row += f"{e:9.2e}{oe:6.2f}{d:9.2e}{o:6.2f}".replace("nan", "  -")
                 print(row)
 
 
+def reference_runs(records):
+    """The finest MPFA + WENO2 run on the default steps of every mesh family and case."""
+    refs = {}
+    for rec in records:
+        if (rec["flux"], rec["scheme"], rec["steps"], rec["tol"]) == ("mpfa", "weno2", 2 * rec["n"], 1e-4):
+            key = rec["mesh"], rec["layers"]
+            if key not in refs or rec["n"] > refs[key]["n"]:
+                refs[key] = rec
+    return refs
+
+
 def space(folder):
-    sample, groups = Sampler(folder), defaultdict(list)
-    for rec in load_records(folder):
-        if rec["flux"] == "mpfa" and rec["steps"] == 2 * rec["n"] and rec["tol"] == 1e-4:
-            groups[rec["mesh"], rec["layers"], rec["scheme"]].append(rec)
-    table(groups, sample, "n", "Grid refinement at a fixed Courant number (dt = runtime / 2n)")
+    sample, groups, records = Sampler(folder), defaultdict(list), load_records(folder)
+    for rec in records:
+        if rec["steps"] == 2 * rec["n"] and rec["tol"] == 1e-4:
+            groups[rec["mesh"], rec["layers"], rec["flux"], rec["scheme"]].append(rec)
+    title = "Grid refinement at a fixed Courant number (dt = runtime / 2n)"
+    table(groups, reference_runs(records), sample, "n", title)
 
 
 def time_refinement(folder, n=TIME_N):
     sample, groups = Sampler(folder), defaultdict(list)
     for rec in load_records(folder):
-        if rec["flux"] == "mpfa" and rec["n"] == n and rec["tol"] == TIME_TOL:
-            groups[rec["mesh"], rec["layers"], rec["scheme"]].append(rec)
-    table(groups, sample, "steps", f"Time-step refinement on the n = {n} grids")
+        if rec["n"] == n and rec["tol"] == TIME_TOL:
+            groups[rec["mesh"], rec["layers"], rec["flux"], rec["scheme"]].append(rec)
+    table(groups, None, sample, "steps", f"Time-step refinement on the n = {n} grids")
 
 
 def extrema(folder):
-    """Saturation range of every run: the residual oil plateau bounds the maximum."""
-    print(f"\n{'run':60s}{'Sw min':>9s}{'Sw max':>9s}{'z max':>10s}")
+    """Range of saturation and temperature of every run: the residual oil plateau bounds the
+    water saturation from above, the injected and initial temperatures bound the temperature."""
+    print(f"\n{'run':56s}{'Sw min':>9s}{'Sw max':>9s}{'z max':>10s}{'T min':>9s}{'T max':>9s}")
     for rec in sorted(load_records(folder), key=lambda r: r["tag"]):
         data = np.load(os.path.join(folder, rec["tag"] + ".npz"))
-        print(f"{rec['tag']:60s}{data['sw_32'].min():9.4f}{data['sw_32'].max():9.4f}{data['z_32'].max():10.6f}")
+        sw, z, t = data["sw_32"], data["z_32"], data["t_32"]
+        print(f"{rec['tag']:56s}{sw.min():9.4f}{sw.max():9.4f}{z.max():10.6f}{t.min():9.3f}{t.max():9.3f}")
 
 
 def profiles(folder, n=64):
-    """Water saturation and temperature of the MPFA runs on level n along the diagonal from the
-    injector to the producer, the central streamline on isotropic rock, at half and full time;
-    dotted lines mark the initial and injected states."""
+    """Water mass fraction, water saturation and temperature of every scheme on level n along the
+    diagonal from the injector to the producer, the central streamline on isotropic rock, at half
+    and full time, with the reference; dotted lines mark the initial and injected states."""
     import matplotlib.pyplot as plt
 
-    records = {
-        (r["mesh"], r["layers"], r["scheme"], r["n"]): r
-        for r in load_records(folder)
-        if r["flux"] == "mpfa" and r["steps"] == 2 * r["n"] and r["tol"] == 1e-4
+    records = load_records(folder)
+    by_key = {
+        (r["mesh"], r["layers"], r["flux"], r["scheme"], r["n"]): r
+        for r in records
+        if r["steps"] == 2 * r["n"] and r["tol"] == 1e-4
     }
+    refs = reference_runs(records)
     s = (np.arange(N_SAMPLES) + 0.5) * L / N_SAMPLES  # the points (s, s)
-    ref = max((k[3] for k in records if k[2] == "weno2"), default=None)
-    runs = [(scheme, n, f"MPFA + {scheme.upper()}", style) for scheme, style in PROFILE_STYLE.items()]
-    if ref is not None and ref > n:
-        runs.append(("weno2", ref, f"MPFA + WENO2, {ref}² (reference)", dict(color="#52514e", lw=1.0)))
+    labels = {"z": "water mass fraction", "sw": "water saturation", "t": "temperature [K]"}
     for mesh, step in product(MESHES, REPORTS):
-        fig, axes = plt.subplots(2, 2, figsize=(11, 6.5), sharex=True, constrained_layout=True)
+        fig, axes = plt.subplots(3, 2, figsize=(11, 9), sharex=True, constrained_layout=True)
         for col, layers in enumerate((False, True)):
-            for scheme, level, label, style in runs:
-                rec = records.get((mesh, layers, scheme, level))
+            series = [
+                (by_key.get((mesh, layers, flux, scheme, n)), f"{flux.upper()} + {scheme.upper()}",
+                 dict(color=FLUX_COLOR[flux], dashes=SCHEME_DASHES[scheme], lw=1.5))
+                for flux, scheme in product(FLUXES, SCHEMES)
+            ]
+            ref = refs.get((mesh, layers))
+            if ref is not None and ref["n"] > n:
+                series.append((ref, f"MPFA + WENO2, {ref['n']}² (reference)", dict(color="#52514e", lw=1.0)))
+            for rec, label, style in series:
                 if rec is None:
                     continue
                 data = np.load(os.path.join(folder, rec["tag"] + ".npz"))
                 ids = cell_at(rec["mesh_file"], data["centroids"], s, s)
-                for ax, field in zip(axes[:, col], ("sw", "t")):
-                    ax.plot(np.sqrt(2) * s, data[f"{field}_{step}"][ids], label=label, **{"lw": 1.5, **style})
+                for ax, field in zip(axes[:, col], labels):
+                    ax.plot(np.sqrt(2) * s, data[f"{field}_{step}"][ids], label=label, **style)
             axes[0, col].set_title(f"{mesh}, {n}², {'rotated bands' if layers else 'isotropic'}, {step * RUNTIME / 32:.0f} days")
-            axes[0, col].axhline(0.1, color="#8a8984", lw=0.8, ls=":")
+            axes[1, col].axhline(SW_INIT, color="#8a8984", lw=0.8, ls=":")
             for value in (T_INIT - DT_INJ, T_INIT):
-                axes[1, col].axhline(value, color="#8a8984", lw=0.8, ls=":")
-            axes[1, col].set_xlabel("distance from the injector along the diagonal [m]")
-        axes[0, 0].set_ylabel("water saturation")
-        axes[1, 0].set_ylabel("temperature [K]")
+                axes[2, col].axhline(value, color="#8a8984", lw=0.8, ls=":")
+            axes[2, col].set_xlabel("distance from the injector along the diagonal [m]")
+        for ax, label in zip(axes[:, 0], labels.values()):
+            ax.set_ylabel(label)
         for ax in axes.flat:
             ax.grid(color="#e4e3df", lw=0.6)
             ax.set_xlim(0, np.sqrt(2) * L)
