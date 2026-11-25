@@ -326,6 +326,19 @@ public:
 	// Here we make the same thing as inside interpolation, but during Newton update
 	// It is correct from architectural point of view - X should be changed by engine, not inside interpolator
 	virtual void apply_obl_axis_local_correction(std::vector<value_t> &X, std::vector<value_t> &dX);
+	/// @brief Margin by which apply_obl_axis_local_correction keeps a clamped state inside the axis bounds (lo; hi):
+	/// 1e-14 times the larger finite bound magnitude, and at least 1e-14. A state on a bound that is a node of the
+	/// OBL grid would be interpolated in the grid cell beyond the bound (the cell index is the floor of
+	/// (x - origin) / step); this margin exceeds the round-off of that index on axes of any magnitude.
+	static value_t obl_axis_margin(value_t lo, value_t hi)
+	{
+		value_t scale = 1.0;
+		if (std::isfinite(lo))
+			scale = std::max(scale, std::fabs(lo));
+		if (std::isfinite(hi))
+			scale = std::max(scale, std::fabs(hi));
+		return 1e-14 * scale;
+	}
 	/// @brief Install persistent per-variable OBL axis bounds and clamp the current solution once.
 	///
 	/// Populates every region's op_axis_min/op_axis_max with the given bounds and applies

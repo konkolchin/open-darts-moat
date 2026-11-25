@@ -1932,16 +1932,16 @@ void engine_super_elastic_cpu<NC, NP, THERMAL>::apply_obl_axis_local_correction(
 {
 	value_t max_ratio = 0;
 	index_t n_obl_fixes = 0;
-	value_t eps = 1e-15;
 
 	for (index_t i = 0; i < mesh->n_blocks; i++)
 	{
 		for (index_t v = 0; v < N_STATE; v++)
 		{
-			// make sure state values are strictly inside (min;max) interval by using eps
-			// otherwise index issues with interpolation can be caused
-			value_t axis_min = op_axis_min[mesh->op_num[i]][v] + eps;
-			value_t axis_max = op_axis_max[mesh->op_num[i]][v] - eps;
+			// clamp strictly inside (min; max), so a state on a bound is interpolated in the cell inside the bounds
+			const value_t lo = op_axis_min[mesh->op_num[i]][v], hi = op_axis_max[mesh->op_num[i]][v];
+			const value_t margin = obl_axis_margin(lo, hi);
+			value_t axis_min = lo + margin;
+			value_t axis_max = hi - margin;
 			value_t new_x = X[i * N_VARS + P_VAR + v] - dX[i * N_VARS + P_VAR + v];
 			if (new_x > axis_max)
 			{
