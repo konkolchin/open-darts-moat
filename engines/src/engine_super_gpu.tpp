@@ -31,14 +31,15 @@
  * @tparam PC_OP Index for capillary pressure operators.
  * @tparam MULT_OP Index for permeability multiplier due to permeability-porosity relationship.
  * @tparam LAMBDA_OP Index for phase mobility operators.
+ * @tparam WENO_FPP WENO2 fields per cell and phase.
  *
  * @param[in] n_res_blocks Number of reservoir blocks.
  * @param[in] enable_permporo Flag to activate permeability multiplier due to permeability-porosity relationship.
  * @param[in] X Array of unknowns (pressure, temperature, etc.).
  * @param[in] op_vals_arr Array of operator values.
  * @param[in] op_num Array of operator numbers per block.
- * @param[in] rows CSR row pointer array for the sparse matrix.
- * @param[in] cols CSR column index array for the sparse matrix.
+ * @param[in] conn_row_offset First physical connection of every block (conn_mesh::physical_row_offset).
+ * @param[in] block_p Neighbour block of every connection.
  * @param[in] tran Array of transmissibilities.
  * @param[in] grav_coef Array of gravity coefficients.
  * @param[in] velocity_appr Array of velocity approximations.
@@ -46,15 +47,17 @@
  * @param[out] darcy_velocities Output array for the reconstructed Darcy velocities.
  * @param[in] molar_weights Array of molar weights for fluid components.
  * @param[in] dt Time step size.
+ * @param[in] weno Device WENO2 data.
+ * @param[in] weno_active Use the reconstructed phase mobility on WENO2 faces.
  */
 template <uint8_t NC, uint8_t NP, uint8_t NE, uint8_t N_VARS, uint8_t P_VAR, uint16_t N_OPS, uint16_t FLUX_OP,
-          uint16_t GRAV_OP, uint16_t PC_OP, uint16_t MULT_OP, uint16_t LAMBDA_OP>
+          uint16_t GRAV_OP, uint16_t PC_OP, uint16_t MULT_OP, uint16_t LAMBDA_OP, uint8_t WENO_FPP>
 __global__ void
 reconstruct_velocities(const unsigned int n_res_blocks, const bool enable_permporo,
-                      value_t *X, value_t *op_vals_arr, index_t *op_num, index_t *rows,
-                      index_t *cols, value_t *tran,  value_t *grav_coef, value_t *velocity_appr,
+                      value_t *X, value_t *op_vals_arr, index_t *op_num, const index_t *conn_row_offset,
+                      const index_t *block_p, value_t *tran,  value_t *grav_coef, value_t *velocity_appr,
                       index_t *velocity_offset, value_t *darcy_velocities, value_t *molar_weights,
-                      value_t dt)
+                      value_t dt, const weno_device_view weno, const bool weno_active)
 {
   // mesh grid block number
   const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -64,13 +67,6 @@ reconstruct_velocities(const unsigned int n_res_blocks, const bool enable_permpo
 
   // space dimension
   const uint8_t ND = 3;
-
-  // index of first entry for block i in CSR cols array
-  index_t csr_idx_start = rows[i];
-  // index of last entry for block i in CSR cols array
-  index_t csr_idx_end = rows[i + 1];
-  // index of first entry for block i in connection array (has all entries of CSR except diagonals, ordering is identical)
-  index_t conn_idx = csr_idx_start - i;
 
   index_t j, cell_conn_idx, vel_idx;
   value_t p_diff, trans_mult, avg_density, phase_p_diff;
@@ -82,18 +78,13 @@ reconstruct_velocities(const unsigned int n_res_blocks, const bool enable_permpo
       darcy_velocities[NP * ND * i + p * ND + d] = 0.0;
 
   cell_conn_idx = 0;
-  for (index_t csr_idx = csr_idx_start; csr_idx < csr_idx_end; csr_idx++)
+  // physical connections of block i; a self-connection and the well neighbours have no velocity coefficient
+  const index_t conn_end = conn_row_offset[i + 1];
+  for (index_t conn_idx = conn_row_offset[i]; conn_idx < conn_end; conn_idx++)
   {
-    j = cols[csr_idx];
-    // skip diagonal
-    if (i == j)
+    j = block_p[conn_idx];
+    if (i == j || j >= n_res_blocks)
       continue;
-
-    if (j >= n_res_blocks)
-    {
-      conn_idx++;
-      continue;
-    }
 
     p_diff = X[j * N_VARS + P_VAR] - X[i * N_VARS + P_VAR];
 
@@ -112,7 +103,18 @@ reconstruct_velocities(const unsigned int n_res_blocks, const bool enable_permpo
       phase_p_diff = p_diff + avg_density * grav_coef[conn_idx] - op_vals_arr[j * N_OPS + PC_OP + p] + op_vals_arr[i * N_OPS + PC_OP + p];
 
       phase_flux = 0.0;
-      if (phase_p_diff < 0)
+      const int side = phase_p_diff < 0 ? 0 : 1;
+      if (weno_active && weno.face_status[side][conn_idx])
+      {
+        // WENO2: the reconstructed phase mobility at the face, as in the CPU engine
+        value_t lambda, target_scale, alpha_sum;
+        bool bound;
+        weno_face_value<NP, WENO_FPP>(weno, side == 0 ? i : j, p, WENO_GPU_LAMBDA_FIELD,
+                                      weno.coefficient[side] + weno.coefficient_offset[side][conn_idx], true, lambda,
+                                      target_scale, alpha_sum, bound);
+        phase_flux = -trans_mult * tran[conn_idx] * phase_p_diff * lambda;
+      }
+      else if (phase_p_diff < 0)
       {
         for (uint8_t c = 0; c < NC; c++)
           phase_flux += op_vals_arr[i * N_OPS + LAMBDA_OP + p] * op_vals_arr[i * N_OPS + FLUX_OP + p * NE + c] * molar_weights[NC * op_num[i] + c];
@@ -133,7 +135,6 @@ reconstruct_velocities(const unsigned int n_res_blocks, const bool enable_permpo
       for (uint8_t d = 0; d < ND; d++)
         darcy_velocities[NP * ND * i + p * ND + d] += velocity_appr[vel_idx + d * cell_conn_num + cell_conn_idx] * phase_flux;
     }
-    conn_idx++;
     cell_conn_idx++;
   }
 }
@@ -159,8 +160,9 @@ reconstruct_velocities(const unsigned int n_res_blocks, const bool enable_permpo
  * @param[out] RHS Right-hand side array for the residual.
  * @param[in] op_vals_arr Array of operator values.
  * @param[in] op_ders_arr Array of operator derivatives.
- * @param[in] rows CSR row pointer array for the sparse matrix.
- * @param[in] cols CSR column index array for the sparse matrix.
+ * @param[in] conn_row_offset First physical connection of every block (conn_mesh::physical_row_offset).
+ * @param[in] block_p Neighbour block of every connection.
+ * @param[in] conn_slot Block of every connection's neighbour in its row (conn_mesh::connection_jacobian_slot).
  * @param[out] Jac Output Jacobian matrix.
  * @param[in] diag_ind Array of diagonal indices in the sparse matrix.
  * @param[in] tranD Array of dispersion transmissibilities.
@@ -173,7 +175,8 @@ template <uint8_t NC, uint8_t NP, uint8_t NE, uint8_t N_VARS, uint16_t N_OPS, ui
           uint16_t ENTH_OP, bool THERMAL>
 __global__ void
 assemble_dispersion(const unsigned int n_res_blocks, value_t *X, value_t *RHS, value_t *op_vals_arr,
-                    value_t *op_ders_arr, index_t *rows, index_t *cols, value_t *Jac, index_t *diag_ind,
+                    value_t *op_ders_arr, const index_t *conn_row_offset, const index_t *block_p,
+                    const index_t *conn_slot, value_t *Jac, index_t *diag_ind,
                     value_t *tranD, value_t *darcy_velocities, value_t *dispersivity, index_t *op_num, value_t dt)
 {
   const int i = (blockIdx.x * blockDim.x + threadIdx.x) / (NC * N_VARS);
@@ -192,29 +195,17 @@ assemble_dispersion(const unsigned int n_res_blocks, value_t *X, value_t *RHS, v
 
   // index of diagonal block entry for block i in CSR values array
   index_t diag_idx = N_VARS_SQ * diag_ind[i];
-  // index of first entry for block i in CSR cols array
-  index_t csr_idx_start = rows[i];
-  // index of last entry for block i in CSR cols array
-  index_t csr_idx_end = rows[i + 1];
-  // index of first entry for block i in connection array (has all entries of CSR except diagonals, ordering is identical)
-  index_t conn_idx = csr_idx_start - i;
-
-  index_t jac_idx = N_VARS_SQ * csr_idx_start;
   index_t vel_idx_i, vel_idx_j, j;
 
-  for (index_t csr_idx = csr_idx_start; csr_idx < csr_idx_end; csr_idx++)
+  // physical connections of block i between reservoir blocks
+  const index_t conn_end = conn_row_offset[i + 1];
+  for (index_t conn_idx = conn_row_offset[i]; conn_idx < conn_end; conn_idx++)
   {
-
-    j = cols[csr_idx];
-    // skip diagonal
-    if (i == j)
+    j = block_p[conn_idx];
+    if (i == j || j >= n_res_blocks)
       continue;
-
-    if (j >= n_res_blocks)
-    {
-      conn_idx++;
-      continue;
-    }
+    // the neighbour's block in row i
+    const index_t jac_idx = N_VARS_SQ * conn_slot[conn_idx];
 
     // initialize offdiagonal value for current connection
     jac_offd = 0;
@@ -288,8 +279,7 @@ assemble_dispersion(const unsigned int n_res_blocks, value_t *X, value_t *RHS, v
       }
     }
 
-    Jac[csr_idx * N_VARS_SQ + block_pos] += jac_offd;
-    conn_idx++;
+    Jac[jac_idx + block_pos] += jac_offd;
   }
 
   Jac[diag_idx + block_pos] += jac_diag;
@@ -329,6 +319,8 @@ assemble_dispersion(const unsigned int n_res_blocks, value_t *X, value_t *RHS, v
  * @tparam TEMP_OP Index for temperature operators.
  * @tparam PRES_OP Index for pressure operators.
  * @tparam THERMAL Enable or disable thermal effects.
+ * @tparam WENO WENO2 transport: the values are then accumulated into a cleared matrix. The SPU instantiation
+ *         contains no reconstruction code and needs fewer registers.
  *
  * @param[in] n_blocks Total number of blocks.
  * @param[in] n_res_blocks Number of reservoir blocks.
@@ -337,8 +329,6 @@ assemble_dispersion(const unsigned int n_res_blocks, value_t *X, value_t *RHS, v
  * @param[in] dt Time step size.
  * @param[in] X Array of unknowns.
  * @param[out] RHS Right-hand side residual array.
- * @param[in] rows CSR row pointer array for the sparse matrix.
- * @param[in] cols CSR column index array for the sparse matrix.
  * @param[out] Jac Output Jacobian matrix.
  * @param[in] diag_ind Diagonal indices in the sparse matrix.
  * @param[in] op_vals_arr Operator values at the current timestep.
@@ -353,6 +343,14 @@ assemble_dispersion(const unsigned int n_res_blocks, value_t *X, value_t *RHS, v
  * @param[in] RV Rock volume array.
  * @param[in] grav_coef Array of gravity coefficients.
  * @param[in] kin_fac Kinetic factor array.
+ * @param[in] cell_spe Specific potential energy of every block.
+ * @param[in] grad_active Two flags (grad_operators_active_kernel): a gradient operator or its derivative is non-zero
+ *            in a mass row [0] or in the energy row [1] of some reservoir block.
+ * @param[in] conn_row_offset First physical connection of every block (conn_mesh::physical_row_offset).
+ * @param[in] block_p Neighbour block of every connection.
+ * @param[in] conn_slot Block of every connection's neighbour in its row (conn_mesh::connection_jacobian_slot).
+ * @param[in] weno Device WENO2 data and fallback counters.
+ * @param[out] cfl_max_bits Largest CFL number of the assembly, as the bits of a non-negative double.
  */
 /**
  * @brief Sets flags[0] (flags[1]) when any reservoir block has a non-zero gradient (chi) operator or chi derivative
@@ -404,16 +402,18 @@ grad_operators_active_kernel(const unsigned int n_res_blocks, const value_t *op_
 template <uint8_t NC, uint8_t NP, uint8_t NE, uint8_t N_VARS, uint8_t P_VAR, uint8_t T_VAR, uint16_t N_OPS,
           uint16_t ACC_OP, uint16_t FLUX_OP, uint16_t DENS_OP, uint16_t UPSAT_OP, uint16_t GRAD_OP, uint16_t KIN_OP, uint16_t GRAV_OP,
           uint16_t PC_OP, uint16_t MULT_OP, uint16_t LAMBDA_OP, uint16_t SAT_OP, uint16_t ENTH_OP, uint16_t TEMP_OP, uint16_t PRES_OP,
-          bool THERMAL>
+          bool THERMAL, bool WENO>
 __global__ void
 assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n_res_blocks, const bool enable_permporo,
                                value_t phase_existence_tolerance,
                                value_t dt, value_t *X, value_t *RHS,
-                               index_t *rows, index_t *cols, value_t *Jac, index_t *diag_ind,
+                               value_t *Jac, index_t *diag_ind,
                                value_t *op_vals_arr, value_t *op_vals_arr_n, value_t *op_ders_arr,
                                value_t *tran, value_t *tranD, value_t *hcap, value_t *rock_cond, value_t *poro,
                                value_t *PV, value_t *RV, value_t *grav_coef, value_t *kin_fac, value_t *cell_spe,
-                               const int *grad_active)
+                               const int *grad_active, const index_t *conn_row_offset, const index_t *block_p,
+                               const index_t *conn_slot, const weno_device_view weno,
+                               unsigned long long *cfl_max_bits)
 {
   // Each matrix block row is processed by N_VARS * N_VARS threads
   // Memory access is coalesced for most data, while communications minimized
@@ -506,21 +506,22 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
     jac_diag += RV[i] * op_ders_arr[(i * N_OPS + TEMP_OP) * N_VARS + v] * hcap[i];
   }
 
-  // index of first entry for block i in CSR cols array
-  index_t csr_idx_start = rows[i];
-  // index of last entry for block i in CSR cols array
-  index_t csr_idx_end = rows[i + 1];
-  // index of first entry for block i in connection array (has all entries of CSR except diagonals, ordering is identical)
-  index_t conn_idx = csr_idx_start - i;
+  // CFL of the flow equations (owners: v == 0, c < NC), over the rows without a well neighbour
+  bool connected_with_well = false;
+  value_t cfl_in = 0, cfl_out = 0;
 
-  // fill offdiagonal part + contribute to diagonal
-  for (index_t csr_idx = csr_idx_start; csr_idx < csr_idx_end; csr_idx++)
+  // fill offdiagonal part + contribute to diagonal: the physical connections of block i; conn_idx indexes
+  // the connection data and conn_slot[conn_idx] is the neighbour's block in row i. The bound is read once: the
+  // compiler cannot tell that the stores to Jac leave it unchanged.
+  const index_t conn_end = conn_row_offset[i + 1];
+  for (index_t conn_idx = conn_row_offset[i]; conn_idx < conn_end; conn_idx++)
   {
-
-    j = cols[csr_idx];
-    // skip diagonal
+    j = block_p[conn_idx];
+    // a self-connection has no off-diagonal block
     if (i == j)
       continue;
+    if (j >= n_res_blocks)
+      connected_with_well = true;
 
     // initialize offdiagonal value for current connection
     jac_offd = 0;
@@ -564,6 +565,72 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
       grav_pc_der_i = (op_ders_arr[(i * N_OPS + GRAV_OP + p) * N_VARS + v]) * grav_coef[conn_idx] / 2 + op_ders_arr[(i * N_OPS + PC_OP + p) * N_VARS + v];
       grav_pc_der_j = (op_ders_arr[(j * N_OPS + GRAV_OP + p) * N_VARS + v]) * grav_coef[conn_idx] / 2 - op_ders_arr[(j * N_OPS + PC_OP + p) * N_VARS + v];
 
+      // WENO2 replaces the upstream transport coefficients of this phase on eligible reservoir faces. The
+      // two-point phase potential still selects the upstream (target) side and multiplies the face value.
+      if (WENO && i < n_res_blocks && j < n_res_blocks)
+      {
+        const int side = phase_p_diff < 0 ? 0 : 1;
+        const index_t target = side == 0 ? i : j;
+        if (weno.face_status[side][conn_idx])
+        {
+          constexpr uint8_t FPP = 1 + NE + (THERMAL ? 1 : 0);
+          const value_t *coefficients = weno.coefficient[side] + weno.coefficient_offset[side][conn_idx];
+          const index_t *slots = weno.dependency_slot[side] + weno.dependency_offset[side][conn_idx];
+          value_t q, target_scale, alpha_sum;
+          bool bound;
+          // the mobility is reconstructed here only to count its fallbacks, as on the CPU; reconstruct_velocities
+          // reconstructs it again for the velocities
+          if (c == 0 && v == 0)
+          {
+            weno_face_value<NP, FPP>(weno, target, p, WENO_GPU_LAMBDA_FIELD, coefficients, true, q, target_scale,
+                                     alpha_sum, bound);
+            if (bound)
+              atomicAdd(&weno.counters[0], 1ull);
+          }
+          int kind = weno_face_value<NP, FPP>(weno, target, p, WENO_GPU_FLUX_FIELD + c, coefficients, c < NC, q,
+                                              target_scale, alpha_sum, bound);
+          if (bound && v == 0)
+            atomicAdd(&weno.counters[0], 1ull);
+          const value_t multiplier = dt * tran[conn_idx] * trans_mult * phase_p_diff;
+          if (v == 0)
+          {
+            rhs -= multiplier * q;
+            if (c < NC)
+            {
+              if (side == 0)
+                cfl_out = __fma_rn(-multiplier, q, cfl_out);
+              else
+                cfl_in = __fma_rn(multiplier, q, cfl_in);
+            }
+          }
+          weno_scatter<NP, FPP, N_VARS>(weno, target, p, WENO_GPU_FLUX_FIELD + c, coefficients, slots, kind, q,
+                                        target_scale, alpha_sum, -multiplier, c, v, Jac);
+          // derivatives of the multiplier: phase potential and permeability multiplier of both blocks
+          const value_t phase_p_diff_der_i = grav_pc_der_i - (v == P_VAR ? 1.0 : 0.0);
+          const value_t phase_p_diff_der_j = grav_pc_der_j + (v == P_VAR ? 1.0 : 0.0);
+          jac_diag -= dt * tran[conn_idx] * (trans_mult_der_i * phase_p_diff + trans_mult * phase_p_diff_der_i) * q;
+          jac_offd -= dt * tran[conn_idx] * (trans_mult_der_j * phase_p_diff + trans_mult * phase_p_diff_der_j) * q;
+          if (THERMAL && c == NE - 1)
+          {
+            // potential energy carried with the phase: the reconstructed lambda * rho
+            kind = weno_face_value<NP, FPP>(weno, target, p, WENO_GPU_FLUX_FIELD + NE, coefficients, true, q,
+                                            target_scale, alpha_sum, bound);
+            if (bound && v == 0)
+              atomicAdd(&weno.counters[0], 1ull);
+            const value_t potential_multiplier = dt * tran[conn_idx] * phase_p_diff * cell_spe[target];
+            if (v == 0)
+              rhs -= potential_multiplier * q;
+            weno_scatter<NP, FPP, N_VARS>(weno, target, p, WENO_GPU_FLUX_FIELD + NE, coefficients, slots, kind, q,
+                                          target_scale, alpha_sum, -potential_multiplier, c, v, Jac);
+            jac_diag -= dt * tran[conn_idx] * cell_spe[target] * phase_p_diff_der_i * q;
+            jac_offd -= dt * tran[conn_idx] * cell_spe[target] * phase_p_diff_der_j * q;
+          }
+          continue;
+        }
+        if (c == 0 && v == 0)
+          atomicAdd(&weno.counters[1], 1ull);
+      }
+
       if (phase_p_diff < 0)
       {
         // calculate phase volumetric rate
@@ -578,6 +645,9 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
         if (v == 0)
         {
           rhs -= phase_volumetric_rate * c_flux_coef;
+          // fused: a plain product here would be shared with the residual update above and unfuse it
+          if (c < NC)
+            cfl_out = __fma_rn(-phase_volumetric_rate, c_flux_coef, cfl_out);
 
           // Add potential energy flux
           if (THERMAL && c == (NE - 1))
@@ -621,6 +691,8 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
         if (v == 0)
         {
           rhs -= phase_volumetric_rate * c_flux_coef;
+          if (c < NC)
+            cfl_in = __fma_rn(phase_volumetric_rate, c_flux_coef, cfl_in);
 
           // Add potential energy flux
           if (THERMAL && c == (NE - 1))
@@ -753,18 +825,30 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
       jac_offd -= op_ders_arr[(j * N_OPS + TEMP_OP) * N_VARS + v] * (gamma_t_i + gamma_t_j) / 2;
       jac_diag += op_ders_arr[(i * N_OPS + TEMP_OP) * N_VARS + v] * (gamma_t_i + gamma_t_j) / 2;
     }
-    // write down offdiag value
-    Jac[csr_idx * N_VARS_SQ + block_pos] = jac_offd;
-    conn_idx++;
+    // write down offdiag value; with WENO2 the block may already hold reconstruction derivatives
+    if (WENO)
+      Jac[conn_slot[conn_idx] * N_VARS_SQ + block_pos] += jac_offd;
+    else
+      Jac[conn_slot[conn_idx] * N_VARS_SQ + block_pos] = jac_offd;
   }
   // index of diagonal block entry for block i
   index_t diag_idx = N_VARS_SQ * diag_ind[i];
   // write down diag value and RHS
-  Jac[diag_idx + block_pos] = jac_diag;
+  if (WENO)
+    Jac[diag_idx + block_pos] += jac_diag;
+  else
+    Jac[diag_idx + block_pos] = jac_diag;
 
   if (v == 0)
   {
     RHS[i * N_VARS + c] = rhs;
+    // CFL of this flow equation; the step length is part of the fluxes
+    if (c < NC && i < n_res_blocks && !connected_with_well)
+    {
+      const value_t denominator = PV[i] * op_vals_arr[i * N_OPS + ACC_OP + c];
+      if (denominator != 0.0)
+        atomic_max_positive(cfl_max_bits, fmax(cfl_in / denominator, cfl_out / denominator));
+    }
   }
 };
 
@@ -935,6 +1019,12 @@ int engine_super_gpu<NC, NP, THERMAL>::init(conn_mesh *mesh_, std::vector<ms_wel
                                             operator_set_gradient_evaluator_iface* thermal_var_etor_,
                                             sim_params *params_, timer_node *timer_)
 {
+  // the WENO2 setup checks of the CPU engines; the GPU kernels have no branch for DFM connections
+  weno_check_setup(mesh_, params_, opt_history_matching);
+  const bool use_weno = params_->transport_scheme == sim_params::WENO2;
+  if (use_weno && std::find(mesh_->is_dfm_conn.begin(), mesh_->is_dfm_conn.end(), true) != mesh_->is_dfm_conn.end())
+    throw std::invalid_argument("WENO2 with DFM connections is not available on the GPU engine");
+
   // prepare dg_dx_n_temp for the adjoint method (mirrors engine_super_cpu::init;
   // must exist before init_base runs init_adjoint_base under opt_history_matching)
   if (opt_history_matching)
@@ -970,6 +1060,35 @@ int engine_super_gpu<NC, NP, THERMAL>::init(conn_mesh *mesh_, std::vector<ms_wel
   copy_data_to_device(mesh->grav_coef, mesh_grav_coef_d);
   copy_data_to_device(mesh->cell_spe, mesh_cell_spe_d);
 
+  // physical connections of every row and the neighbour's block in the row: the maps of conn_mesh that the CPU
+  // engine walks. Without WENO2 every connection, also a second one of a block pair, owns its block, which the plain
+  // stores of the kernel need; the WENO2 structure merges such pairs, and that path accumulates into a cleared matrix
+  {
+    std::vector<index_t> &row_offset = mesh->physical_row_offset;
+    std::vector<index_t> &slot = mesh->connection_jacobian_slot;
+    const index_t *rows = Jacobian->get_rows_ptr();
+    const index_t *cols = Jacobian->get_cols_ind();
+    bool valid = row_offset.size() == static_cast<size_t>(mesh->n_blocks) + 1 &&
+                 slot.size() == static_cast<size_t>(mesh->n_conns) && row_offset.back() == mesh->n_conns;
+    for (index_t i = 0; valid && i < mesh->n_blocks; i++)
+      for (index_t conn = row_offset[i]; valid && conn < row_offset[i + 1]; conn++)
+        valid = mesh->block_m[conn] == i &&
+                (mesh->block_p[conn] == i ||
+                 (slot[conn] >= rows[i] && slot[conn] < rows[i + 1] && cols[slot[conn]] == mesh->block_p[conn]));
+    if (!valid)
+      throw std::runtime_error("the GPU engine needs the connection maps of conn_mesh::reverse_and_sort");
+    allocate_device_data(row_offset, &conn_row_offset_d);
+    copy_data_to_device(row_offset, conn_row_offset_d);
+    allocate_device_data(mesh->block_p, &mesh_block_p_d);
+    copy_data_to_device(mesh->block_p, mesh_block_p_d);
+    allocate_device_data(slot, &conn_slot_d);
+    copy_data_to_device(slot, conn_slot_d);
+  }
+  allocate_device_data(&cfl_max_bits_d, 1);
+
+  if (use_weno)
+    weno.upload<NP, 1 + NE + (THERMAL ? 1 : 0), N_VARS>(mesh, params);
+
   // Device-side adjoint assembly buffers + the connection->one-way index map
   // (the only extra structure the adjoint kernel needs beyond the forward
   // kernel's inputs). Allocated only for history-matching / gradient runs.
@@ -990,22 +1109,41 @@ template <uint8_t NC, uint8_t NP, bool THERMAL>
 int engine_super_gpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::vector<value_t> &X, csr_matrix_base *jacobian, std::vector<value_t> &RHS)
 {
   timer->node["jacobian assembly"].node["kernel"].start_gpu();
-  //cudaMemset(jac_values_d(), 0, jac_rows_ptr()[mesh->n_blocks] * N_VARS_SQ * sizeof(double));
 
   // which rows have a gradient (diffusion / conduction) operator at all: lets the assembly skip the exact zeros
   grad_operators_active_kernel<NC, NP, NE, N_VARS, N_OPS, GRAD_OP>
       KERNEL_1D(mesh->n_res_blocks, 1, 256)(mesh->n_res_blocks, op_vals_arr_d, op_ders_arr_d, grad_active_d);
 
-  assemble_jacobian_array_kernel<NC, NP, NE, N_VARS, P_VAR, T_VAR, N_OPS, ACC_OP, FLUX_OP, DENS_OP, UPSAT_OP, GRAD_OP, KIN_OP,
-                                 GRAV_OP, PC_OP, MULT_OP, LAMBDA_OP, SAT_OP, ENTH_OP, TEMP_OP, PRES_OP, THERMAL>
+  // WENO2: the transported fields of every cell; the kernels accumulate into a cleared matrix because the
+  // reconstruction derivatives of a face reach blocks of other connections
+  const bool weno_active = params->transport_scheme == sim_params::WENO2;
+  if (weno_active)
+  {
+    weno.set_parameters(params);
+    weno_prepare_fields_kernel<NP, NE, N_VARS, N_OPS, FLUX_OP, LAMBDA_OP, GRAV_OP, THERMAL>
+        KERNEL_1D(mesh->n_res_blocks * NP, 1, 256)(mesh->n_res_blocks, op_vals_arr_d, op_ders_arr_d,
+                                                   weno.field_values(), weno.field_derivatives());
+    cudaMemsetAsync(jac_values_d(), 0, sizeof(value_t) * N_VARS_SQ * jac_rows_ptr()[mesh->n_blocks]);
+  }
+  cudaMemsetAsync(cfl_max_bits_d, 0, sizeof(unsigned long long));
+
+  const auto assemble_kernel =
+      weno_active ? assemble_jacobian_array_kernel<NC, NP, NE, N_VARS, P_VAR, T_VAR, N_OPS, ACC_OP, FLUX_OP, DENS_OP, UPSAT_OP,
+                                                   GRAD_OP, KIN_OP, GRAV_OP, PC_OP, MULT_OP, LAMBDA_OP, SAT_OP, ENTH_OP,
+                                                   TEMP_OP, PRES_OP, THERMAL, true>
+                  : assemble_jacobian_array_kernel<NC, NP, NE, N_VARS, P_VAR, T_VAR, N_OPS, ACC_OP, FLUX_OP, DENS_OP, UPSAT_OP,
+                                                   GRAD_OP, KIN_OP, GRAV_OP, PC_OP, MULT_OP, LAMBDA_OP, SAT_OP, ENTH_OP,
+                                                   TEMP_OP, PRES_OP, THERMAL, false>;
+  assemble_kernel
       KERNEL_1D(mesh->n_blocks, N_VARS * N_VARS, 64)(mesh->n_blocks, mesh->n_res_blocks, params->enable_permporo,
                                                      params->phase_existence_tolerance,
                                                      dt, X_d, RHS_d,
-                                                     jac_rows_ptr_d(), jac_cols_ind_d(), jac_values_d(), jac_diag_ind_d(),
+                                                     jac_values_d(), jac_diag_ind_d(),
                                                      op_vals_arr_d, op_vals_arr_n_d, op_ders_arr_d,
                                                      mesh_tran_d, mesh_tranD_d, mesh_hcap_d, mesh_rcond_d, mesh_poro_d,
                                                      PV_d, RV_d, mesh_grav_coef_d, mesh_kin_factor_d, mesh_cell_spe_d,
-                                                     grad_active_d);
+                                                     grad_active_d, conn_row_offset_d, mesh_block_p_d, conn_slot_d,
+                                                     weno.view, cfl_max_bits_d);
 
   if (!mesh->velocity_appr.empty()) // reconstruction of phase velocities
   {
@@ -1015,22 +1153,31 @@ int engine_super_gpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
       exit(-1);
     }
 
-    reconstruct_velocities<NC, NP, NE, N_VARS, P_VAR, N_OPS, FLUX_OP, GRAV_OP, PC_OP, MULT_OP, LAMBDA_OP>
+    reconstruct_velocities<NC, NP, NE, N_VARS, P_VAR, N_OPS, FLUX_OP, GRAV_OP, PC_OP, MULT_OP, LAMBDA_OP,
+                           1 + NE + (THERMAL ? 1 : 0)>
         KERNEL_1D(mesh->n_res_blocks, 1, 64)(mesh->n_res_blocks, params->enable_permporo,
-                                        X_d, op_vals_arr_d, mesh_op_num_d, jac_rows_ptr_d(),
-                                        jac_cols_ind_d(), mesh_tran_d, mesh_grav_coef_d,
+                                        X_d, op_vals_arr_d, mesh_op_num_d, conn_row_offset_d,
+                                        mesh_block_p_d, mesh_tran_d, mesh_grav_coef_d,
                                         mesh_velocity_appr_d, mesh_velocity_offset_d, darcy_velocities_d, molar_weights_d,
-                                        dt);
+                                        dt, weno.view, weno_active);
     copy_data_to_host(darcy_velocities, darcy_velocities_d);
 
     if (!dispersivity.empty())
     {
       assemble_dispersion<NC, NP, NE, N_VARS, N_OPS, FLUX_OP, GRAD_OP, ENTH_OP, THERMAL>
         KERNEL_1D(mesh->n_res_blocks, NC * N_VARS, 64)(mesh->n_res_blocks, X_d, RHS_d, op_vals_arr_d,
-                                                    op_ders_arr_d, jac_rows_ptr_d(), jac_cols_ind_d(), jac_values_d(), jac_diag_ind_d(),
+                                                    op_ders_arr_d, conn_row_offset_d, mesh_block_p_d, conn_slot_d,
+                                                    jac_values_d(), jac_diag_ind_d(),
                                                     mesh_tranD_d, darcy_velocities_d, dispersivity_d, mesh_op_num_d, dt);
     }
   }
+
+  // CFL and WENO2 fallback counts of this assembly
+  unsigned long long cfl_bits = 0;
+  cudaMemcpy(&cfl_bits, cfl_max_bits_d, sizeof(cfl_bits), cudaMemcpyDeviceToHost);
+  std::memcpy(&CFL_max, &cfl_bits, sizeof(CFL_max));
+  if (weno_active)
+    weno.drain_counters(weno_bound_fallback_count, weno_geometry_fallback_count);
 
   timer->node["jacobian assembly"].node["kernel"].stop_gpu();
   timer->node["jacobian assembly"].node["wells"].start_gpu();

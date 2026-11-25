@@ -16,6 +16,7 @@ void pybind_engine_super_mp_cpu(py::module &);
 void pybind_engine_super_elastic_cpu(py::module &);
 
 void pybind_engine_super_gpu(py::module &);
+void pybind_engine_super_mp_gpu(py::module &);
 void pybind_well_controls(py::module &);
 void pybind_ms_well(py::module &);
 class ms_well;
@@ -204,6 +205,7 @@ PYBIND11_MODULE(engines, m)
 
 #ifdef WITH_GPU
   pybind_engine_super_gpu(m);
+  pybind_engine_super_mp_gpu(m);
   pybind_gpu_tools(m);
 #endif
 }

@@ -81,7 +81,7 @@ def run_testing(platform, overwrite, heavy_models, test_all_models):
 
     if platform == 'cpu':
         accepted_dirs += [
-            # MPFA code is excluded from gpu build due to compilation issues (c++ std 20)
+            # CPU only until its GPU reference covers the GPU MPFA engine; tests/test_gpu_weno_mpfa.py compares the two
             '2ph_do_thermal_mpfa',
             # 2ph_do_thermal doesn't converge well, so we skip it on GPU
             '2ph_do_thermal',
@@ -207,7 +207,7 @@ def run_testing(platform, overwrite, heavy_models, test_all_models):
 
     # for adjoint test
     accepted_dirs_adjoint = ['Adjoint_super_engine', 'Adjoint_PXflash_geothermal']
-    if platform == 'cpu':  # MPFA code is excluded from gpu build due to compilation issues (c++ std 20)
+    if platform == 'cpu':  # the GPU MPFA engine has no adjoint gradients
         accepted_dirs_adjoint += ['Adjoint_mpfa']
 
     # Parametrized model.py runs: the same model folder is tested in several

@@ -105,7 +105,7 @@ class TPFA(_Spec):
 
 @dataclass(slots=True)
 class MPFA(_Spec):
-    """Multi-point flux of the C++ discretizer (engine_super_mp_cpu). It selects the
+    """Multi-point flux of the C++ discretizer (engine_super_mp_cpu and _gpu). It selects the
     engine; a model reservoir builds the connection list (conn_mesh.init_mpfa)."""
 
     NAME: ClassVar[str] = 'mpfa'
@@ -121,9 +121,10 @@ class SPU(_Spec):
 
 @dataclass(slots=True)
 class WENO2(_Spec):
-    """WENO2 face reconstruction (engine_super_cpu, engine_super_mp_cpu); wells, DFM
-    and fracture connections stay SPU. DartsModel.init() builds the geometry with
-    condition_limit and max_candidates; the others are read at every assembly.
+    """WENO2 face reconstruction (engine_super_cpu, engine_super_mp_cpu and their _gpu
+    versions); wells, DFM and fracture connections stay SPU, and the GPU engines refuse
+    DFM connections. DartsModel.init() builds the geometry with condition_limit and
+    max_candidates; the others are read at every assembly.
 
     :ivar epsilon: regularization of the nonlinear weights (native 1e-12)
     :ivar power: exponent of the nonlinear weights (native 2)

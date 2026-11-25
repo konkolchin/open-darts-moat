@@ -26,12 +26,13 @@ from darts.discretization.specs import UnsupportedApproximationError as Unsuppor
 #: rejects every request
 FAMILIES = (
     ('engine_super_mp_cpu', 'mpfa_cpu'),
+    ('engine_super_mp_gpu', 'mpfa_gpu'),
     ('engine_super_cpu', 'tpfa_cpu'),
     ('engine_super_gpu', 'tpfa_gpu'),
     ('engine_super_elastic', 'elastic'),
     ('engine_pm', 'pm'),
 )
-FLOW = ('tpfa_cpu', 'tpfa_gpu', 'mpfa_cpu')
+FLOW = ('tpfa_cpu', 'tpfa_gpu', 'mpfa_cpu', 'mpfa_gpu')
 CHOICES = {'flux': FLUX, 'transport': TRANSPORT}
 G_PAIR = ('grav_acceleration_for_spe', 'terms.potential_energy_gravity', float, float)
 FICK = ('is_fickian_energy_transport_on', 'terms.fickian_energy_transport', bool, bool)
@@ -235,15 +236,6 @@ def resolve(model, discr_type, platform) -> str:
     src = 'spec' if spec.flux else 'init(discr_type=)' if discr_type else 'default'
     bound['eff'] = {'flux': (name, src)}
     _freeze(bound, ['flux'], 'physics.init_physics()')
-    weno = (_get(spec, 'transport') or model.params.transport_scheme.name) == 'weno2'
-    gpu = []
-    if platform != 'cpu' and name == 'mpfa':
-        gpu.append(
-            "discretization.flux = MPFA(): engine_super_mp_cpu has no GPU version"
-        )
-    if platform != 'cpu' and weno:
-        gpu.append("discretization.transport = WENO2(): the GPU engine has only SPU")
-    _raise(model, f"platform={platform!r}", [], gpu)
     return name
 
 
@@ -281,7 +273,8 @@ def sync(model, at_init=False):
     eff = _validated(model, err)
     engine, mesh = model.physics.engine, model.reservoir.mesh
     unsup, fam, multi = check(model, eff), family(engine), len(mesh.stencil) > 0
-    if fam in FLOW and multi != (fam == 'mpfa_cpu'):  # reverse_and_sort_mpfa fills it
+    # reverse_and_sort_mpfa fills mesh.stencil
+    if fam in FLOW and multi != fam.startswith('mpfa'):
         unsup.append(
             f"{type(engine).__name__} cannot assemble the "
             f"{'multi' if multi else 'two'}-point connection list the "
@@ -422,11 +415,16 @@ def bind_contacts(model):
 #: engine families that implement each request; tests pin it to a golden copy
 SUPPORT = {
     'flux': FLOW,
-    'transport=weno2': ('tpfa_cpu', 'mpfa_cpu'),
+    'transport=weno2': FLOW,
     'terms.permporo': ('tpfa_cpu', 'tpfa_gpu'),
     'terms.phase_existence_tolerance': FLOW,
     'terms.fickian_energy_transport=True': ('tpfa_cpu', 'tpfa_gpu'),  # thermal only
-    'terms.fickian_energy_transport=False': ('tpfa_cpu', 'mpfa_cpu', 'elastic'),
+    'terms.fickian_energy_transport=False': (
+        'tpfa_cpu',
+        'mpfa_cpu',
+        'mpfa_gpu',
+        'elastic',
+    ),
     'terms.potential_energy_gravity': ('tpfa_cpu', 'tpfa_gpu'),  # thermal only
     'kinetics and sources (KIN_OP)': ('tpfa_cpu', 'tpfa_gpu'),
     'molecular diffusion': FLOW,

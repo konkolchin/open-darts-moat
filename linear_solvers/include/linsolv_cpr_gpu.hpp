@@ -215,7 +215,8 @@ namespace opendarts
       bool p_prec_t_initialized_ = false;
 
       opendarts::config::mat_float *D_ps_ss;   // [n_rows * (nvar - 1)] D_ps * inv(D_ss)
-      opendarts::config::index_t *block_p_jac_idx;     // per-connection Jacobian off-diagonal block index
+      opendarts::config::index_t *block_p_col_ptr;     // [n_rows + 1] range of column i in block_p_jac_idx
+      opendarts::config::index_t *block_p_jac_idx;     // value offsets of the off-diagonal blocks (j, i), by column i
       opendarts::config::index_t *inverse_fail_counter; // count of failed block inversions
 
       opendarts::config::mat_float *P_B, *P_X;     // device pressure-system RHS and solution

@@ -13,9 +13,10 @@ and computes the nonlinear WENO weights, residual, and complete Jacobian.
 
 The production targets are the Super CPU TPFA and MPFA engines on matrix cells. The
 spatial reconstruction must support hexahedra, tetrahedra, wedges/prisms, and
-pyramids, including mixed-topology meshes. WENO reconstruction for GPU,
-fracture transport, mechanics, wells, and adjoints is a later extension, but the
-static data contract should not prevent those ports.
+pyramids, including mixed-topology meshes. The GPU engines use the same data
+(Phase 8); WENO reconstruction for fracture transport, mechanics, wells, and
+adjoints is a later extension, but the static data contract should not prevent
+those ports.
 
 ## 1. Method boundary and naming
 
@@ -603,10 +604,25 @@ counts must remain unchanged solely from enabling WENO.
 
 ### Phase 8: later engine ports
 
-After CPU acceptance, extend the same static data contract to GPU,
-mechanics, fractures, and adjoints. Until implemented, these combinations must
-fail explicitly rather than claim WENO while silently using a different global
-scheme.
+The GPU engines `engine_super_gpu` (TPFA) and `engine_super_mp_gpu` (MPFA) read
+the same static data. They assemble with `N_VARS * N_VARS` threads per block
+row: thread (i, c, v) owns entry (c, v) of every block of row i, so the WENO2
+derivatives of a face, which reach the blocks of the target's dependencies in
+row i, are added without atomics to a matrix cleared before the assembly.
+`weno_reconstruction_gpu.cuh` ports `weno_reconstruct_scalar` with the same
+fallbacks and face bound; it recomputes the candidates in each pass (weights,
+face value, derivatives of one equation with respect to one variable) instead
+of keeping them in per-thread arrays. The TPFA forward kernels (assembly,
+velocities, dispersion) walk the physical connections of a row
+(`physical_row_offset`, `connection_jacobian_slot`), the adjoint kernel, which
+runs only with SPU, the CSR rows; the MPFA engine walks the stencils of its
+connections and evaluates the boundary states as operator blocks after the
+unknowns. The GPU CPR takes its column sums from the matrix columns, since the
+WENO2 and MPFA patterns need not be structurally symmetric.
+
+Mechanics, fractures, and adjoints remain to be ported. Until implemented, these
+combinations must fail explicitly rather than claim WENO while silently using a
+different global scheme.
 
 ## 13. Validation and acceptance
 

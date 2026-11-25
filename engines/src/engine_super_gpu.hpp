@@ -17,6 +17,9 @@
 #include "linsolv_iface.h"
 #endif
 #include "evaluator_iface.h"
+#include "gpu_assembly_tools.cuh"
+#include "weno_reconstruction.hpp"
+#include "weno_reconstruction_gpu.cuh"
 
 template <uint8_t NC, uint8_t NP, bool THERMAL>
 class engine_super_gpu : public engine_base_gpu
@@ -86,6 +89,10 @@ public:
     free_device_data(dg_dx_n_temp_values_d);
     free_device_data(dg_dT_general_values_d);
     free_device_data(conn_index_to_one_way_d);
+    free_device_data(conn_row_offset_d);
+    free_device_data(mesh_block_p_d);
+    free_device_data(conn_slot_d);
+    free_device_data(cfl_max_bits_d);
   }
 
   uint8_t get_n_vars() const override { return N_VARS; };
@@ -139,6 +146,19 @@ public:
   value_t *dg_dx_n_temp_values_d = nullptr; // [(n_conns+n_blocks)*N_VARS^2] block values of dg/dx^n
   value_t *dg_dT_general_values_d = nullptr; // [n_conns*N_VARS] scalar values of dg/dT
   index_t *conn_index_to_one_way_d = nullptr; // [n_conns] connection -> one-way (interface) index
+
+  // Physical connections of every row and the BCSR block of each connection's neighbour: copies of
+  // conn_mesh::physical_row_offset, block_p and connection_jacobian_slot, checked in init against the Jacobian
+  // structure, which may hold more columns than neighbours (WENO2 stencils).
+  index_t *conn_row_offset_d = nullptr;       // [n_blocks + 1]
+  index_t *mesh_block_p_d = nullptr;          // [n_conns]
+  index_t *conn_slot_d = nullptr;             // [n_conns]
+  unsigned long long *cfl_max_bits_d = nullptr; // CFL of the last assembly, as the bits of a non-negative double
+
+  // WENO2 data on the device, uploaded by init when the transport scheme is WENO2
+  weno_device_data weno;
+  uint64_t weno_geometry_fallback_count = 0;
+  uint64_t weno_bound_fallback_count = 0;
 };
 
 #include "engine_super_gpu.tpp"

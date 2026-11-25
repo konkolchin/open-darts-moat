@@ -256,6 +256,7 @@ FAMILY_ENGINE = {
     'tpfa_cpu': 'engine_super_cpu2_2_t',
     'tpfa_gpu': 'engine_super_gpu2_2_t',
     'mpfa_cpu': 'engine_super_mp_cpu2_2_t',
+    'mpfa_gpu': 'engine_super_mp_gpu2_2_t',
     'elastic': 'engine_super_elastic_cpu1_1_t',
     'pm': 'engine_pm_cpu',
     'other': 'engine_nc_nl_cpu',
@@ -292,21 +293,21 @@ REQUEST = {
         setattr(m.reservoir, 'contacts', [object()]),
     ),
 }
-#                                          tpfa_cpu tpfa_gpu mpfa_cpu elastic pm other
+#                                          tpfa_cpu tpfa_gpu mpfa_cpu mpfa_gpu elastic pm other
 GOLDEN = {
-    'flux': 'YYYNNN',
-    'transport=weno2': 'YNYNNN',
-    'terms.permporo': 'YYNNNN',
-    'terms.phase_existence_tolerance': 'YYYNNN',
-    'terms.fickian_energy_transport=True': 'YYNNNN',
-    'terms.fickian_energy_transport=False': 'YNYYNN',
-    'terms.potential_energy_gravity': 'YYNNNN',
-    'kinetics and sources (KIN_OP)': 'YYNNNN',
-    'molecular diffusion': 'YYYNNN',
-    'velocity reconstruction and dispersion': 'YYNNNN',
-    'DFM wells': 'YNNNNN',
-    'mechanics': 'NNNYYN',
-    'contact.solver': 'NNNNYN',
+    'flux': 'YYYYNNN',
+    'transport=weno2': 'YYYYNNN',
+    'terms.permporo': 'YYNNNNN',
+    'terms.phase_existence_tolerance': 'YYYYNNN',
+    'terms.fickian_energy_transport=True': 'YYNNNNN',
+    'terms.fickian_energy_transport=False': 'YNYYYNN',
+    'terms.potential_energy_gravity': 'YYNNNNN',
+    'kinetics and sources (KIN_OP)': 'YYNNNNN',
+    'molecular diffusion': 'YYYYNNN',
+    'velocity reconstruction and dispersion': 'YYNNNNN',
+    'DFM wells': 'YNNNNNN',
+    'mechanics': 'NNNNYYN',
+    'contact.solver': 'NNNNNYN',
 }
 
 
@@ -315,7 +316,9 @@ def test_support_table_is_pinned():
     assert {
         k: ''.join('Y' if f in v else 'N' for f in fams) for k, v in SUPPORT.items()
     } == GOLDEN
-    assert B.support_table().splitlines()[2] == '| `flux` | yes | yes | yes |  |  |'
+    assert (
+        B.support_table().splitlines()[2] == '| `flux` | yes | yes | yes | yes |  |  |'
+    )
 
 
 @pytest.mark.parametrize('fam', list(FAMILY_ENGINE))
@@ -355,11 +358,9 @@ def test_resolve_alias_conflict_unknown_and_platform():
     with pytest.raises(ValueError, match=r"init\(discr_type='mfpa'\) must be one of"):
         B.resolve(model(), 'mfpa', 'cpu')
     m = model()
-    m.params.transport_scheme = (
-        E.sim_params.weno2
-    )  # the legacy spelling, rejected before any GPU code
-    with pytest.raises(UnsupportedApproximationError, match='WENO2'):
-        B.resolve(m, None, 'gpu')
+    m.params.transport_scheme = E.sim_params.weno2  # the legacy spelling
+    assert B.resolve(m, None, 'gpu') == 'tpfa'  # the GPU engines have WENO2 and MPFA
+    assert B.resolve(model(), 'mpfa', 'gpu') == 'mpfa'
 
 
 def test_setup_fields_freeze_and_live_fields_follow():

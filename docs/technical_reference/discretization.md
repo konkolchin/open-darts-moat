@@ -74,21 +74,21 @@ The engine family decides what is implemented. A request the engine would ignore
 expensive setup, listing every problem at once; defaults pass on every engine.
 `darts.discretization.support_table()` prints the table:
 
-| request | tpfa_cpu | tpfa_gpu | mpfa_cpu | elastic | pm |
-| --- | --- | --- | --- | --- | --- |
-| `flux` | yes | yes | yes |  |  |
-| `transport=weno2` | yes |  | yes |  |  |
-| `terms.permporo` | yes | yes |  |  |  |
-| `terms.phase_existence_tolerance` | yes | yes | yes |  |  |
-| `terms.fickian_energy_transport=True` | yes | yes |  |  |  |
-| `terms.fickian_energy_transport=False` | yes |  | yes | yes |  |
-| `terms.potential_energy_gravity` | yes | yes |  |  |  |
-| `kinetics and sources (KIN_OP)` | yes | yes |  |  |  |
-| `molecular diffusion` | yes | yes | yes |  |  |
-| `velocity reconstruction and dispersion` | yes | yes |  |  |  |
-| `DFM wells` | yes |  |  |  |  |
-| `mechanics` |  |  |  | yes | yes |
-| `contact.solver` |  |  |  |  | yes |
+| request | tpfa_cpu | tpfa_gpu | mpfa_cpu | mpfa_gpu | elastic | pm |
+| --- | --- | --- | --- | --- | --- | --- |
+| `flux` | yes | yes | yes | yes |  |  |
+| `transport=weno2` | yes | yes | yes | yes |  |  |
+| `terms.permporo` | yes | yes |  |  |  |  |
+| `terms.phase_existence_tolerance` | yes | yes | yes | yes |  |  |
+| `terms.fickian_energy_transport=True` | yes | yes |  |  |  |  |
+| `terms.fickian_energy_transport=False` | yes |  | yes | yes | yes |  |
+| `terms.potential_energy_gravity` | yes | yes |  |  |  |  |
+| `kinetics and sources (KIN_OP)` | yes | yes |  |  |  |  |
+| `molecular diffusion` | yes | yes | yes | yes |  |  |
+| `velocity reconstruction and dispersion` | yes | yes |  |  |  |  |
+| `DFM wells` | yes |  |  |  |  |  |
+| `mechanics` |  |  |  |  | yes | yes |
+| `contact.solver` |  |  |  |  |  | yes |
 
 Besides the table, `init()` checks that the reservoir's connection list matches the flux
 family, `THMCModel` checks that the physics, the reservoir and the spec name the same

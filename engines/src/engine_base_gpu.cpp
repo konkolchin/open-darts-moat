@@ -161,6 +161,9 @@ engine_base_gpu::~engine_base_gpu()
 
 int engine_base_gpu::evaluate_operators_d()
 {
+  if (n_extra_op_blocks() > 0)
+    refresh_extra_op_states_d();
+
   if (get_n_history() > 0)
   {
     build_Xop();
@@ -196,6 +199,18 @@ int engine_base_gpu::evaluate_operators_d()
       return result;
   }
   return 0;
+}
+
+void engine_base_gpu::jacobian_snapshot(std::vector<index_t> &rows, std::vector<index_t> &cols,
+                                        std::vector<index_t> &diag, std::vector<value_t> &values)
+{
+  const index_t n_blocks = mesh->n_blocks;
+  const index_t *rows_h = jac_rows_ptr();
+  rows.assign(rows_h, rows_h + n_blocks + 1);
+  cols.assign(Jacobian->get_cols_ind(), Jacobian->get_cols_ind() + rows[n_blocks]);
+  diag.assign(Jacobian->get_diag_ind(), Jacobian->get_diag_ind() + n_blocks);
+  values.resize(static_cast<size_t>(rows[n_blocks]) * n_vars * n_vars);
+  copy_data_to_host(values.data(), jac_values_d(), static_cast<int>(values.size()));
 }
 
 void engine_base_gpu::sync_host_data_for_accepted_step()

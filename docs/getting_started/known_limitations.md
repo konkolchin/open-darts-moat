@@ -1,7 +1,10 @@
 # Known limitations
 
 * Platforms, configurations and parallelization
-  * MPFA discretizations of flow models and geomechanical models (MPFA-MPSA) are not supported on GPU runs.
+  * Geomechanical models (MPFA-MPSA) are not supported on GPU runs. MPFA flow models run on the GPU without adjoint
+    gradients, flux output and hysteresis, and without the requests that the support table of
+    `docs/technical_reference/discretization.md` lists for other engines only, e.g. permeability multipliers, kinetics,
+    velocity reconstruction and DFM wells.
   * The SuperLU direct linear solver is not parallelized ([issue 40](https://gitlab.com/open-darts/open-darts/-/issues/40)).
   * GPU builds are supported only on Linux (on Windows, they can run under WSL).
   * macOS is not supported.

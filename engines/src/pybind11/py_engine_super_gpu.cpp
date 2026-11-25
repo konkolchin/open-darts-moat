@@ -6,6 +6,7 @@
 namespace py = pybind11;
 #include "engine_super_gpu.hpp"
 #include "conn_mesh.h"
+#include "py_engine_gpu_tools.h"
 
 template <uint8_t NC, uint8_t NP, bool THERMAL>
 struct engine_super_gpu_exposer
@@ -24,20 +25,14 @@ struct engine_super_gpu_exposer
       long_name = "Non-isothermal ";
     }
     long_name += "GPU simulator engine for " + std::to_string(NC) + " components and " + std::to_string(NP) + " phases with diffusion and kinetic reaction";
-    py::class_<engine_super_gpu<NC, NP, THERMAL>, engine_base>(m, short_name.c_str(), long_name.c_str())
+    def_gpu_state_accessors(py::class_<engine_super_gpu<NC, NP, THERMAL>, engine_base>(m, short_name.c_str(), long_name.c_str()))
       .def(py::init<>())
+      .def_readonly("weno_geometry_fallback_count", &engine_super_gpu<NC, NP, THERMAL>::weno_geometry_fallback_count)
+      .def_readonly("weno_bound_fallback_count", &engine_super_gpu<NC, NP, THERMAL>::weno_bound_fallback_count)
+      .def("jacobian_snapshot", [](engine_super_gpu<NC, NP, THERMAL> &self) { return gpu_jacobian_snapshot(self); },
+           "Copies of the Jacobian structure (rows, cols, diag) and of its assembled device values, for tests")
+      .def("upload_X", &engine_super_gpu<NC, NP, THERMAL>::upload_X, "Copy the host unknowns X to the device")
       .def("init", (int (engine_super_gpu<NC, NP, THERMAL>::*)(conn_mesh*, std::vector<ms_well*> &, std::vector<operator_set_gradient_evaluator_iface*> &, operator_set_gradient_evaluator_iface*, sim_params*, timer_node*)) & engine_super_gpu<NC, NP, THERMAL>::init, "Initialize simulator by mesh, tables and wells", py::keep_alive<1, 6>()) \
-      .def("get_X_d", [](const engine_super_gpu<NC, NP, THERMAL>& self) -> py::capsule {
-            return py::capsule(self.X_d, "double_ptr");
-          }) \
-      // previous-timestep state: push host edits of engine.Xn with copy_data_to_device(engine.Xn, engine.get_Xn_d())
-      .def("get_Xn_d", [](const engine_super_gpu<NC, NP, THERMAL>& self) -> py::object {
-            if (!self.Xn_d) return py::none();
-            return py::capsule(&(self.Xn_d), "double_ptr_ptr");
-          }) \
-      .def("get_RHS_d", [](const engine_super_gpu<NC, NP, THERMAL>& self) -> py::capsule {
-            return py::capsule(self.RHS_d, "double_ptr");
-          }) \
       .def("get_molar_weights_d", [](const engine_super_gpu<NC, NP, THERMAL>& self) -> py::capsule {
             return py::capsule(&(self.molar_weights_d), "double_ptr_ptr");
           }) \
@@ -56,13 +51,7 @@ struct engine_super_gpu_exposer
       .def("get_dispersivity_d", [](const engine_super_gpu<NC, NP, THERMAL>& self) -> py::capsule {
             return py::capsule(&(self.dispersivity_d), "double_ptr_ptr");
           }) \
-      // Device copies of mesh.tran / mesh.tranD, made by init() and read at every assembly: after editing mesh.tran on
-      // the host (e.g. shutting perforations), push it with copy_data_to_device(mesh.tran, engine.get_mesh_tran_d()).
-      // None before init(), which copies the host arrays itself.
-      .def("get_mesh_tran_d", [](const engine_super_gpu<NC, NP, THERMAL>& self) -> py::object {
-            if (!self.mesh_tran_d) return py::none();
-            return py::capsule(&(self.mesh_tran_d), "double_ptr_ptr");
-          }) \
+      // device copy of mesh.tranD, as get_mesh_tran_d
       .def("get_mesh_tranD_d", [](const engine_super_gpu<NC, NP, THERMAL>& self) -> py::object {
             if (!self.mesh_tranD_d) return py::none();
             return py::capsule(&(self.mesh_tranD_d), "double_ptr_ptr");

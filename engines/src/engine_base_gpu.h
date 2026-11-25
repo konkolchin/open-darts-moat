@@ -1,6 +1,8 @@
 #ifndef ENGINE_BASE_GPU_H
 #define ENGINE_BASE_GPU_H
 
+#include <cstdint>
+#include <limits>
 #include <vector>
 #include <stdexcept>
 #include <unordered_map>
@@ -191,6 +193,21 @@ public:
   int init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_list_, std::vector<operator_set_gradient_evaluator_iface *> &acc_flux_op_set_list_,
                 operator_set_gradient_evaluator_iface* thermal_var_etor_, sim_params *params, timer_node *timer_);
   int evaluate_operators_d();
+
+  /// Capacity of the Jacobian in blocks; the multi-point engine sizes it from its stencils.
+  virtual index_t jacobian_capacity() const { return mesh->jacobian_nnz(); }
+  /// Blocks after the n_blocks unknowns whose operators are evaluated too (the boundary states of the
+  /// multi-point engine); their states occupy the tail of X_d.
+  virtual index_t n_extra_op_blocks() const { return 0; }
+  /// Writes the states of the extra operator blocks into the tail of X_d.
+  virtual void refresh_extra_op_states_d() {}
+
+  /// For tests and diagnostics: copies of the Jacobian structure and of the assembled device values
+  /// (well rows included).
+  void jacobian_snapshot(std::vector<index_t> &rows, std::vector<index_t> &cols, std::vector<index_t> &diag,
+                         std::vector<value_t> &values);
+  /// For tests: copies the host unknowns X to the device, which the assembly reads.
+  void upload_X() { copy_data_to_device(X, X_d); }
 
   // newton loop
   virtual int assemble_jacobian_array(value_t dt, std::vector<value_t> &X, csr_matrix_base *jacobian, std::vector<value_t> &RHS) override = 0;
@@ -405,12 +422,17 @@ int engine_base_gpu::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_li
   // for GPU engines we need only structure - rows_ptr and cols_ind
   // they are filled on CPU and later copied to GPU
 
+  // the assembly kernels, the well-head copies and the GPU CPR address the Jacobian values with int offsets
+  if (static_cast<int64_t>(jacobian_capacity()) * N_VARS * N_VARS > std::numeric_limits<index_t>::max())
+    throw std::runtime_error("the Jacobian has " + std::to_string(jacobian_capacity()) + " blocks of " +
+                             std::to_string(N_VARS * N_VARS) + " values, more than the int offsets of the GPU engines address");
+
   // may need full init to be able to dump csr matrix from device
 #ifdef OPENDARTS_LINEAR_SOLVERS
-  (static_cast<block_csr_matrix *>(Jacobian))->init(mesh_->n_blocks, mesh_->n_blocks, N_VARS, mesh_->n_conns + mesh_->n_blocks);
+  (static_cast<block_csr_matrix *>(Jacobian))->init(mesh_->n_blocks, mesh_->n_blocks, N_VARS, jacobian_capacity());
   Jacobian->type = MATRIX_TYPE_CSR_FIXED_STRUCTURE;  // init() resets type
 #else
-  (static_cast<csr_matrix<N_VARS> *>(Jacobian))->init(mesh_->n_blocks, mesh_->n_blocks, N_VARS, mesh_->n_conns + mesh_->n_blocks);
+  (static_cast<csr_matrix<N_VARS> *>(Jacobian))->init(mesh_->n_blocks, mesh_->n_blocks, N_VARS, jacobian_capacity());
 #endif
 #ifdef OPENDARTS_LINEAR_SOLVERS
   // Device block SpMV of the Jacobian (sim_params::spmv_kernel), a
@@ -439,7 +461,7 @@ int engine_base_gpu::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_li
   // (values_d, rows_ptr_d, cols_ind_d, diag_ind_d). The open-source
   // block_csr_matrix path allocates these lazily on first access via
   // dual_array::ensure_device_allocated().
-  (static_cast<csr_matrix<N_VARS> *>(Jacobian))->init_device(mesh_->n_blocks, mesh_->n_conns + mesh_->n_blocks);
+  (static_cast<csr_matrix<N_VARS> *>(Jacobian))->init_device(mesh_->n_blocks, jacobian_capacity());
 #endif
   // create linear solver
   // if default CPU solver is used, silently change to default GPU solver
@@ -907,8 +929,9 @@ int engine_base_gpu::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_li
   old_z_fl.resize(nc - n_solid);
 	new_z_fl.resize(nc - n_solid);
 
-  op_vals_arr.resize(n_ops * mesh->n_blocks);
-  op_ders_arr.resize(n_ops * n_vars * mesh->n_blocks);
+  const index_t n_op_blocks = mesh->n_blocks + n_extra_op_blocks();
+  op_vals_arr.resize(n_ops * n_op_blocks);
+  op_ders_arr.resize(n_ops * n_vars * n_op_blocks);
 
   ensure_history_buffers(mesh->n_blocks + mesh->n_bounds, n_ops);
 
@@ -917,7 +940,13 @@ int engine_base_gpu::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_li
 
   // *** allocate device data ***
 
-  allocate_device_data(X, &X_d);
+  if (n_op_blocks > mesh->n_blocks)
+  {
+    allocate_device_data(&X_d, n_vars * n_op_blocks);
+    cudaMemset(X_d, 0, sizeof(value_t) * n_vars * n_op_blocks);
+  }
+  else
+    allocate_device_data(X, &X_d);
   allocate_device_data(Xn, &Xn_d);
   allocate_device_data(Xn, &dX_d);
   allocate_device_data(RHS, &RHS_d);
@@ -971,7 +1000,7 @@ int engine_base_gpu::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_li
   pin_host_buffer(dX);
   pin_host_buffer(RHS);
   pin_host_buffer(op_vals_arr);
-  allocate_device_data(&op_ders_arr_d, n_ops * n_vars * mesh->n_blocks);
+  allocate_device_data(&op_ders_arr_d, n_ops * n_vars * n_op_blocks);
   if (get_n_history() > 0)
   {
     allocate_device_data(Xop, &Xop_d);
@@ -1053,6 +1082,10 @@ int engine_base_gpu::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_li
   for (auto op_region : mesh->op_num)
   {
     block_idxs[op_region].emplace_back(idx++);
+  }
+  for (index_t i = mesh->n_blocks; i < n_op_blocks; i++)
+  {
+    block_idxs[mesh->op_num[0]].emplace_back(idx++);
   }
 
   op_vals_arr_n = op_vals_arr;

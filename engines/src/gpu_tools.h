@@ -4,6 +4,7 @@
 #include <vector>
 #include <string>
 #include <iomanip>
+#include <iostream>
 #include <thrust/device_vector.h>
 
 #include "globals.h"
