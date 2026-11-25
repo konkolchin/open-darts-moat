@@ -190,6 +190,7 @@ def write_well(reservoir, geometry: WellGeometry):
     geometry.connections = c = {k: v[o] for k, v in c.items()}  # row j: record j
     w, kind = ms_well(), ms_well.MS_Type
     w.name, w.ms_type = name, kind.EPM if epm else kind.DFM
+    w.mixture_head = True  # one head for all phases on its links to cells, from the cell's mixture density
     rows = zip(i_w[o], c["local"], c["cf"], 2 * c["wid"], strict=True)
     w.perforations = [(int(a), int(b), float(x), float(y)) for a, b, x, y in rows]
     if epm:

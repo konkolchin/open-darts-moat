@@ -353,6 +353,7 @@ assemble_dispersion(const unsigned int n_res_blocks, value_t *X, value_t *RHS, v
  * @param[in] RV Rock volume array.
  * @param[in] grav_coef Array of gravity coefficients.
  * @param[in] kin_fac Kinetic factor array.
+ * @param[in] mix_head conn_mesh::mixture_head_block on the device, nullptr if it is empty.
  */
 /**
  * @brief Sets flags[0] (flags[1]) when any reservoir block has a non-zero gradient (chi) operator or chi derivative
@@ -413,7 +414,7 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
                                value_t *op_vals_arr, value_t *op_vals_arr_n, value_t *op_ders_arr,
                                value_t *tran, value_t *tranD, value_t *hcap, value_t *rock_cond, value_t *poro,
                                value_t *PV, value_t *RV, value_t *grav_coef, value_t *kin_fac, value_t *cell_spe,
-                               const int *grad_active)
+                               const int *grad_active, const index_t *mix_head)
 {
   // Each matrix block row is processed by N_VARS * N_VARS threads
   // Memory access is coalesced for most data, while communications minimized
@@ -527,6 +528,18 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
 
     p_diff = X[j * N_VARS + P_VAR] - X[i * N_VARS + P_VAR];
 
+    // a link of a cell and a block of a well with mixture_head (mix_head: nullptr without such wells) takes the
+    // cell's mixture density for all phases (engine_super_cpu.tpp)
+    const index_t r = i < n_res_blocks ? i : j;
+    const bool well_cell = mix_head && (i < n_res_blocks) != (j < n_res_blocks) && mix_head[i + j - r];
+    value_t mix_density = 0, mix_density_der = 0;
+    for (uint8_t q = 0; well_cell && q < NP; q++)
+    {
+      mix_density += op_vals_arr[r * N_OPS + SAT_OP + q] * op_vals_arr[r * N_OPS + GRAV_OP + q];
+      mix_density_der += op_ders_arr[(r * N_OPS + SAT_OP + q) * N_VARS + v] * op_vals_arr[r * N_OPS + GRAV_OP + q] +
+                         op_vals_arr[r * N_OPS + SAT_OP + q] * op_ders_arr[(r * N_OPS + GRAV_OP + q) * N_VARS + v];
+    }
+
     // [2] fill offdiagonal part + contribute to diagonal, only fluid part is considered in energy equation
     for (uint8_t p = 0; p < NP; p++)
     { // loop over number of phases for convective operator
@@ -552,7 +565,7 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
       }
 
       // calculate gravity term for phase p
-      value_t avg_density = (op_vals_arr[i * N_OPS + GRAV_OP + p] + op_vals_arr[j * N_OPS + GRAV_OP + p]) / 2;
+      value_t avg_density = well_cell ? mix_density : (op_vals_arr[i * N_OPS + GRAV_OP + p] + op_vals_arr[j * N_OPS + GRAV_OP + p]) / 2;
 
       // p = 1 means oil phase, it's reference phase. pw=po-pcow, pg=po-(-pcog).
       value_t phase_p_diff = p_diff + avg_density * grav_coef[conn_idx] - op_vals_arr[j * N_OPS + PC_OP + p] + op_vals_arr[i * N_OPS + PC_OP + p];
@@ -563,6 +576,11 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
 
       grav_pc_der_i = (op_ders_arr[(i * N_OPS + GRAV_OP + p) * N_VARS + v]) * grav_coef[conn_idx] / 2 + op_ders_arr[(i * N_OPS + PC_OP + p) * N_VARS + v];
       grav_pc_der_j = (op_ders_arr[(j * N_OPS + GRAV_OP + p) * N_VARS + v]) * grav_coef[conn_idx] / 2 - op_ders_arr[(j * N_OPS + PC_OP + p) * N_VARS + v];
+      if (well_cell) // the head depends on the cell's variables only
+      {
+        grav_pc_der_i = (r == i ? mix_density_der * grav_coef[conn_idx] : 0) + op_ders_arr[(i * N_OPS + PC_OP + p) * N_VARS + v];
+        grav_pc_der_j = (r == j ? mix_density_der * grav_coef[conn_idx] : 0) - op_ders_arr[(j * N_OPS + PC_OP + p) * N_VARS + v];
+      }
 
       if (phase_p_diff < 0)
       {
@@ -801,7 +819,7 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
  */
 template <uint8_t NC, uint8_t NP, uint8_t NE, uint8_t N_VARS, uint8_t P_VAR, uint8_t N_OPS,
           uint8_t ACC_OP, uint8_t FLUX_OP, uint8_t DENS_OP, uint8_t UPSAT_OP, uint8_t GRAD_OP, uint8_t KIN_OP,
-          uint8_t GRAV_OP, uint8_t PC_OP, uint8_t MULT_OP, uint8_t LAMBDA_OP, uint8_t TEMP_OP, bool THERMAL>
+          uint8_t GRAV_OP, uint8_t PC_OP, uint8_t MULT_OP, uint8_t LAMBDA_OP, uint8_t SAT_OP, uint8_t TEMP_OP, bool THERMAL>
 __global__ void
 adjoint_gradient_assembly_kernel(const unsigned int n_blocks, const unsigned int n_res_blocks,
                                  const bool enable_permporo, value_t phase_existence_tolerance, value_t dt,
@@ -810,7 +828,7 @@ adjoint_gradient_assembly_kernel(const unsigned int n_blocks, const unsigned int
                                  value_t *op_vals_arr, value_t *op_ders_arr,
                                  value_t *tran, value_t *tranD, value_t *poro, value_t *rock_cond,
                                  value_t *PV, value_t *RV, value_t *grav_coef, value_t *kin_fac,
-                                 value_t *Jac_n, value_t *value_dg_dT)
+                                 const index_t *mix_head, value_t *Jac_n, value_t *value_dg_dT)
 {
   const int N_VARS_SQ = N_VARS * N_VARS;
   const index_t i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -858,6 +876,13 @@ adjoint_gradient_assembly_kernel(const unsigned int n_blocks, const unsigned int
 
     value_t p_diff = X[j * N_VARS + P_VAR] - X[i * N_VARS + P_VAR];
 
+    // a link of a cell and a block of a well with mixture_head takes the cell's mixture density for all phases
+    const index_t r = i < n_res_blocks ? i : j;
+    const bool well_cell = mix_head && (i < n_res_blocks) != (j < n_res_blocks) && mix_head[i + j - r];
+    value_t mix_density = 0;
+    for (uint8_t q = 0; well_cell && q < NP; q++)
+      mix_density += op_vals_arr[r * N_OPS + SAT_OP + q] * op_vals_arr[r * N_OPS + GRAV_OP + q];
+
     // [2] convective dg/dT (upwinding on phase_p_diff sign; p outer, c inner)
     for (uint8_t p = 0; p < NP; p++)
     {
@@ -870,7 +895,7 @@ adjoint_gradient_assembly_kernel(const unsigned int n_blocks, const unsigned int
         trans_mult = (mult_i + mult_j == 0) ? 0 : 2 * mult_i * mult_j / (mult_i + mult_j);
       }
 
-      value_t avg_density = (op_vals_arr[i * N_OPS + GRAV_OP + p] + op_vals_arr[j * N_OPS + GRAV_OP + p]) / 2;
+      value_t avg_density = well_cell ? mix_density : (op_vals_arr[i * N_OPS + GRAV_OP + p] + op_vals_arr[j * N_OPS + GRAV_OP + p]) / 2;
       value_t phase_p_diff = p_diff + avg_density * grav_coef[conn_idx] - op_vals_arr[j * N_OPS + PC_OP + p] + op_vals_arr[i * N_OPS + PC_OP + p];
 
       if (phase_p_diff < 0)
@@ -969,6 +994,13 @@ int engine_super_gpu<NC, NP, THERMAL>::init(conn_mesh *mesh_, std::vector<ms_wel
   copy_data_to_device(mesh->kin_factor, mesh_kin_factor_d);
   copy_data_to_device(mesh->grav_coef, mesh_grav_coef_d);
   copy_data_to_device(mesh->cell_spe, mesh_cell_spe_d);
+  free_device_data(mesh_mixture_head_d);  // no stale mask after a re-init without such wells
+  mesh_mixture_head_d = nullptr;
+  if (!mesh->mixture_head_block.empty())
+  {
+    allocate_device_data(mesh->mixture_head_block, &mesh_mixture_head_d);
+    copy_data_to_device(mesh->mixture_head_block, mesh_mixture_head_d);
+  }
 
   // Device-side adjoint assembly buffers + the connection->one-way index map
   // (the only extra structure the adjoint kernel needs beyond the forward
@@ -1005,7 +1037,7 @@ int engine_super_gpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                                                      op_vals_arr_d, op_vals_arr_n_d, op_ders_arr_d,
                                                      mesh_tran_d, mesh_tranD_d, mesh_hcap_d, mesh_rcond_d, mesh_poro_d,
                                                      PV_d, RV_d, mesh_grav_coef_d, mesh_kin_factor_d, mesh_cell_spe_d,
-                                                     grad_active_d);
+                                                     grad_active_d, mesh_mixture_head_d);
 
   if (!mesh->velocity_appr.empty()) // reconstruction of phase velocities
   {
@@ -1105,14 +1137,14 @@ int engine_super_gpu<NC, NP, THERMAL>::adjoint_gradient_assembly(value_t dt, std
   cudaMemset(dg_dT_general_values_d, 0, n_cns * N_VARS * sizeof(value_t));
 
   adjoint_gradient_assembly_kernel<NC, NP, NE, N_VARS, P_VAR, N_OPS, ACC_OP, FLUX_OP, DENS_OP, UPSAT_OP, GRAD_OP,
-                                   KIN_OP, GRAV_OP, PC_OP, MULT_OP, LAMBDA_OP, TEMP_OP, THERMAL>
+                                   KIN_OP, GRAV_OP, PC_OP, MULT_OP, LAMBDA_OP, SAT_OP, TEMP_OP, THERMAL>
       KERNEL_1D(n_blk, 1, 64)(n_blk, mesh->n_res_blocks, params->enable_permporo,
                               params->phase_existence_tolerance, dt,
                               X_d, jac_rows_ptr_d(), jac_cols_ind_d(), jac_diag_ind_d(),
                               conn_index_to_one_way_d,
                               op_vals_arr_d, op_ders_arr_d,
                               mesh_tran_d, mesh_tranD_d, mesh_poro_d, mesh_rcond_d,
-                              PV_d, RV_d, mesh_grav_coef_d, mesh_kin_factor_d,
+                              PV_d, RV_d, mesh_grav_coef_d, mesh_kin_factor_d, mesh_mixture_head_d,
                               dg_dx_n_temp_values_d, dg_dT_general_values_d);
   timer->node["adjoint jacobian assembly"].stop_gpu();
 

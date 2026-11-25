@@ -46,6 +46,8 @@ void pybind_ms_well(py::module& m)
         .def_readwrite("num_segments", &ms_well::num_segments)
         .def_readwrite("segment_outlets", &ms_well::segment_outlets)
         .def_readwrite("check_perforation_depth", &ms_well::check_perforation_depth)
+        .def_readwrite("mixture_head", &ms_well::mixture_head,
+                       "Links of the well's blocks to cells take one head for all phases, from the cell's mixture density")
 
         .def_readonly("well_head_idx", &ms_well::well_head_idx)
         .def_readonly("well_body_idx", &ms_well::well_body_idx)

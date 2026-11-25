@@ -851,14 +851,15 @@ class Output:
         :param sol_filepath: Path of the HDF5 file to create.
         :param cell_ids: Cell/block indices to include in the dynamic output.
         :param description: Text description stored as the file attribute ``description``.
-        :param add_static_data: If True, also write ``/static/block_m``, ``/static/block_p`` and
-            ``/static/grav_coef``. Default is False.
+        :param add_static_data: If True, also write ``/static/block_m``, ``/static/block_p``,
+            ``/static/grav_coef`` and ``/static/mixture_head_block``. Default is False.
 
         .. rubric:: HDF5 layout
         **/static** (optional)
 
             - ``cell_centers``: ``(n_blocks, dim)`` float. Written only when ``cell_ids`` covers all reservoir blocks.
-            - ``block_m``, ``block_p``, ``grav_coef``: arrays. Written when ``add_static_data=True``.
+            - ``block_m``, ``block_p``, ``grav_coef``, ``mixture_head_block`` (``conn_mesh``'s): arrays.
+              Written when ``add_static_data=True``.
 
         **/dynamic**
 
@@ -899,6 +900,8 @@ class Output:
                 static_group.create_dataset("block_m", data=block_m)
                 static_group.create_dataset("block_p", data=block_p)
                 static_group.create_dataset("grav_coef", data=grav_coef)
+                mix_head = np.asarray(self.reservoir.mesh.mixture_head_block)
+                static_group.create_dataset("mixture_head_block", data=mix_head)
 
             # add dynamic data group
             dynamic_group = f.create_group("dynamic")
@@ -2667,7 +2670,22 @@ class Output:
         grav_coef = h5_well_data["static"]["grav_coef"]
         grav_coef = np.asarray(grav_coef)[conn_idxs][None, :, None]
 
-        phase_p_diff = dp[:, :, None] + 0.5 * (grav_m + grav_p) * grav_coef
+        # as in the run, a link of a cell and a block of a well with mixture_head (the engine's
+        # mask, saved with the well data; none in older files) takes one head for all phases,
+        # from the cell's mixture density
+        mix_head = h5_well_data["static"].get("mixture_head_block", [])
+        mix_head = np.asarray(mix_head, dtype=bool)
+        bm, bp = np.asarray(block_m)[conn_idxs], np.asarray(block_p)[conn_idxs]
+        cell_m = bm < self.reservoir.mesh.n_res_blocks
+        well_cell = cell_m != (bp < self.reservoir.mesh.n_res_blocks)
+        well_cell &= mix_head[np.where(cell_m, bp, bm)] if mix_head.size else False
+        sat = reservoir_operator.SAT_OP
+        s_m = reservoir_ops_m[:, sat : sat + pc.nph].reshape(grav_m.shape)
+        s_p = reservoir_ops_p[:, sat : sat + pc.nph].reshape(grav_p.shape)
+        cell = np.where(cell_m[None, :, None], s_m * grav_m, s_p * grav_p)
+        mix = cell.sum(axis=2, keepdims=True)  # sum_q S_q rho_q of the cell
+        density = np.where(well_cell[None, :, None], mix, 0.5 * (grav_m + grav_p))
+        phase_p_diff = dp[:, :, None] + density * grav_coef
         upwind_m = phase_p_diff.reshape(batch_size, pc.nph) < 0
 
         if rate_type in [

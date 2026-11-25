@@ -133,6 +133,11 @@ public:
     // DFM wells: require each perforated segment within 1 mm of its cell depth. Trajectory wells place segment nodes
     // on the well path and carry the head across the perforation link instead, so they set it to false.
     bool check_perforation_depth = true;
+    // The links of the well's blocks to cells take one head for all phases, from the cell's mixture density
+    // sum_q S_q rho_q (ECLIPSE's head between a connection and its block), instead of the mean of the two blocks'
+    // densities per phase; trajectory wells set it, whose blocks lie off their cells' depths. conn_mesh::add_wells
+    // copies it into conn_mesh::mixture_head_block.
+    bool mixture_head = false;
 
     // -1 until conn_mesh (add_wells, add_wells_mpfa) places the well, so that one not in the mesh is told apart
     index_t well_head_idx = -1;   // index of the wellhead segment, where well controls apply

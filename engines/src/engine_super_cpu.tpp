@@ -98,6 +98,7 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
     index_t n_res_blocks = mesh->n_res_blocks;
     index_t n_conns = mesh->n_conns;
     const std::vector<value_t>& tran = mesh->tran;
+    const std::vector<index_t>& mix_head = mesh->mixture_head_block;
     const std::vector<value_t>& tranD = mesh->tranD;
     const std::vector<value_t>& hcap = mesh->heat_capacity;
     const std::vector<value_t>& kin_fac = mesh->kin_factor; // default value of 1
@@ -351,6 +352,21 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
             if (j >= n_res_blocks)
                 connected_with_well = 1;
 
+            // a link of a cell r and a block of a well with mixture_head takes one head for all phases, from the
+            // cell's mixture density sum_q S_q rho_q (ECLIPSE's head between a connection and its block): without
+            // capillary pressure, all phases then flow one way through it
+            const index_t r = i < n_res_blocks ? i : j;
+            const bool well_cell = !DFM_conn && (i < n_res_blocks) != (j < n_res_blocks) && !mix_head.empty() && mix_head[i + j - r];
+            value_t mix_density = 0, mix_density_der[N_VARS] = {};
+            if (well_cell)
+                for (uint8_t q = 0; q < NP; q++)
+                {
+                    mix_density += op_vals_arr[r * N_OPS + SAT_OP + q] * op_vals_arr[r * N_OPS + GRAV_OP + q];
+                    for (uint8_t v = 0; v < N_VARS; v++)
+                        mix_density_der[v] += op_ders_arr[(r * N_OPS + SAT_OP + q) * N_VARS + v] * op_vals_arr[r * N_OPS + GRAV_OP + q] +
+                                              op_vals_arr[r * N_OPS + SAT_OP + q] * op_ders_arr[(r * N_OPS + GRAV_OP + q) * N_VARS + v];
+                }
+
             // [2] fill offdiagonal part + contribute to diagonal, only fluid part is considered in energy equation
             for (uint8_t p = 0; p < NP; p++)
             { // loop over number of phases for convective operator
@@ -361,7 +377,7 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                 if (!DFM_conn)
                 {
                     // calculate gravity term for phase p
-                    value_t avg_density = (op_vals_arr[i * N_OPS + GRAV_OP + p] + op_vals_arr[j * N_OPS + GRAV_OP + p]) / 2;
+                    value_t avg_density = well_cell ? mix_density : (op_vals_arr[i * N_OPS + GRAV_OP + p] + op_vals_arr[j * N_OPS + GRAV_OP + p]) / 2;
 
                     // p = 1 means oil phase, it's reference phase. pw=po-pcow, pg=po-(-pcog).
                     phase_p_diff = p_diff + avg_density * grav_coef[conn_idx] - op_vals_arr[j * N_OPS + PC_OP + p] + op_vals_arr[i * N_OPS + PC_OP + p];
@@ -371,6 +387,11 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                     {
                         grav_pc_der_i[v] = (op_ders_arr[(i * N_OPS + GRAV_OP + p) * N_VARS + v]) * grav_coef[conn_idx] / 2 + op_ders_arr[(i * N_OPS + PC_OP + p) * N_VARS + v];
                         grav_pc_der_j[v] = (op_ders_arr[(j * N_OPS + GRAV_OP + p) * N_VARS + v]) * grav_coef[conn_idx] / 2 - op_ders_arr[(j * N_OPS + PC_OP + p) * N_VARS + v];
+                        if (well_cell) // the head depends on the cell's variables only
+                        {
+                            grav_pc_der_i[v] = (r == i ? mix_density_der[v] * grav_coef[conn_idx] : 0) + op_ders_arr[(i * N_OPS + PC_OP + p) * N_VARS + v];
+                            grav_pc_der_j[v] = (r == j ? mix_density_der[v] * grav_coef[conn_idx] : 0) - op_ders_arr[(j * N_OPS + PC_OP + p) * N_VARS + v];
+                        }
                     }
                 }
                 else if (DFM_conn)

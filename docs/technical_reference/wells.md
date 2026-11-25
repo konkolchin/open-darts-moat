@@ -274,6 +274,12 @@ def set_wells(self):
   cells' depths; DFM nodes always lie on the path. U meshes: z is the TVD if all node z ≥ 0, −TVD if all z ≤ 0. M
   meshes: the gravity vector gives the direction of z; with gravity off, call `mesh_view(reservoir, z_down=...)`
   before building.
+- A record's link of a well block and its cell carries one hydrostatic head for all phases, ρ·g·Δz over the
+  node-cell offset Δz with the cell's mixture density ρ = Σ S_q·ρ_q (ECLIPSE's head between a connection and its
+  grid block), so without capillary pressure all phases flow one way through it (`ms_well.mixture_head`, which
+  `darts.wells` sets). Darcy links between cells and between an EPM well's blocks, and the records of wells of
+  `add_well()` and `add_perforation()`, take the mean of the two blocks' densities per phase, a head per phase;
+  the links between a DFM pipe's blocks take the pipe's phase velocities.
 
 (well-connection-factors)=
 
@@ -616,9 +622,12 @@ res = TrajectoryRadialReservoir(timer, traj.position(faces), dr, poro, permr, pe
 
 ### Known limitations
 
-- Absent-phase head: a well link takes the mean of the two blocks' phase densities, so a phase absent on one side
-  gets half its head over a node-cell offset Δz, a bias of ρ·g·Δz/2 (0.25 bar for water at 5 m). `node_depth='cell'`
-  removes the offset of EPM nodes; DFM nodes stay on the path.
+- The mixture density of a record's head is the product of the interpolated saturations and densities. In an OBL
+  hypercube where a phase appears, whose density is 0 at the vertices without it, it is lower than the mixture
+  density, by up to a half in a hypercube between two single-phase states.
+- The phases of an EPM well segregate along its chain links, a head per phase between nodes: a stopped multiphase
+  well whose nodes lie on a sloping path can need more Newton iterations than with `node_depth='cell'`, whose nodes
+  are level within a layer.
 - Well links conduct heat through the rock of the cell only; fluid conduction acts between reservoir cells.
 - The engine limits E1-E6 of the support table.
 - No BHP datum above the grid for EPM wells: use a datum inside the grid or a DFM well, or post-process the BHP.

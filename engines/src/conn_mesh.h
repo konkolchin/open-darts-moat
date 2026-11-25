@@ -219,6 +219,9 @@ public:
   std::vector<value_t> tranD;
   /// [n_conns] array that shows if it is a DFM connection or not
   std::vector<bool> is_dfm_conn;
+  /// [n_blocks] 1 on the blocks of wells with ms_well::mixture_head, whose links to cells take the cell's mixture
+  /// density for all phases; empty without such wells
+  std::vector<index_t> mixture_head_block;
   /// [n_conns] array of heat conduction transissibility values for given connection (transmis value)
   std::vector<value_t> tran_heat_cond;
   /// [n_conns] array of transmissibilities that describe the forces due to thermal dilation

@@ -1,6 +1,6 @@
 """
 Physics and consistency tests of trajectory wells in the engines: the hydrostatic equilibrium of oblique EPM and DFM
-wells, the perforation head of an absent phase, rate control with a datum, the conduction of a heat-only record, the
+wells, the perforation head (one for all phases), rate control with a datum, the conduction of a heat-only record, the
 mass balance of a DFM well with lumped needles on a dipping corner-point grid, a fracture record, an EPM well on an
 MPFA mesh, a completion shut and reopened in time, and the steady productivity index of wells across grid
 orientations and cell shapes. Fluxes are those the engine assembles (enable_flux_output); expected values come from
@@ -250,11 +250,11 @@ class StaticPipe(PipeWater):
 @pytest.mark.parametrize("kind", ["epm", "dfm"])
 def test_static_oblique_well(kind, tmp_path):
     """Oblique EPM 'cells' and DFM wells in boxes of water, their nodes up to dz/2 off the cell centres, shut in
-    (set_connection_factors(scale=0)) while the cells reach the engine's discrete hydrostatic equilibrium (the mean
-    phase density on each link), then reopened with BHP = the pressure by that rule at the control node (EPM: the
-    root, whose depth the wellhead takes; DFM: segment 0), from the cell holding it. In each of 20 one-day steps,
-    each record's flux is below 1e-5 (EPM) or 1e-4 (DFM, semi-explicit pipe velocities) of its flux at a 1 bar
-    drawdown, and each flux between the well's blocks below that fraction of the well's."""
+    (set_connection_factors(scale=0)) while the cells reach the engine's discrete hydrostatic equilibrium, then
+    reopened with BHP = the pressure at the control node (EPM: the root, whose depth the wellhead takes; DFM:
+    segment 0) from the cell holding it, by the head of a well-cell link (the cell's density). In each of 20 one-day
+    steps, each record's flux is below 1e-5 (EPM) or 1e-4 (DFM, semi-explicit pipe velocities) of its flux at a 1
+    bar drawdown, and each flux between the well's blocks below that fraction of the well's."""
     if kind == "epm":
         res = struct(4, 4, 5, 20.0, 20.0, 10.0, start_z=1000.0)
         g = build_well_geometry(res, "P", OBLIQUE)
@@ -269,17 +269,20 @@ def test_static_oblique_well(kind, tmp_path):
     offset = np.abs(g.connections["depth_cell"] - g.connections["depth_node"])
     assert half / 2 < offset.max() <= half
     e, w, cf = m.physics.engine, m.reservoir.wells[0], g.connections["cf"].copy()
+    assert w.mixture_head
     set_connection_factors(m, w.name, scale=0)
     m.run(5.0, **QUIET)
     t, (md, tvd) = g.intervals, (g.segments[k][0] for k in ("md_node", "tvd_node"))
     c = t["local"][np.searchsorted(t["md1"], md)]  # the control node's cell
     v, o = operators(m)
-    # one phase present; the control node's density is that of its state, which the starting BHP keeps within a
-    # small fraction of a bar of the target
-    rho = v[:, o.GRAV_OP : o.GRAV_OP + m.physics.nph].sum(axis=1)
-    mean, p = (rho[c] + rho[w.well_head_idx]) / 2, np.asarray(e.X)[c * m.physics.n_vars]
-    dz = np.asarray(m.reservoir.mesh.depth)[c] - tvd
-    control(m, w.name, BHP, p - mean * GRAVITY * dz)
+    rho = v[
+        c, o.GRAV_OP : o.GRAV_OP + m.physics.nph
+    ].sum()  # one phase: the cell's mixture density
+    p, dz = (
+        np.asarray(e.X)[c * m.physics.n_vars],
+        np.asarray(m.reservoir.mesh.depth)[c] - tvd,
+    )
+    control(m, w.name, BHP, p - rho * GRAVITY * dz)
     set_connection_factors(m, w.name, cf=cf)
     cells, wi = (np.array([q[i] for q in w.perforations]) for i in (1, 2))
     nph, ne = m.physics.nph, o.ne
@@ -295,37 +298,144 @@ def test_static_oblique_well(kind, tmp_path):
         assert np.all(f[perf] < tol * unit) and np.all(f[inner] < tol * unit.sum())
 
 
-@pytest.mark.parametrize("node_depth", ["path", "cell"])
-def test_absent_phase_perforation_head(node_depth, tmp_path):
-    """One assembly: a water-filled cell and a gas-filled EPM node, 4.9 m above its centre on the path ('cell': at
-    its depth), in water-hydrostatic balance, p_cell - p_node = ρ_w·g·Δz. The engine's link takes the mean of the two
-    blocks' phase densities and water is absent in the node, so its water flux is the documented bias
-    T·λ_w·(ρ_w/2)·g·Δz with the engine's operator values of the cell (1e-10), and 0 at the cell depth (1e-12); gas,
-    absent in the cell, has no flux."""
-    res = struct(2, 1, 1, 10.0, 10.0, 10.0, start_z=1000.0)  # a link for conn_mesh
+def two_cells(tmp_path, state, node_depth=None):
+    """Gas and water in two cells of 10 m (a link for conn_mesh) and an EPM producer whose node is 4.9 m above the
+    centre of cell 0 on its path ('cell': at its depth), with flux output; the model, its cell and node."""
+    res = struct(2, 1, 1, 10.0, 10.0, 10.0, start_z=1000.0)
     traj = Trajectory.from_xyz([[-5, 5, 1000.1], [5, 5, 1000.1]])  # into cell 0
     add = lambda r: add_trajectory_well(r, "P", traj, node_depth=node_depth)
-    state = lambda d: {"pressure": 200.0, "g": EPS}  # water
-    m = Model(res, add, tmp_path, physics=gas_water, state=state)
-    e, w, nv = m.physics.engine, res.wells[0], m.physics.n_vars
-    c, b = w.perforations[0][1], w.well_body_idx
-    k = link(m, c, b)
-    gdz = np.asarray(res.mesh.grav_coef)[k]  # g·Δz
-    dz = 4.9 if node_depth == "path" else 0.0
-    assert gdz == pytest.approx(dz * GRAVITY, rel=1e-12)
-    e.enable_flux_output()
+    m = Model(res, add, tmp_path, physics=gas_water, state=lambda d: state)
+    m.physics.engine.enable_flux_output()
+    return m, res.wells[0].perforations[0][1], res.wells[0].well_body_idx
+
+
+def gas_node(m, c, b):
+    """Fill block b with gas in water-hydrostatic balance with the water of cell c, p_c - p_b = ρ_w·g·Δz, and
+    assemble; their link, its g·Δz, the link's fluxes (phase, component) and the operator values."""
+    e, nv, k = m.physics.engine, m.physics.n_vars, link(m, c, b)
+    gdz = np.asarray(m.reservoir.mesh.grav_coef)[k]
     e.assemble_linear_system(1.0)
     v, o = operators(m)
     x = np.asarray(e.X)
-    x[b * nv : b * nv + 2] = x[c * nv] - v[c, o.GRAV_OP + 1] * gdz, 1 - EPS  # gas
+    x[b * nv : b * nv + 2] = x[c * nv] - v[c, o.GRAV_OP + 1] * gdz, 1 - EPS
+    e.assemble_linear_system(1.0)
+    return k, gdz, np.asarray(e.darcy_fluxes).reshape(-1, 2, 2)[k], *operators(m)
+
+
+WATER = {"pressure": 200.0, "g": EPS}
+
+
+@pytest.mark.parametrize("node_depth", ["path", "cell"])
+def test_perforation_head(node_depth, tmp_path):
+    """One assembly: a water-filled cell and a gas-filled node in water-hydrostatic balance. The well's link takes
+    one head for all phases, from the cell's mixture density Σ S_q·ρ_q (water here), so neither phase flows (1e-12
+    of the water flux at a drawdown of 1 bar), where the mean of the two blocks' phase densities would give water,
+    absent in the node, half its head."""
+    m, c, b = two_cells(tmp_path, WATER, node_depth)
+    k, gdz, flux, v, o = gas_node(m, c, b)
+    assert m.reservoir.wells[0].mixture_head
+    assert gdz == pytest.approx((4.9 if node_depth == "path" else 0) * GRAVITY)
+    assert v[b, o.GRAV_OP + 1] == 0 and v[c, o.SAT_OP + 1] == 1  # water in c only
+    unit = m.reservoir.mesh.tran[k] * v[c, o.LAMBDA_OP + 1] * v[c, o.FLUX_OP + 3]
+    np.testing.assert_allclose(flux, 0.0, atol=1e-12 * unit)
+
+
+def test_perforation_head_legacy_well(tmp_path):
+    """A well of add_well() with one block (ms_epm=False) at the depth of the upper of its two cells, gas-filled and
+    in water-hydrostatic balance with the lower one, next to a trajectory well: without mixture_head, its link to the
+    lower cell keeps the mean of the two blocks' phase densities, and water, absent in the block, flows from that
+    cell by half its head over the 10 m (1e-10). The engine's mask, of which Python gets a copy, marks the blocks of
+    the trajectory well only."""
+
+    def add(r):
+        r.add_well("P")
+        for k in (1, 2):
+            r.add_perforation("P", (1, 1, k))
+        add_trajectory_well(r, "T", Trajectory.from_xyz([[15, 5, 990], [15, 5, 1030]]))
+
+    res = struct(2, 1, 2, 10.0, 10.0, 10.0, start_z=1000.0)
+    m = Model(res, add, tmp_path, physics=gas_water, state=lambda d: WATER)
+    m.physics.engine.enable_flux_output()
+    w, t = res.wells
+    assert not w.mixture_head and [p[0] for p in w.perforations] == [0, 0]
+    mask = res.mesh.mixture_head_block
+    assert mask[w.well_body_idx] == 0 and mask[t.well_body_idx] == 1
+    mask[t.well_body_idx] = 0
+    assert res.mesh.mixture_head_block[t.well_body_idx] == 1
+    c = w.perforations[1][1]  # the lower cell
+    k, gdz, flux, v, o = gas_node(m, c, w.well_body_idx)
+    assert gdz == pytest.approx(10.0 * GRAVITY)
+    beta = v[c, o.FLUX_OP + 2 : o.FLUX_OP + 4]  # water's x_c·ρ_m per component
+    rho = v[c, o.GRAV_OP + 1]
+    expected = res.mesh.tran[k] * v[c, o.LAMBDA_OP + 1] * rho / 2 * gdz * beta
+    np.testing.assert_allclose(flux[1], expected, rtol=1e-10)
+
+
+def test_perforation_head_two_phase(tmp_path):
+    """One link of a two-phase cell and a two-phase node 0.5 bar below the cell's pressure at the node's depth by
+    the cell's mixture density ρ_mix = Σ S_q·ρ_q: both phases flow out of the cell by the one potential difference
+    -0.5 bar, as the engine's fluxes give (1e-10), and the node's and the cell's Jacobian blocks by both blocks'
+    variables equal central differences of the residual (1e-7 of each block), the head depending on the cell's
+    variables only. The wellhead block, 1 mbar above the node, keeps the residual of the node, and so the noise of
+    the differences, small."""
+    # states inside OBL hypercubes; the other cell 0.4 bar higher, so that the reservoir
+    # link has no upwind tie
+    m, c, b = two_cells(tmp_path, {"pressure": 200.3, "g": 0.307})
+    e, nv, k, mesh = m.physics.engine, m.physics.n_vars, link(m, c, b), m.reservoir.mesh
+    x = np.asarray(e.X)
+    x[(1 - c) * nv] += 0.4
     e.assemble_linear_system(1.0)
     v, o = operators(m)
-    flux = np.asarray(e.darcy_fluxes).reshape(-1, 2, 2)[k]  # phase, component
-    assert v[b, o.GRAV_OP + 1] == 0 and not flux[0].any()
-    lam, rho = v[c, o.LAMBDA_OP + 1], v[c, o.GRAV_OP + 1]
-    beta = v[c, o.FLUX_OP + 2 : o.FLUX_OP + 4]  # water's x_c·ρ_m per component
-    expected = np.asarray(res.mesh.tran)[k] * lam * rho / 2 * gdz * beta
-    np.testing.assert_allclose(flux[1], expected, rtol=1e-10, atol=1e-12)
+    rho = v[c, o.SAT_OP : o.SAT_OP + 2] @ v[c, o.GRAV_OP : o.GRAV_OP + 2]
+    x[b * nv : b * nv + 2] = x[c * nv] - rho * mesh.grav_coef[k] - 0.5, 0.503
+    h = m.reservoir.wells[0].well_head_idx
+    x[h * nv : h * nv + 2] = x[b * nv] + 1e-3, x[b * nv + 1]
+    e.assemble_linear_system(1.0)
+    v, o = operators(m)
+    assert 0 < v[c, o.SAT_OP] < 1 and 0 < v[b, o.SAT_OP] < 1
+    beta = v[c, o.FLUX_OP : o.FLUX_OP + 4].reshape(2, 2)  # x_c·ρ_m per phase, component
+    lam = v[c, o.LAMBDA_OP : o.LAMBDA_OP + 2, None]
+    flux = np.asarray(e.darcy_fluxes).reshape(-1, 2, 2)[k]
+    np.testing.assert_allclose(flux, 0.5 * mesh.tran[k] * lam * beta, rtol=1e-10)
+
+    rows, cols, x0 = np.asarray(e.jac_rows), np.asarray(e.jac_cols), x.copy()
+    jac = np.asarray(e.jac_vals).reshape(-1, nv, nv).copy()  # equation, variable
+
+    def block(i, j):  # the Jacobian block of row i and column j
+        return jac[rows[i] + np.flatnonzero(cols[rows[i] : rows[i + 1]] == j)[0]]
+
+    for j in (b, c):
+        for var, h in ((0, 1e-6), (1, 1e-7)):  # pressure, gas fraction
+            rhs = []
+            for sign in (1, -1):
+                x[j * nv + var] += sign * h
+                e.assemble_linear_system(1.0)
+                rhs.append(np.array(e.RHS).reshape(-1, nv))
+                x[:] = x0
+            fd = (rhs[0] - rhs[1]) / (2 * h)
+            for i in (b, c):
+                d = block(i, j)
+                atol = 1e-7 * np.abs(d).max()
+                np.testing.assert_allclose(fd[i], d[:, var], 1e-7, atol)
+
+
+def test_output_rates_two_phase(tmp_path):
+    """An oblique EPM producer with its nodes up to nearly dz/2 off the cell centres in gas and water, Pc-free and
+    single-region: Output's perforation rates of the last stored row, with the cells' mixture density on their
+    links, are the engine's fluxes of its last assembly (1e-10)."""
+    res = struct(4, 4, 5, 20.0, 20.0, 10.0, start_z=1000.0)
+    add = lambda r: add_trajectory_well(r, "P", OBLIQUE)
+    state = lambda d: {"pressure": 200.5 + 0.05 * (d - 1000.0), "g": 0.3}
+    m = Model(res, add, tmp_path, physics=gas_water, state=state, bhp=199.0)
+    m.physics.engine.enable_flux_output()
+    m.run(2.0, **SAVE)
+    out = m.output.store_well_time_data()
+    perf = well_links(m, "P")[0]
+    assert np.abs(np.asarray(res.mesh.grav_coef)[perf]).max() > 4.0 * GRAVITY
+    flux = np.asarray(m.physics.engine.darcy_fluxes).reshape(-1, 2, 2)[perf]
+    rate = lambda i, n: out[f"well_P_perf_{i}_molar_rate_{n}"][-1]
+    rates = [[rate(i, "g"), rate(i, "w")] for i in range(len(perf))]
+    np.testing.assert_allclose(rates, flux.sum(axis=1), rtol=1e-10)
 
 
 def test_rate_control_with_datum(tmp_path):

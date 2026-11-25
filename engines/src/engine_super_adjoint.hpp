@@ -51,6 +51,7 @@ int super_engine_adjoint_assembly_host_loops(Engine &e, value_t dt, std::vector<
   constexpr uint8_t PC_OP = Engine::PC_OP;
   constexpr uint8_t MULT_OP = Engine::MULT_OP;
   constexpr uint8_t LAMBDA_OP = Engine::LAMBDA_OP;
+  constexpr uint8_t SAT_OP = Engine::SAT_OP;
   constexpr uint8_t TEMP_OP = Engine::TEMP_OP;
 
   // engine state -- all engine_base members; the body below is shared verbatim
@@ -165,6 +166,15 @@ int super_engine_adjoint_assembly_host_loops(Engine &e, value_t dt, std::vector<
 
       p_diff = X[j * N_VARS + P_VAR] - X[i * N_VARS + P_VAR];
 
+      // a link of a cell and a block of a well with mixture_head takes the cell's mixture density for all phases
+      // (engine_super_cpu.tpp)
+      const index_t r = i < mesh->n_res_blocks ? i : j;
+      const bool well_cell = (i < mesh->n_res_blocks) != (j < mesh->n_res_blocks) && !mesh->mixture_head_block.empty() &&
+                             mesh->mixture_head_block[i + j - r];
+      value_t mix_density = 0;
+      for (uint8_t q = 0; well_cell && q < NP; q++)
+        mix_density += op_vals_arr[r * N_OPS + SAT_OP + q] * op_vals_arr[r * N_OPS + GRAV_OP + q];
+
 
       // [2] fill offdiagonal part + contribute to diagonal, only fluid part is considered in energy equation
       for (uint8_t p = 0; p < NP; p++)
@@ -180,7 +190,7 @@ int super_engine_adjoint_assembly_host_loops(Engine &e, value_t dt, std::vector<
         }
 
         // calculate gravity term for phase p
-        value_t avg_density = (op_vals_arr[i * N_OPS + GRAV_OP + p] + op_vals_arr[j * N_OPS + GRAV_OP + p]) / 2;
+        value_t avg_density = well_cell ? mix_density : (op_vals_arr[i * N_OPS + GRAV_OP + p] + op_vals_arr[j * N_OPS + GRAV_OP + p]) / 2;
 
         // p = 1 means oil phase, it's reference phase. pw=po-pcow, pg=po-(-pcog).
         value_t phase_p_diff = p_diff + avg_density * grav_coef[conn_idx] - op_vals_arr[j * N_OPS + PC_OP + p] + op_vals_arr[i * N_OPS + PC_OP + p];

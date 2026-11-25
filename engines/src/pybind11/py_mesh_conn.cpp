@@ -78,6 +78,9 @@ void pybind_mesh_conn(py::module &m)
 	  .def_readwrite("velocity", &conn_mesh::velocity)
 	  .def_readwrite("op_num", &conn_mesh::op_num)
 	  .def_readwrite("depth", &conn_mesh::depth)
+	  .def_property_readonly("mixture_head_block", [](const conn_mesh &m) { return m.mixture_head_block; },
+	                         "A copy of the mask that add_wells sets: 1 on the blocks of wells with mixture_head, "
+	                         "empty without such wells")
 	  .def_readwrite("cell_spe", &conn_mesh::cell_spe)
 	  .def_readwrite("heat_capacity", &conn_mesh::heat_capacity)
 	  .def_readwrite("rock_cond", &conn_mesh::rock_cond)

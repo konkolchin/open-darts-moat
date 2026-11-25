@@ -2013,6 +2013,14 @@ int conn_mesh::add_wells(std::vector<ms_well *> &wells)
   }
   index_t total_num_cells = total_num_segments + n_blocks;
 
+  mixture_head_block.clear();
+  for (ms_well* w : wells)
+	  if (w->mixture_head)
+	  {
+		  mixture_head_block.resize(total_num_cells, 0);
+		  std::fill(mixture_head_block.begin() + w->well_head_idx, mixture_head_block.begin() + w->well_bottom_idx + 1, 1);
+	  }
+
   // Add properties of well segments
   volume.resize(total_num_cells);
   poro.resize(total_num_cells);
