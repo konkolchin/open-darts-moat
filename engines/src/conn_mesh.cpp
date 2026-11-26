@@ -555,6 +555,15 @@ conn_mesh::add_conn_block(index_t block_m, index_t block_p, value_t trans, value
 				trhs(n_vars, 0.0), tblock_zero(n_vars * n_vars, 0.0);
   tblock_pos[P_VAR * n_vars + P_VAR] = trans;
   tblock_neg[P_VAR * n_vars + P_VAR] = -trans;
+  // gravity term of the flow equation, which the engines multiply by the phase density: grav_rhs for m -> p and
+  // -grav_rhs for p -> m, in darcy_rhs (mech_discretizer) and in rhs of flow-only MPFA meshes (no displacements);
+  // pm_discretizer meshes keep rhs 0, as their cell depths stay 0 (init_pm)
+  vector<value_t> grav_m_p(n_vars, 0.0), grav_p_m(n_vars, 0.0);
+  if (displacement.empty())
+  {
+	grav_m_p[P_VAR] = grav_rhs;
+	grav_p_m[P_VAR] = -grav_rhs;
+  }
   // for mech_discretizer output
   vector<value_t> hooke_zeros(n_dim * n_vars, 0.0), vec_3d(n_dim, 0.0), vec_nvars(n_vars);
 
@@ -569,7 +578,7 @@ conn_mesh::add_conn_block(index_t block_m, index_t block_p, value_t trans, value
   {
 	one_way_tran.insert(one_way_tran.end(), tblock_neg.begin(), tblock_neg.end());
 	one_way_tran.insert(one_way_tran.end(), tblock_pos.begin(), tblock_pos.end());
-	one_way_rhs.insert(one_way_rhs.end(), trhs.begin(), trhs.end());
+	one_way_rhs.insert(one_way_rhs.end(), grav_m_p.begin(), grav_m_p.end());
   }
   if (one_way_flux.size()) one_way_flux.insert(one_way_flux.end(), trhs.begin(), trhs.end());
   if (one_way_gravity_flux.size()) one_way_gravity_flux.insert(one_way_gravity_flux.end(), trhs.begin(), trhs.end());
@@ -637,7 +646,7 @@ conn_mesh::add_conn_block(index_t block_m, index_t block_p, value_t trans, value
   {
 	one_way_tran.insert(one_way_tran.end(), tblock_neg.begin(), tblock_neg.end());
 	one_way_tran.insert(one_way_tran.end(), tblock_pos.begin(), tblock_pos.end());
-	one_way_rhs.insert(one_way_rhs.end(), trhs.begin(), trhs.end());
+	one_way_rhs.insert(one_way_rhs.end(), grav_p_m.begin(), grav_p_m.end());
   }
   if (one_way_flux.size()) one_way_flux.insert(one_way_flux.end(), trhs.begin(), trhs.end());
   if (one_way_gravity_flux.size()) one_way_gravity_flux.insert(one_way_gravity_flux.end(), trhs.begin(), trhs.end());
@@ -2175,8 +2184,8 @@ int conn_mesh::add_wells_mpfa(std::vector<ms_well *> &wells, const uint8_t P_VAR
 		wells[iw]->n_segments = n_segments;
 		wells[iw]->well_bottom_idx = wells[iw]->well_head_idx + wells[iw]->n_segments;
 
-		// Set depths of well nodes BEFORE creating chain connections so that
-		// the hydrostatic gravity correction can be computed from depth differences.
+		// Set depths of well nodes BEFORE creating the connections so that
+		// their hydrostatic gravity corrections can be computed from depth differences.
 		depth[well_head_idx] = wells[iw]->well_head_depth;
 		// Segment p takes its depth from perforations[p], so the first n_segments perforations
 		// must lie on segments 0, 1, ..., n_segments - 1 in this order. add_perforation produces
@@ -2198,11 +2207,13 @@ int conn_mesh::add_wells_mpfa(std::vector<ms_well *> &wells, const uint8_t P_VAR
 			depth[well_head_idx + p + 1] = depth[r_i];
 		}
 
-		// connections between well segments and reservoir
+		// connections between well segments and reservoir, with the hydrostatic correction of the
+		// depth difference between the cell and its segment (as along the chain below)
 		for (index_t p = 0; p < wells[iw]->perforations.size(); p++)
 		{
 			std::tie(i_w, i_r, wi, wid) = wells[iw]->perforations[p];
-			add_conn_block(i_w + well_head_idx + 1, i_r, wi, wid, P_VAR);
+			const index_t seg = i_w + well_head_idx + 1;
+			add_conn_block(seg, i_r, wi, wid, P_VAR, wi * g_constant * (depth[i_r] - depth[seg]));
 			n_perfs++;
 		}
 		// connections between segments — include hydrostatic gravity correction so that
