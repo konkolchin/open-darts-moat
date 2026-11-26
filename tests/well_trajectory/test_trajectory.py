@@ -1,6 +1,7 @@
 """
 Unit tests of darts.wells.trajectory: survey arcs and resampling, the MD convention, map transforms, QC, the fishbone
-generator and the trajectory file of the model models/dfm_well/1ph_1comp_u_shaped_well.
+generator, the trajectory file of the model models/dfm_well/1ph_1comp_u_shaped_well, and paths through given cells
+(darts.wells.cell_path).
 """
 
 import warnings
@@ -9,7 +10,7 @@ import numpy as np
 import pytest
 
 from darts.pipes.define_pipe_geometry import PETREL_PipeGeometry
-from darts.wells import Branch, Trajectory
+from darts.wells import Branch, Trajectory, mesh_view, path_through_cells
 
 from .conftest import *
 
@@ -330,3 +331,32 @@ def test_from_file_columns(tmp_path):
     assert b.name == "W" and np.array_equal(b.xyz, [(1, 2, 0), (1, 2, 100)])
     with pytest.raises(ValueError, match="no columns .'DEPTH'."):
         Trajectory.from_file(path, columns=("MD", "X", "Y", "DEPTH"))
+
+
+def test_path_through_cells_straightens_a_staircase():
+    """13 cells stepping alternately along I and J in one layer of a rotated, sheared and dipping CPG grid: the
+    polyline through their centres turns by more than 60 degrees at every cell; the path of path_through_cells
+    crosses these cells in their order and no other, turning by less than 0.01 degrees at every station (a straight
+    line passes through the cells' boxes). Fewer than three cells give their points; points of another shape and views
+    without cell frames raise."""
+    n, k = 8, 3
+    res = cpg(n=n, size=(80.0, 80.0, 5.0), angle=20.0, dip=3.0, shear=0.15)
+    ids = np.array([(s + 1) // 2 + n * (s // 2 + n * k) for s in range(13)])
+    g2l = np.asarray(res.discr_mesh.global_to_local)
+    points = np.array([res.centroids_all_cells[g2l[c]].values for c in ids])
+    view = mesh_view(res)
+    stations = path_through_cells(view, ids, points)
+    visits = view.trace(Trajectory.from_xyz(stations))["cell"]
+    assert list(dict.fromkeys(visits.tolist())) == ids.tolist()
+
+    def turns(q):
+        d = np.diff(q, axis=0)
+        t = d / np.linalg.norm(d, axis=1)[:, None]
+        return np.degrees(np.arccos(np.clip((t[:-1] * t[1:]).sum(axis=1), -1, 1)))
+
+    assert turns(points).min() > 60 and turns(stations).max() < 0.01
+    assert np.array_equal(path_through_cells(view, ids[:2], points[:2]), points[:2])
+    with pytest.raises(ValueError, match="points: shape"):
+        path_through_cells(view, ids, points[:-1])
+    with pytest.raises(ValueError, match="needs cell frames"):  # radial views have none
+        path_through_cells(mesh_view(radial_reservoir()), [0, 1, 2], np.zeros((3, 3)))

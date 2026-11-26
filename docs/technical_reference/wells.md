@@ -241,6 +241,11 @@ def set_wells(self):
   or `from_file()` (e.g. a Petrel export); `add_branch()` and `add_fishbones()` add laterals and return their indices.
   A `Completion` is an MD interval of one branch (open or shut, diameter, skin, multiplier, thermal resistance): a
   lateral is perforated only by completions on its branch. `completions=None` is open hole on every branch, `[]` none.
+- A well known only by its completed cells, such as the COMPDAT records of a deck without a survey: `stations =
+  path_through_cells(mesh_view(reservoir), cells, points)` gives a smooth path through the cells in their order (source
+  ids, as the trace's `cell`, and points inside them, e.g. their centroids) for `Trajectory.from_xyz()`. A polyline
+  through the cells' centres turns by about 90° at every cell where the cells step along different grid axes; the path
+  moves a waypoint inside each cell to remove these turns, and every cell keeps a piece of it (S, C, U and M meshes).
 - In a `DFMPipeModel`, `g = add_trajectory_well(..., model="dfm")` returns the geometry whose `g.pipe_geometry` goes
   to `LinearAmbientTemperature` and `Pipe(..., drift_flux_model="tang_2019")` of `darts.pipes`, as in `set_wells()`
   of `models/dfm_well/1ph_1comp_u_shaped_well/model.py`.

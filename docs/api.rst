@@ -269,6 +269,8 @@ Trajectories
 .. autoclass:: darts.wells.Branch
    :members:
 
+.. autofunction:: darts.wells.path_through_cells
+
 Completions and options
 ***********************
 

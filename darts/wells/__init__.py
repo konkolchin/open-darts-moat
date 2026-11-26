@@ -13,6 +13,7 @@ from darts.wells.builder import (
     set_connection_factors,
     write_well,
 )
+from darts.wells.cell_path import path_through_cells
 from darts.wells.mesh_view import MeshView, mesh_view, release
 from darts.wells.segments import (
     Completion,
@@ -37,6 +38,7 @@ __all__ = [
     "build_well_geometry",
     "earth_thermal_props",
     "mesh_view",
+    "path_through_cells",
     "radial_resistance",
     "release",
     "set_connection_factors",
