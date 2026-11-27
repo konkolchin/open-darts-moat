@@ -111,6 +111,13 @@ public:
     WENO2
   };
 
+  enum precond_pattern_t
+  {
+    PRECOND_PATTERN_FULL = 0,         // the preconditioner is built on the Jacobian itself
+    PRECOND_PATTERN_CONNECTIONS,      // ... on its collapse onto the connection graph of the mesh
+    PRECOND_PATTERN_CONNECTIONS_EXACT // ... on the collapse when it changes nothing, on the Jacobian otherwise
+  };
+
   sim_params()
   {
     // set default params
@@ -134,6 +141,7 @@ public:
     block_row_perm.clear();
     cell_order.clear();
     ilu0_decouple_rows = 0;
+    precond_pattern = PRECOND_PATTERN_FULL;
     spmv_kernel.clear();
 
     finalize_mpi = 1;
@@ -207,6 +215,17 @@ public:
                                // (and the matching columns) keep only their diagonal block in the
                                // factorised structure (0 = off). Removes the serial level that a
                                // well row with many perforations adds to the triangular solves.
+  int precond_pattern;         // Block pattern the preconditioner of the GPU AMGX-CPR chain is built on
+                               // (precond_pattern_t). With PRECOND_PATTERN_CONNECTIONS the Krylov solver
+                               // keeps the Jacobian and CPR (pressure hierarchy, block ILU(0)) is set up on
+                               // its collapse onto the connection graph: for a Jacobian with a wider
+                               // stencil (WENO2 transport, multi-point flux) the preconditioner then costs
+                               // what it costs for the two-point first-order scheme. The solution of the
+                               // linear system is unchanged. PRECOND_PATTERN_CONNECTIONS_EXACT keeps a second
+                               // CPR on the Jacobian itself and uses the collapsed one only for the matrices
+                               // without a nonzero block outside the graph: the SPU iterations of
+                               // a Newton loop that starts on the first-order scheme.
+                               // See linear_solvers/include/linsolv_pattern_reduce.hpp.
   std::string spmv_kernel;     // Device block SpMV of the GPU Jacobian and of the matrices the
                                // solver wrappers derive from it: "" or "cusparse" = cusparseDbsrmv
                                // (default), "custom" = the in-tree thread-per-component kernel with

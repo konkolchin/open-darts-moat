@@ -69,6 +69,7 @@ from darts.nonlinear_solvers.base import (
 )
 from darts.nonlinear_solvers.mechanics import MechanicsNewtonSolver
 from darts.nonlinear_solvers.newton import (
+    LowOrderStartSpec,
     NewtonSolver,
     NewtonSpec,
 )
@@ -81,6 +82,7 @@ __all__ = [
     "ChopSpec",
     "OBLBoundsSpec",
     "PhaseStopSpec",
+    "LowOrderStartSpec",
     "FallbackSpec",
     # built-in phase boundaries
     "phase_disappearance",

@@ -378,6 +378,10 @@ class NonlinearStatus:
         # set by the divergence guard of the Newton driver when it abandons the
         # timestep (see NewtonSpec.max_residual & co.); None otherwise
         self.divergence_reason = None
+        # the iterate is assembled with SPU (LowOrderStartSpec), and the linear
+        # solves done so
+        self.low_order = False
+        self.n_low_order = 0
 
     def reset(self):
         self.__init__()
@@ -396,12 +400,15 @@ class SolverStats:
         # timestep attempts abandoned by the divergence guard (a subset of
         # n_timesteps_wasted)
         self.n_divergence_aborts = 0
+        # Newton iterations of the accepted timesteps done on SPU (LowOrderStartSpec)
+        self.n_low_order_total = 0
 
     def update(self, converged: bool, status: NonlinearStatus):
         if converged:
             self.n_timesteps_total += 1
             self.n_newton_total += status.n_newton
             self.n_linear_total += status.n_linear
+            self.n_low_order_total += getattr(status, "n_low_order", 0)
         else:
             self.n_timesteps_wasted += 1
             self.n_newton_wasted += status.n_newton
@@ -705,7 +712,8 @@ class NonlinearSolver:
         if rc in (0, 3):
             status = self.status
             status.n_linear += n_iters
-            nc_marker = ""
+            status.n_low_order += status.low_order
+            nc_marker = " SPU" if status.low_order else ""
             if rc == 3:
                 # Unified solve() convention: the linear solver exhausted its
                 # budget on a USABLE iterate (finite, non-regressing residual).
@@ -713,7 +721,7 @@ class NonlinearSolver:
                 # (default) fails the step like a hard error; 'accept' takes the
                 # inexact-Newton step and lets the Newton residual gate decide.
                 status.n_linear_nonconverged += 1
-                nc_marker = " NC"
+                nc_marker += " NC"
             write_to_log(
                 f"\t #{status.n_newton + 1:d} ({status.newton_residual:.4e}, {status.well_residual:.4e}): lin {n_iters:d} ({residual:.1e}){nc_marker}\n"
             )

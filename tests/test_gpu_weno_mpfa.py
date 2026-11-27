@@ -3,7 +3,9 @@ GPU assembly of WENO2 and of the multi-point flux: at the same state, the GPU en
 engine_super_mp_gpu) assemble the residual and the Jacobian of the CPU engines (same structure, values to
 round-off) and count the same WENO2 fallbacks, for TPFA and MPFA with SPU and WENO2 on the layered quarter
 five-spot of models/2ph_do_thermal_mpfa (thermal two-phase dead oil, hexahedra and wedges) with gravity. The
-WENO2 parameters are read at every assembly. Skipped without a GPU build or a GPU.
+WENO2 parameters and the transport scheme are read at every assembly: SPU on a WENO2 model is the SPU system
+on the WENO2 graph. A run with the preconditioner on the connection graph and the Newton loop started on SPU
+ends in the state of the plain WENO2 run. Skipped without a GPU build or a GPU.
 
 Run:  python -m pytest tests/test_gpu_weno_mpfa.py -q
 """
@@ -157,3 +159,98 @@ def test_gpu_assembly_matches_cpu(
         cpu, gpu = _assemble(models["cpu"], dt), _assemble(models["gpu"], dt)
         _assert_same_system(cpu, gpu, n_vars)
         assert gpu["counts"] == cpu["counts"]
+
+
+def _rough_state(models, n_vars, n_res, seed=7):
+    rng = np.random.default_rng(seed)
+    p = 200.0 + 3.0 * rng.uniform(-1, 1, n_res)
+    z = 0.90 + 0.06 * rng.uniform(-1, 1, n_res)
+    t = 340.0 + 6.0 * rng.uniform(-1, 1, n_res)
+    for model in models.values():
+        x = np.asarray(model.physics.engine.X)
+        for v, values in enumerate((p, z, t)):
+            x[v : n_res * n_vars : n_vars] = values
+
+
+@pytest.mark.parametrize("flux", ["tpfa", "mpfa"])
+def test_gpu_spu_assembly_on_the_weno2_graph(
+    quarter_five_spot, flux, tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    mesh_file = quarter_five_spot.generate_mesh("hex", 6, str(tmp_path), layers=True)
+    models = {}
+    for platform in ("cpu", "gpu"):
+        model = quarter_five_spot.QuarterFiveSpot(
+            mesh_file, flux, "weno2", layers=True, n_steps=12
+        )
+        model.init(platform=platform)
+        models[platform] = model
+    n_vars = models["cpu"].physics.engine.get_n_vars()
+    _rough_state(models, n_vars, models["cpu"].reservoir.mesh.n_res_blocks)
+    dt = 5.0
+    weno = {name: _assemble(model, dt) for name, model in models.items()}
+    for model in models.values():
+        model.params.transport_scheme = darts.engines.sim_params.spu
+    spu = {name: _assemble(model, dt) for name, model in models.items()}
+    _assert_same_system(spu["cpu"], spu["gpu"], n_vars)
+    # the blocks that only the reconstruction fills are exact zeros again
+    blocks = lambda system: np.abs(system["values"].reshape(-1, n_vars * n_vars)).max(
+        axis=1
+    )
+    outside = (blocks(spu["cpu"]) == 0) & (blocks(weno["cpu"]) > 0)
+    assert outside.any() and not blocks(spu["gpu"])[outside].any()
+
+
+@pytest.mark.parametrize("flux", ["tpfa", "mpfa"])
+def test_gpu_preconditioner_pattern_with_low_order_start(
+    quarter_five_spot, flux, tmp_path, monkeypatch
+):
+    from darts.linear_solvers import AMGXCPRSolverSpec
+
+    monkeypatch.chdir(tmp_path)
+    mesh_file = quarter_five_spot.generate_mesh("hex", 12, str(tmp_path))
+
+    def run(scheme, pattern=None, low_order_start=False, shuffle=False):
+        model = quarter_five_spot.QuarterFiveSpot(
+            mesh_file, flux, scheme, layers=False, n_steps=24
+        )
+        set_solver = model.set_solver
+
+        def patched():
+            set_solver()
+            order = None
+            if shuffle:  # the pattern follows the cell order of the chain
+                n_blocks = model.reservoir.mesh.n_blocks
+                order = np.random.default_rng(3).permutation(n_blocks)
+            model.linear_solver.spec = AMGXCPRSolverSpec(
+                tolerance=1e-10, preconditioner_pattern=pattern, cell_order=order
+            )
+
+        model.set_solver = patched
+        model.init(platform="gpu")
+        model.set_output()
+        model.nonlinear_solver.spec.low_order_start.enabled = low_order_start
+        model.run(model.runtime / 4, verbose=0)
+        n_vars = model.physics.engine.get_n_vars()
+        n = model.reservoir.mesh.n_res_blocks * n_vars
+        state = np.array(model.physics.engine.X, copy=True)[:n].reshape(-1, n_vars)
+        return state, model
+
+    plain, _ = run("weno2")
+    gap = np.abs(run("spu")[0] - plain).max(axis=0)
+    patterns = AMGXCPRSolverSpec.PRECONDITIONER_PATTERNS
+    for pattern, shuffle in (
+        ("connections", False),
+        ("connections_exact", False),
+        ("connections", True),
+    ):
+        state, model = run("weno2", pattern, low_order_start=True, shuffle=shuffle)
+        stats = model.nonlinear_solver.stats
+        assert int(model.params.precond_pattern) == patterns.index(pattern)
+        assert 0 < stats.n_low_order_total < stats.n_newton_total
+        assert model.params.transport_scheme == darts.engines.sim_params.weno2
+        # the WENO2 state, to the tolerance of the Newton loop: far closer to the plain run than SPU is
+        assert (np.abs(state - plain).max(axis=0) / gap).max() < 0.02, (
+            pattern,
+            shuffle,
+        )

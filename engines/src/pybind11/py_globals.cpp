@@ -131,6 +131,10 @@ void pybind_globals(py::module &m)
         "GPU block ILU(0): block rows with more than this many blocks (and the matching columns) keep only "
         "their diagonal block in the factorised structure (0 = off); removes the serial level of a well row "
         "with many perforations.")
+    .def_readwrite("precond_pattern", &sim_params::precond_pattern,
+        "Block pattern the preconditioner of the GPU AMGX-CPR chain is built on: 0 = the Jacobian itself, "
+        "1 = its collapse onto the connection graph of the mesh (the Krylov solver keeps the Jacobian), "
+        "2 = the collapse for the matrices it does not change and the Jacobian itself for the others.")
     .def_readwrite("spmv_kernel", &sim_params::spmv_kernel,
         "Device block SpMV of the GPU Jacobian (and of the matrices the solver wrappers derive from it): "
         "'' or 'cusparse' = cusparseDbsrmv (default), 'custom' = the in-tree kernel (fp64, long-row kernel "

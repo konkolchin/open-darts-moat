@@ -194,6 +194,13 @@ namespace opendarts
        *  feedback loop. */
       virtual void set_last_outer_iters(int /*n_iters*/) {}
 
+      /** The matrix this preconditioner stands for when it is set up on a
+       *  reduced copy of it (linsolv_pattern_reduce), given before init() and
+       *  before every setup(). Preconditioners that need data of the full
+       *  matrix override this (CPR: the true-IMPES column sums); the default
+       *  ignores it. */
+      virtual void set_reference_matrix(opendarts::linear_solvers::csr_matrix_base * /*A*/) {}
+
       /** Whether the solver requires its setup() to be called again before a
        *  solve_transposed() call. Solvers that materialise a separate
        *  transpose system internally inside solve_transposed() return false;

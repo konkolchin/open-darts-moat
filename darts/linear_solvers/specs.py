@@ -943,6 +943,33 @@ class GPUSolverSpec(LinearSolverSpec):
     #: names :attr:`spmv_kernel` accepts (``None`` = engine default = cusparse)
     SPMV_KERNELS: ClassVar[tuple[str, ...]] = ("cusparse", "custom")
 
+    #: Block pattern the CPR preconditioner of the AMGX-CPR chain is built on
+    #: (``None`` = ``'full'``). The Krylov solver always works on the Jacobian,
+    #: so the solution of the linear system does not depend on the choice.
+    #:
+    #: * ``'full'``: the Jacobian itself.
+    #: * ``'connections'``: its collapse onto the connection graph of the mesh
+    #:   (a block outside the graph is shared among the blocks of the common
+    #:   neighbours of its row and column, so block row sums are kept). For a
+    #:   Jacobian with a wider stencil -- WENO2 transport, a multi-point flux --
+    #:   the pressure hierarchy and the block ILU(0) then cost what they cost
+    #:   for the two-point first-order scheme, at the price of more Krylov
+    #:   iterations, which grows with the CFL number of the step.
+    #: * ``'connections_exact'``: the collapse for the matrices it does not
+    #:   change (no nonzero block outside the graph), a second CPR on the
+    #:   Jacobian itself for the others. Meant for the SPU iterations of
+    #:   :class:`~darts.nonlinear_solvers.LowOrderStartSpec`: they get the
+    #:   preconditioner of an SPU model, the WENO2 iterations the full one.
+    preconditioner_pattern: str | None = None
+
+    #: names :attr:`preconditioner_pattern` accepts, in the order of the
+    #: ``sim_params.precond_pattern`` values
+    PRECONDITIONER_PATTERNS: ClassVar[tuple[str, ...]] = (
+        "full",
+        "connections",
+        "connections_exact",
+    )
+
     def __setattr__(self, name, value):
         # cell_order is stored as a list of ints on every assignment (constructor,
         # spec.cell_order = ...): an array (tile_red_black_permutation) would break

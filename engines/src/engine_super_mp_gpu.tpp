@@ -108,17 +108,18 @@ __global__ void assemble_mpfa_kernel(const mpfa_device_view mp, const value_t dt
       upw_lambda[p] = weno_face[p] ? 1.0 : op_vals[upwd[p] * N_OPS + LAMBDA_OP + p];
       if (weno_face[p])
       {
-        const value_t *coefficients = weno.coefficient[side] + weno.coefficient_offset[side][conn];
+        const value_t *face = weno.face_reference[side] + 3 * conn;
+        const value_t reference[3] = {face[0], face[1], face[2]};
         const index_t *slots = weno.dependency_slot[side] + weno.dependency_offset[side][conn];
-        value_t target_scale, alpha_sum;
+        value_t target_scale;
         bool bound;
-        const int kind = weno_face_value<NP, FPP>(weno, upwd[p], p, WENO_GPU_FLUX_FIELD + c, coefficients, c < NC,
-                                                  upw_flux[p], target_scale, alpha_sum, bound);
+        const int kind = weno_face_value<NP, FPP>(weno, upwd[p], p, WENO_GPU_FLUX_FIELD + c, reference, c < NC,
+                                                  upw_flux[p], target_scale, bound);
         if (bound && v == 0)
           atomicAdd(&weno.counters[0], 1ull);
         // upstream derivative: every cell of the reconstruction stencil
-        weno_scatter<NP, FPP, N_VARS>(weno, upwd[p], p, WENO_GPU_FLUX_FIELD + c, coefficients, slots, kind,
-                                      upw_flux[p], target_scale, alpha_sum, dt * phase_p_diff[p], c, v, Jac);
+        weno_scatter<NP, FPP, N_VARS>(weno, upwd[p], p, WENO_GPU_FLUX_FIELD + c, reference, slots, kind,
+                                      target_scale, dt * phase_p_diff[p], c, v, Jac);
       }
       else
         upw_flux[p] = op_vals[upwd[p] * N_OPS + FLUX_OP + p * NE + c];
@@ -424,10 +425,13 @@ int engine_super_mp_gpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
   const bool weno_active = params->transport_scheme == sim_params::WENO2;
   if (weno_active)
   {
+    timer->node["jacobian assembly"].node["kernel"].node["weno2 gradients"].start_gpu();
     weno.set_parameters(params);
     weno_prepare_fields_kernel<NP, NE, N_VARS, N_OPS, FLUX_OP, LAMBDA_OP, GRAV_OP, false>
         KERNEL_1D(mesh->n_res_blocks * NP, 1, 256)(mesh->n_res_blocks, op_vals_arr_d, op_ders_arr_d,
                                                    weno.field_values(), weno.field_derivatives());
+    weno.reconstruct_gradients<NP, WENO_FIELDS_PER_PHASE>();
+    timer->node["jacobian assembly"].node["kernel"].node["weno2 gradients"].stop_gpu();
   }
   cudaMemsetAsync(jac_values_d(), 0, sizeof(value_t) * N_VARS_SQ * jac_rows_ptr()[mesh->n_blocks]);
   cudaMemsetAsync(cfl_max_bits_d, 0, sizeof(unsigned long long));

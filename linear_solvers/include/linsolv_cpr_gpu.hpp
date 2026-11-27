@@ -106,6 +106,15 @@ namespace opendarts
           p_system_preconditioner->set_last_outer_iters(n_iters);
       }
 
+      /** True-IMPES weights from the column sums of this matrix instead of the
+       *  one handed to setup(): a collapse of the Jacobian onto a reduced
+       *  pattern (linsolv_pattern_reduce) changes the column sums unless it is
+       *  conservative, while the weights belong to the full Jacobian. */
+      void set_reference_matrix(opendarts::linear_solvers::csr_matrix_base *A) override
+      {
+        reference = A;
+      }
+
       /** Pressure preconditioner for the TRANSPOSED apply (CPRA). AMGX has no
        *  transpose-solve API, so the adjoint path binds a second instance to
        *  the explicitly transposed pressure matrix P^T. Lazily initialised on
@@ -194,6 +203,8 @@ namespace opendarts
 
       // Full block matrix.
       opendarts::linear_solvers::csr_matrix_base *A_base;
+      // Matrix of the true-IMPES column sums when it is not the one of setup().
+      opendarts::linear_solvers::csr_matrix_base *reference = nullptr;
 
       opendarts::linear_solvers::linsolv_iface *p_system_preconditioner;
       opendarts::linear_solvers::linsolv_iface *full_system_preconditioner;
@@ -217,6 +228,7 @@ namespace opendarts
       opendarts::config::mat_float *D_ps_ss;   // [n_rows * (nvar - 1)] D_ps * inv(D_ss)
       opendarts::config::index_t *block_p_col_ptr;     // [n_rows + 1] range of column i in block_p_jac_idx
       opendarts::config::index_t *block_p_jac_idx;     // value offsets of the off-diagonal blocks (j, i), by column i
+                                                       // (both of the matrix of the column sums)
       opendarts::config::index_t *inverse_fail_counter; // count of failed block inversions
 
       opendarts::config::mat_float *P_B, *P_X;     // device pressure-system RHS and solution

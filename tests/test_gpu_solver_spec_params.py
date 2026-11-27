@@ -2,7 +2,7 @@
 
 Exercises ``LinearSolver._apply_gpu_solver`` / ``_clear_gpu_factory_params`` on a
 stub model (no engine, no GPU): the spec fields (cell order, ILU(0) well-row
-decoupling, SpMV kernel) must reach ``sim_params``,
+decoupling, SpMV kernel, preconditioner pattern) must reach ``sim_params``,
 invalid values must be rejected before the engine builds a chain, and a solver
 re-selection must not inherit them. The tests are skipped on a ``darts.engines``
 build whose ``sim_params`` lacks the fields. The orderings module itself is
@@ -47,7 +47,7 @@ def sim_params():
     pytest.importorskip("darts.engines")
     from darts.engines import sim_params
 
-    for name in ("cell_order", "ilu0_decouple_rows", "spmv_kernel"):
+    for name in ("cell_order", "ilu0_decouple_rows", "spmv_kernel", "precond_pattern"):
         if not hasattr(sim_params(), name):
             pytest.skip(f"darts.engines built without sim_params.{name}")
     return sim_params
@@ -118,6 +118,25 @@ def test_spmv_kernel_names(model):
     assert model.params.spmv_kernel == "custom"
     _apply(model, AMGXCPRSolverSpec())
     assert model.params.spmv_kernel == ""
+
+
+def test_preconditioner_pattern_names(model):
+    from darts.linear_solvers import AMGXCPRSolverSpec
+
+    _apply(model, AMGXCPRSolverSpec())
+    assert model.params.precond_pattern == 0  # the Jacobian's own
+    for value, name in enumerate(AMGXCPRSolverSpec.PRECONDITIONER_PATTERNS):
+        _apply(model, AMGXCPRSolverSpec(preconditioner_pattern=name.upper()))
+        assert model.params.precond_pattern == value
+    with pytest.raises(ValueError, match="preconditioner_pattern"):
+        _apply(model, AMGXCPRSolverSpec(preconditioner_pattern="graph"))
+    # a re-selection and the fall-back to the engine's default chain do not inherit it
+    _apply(model, AMGXCPRSolverSpec(preconditioner_pattern="connections"))
+    _apply(model, AMGXCPRSolverSpec())
+    assert model.params.precond_pattern == 0
+    solver = _apply(model, AMGXCPRSolverSpec(preconditioner_pattern="connections"))
+    solver._clear_gpu_factory_params()
+    assert model.params.precond_pattern == 0
 
 
 def test_cell_order_accepts_python_list(model):

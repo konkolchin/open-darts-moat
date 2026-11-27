@@ -3,6 +3,8 @@
 
 #include <cstdint>
 #include <limits>
+#include <algorithm>
+#include <utility>
 #include <vector>
 #include <stdexcept>
 #include <unordered_map>
@@ -34,6 +36,7 @@
 #include "gpu_spmv_kernel.hpp"
 #include "linsolv_schur_elim.hpp"
 #include "linsolv_block_row_perm.hpp"
+#include "linsolv_pattern_reduce.hpp"
 #ifdef OPENDARTS_GPU_HAS_AMGX
 #include "linsolv_amgx.hpp"
 #include "linsolv_cpr_gpu.hpp"
@@ -53,6 +56,51 @@ inline opendarts::linear_solvers::linsolv_cusparse_ilu<NV> *make_gpu_cusparse_il
     ilu->set_decouple_rows(decouple_rows);
   return ilu;
 }
+#endif
+
+#ifdef OPENDARTS_LINEAR_SOLVERS
+/// Block CSR pattern of the connection graph of the mesh: the diagonal and both directions of every
+/// connection between two blocks (a boundary connection of an MPFA mesh has no second block). `cell_order`
+/// (sim_params::cell_order, empty = natural) gives the numbering of the system the pattern is for.
+inline void connection_pattern(const conn_mesh *mesh, const std::vector<int> &cell_order,
+                               std::vector<index_t> &rows, std::vector<index_t> &cols)
+{
+  const index_t n = mesh->n_blocks;
+  std::vector<index_t> position(n);
+  for (index_t k = 0; k < n; ++k)
+    position[cell_order.empty() ? k : cell_order[k]] = k;
+  std::vector<std::pair<index_t, index_t>> blocks;
+  blocks.reserve(static_cast<size_t>(n) + 2 * mesh->n_conns);
+  for (index_t i = 0; i < n; ++i)
+    blocks.emplace_back(i, i);
+  for (index_t c = 0; c < mesh->n_conns; ++c)
+  {
+    if (mesh->block_m[c] >= n || mesh->block_p[c] >= n)
+      continue;
+    const index_t i = position[mesh->block_m[c]], j = position[mesh->block_p[c]];
+    blocks.emplace_back(i, j);
+    blocks.emplace_back(j, i);
+  }
+  std::sort(blocks.begin(), blocks.end());
+  blocks.erase(std::unique(blocks.begin(), blocks.end()), blocks.end());
+  rows.assign(static_cast<size_t>(n) + 1, 0);
+  cols.resize(blocks.size());
+  for (size_t e = 0; e < blocks.size(); ++e)
+  {
+    ++rows[blocks[e].first + 1];
+    cols[e] = blocks[e].second;
+  }
+  for (index_t i = 0; i < n; ++i)
+    rows[i + 1] += rows[i];
+}
+
+/// Pattern the preconditioner of a CPR chain is built on when it is not the Jacobian's own
+/// (sim_params::precond_pattern); `rows` empty = the Jacobian itself.
+struct gpu_precond_pattern
+{
+  std::vector<index_t> rows, cols;
+  bool exact_only = false; // collapse only the matrices it does not change; the others keep their own pattern
+};
 #endif
 
 #if defined(OPENDARTS_LINEAR_SOLVERS) && defined(OPENDARTS_GPU_HAS_AMGX)
@@ -76,39 +124,54 @@ template <uint8_t NV>
 inline opendarts::linear_solvers::linsolv_iface *make_gpu_amgx_cpr_chain(
     int device_num, bool use_bicgstab, std::string &linear_solver_type_str,
     int amgx_reuse_override = -1, bool normalize_pressure_rows = false,
-    int gmres_restart = 0, int ilu0_decouple_rows = 0)
+    int gmres_restart = 0, int ilu0_decouple_rows = 0, const gpu_precond_pattern *pattern = nullptr)
 {
   using namespace opendarts::linear_solvers;
-  auto *cpr = new linsolv_cpr_gpu<NV>;
-  cpr->p_solver_setup_gpu = 1;
-  cpr->p_solver_solve_gpu = 1;
-  cpr->p_solver_requires_diag_first = 0;
-  // Off for every ordinary chain: see linsolv_cpr_gpu.hpp. Only the local-
-  // elimination wrapper below asks for it.
-  cpr->normalize_pressure_rows = normalize_pressure_rows ? 1 : 0;
-  cpr->set_p_system_prec(new linsolv_amgx<1>(device_num, 1, amgx_reuse_override));
   // Stage-2 experiment hook: DARTS_CPR_STAGE2=amgx (or amgx_bs1) swaps the exact
   // (latency-bound) block-ILU(0) for a second AMGX instance on the full system,
   // configured via amgx_config_bs<NV>.json in the run directory and scalar-
   // expanded, so that well-row diagonals become invertible scalars, which
   // D^-1-based smoothers (Jacobi/DILU) require.
-  std::string stage_tag = "ILU";
-  if (!gpu_cpr_stage2_hook().empty())
+  const bool amgx_stage2 = !gpu_cpr_stage2_hook().empty();
+  std::string stage_tag = amgx_stage2 ? "AMGX" : "ILU";
+  auto make_cpr = [&]()
   {
-    cpr->set_prec(new linsolv_amgx<NV>(device_num, 1, amgx_reuse_override));
-    stage_tag = "AMGX";
+    auto *cpr = new linsolv_cpr_gpu<NV>;
+    cpr->p_solver_setup_gpu = 1;
+    cpr->p_solver_solve_gpu = 1;
+    cpr->p_solver_requires_diag_first = 0;
+    // Off for every ordinary chain: see linsolv_cpr_gpu.hpp. Only the local-
+    // elimination wrapper below asks for it.
+    cpr->normalize_pressure_rows = normalize_pressure_rows ? 1 : 0;
+    cpr->set_p_system_prec(new linsolv_amgx<1>(device_num, 1, amgx_reuse_override));
+    if (amgx_stage2)
+      cpr->set_prec(new linsolv_amgx<NV>(device_num, 1, amgx_reuse_override));
+    else
+      cpr->set_prec(make_gpu_cusparse_ilu<NV>(ilu0_decouple_rows));
+    return cpr;
+  };
+  // the Krylov solver keeps the matrix it is given; with a pattern, CPR works on its collapse onto the
+  // pattern, and a second CPR on the matrix itself takes the matrices the collapse would change
+  linsolv_iface *prec = make_cpr();
+  if (pattern && !pattern->rows.empty())
+  {
+    auto *reduce = new linsolv_pattern_reduce<NV>(/*on_device=*/true, pattern->rows, pattern->cols);
+    reduce->set_prec(prec);
+    if (pattern->exact_only)
+      reduce->set_full_prec(make_cpr());
+    reduce->set_inner_owned(true);
+    prec = reduce;
+    stage_tag += pattern->exact_only ? " + PATTERN_REDUCE(exact)" : " + PATTERN_REDUCE";
   }
-  else
-    cpr->set_prec(make_gpu_cusparse_ilu<NV>(ilu0_decouple_rows));
   if (use_bicgstab)
   {
     auto *bicgstab = new linsolv_bicgstab<NV>();
-    bicgstab->set_prec(cpr);
+    bicgstab->set_prec(prec);
     linear_solver_type_str = "GPU_BICGSTAB_CPR_AMGX_" + stage_tag;
     return bicgstab;
   }
   auto *gmres = new linsolv_gmres_gpu<NV>();
-  gmres->set_prec(cpr);
+  gmres->set_prec(prec);
   // Krylov dimension of the outer restart cycle. Zero keeps linsolv_gmres_gpu's
   // own default (50); anything else comes from sim_params::gmres_restart, whose
   // declaration records the measurements behind the setting.
@@ -125,7 +188,7 @@ template <uint8_t NV, uint8_t KELIM>
 inline opendarts::linear_solvers::linsolv_iface *make_gpu_schur_elim_chain(
     int device_num, bool use_bicgstab, const std::vector<int> &erows,
     const std::vector<int> &ecols, std::string &tag, int gmres_restart = 0,
-    bool normalize_pressure_rows = true, int ilu0_decouple_rows = 0)
+    bool normalize_pressure_rows = true, int ilu0_decouple_rows = 0, const gpu_precond_pattern *pattern = nullptr)
 {
   auto *wrap = new opendarts::linear_solvers::linsolv_schur_elim<NV, KELIM>(
       /*on_device=*/true, erows, ecols, 0.0);
@@ -151,7 +214,7 @@ inline opendarts::linear_solvers::linsolv_iface *make_gpu_schur_elim_chain(
   if (const char *env = std::getenv("DARTS_CPR_NORMALIZE_ROWS"))
     normalize_rows = env[0] && env[0] != '0';
   wrap->set_prec(make_gpu_amgx_cpr_chain<NV - KELIM>(device_num, use_bicgstab, tag,
-      /*amgx_reuse_override=*/0, normalize_rows, gmres_restart, ilu0_decouple_rows));
+      /*amgx_reuse_override=*/0, normalize_rows, gmres_restart, ilu0_decouple_rows, pattern));
   wrap->set_inner_owned(true);  // engine deletes only the top-level solver
   tag += " + SCHUR_ELIM(K=" + std::to_string((int)KELIM) + ")";
   return wrap;
@@ -501,7 +564,7 @@ int engine_base_gpu::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_li
   // option the chain cannot apply is reported, not dropped silently. A re-init
   // (model.reset()) keeps the chain the engine built at its first init.
   const bool chain_kept = linear_solver && linear_solver_owned;
-  bool cell_order_applied = chain_kept, ilu0_decouple_applied = chain_kept;
+  bool cell_order_applied = chain_kept, ilu0_decouple_applied = chain_kept, precond_pattern_applied = chain_kept;
   // Guard on the injected solver too, matching the CPU factory: an injected
   // solver must never be shadowed by a freshly built one.
   if (!linear_solver && !linear_solver_external)
@@ -564,6 +627,13 @@ int engine_base_gpu::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_li
       if constexpr (N_VARS > 1)
       {
         const bool use_bicgstab = (params->linear_type == sim_params::GPU_BICGSTAB_CPR_AMGX);
+        gpu_precond_pattern pattern;
+        if (params->precond_pattern != sim_params::PRECOND_PATTERN_FULL)
+        {
+          connection_pattern(mesh_, params->cell_order, pattern.rows, pattern.cols);
+          pattern.exact_only = params->precond_pattern == sim_params::PRECOND_PATTERN_CONNECTIONS_EXACT;
+          precond_pattern_applied = true;
+        }
         // the DARTS_CPR_STAGE2 hook replaces the ILU(0) that the decoupling acts on
         ilu0_decouple_applied = gpu_cpr_stage2_hook().empty();
         if (params->schur_elim_count > 0)
@@ -597,10 +667,10 @@ int engine_base_gpu::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_li
           {
             switch (Kelim)
             {
-              case 1: if constexpr (N_VARS >= 3) linear_solver = make_gpu_schur_elim_chain<N_VARS, 1>(device_num, use_bicgstab, er, ec, linear_solver_type_str, params->gmres_restart, /*normalize_pressure_rows=*/params->block_row_perm.empty(), params->ilu0_decouple_rows); break;
-              case 2: if constexpr (N_VARS >= 4) linear_solver = make_gpu_schur_elim_chain<N_VARS, 2>(device_num, use_bicgstab, er, ec, linear_solver_type_str, params->gmres_restart, /*normalize_pressure_rows=*/params->block_row_perm.empty(), params->ilu0_decouple_rows); break;
-              case 3: if constexpr (N_VARS >= 5) linear_solver = make_gpu_schur_elim_chain<N_VARS, 3>(device_num, use_bicgstab, er, ec, linear_solver_type_str, params->gmres_restart, /*normalize_pressure_rows=*/params->block_row_perm.empty(), params->ilu0_decouple_rows); break;
-              case 4: if constexpr (N_VARS >= 6) linear_solver = make_gpu_schur_elim_chain<N_VARS, 4>(device_num, use_bicgstab, er, ec, linear_solver_type_str, params->gmres_restart, /*normalize_pressure_rows=*/params->block_row_perm.empty(), params->ilu0_decouple_rows); break;
+              case 1: if constexpr (N_VARS >= 3) linear_solver = make_gpu_schur_elim_chain<N_VARS, 1>(device_num, use_bicgstab, er, ec, linear_solver_type_str, params->gmres_restart, /*normalize_pressure_rows=*/params->block_row_perm.empty(), params->ilu0_decouple_rows, &pattern); break;
+              case 2: if constexpr (N_VARS >= 4) linear_solver = make_gpu_schur_elim_chain<N_VARS, 2>(device_num, use_bicgstab, er, ec, linear_solver_type_str, params->gmres_restart, /*normalize_pressure_rows=*/params->block_row_perm.empty(), params->ilu0_decouple_rows, &pattern); break;
+              case 3: if constexpr (N_VARS >= 5) linear_solver = make_gpu_schur_elim_chain<N_VARS, 3>(device_num, use_bicgstab, er, ec, linear_solver_type_str, params->gmres_restart, /*normalize_pressure_rows=*/params->block_row_perm.empty(), params->ilu0_decouple_rows, &pattern); break;
+              case 4: if constexpr (N_VARS >= 6) linear_solver = make_gpu_schur_elim_chain<N_VARS, 4>(device_num, use_bicgstab, er, ec, linear_solver_type_str, params->gmres_restart, /*normalize_pressure_rows=*/params->block_row_perm.empty(), params->ilu0_decouple_rows, &pattern); break;
               default: break;
             }
           }
@@ -616,7 +686,7 @@ int engine_base_gpu::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_li
         {
           linear_solver = make_gpu_amgx_cpr_chain<N_VARS>(device_num, use_bicgstab,
               linear_solver_type_str, /*amgx_reuse_override=*/-1,
-              /*normalize_pressure_rows=*/false, params->gmres_restart, params->ilu0_decouple_rows);
+              /*normalize_pressure_rows=*/false, params->gmres_restart, params->ilu0_decouple_rows, &pattern);
         }
       }
       else
@@ -896,6 +966,8 @@ int engine_base_gpu::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_li
     std::cout << "Warning: sim_params.cell_order is set but not applied by " << linear_solver_type_str << std::endl;
   if (params->ilu0_decouple_rows > 0 && !ilu0_decouple_applied)
     std::cout << "Warning: sim_params.ilu0_decouple_rows is set but not applied by " << linear_solver_type_str << std::endl;
+  if (params->precond_pattern != sim_params::PRECOND_PATTERN_FULL && !precond_pattern_applied)
+    std::cout << "Warning: sim_params.precond_pattern is set but not applied by " << linear_solver_type_str << std::endl;
 #ifndef OPENDARTS_LINEAR_SOLVERS
   if (!params->spmv_kernel.empty())
     std::cout << "Warning: sim_params.spmv_kernel is set but not applied by " << linear_solver_type_str << std::endl;

@@ -89,6 +89,7 @@ The nonlinear default is a `NewtonSolver` with:
 | `max_update_ratio` | `None` | divergence guard: bound on `max|dX_i| / ts_control.eta[i]` of the *proposed* update; scalar or one entry per state variable (`inf`/`None` exempts one) |
 | `max_hypercube_jump` | `None` | divergence guard: bound on the number of OBL hypercubes any block may hop along an axis in one update; scalar or per variable |
 | `phase_stop` | `PhaseStopSpec(boundary=None)` | off; stops the update of a block at a phase boundary instead of letting it jump across (see below) |
+| `low_order_start` | `LowOrderStartSpec(enabled=False)` | off; runs the first iterations of every timestep of a WENO2 model on SPU (see below) |
 
 `NewtonSolver` also takes `pre_routines`, `post_routines` and `fallbacks` (all empty by
 default) for user procedures around each nonlinear iteration.
@@ -272,6 +273,38 @@ smallest scaling factor; a custom boundary is any function
 
 `MechanicsNewtonSolver` applies the C++ update directly and ignores `phase_stop`.
 
+### Low-order start of the Newton loop
+
+A WENO2 iteration costs more than an SPU one: the reconstruction and its derivatives in the
+assembly, and a linear system with a wider stencil. Most iterations of a timestep only bring
+the state close to the solution, and for that the first-order scheme is as good as the
+second-order one. `NewtonSpec.low_order_start` (off by default) therefore assembles the
+first iterations of every timestep of a WENO2 model with SPU and finishes the loop on WENO2:
+
+```python
+self.nonlinear_solver.spec.low_order_start.enabled = True
+```
+
+The loop leaves SPU after at least one SPU iteration, once the SPU residuals are converged
+or the larger of them (reservoir and wells, each in units of its tolerance) has dropped by
+`residual_drop` (default 10) from its first value, or after `max_iterations` (default 8)
+SPU iterations. The same iterate is then assembled with WENO2. The timestep is accepted on
+the WENO2 residuals only, and after at least one WENO2 update, so the accepted state is the
+WENO2 state to the tolerance of the loop: against a plain WENO2 run it differs by what two
+Newton loops stopped at the same tolerance differ, and the difference shrinks with the
+tolerance. From an SPU state close to the solution WENO2 typically needs two iterations,
+and the SPU iterations replace WENO2 iterations one for one, so the total count stays about
+the same. Each solve of the run log is marked `SPU` when it is one, and
+`stats.n_low_order_total` counts them over the accepted timesteps.
+
+It pays where a timestep takes several Newton iterations at a tight tolerance. With a loose
+tolerance, where wells or the linear solver decide the iteration count, expect little.
+The engines read the scheme at every assembly (Super engines, TPFA and MPFA, CPU and GPU);
+a model whose scheme is SPU is not affected. On the GPU combine it with
+`preconditioner_pattern='connections_exact'` or `'connections'` of the linear solver spec
+(see the GPU solvers below): the SPU iterations then also get the preconditioner of an SPU
+model, instead of one built on the WENO2 stencil.
+
 ## Solvers and preconditioners
 
 Every spec plays one of three roles, given in the `Role` column of the tables below:
@@ -413,7 +446,7 @@ inherited three plus local Schur elimination.
 
 | Spec | Role | Library | Type | Most important parameters |
 |---|---|---|---|---|
-| `AMGXCPRSolverSpec` | solver | AMGX + open-DARTS | GMRES + AMGX-CPR (**GPU default**) | `tolerance`, `max_iterations`, `print_level`, `schur_elim_count` / `schur_elim_rows` / `schur_elim_cols`, `cell_order`, `ilu0_decouple_rows`, `spmv_kernel` |
+| `AMGXCPRSolverSpec` | solver | AMGX + open-DARTS | GMRES + AMGX-CPR (**GPU default**) | `tolerance`, `max_iterations`, `print_level`, `schur_elim_count` / `schur_elim_rows` / `schur_elim_cols`, `cell_order`, `ilu0_decouple_rows`, `spmv_kernel`, `preconditioner_pattern` |
 | `GPUBiCGStabCPRSolverSpec` | solver | AMGX + open-DARTS | BiCGStab + AMGX-CPR | as above |
 | `GPUGMRESILU0SolverSpec` | solver | cuSPARSE + open-DARTS | GMRES + cuSPARSE-ILU(0), single-stage fallback when the GPU build has no AMGX | as above |
 | `CuDSSSolverSpec` | solver | cuDSS | sparse **direct** solver | as above; `WITH_CUDSS` is ON by default, but the GPU build silently omits cuDSS if the prebuilt library is not found |
@@ -465,6 +498,33 @@ stage: the AMGX-CPR chains (also with `schur_elim_count`) and the BiCGStab + ILU
 Both change only the speed, so the engine prints a warning when a set option is not applied to
 the chain it built; an unhonoured `block_row_perm`, without which an unpivoted ILU(0) can break
 down, fails the init instead.
+
+`preconditioner_pattern` (`None` = `'full'`) chooses the block pattern the CPR
+preconditioner of the AMGX-CPR chains is built on. The Krylov solver always multiplies by
+the Jacobian, so the solution of the linear system does not depend on it; it decides what
+the pressure hierarchy and the block ILU(0) cost and how well they precondition.
+
+- `'full'`: the Jacobian itself.
+- `'connections'`: the collapse of the Jacobian onto the connection graph of the mesh
+  (the pattern of a two-point, first-order Jacobian). A block outside the graph is shared
+  among the blocks of the common neighbours of its row and column, so every block row keeps
+  its sum and the collapsed matrix acts on a locally constant vector as the Jacobian does;
+  the True-IMPES weights still come from the column sums of the Jacobian. For a Jacobian
+  with a wider stencil (WENO2 transport, multi-point flux) the factorisation, the triangular
+  solves and the AMG setup then cost what they cost for SPU on TPFA, for more Krylov
+  iterations. How many more grows with the Courant number of the step: it is a setting for
+  runs whose timestep follows the fronts, and it can exhaust the iteration budget in a
+  loosely converged run that takes steps of many pore volumes of the cells.
+- `'connections_exact'`: two CPR preconditioners. A matrix without a nonzero block outside
+  the graph is preconditioned on the collapse, which changes nothing in it; any other
+  matrix on the Jacobian itself. This is for the low-order start of the Newton loop (see
+  above): its SPU iterations assemble a first-order Jacobian on the WENO2 graph and get the
+  preconditioner of an SPU model, while the WENO2 iterations keep the full one, with the
+  iteration counts of `'full'`. It costs the memory of the second preconditioner.
+
+The label of the chain carries `+ PATTERN_REDUCE` or `+ PATTERN_REDUCE(exact)`; the init
+log reports how many blocks of the Jacobian are in the pattern and how many are collapsed.
+Combines with `cell_order`, `block_row_perm` and `schur_elim_count`.
 
 `spmv_kernel` (`None` = engine default = `'cusparse'`) selects the device block SpMV of the
 Jacobian, which every GPU chain runs twice per Krylov iteration (the GMRES matvec / initial

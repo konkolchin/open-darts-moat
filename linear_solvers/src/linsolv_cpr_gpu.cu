@@ -373,7 +373,8 @@ namespace opendarts
     // CPR setup kernel variant that does not assume a diagonal-first layout.
     template <uint8_t n_block_size>
     __global__ void cpr_setup_kernel_no_first_diag(index_t n_rows, index_t *rows, index_t *diags,
-      index_t *block_p_col_ptr, index_t *block_p_jac_idx, value_t *vals, value_t *p_vals,
+      index_t *block_p_col_ptr, index_t *block_p_jac_idx, const value_t *w_vals, const index_t *w_diags,
+      value_t *vals, value_t *p_vals,
       value_t *D_ps_ss, value_t *rhs_mults, index_t *inverse_fail_counter, int normalize_rows,
       value_t *diag_acc = 0)
     {
@@ -404,7 +405,7 @@ namespace opendarts
       for (int v = 1; v < n_block_size; ++v)
         for (int e = 0; e < n_block_size; ++e)
         {
-          colsum_block[e * (n_block_size - 1) + v - 1] = vals[jd * n_block_size * n_block_size + e * n_block_size + v];
+          colsum_block[e * (n_block_size - 1) + v - 1] = w_vals[w_diags[i] * n_block_size * n_block_size + e * n_block_size + v];
         }
 
       // the blocks (j, i), j != i, of column i
@@ -414,7 +415,7 @@ namespace opendarts
         for (int v = 1; v < n_block_size; ++v)
           for (int e = 0; e < n_block_size; ++e)
           {
-            colsum_block[e * (n_block_size - 1) + v - 1] += vals[jo + e * n_block_size + v];
+            colsum_block[e * (n_block_size - 1) + v - 1] += w_vals[jo + e * n_block_size + v];
           }
       }
 
@@ -860,7 +861,10 @@ namespace opendarts
         printf("Error! Can't allocate device memory in CPR\n");
         return -1;
       }
-      cudaStat = cudaMalloc((void **)&block_p_jac_idx, sizeof(index_t) * (n_nnz - n_rows));
+      // the column sums are those of the reference matrix when one is set
+      opendarts::linear_solvers::csr_matrix_base *W = reference ? reference : A;
+      const index_t n_offdiag = W->n_non_zeros - n_rows;
+      cudaStat = cudaMalloc((void **)&block_p_jac_idx, sizeof(index_t) * n_offdiag);
       if (cudaStat != cudaSuccess)
       {
         printf("Error! Can't allocate device memory in CPR\n");
@@ -908,11 +912,10 @@ namespace opendarts
       // Offsets of the off-diagonal blocks (j, i) of every column i, in ascending j, for the column sums of
       // the setup kernels. The Jacobian of a multi-point flux or of a WENO2 stencil need not be structurally
       // symmetric, so the column is collected from the rows that hold it rather than from row i.
-      const index_t n_offdiag = n_nnz - n_rows;
       std::vector<index_t> block_p_col_ptr_h(n_rows + 1, 0);
       std::vector<index_t> block_p_jac_idx_h(n_offdiag);
-      index_t *rows = A->get_rows_ptr();
-      index_t *cols = A->get_cols_ind();
+      index_t *rows = W->get_rows_ptr();
+      index_t *cols = W->get_cols_ind();
       for (index_t j = 0; j < n_rows; ++j)
         for (index_t k = rows[j]; k < rows[j + 1]; ++k)
           if (cols[k] != j)
@@ -1002,8 +1005,9 @@ namespace opendarts
       else
       {
         cpr_setup_kernel_no_first_diag<n_block_size><<<grid_size, setup_block_size>>>(n_rows, rows,
-          diags, block_p_col_ptr, block_p_jac_idx, vals, p_vals, D_ps_ss, rhs_mults, inverse_fail_counter,
-          normalize_pressure_rows, diag_acc);
+          diags, block_p_col_ptr, block_p_jac_idx, reference ? reference->get_values_d() : vals,
+          reference ? reference->get_diag_ind_d() : diags, vals, p_vals, D_ps_ss, rhs_mults,
+          inverse_fail_counter, normalize_pressure_rows, diag_acc);
       }
       int inverse_fail_counter_host;
       cudaMemcpy(&inverse_fail_counter_host, inverse_fail_counter, sizeof(index_t), cudaMemcpyDeviceToHost);

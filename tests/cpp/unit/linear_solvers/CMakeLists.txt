@@ -39,4 +39,4 @@ endforeach()
 # The GPU tests exit with 77 when no usable CUDA device is found (or in a CPU
 # build), which ctest reports as skipped instead of passed.
 set_tests_properties(linear_solvers_gpu_spmv_custom linear_solvers_cusparse_ilu_decouple
-  linear_solvers_block_row_perm_cell_order PROPERTIES SKIP_RETURN_CODE 77)
+  linear_solvers_block_row_perm_cell_order linear_solvers_pattern_reduce PROPERTIES SKIP_RETURN_CODE 77)

@@ -38,6 +38,40 @@ _ENUM_TO_CHOP_MODE = {0: None, 1: "global", 2: "local"}
 
 
 @dataclass
+class LowOrderStartSpec:
+    """Start of every Newton loop on the first-order transport scheme (SPU) of a
+    model whose scheme is WENO2.
+
+    The first iterations of a timestep are assembled with SPU. After at least
+    one of them, once the SPU residuals (reservoir and wells, each in units of
+    its tolerance) are converged or have dropped by ``residual_drop`` from their
+    first value, or after ``max_iterations`` SPU iterations, the same iterate is
+    assembled with WENO2 and the loop continues with it; the step is accepted
+    only on the WENO2 residuals and after at least one WENO2 update. The
+    converged state is that of the WENO2 scheme to the tolerance of the loop;
+    the iterations that bring the state close to it cost what they cost for SPU.
+    No effect on a model whose scheme is SPU.
+
+    :ivar enabled: start on SPU.
+    :ivar residual_drop: leave SPU once the larger of its residuals, in units of
+        the tolerances, is below its first value divided by this factor.
+    :ivar max_iterations: largest number of SPU iterations of a timestep.
+    """
+
+    enabled: bool = False
+    residual_drop: float = 10.0
+    max_iterations: int = 8
+
+    def __post_init__(self):
+        if not self.residual_drop >= 1:  # also rejects NaN
+            raise ValueError(f"residual_drop must be >= 1, got {self.residual_drop!r}")
+        if not self.max_iterations >= 1:
+            raise ValueError(
+                f"max_iterations must be >= 1, got {self.max_iterations!r}"
+            )
+
+
+@dataclass
 class NewtonSpec(NonlinearSolverSpec):
     """Newton-Raphson solver with the full analytic (OBL-derivative) Jacobian.
 
@@ -45,6 +79,8 @@ class NewtonSpec(NonlinearSolverSpec):
     :ivar obl_bounds: restraining of the Newton trajectory (:class:`OBLBoundsSpec`).
     :ivar phase_stop: stop of the update of a block at a phase boundary
         (:class:`PhaseStopSpec`; off by default).
+    :ivar low_order_start: first iterations of every timestep on the SPU scheme
+        of a WENO2 model (:class:`LowOrderStartSpec`; off by default).
 
     **Divergence guard** (all off by default). A Newton iteration that has left
     the basin of attraction keeps producing iterates; each one costs a full
@@ -100,6 +136,9 @@ class NewtonSpec(NonlinearSolverSpec):
         default=None, kw_only=True
     )
     phase_stop: PhaseStopSpec = field(default_factory=PhaseStopSpec, kw_only=True)
+    low_order_start: LowOrderStartSpec = field(
+        default_factory=LowOrderStartSpec, kw_only=True
+    )
 
     def validate(self):
         """Validate the base convergence fields and re-validate the sub-specs so
@@ -110,6 +149,7 @@ class NewtonSpec(NonlinearSolverSpec):
         self.chop.__post_init__()
         self.obl_bounds.__post_init__()
         self.phase_stop.__post_init__()
+        self.low_order_start.__post_init__()
         for name in ("max_residual", "max_residual_growth"):
             value = getattr(self, name)
             if value is not None and not value > 0:  # also rejects NaN
@@ -318,8 +358,6 @@ class NewtonSolver(NonlinearSolver):
         :param verbose: Verbosity level; ``None`` inherits ``model.verbose``.
         :return: True if the timestep converged.
         """
-        from darts.models.darts_model import DartsModel
-
         model = self.model
         engine = self.engine
         spec = self.spec
@@ -340,39 +378,32 @@ class NewtonSolver(NonlinearSolver):
         self.timer.node["simulation"].start()
 
         residual_history = self.status.residual_history
+        low_order = self._begin_low_order()
+        first_ratio = None
+        i_scheme = 0  # iteration of the first assembly with the model's scheme
         for i in range(max_newt + 1):
-            self.invalidate_op_vals()  # the assembly below evaluates new operators
-            # A RecoverableEvaluationError raised by a property/flash evaluator (OBL
-            # supporting-point generation) fails this attempt like the divergence guard.
-            try:
-                # Assemble Jacobian and residual of reservoir and well blocks
-                if model.has_dfm_well:
-                    model.assemble_dfm_linear_system(dt, t, i)
-                else:
-                    engine.assemble_linear_system(dt)
-
-                # apply RHS flux
-                model.apply_rhs_flux(dt, t)
-            except RecoverableEvaluationError as err:
-                self._abort_recoverable(err)
+            if not self._assemble(dt, t, i):
                 break
-
-            # The device RHS is authoritative after assembly; re-upload only when a
-            # host-side flux modification actually touched the host mirror (!280 --
-            # an unconditional copy costs a device transfer every Newton iteration).
-            if model.platform == "gpu" and (
-                model.has_dfm_well
-                or type(model).set_rhs_flux is not DartsModel.set_rhs_flux
-            ):
-                from darts.engines import copy_data_to_device
-
-                copy_data_to_device(engine.RHS, engine.get_RHS_d())
-
-            # reservoir and well residuals (overridable via compute_reservoir_residual
-            # and compute_well_residual); both before the stationary-point break, so
-            # the verdict after it judges this iterate's wells too
-            status.newton_residual = self.compute_reservoir_residual()
-            status.well_residual = self.compute_well_residual()
+            if low_order:
+                start = spec.low_order_start
+                # the larger of the two residuals in units of its tolerance
+                ratio = (
+                    max(
+                        status.newton_residual,
+                        status.well_residual / spec.well_tolerance_multiplier,
+                    )
+                    / spec.tolerance
+                )
+                if first_ratio is None:
+                    first_ratio = ratio
+                if (
+                    i > 0 and (ratio < 1 or ratio * start.residual_drop < first_ratio)
+                ) or i >= min(start.max_iterations, max_newt - 2):
+                    # the same iterate, now with the model's scheme
+                    low_order = self._end_low_order()
+                    i_scheme = i
+                    if not self._assemble(dt, t, i):
+                        break
 
             max_residual[i] = status.newton_residual
             counter = 0
@@ -410,7 +441,7 @@ class NewtonSolver(NonlinearSolver):
                 and status.well_residual
                 < spec.tolerance * spec.well_tolerance_multiplier
             ) or status.n_newton == max_newt:
-                if i > 0:
+                if i > i_scheme:
                     break
 
             # divergence guard, residual side: do not even solve for an iterate
@@ -444,6 +475,8 @@ class NewtonSolver(NonlinearSolver):
                 self._abort_recoverable(err)
                 break
 
+        if low_order:  # a loop that ended on SPU has failed
+            self._end_low_order()
         # End of newton loop: the convergence decision is made here and the
         # engine only commits (converged) or rolls back (failed) its state.
         converged = self.converged()
@@ -468,6 +501,71 @@ class NewtonSolver(NonlinearSolver):
 
         self.timer.node["simulation"].stop()
         return converged
+
+    def _assemble(self, dt: float, t: float, iteration: int) -> bool:
+        """Assemble the Jacobian and residual of the current iterate and evaluate
+        the residual norms. False when a property evaluation failed recoverably
+        (the timestep is then abandoned)."""
+        from darts.models.darts_model import DartsModel
+
+        model, engine, status = self.model, self.engine, self.status
+        self.invalidate_op_vals()  # the assembly below evaluates new operators
+        # A RecoverableEvaluationError raised by a property/flash evaluator (OBL
+        # supporting-point generation) fails this attempt like the divergence guard.
+        try:
+            # Assemble Jacobian and residual of reservoir and well blocks
+            if model.has_dfm_well:
+                model.assemble_dfm_linear_system(dt, t, iteration)
+            else:
+                engine.assemble_linear_system(dt)
+
+            # apply RHS flux
+            model.apply_rhs_flux(dt, t)
+        except RecoverableEvaluationError as err:
+            self._abort_recoverable(err)
+            return False
+
+        # The device RHS is authoritative after assembly; re-upload only when a
+        # host-side flux modification actually touched the host mirror (!280 --
+        # an unconditional copy costs a device transfer every Newton iteration).
+        if model.platform == "gpu" and (
+            model.has_dfm_well
+            or type(model).set_rhs_flux is not DartsModel.set_rhs_flux
+        ):
+            from darts.engines import copy_data_to_device
+
+            copy_data_to_device(engine.RHS, engine.get_RHS_d())
+
+        # reservoir and well residuals (overridable via compute_reservoir_residual
+        # and compute_well_residual); both before the stationary-point break, so
+        # the verdict after it judges this iterate's wells too
+        status.newton_residual = self.compute_reservoir_residual()
+        status.well_residual = self.compute_well_residual()
+        return True
+
+    def _begin_low_order(self) -> bool:
+        """Switch a model initialised with WENO2 to SPU for the first iterations
+        of the timestep (LowOrderStartSpec); True when the loop starts on SPU.
+        Judged by the mesh, not by the scheme of the moment: a loop that an
+        exception ended on SPU does not turn the model into an SPU one."""
+        from darts.engines import sim_params
+
+        mesh = getattr(self.model.reservoir, "mesh", None)
+        if not self.spec.low_order_start.enabled or not getattr(
+            mesh, "weno_enabled", False
+        ):
+            return False
+        self.model.params.transport_scheme = sim_params.spu
+        self.status.low_order = True
+        return True
+
+    def _end_low_order(self) -> bool:
+        """Back to the model's scheme; returns False, the new state of the flag."""
+        from darts.engines import sim_params
+
+        self.model.params.transport_scheme = sim_params.weno2
+        self.status.low_order = False
+        return False
 
     def correct_phase_stop(self):
         """Scale the update of every reservoir block that would cross a phase boundary

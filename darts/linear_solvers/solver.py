@@ -475,6 +475,7 @@ class LinearSolver:
         # Device block SpMV kernel of the Jacobian. ALWAYS written (None -> "" =
         # engine default = cuSPARSE) so a solver re-selection cannot inherit it.
         self._apply_gpu_spmv_kernel(spec)
+        self._apply_gpu_preconditioner_pattern(spec)
         # Local (block-Schur) elimination: the GPU engine factory wraps the
         # selected chain in linsolv_schur_elim<N,K> when this counter is set. The
         # explicit eliminated (row, column) pairs are passed through params.
@@ -588,6 +589,22 @@ class LinearSolver:
                 kernel or type(self.model.params)().spmv_kernel
             )
 
+    def _apply_gpu_preconditioner_pattern(self, spec):
+        """Validate and write ``spec.preconditioner_pattern`` to ``params``."""
+        pattern = getattr(spec, "preconditioner_pattern", None)
+        allowed = GPUSolverSpec.PRECONDITIONER_PATTERNS
+        if pattern is not None:
+            pattern = str(pattern).lower()
+            if pattern not in allowed:
+                raise ValueError(
+                    f"{type(spec).__name__}: preconditioner_pattern must be one of "
+                    f"{list(allowed)} or None (= 'full'), got {pattern!r}."
+                )
+        value = allowed.index(pattern) if pattern else 0
+        self._require_gpu_factory_param(spec, "precond_pattern", value > 0)
+        if hasattr(self.model.params, "precond_pattern"):
+            self.model.params.precond_pattern = value
+
     def _clear_gpu_factory_params(self):
         """Reset the GPU engine-factory inputs to their defaults (restart length,
         block-local equation order, cell order, ILU(0) well-row decoupling, local
@@ -609,6 +626,8 @@ class LinearSolver:
             params.schur_elim_cols = index_vector([])
         if hasattr(params, "spmv_kernel"):
             params.spmv_kernel = type(params)().spmv_kernel
+        if hasattr(params, "precond_pattern"):
+            params.precond_pattern = 0
 
     @staticmethod
     def open_source_solvers_available() -> bool:
