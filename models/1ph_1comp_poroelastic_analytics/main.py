@@ -487,7 +487,9 @@ def plot_bai_comparison(m, data, save_data=False):
             # Interpolate on the common time array
             interpolated_data.append(f_interp(data['time']))
         analytics_data = np.array(interpolated_data)
-        np.savetxt(filename, np.c_[A[:,:,0].flatten(), A[:,:,1].flatten(), darts_data.flatten(), analytics_data.flatten()])
+        # darts_data and analytics_data are (location, time); transpose them to the (time, location) order of A,
+        # so every row holds the values of its own time and location
+        np.savetxt(filename, np.c_[A[:,:,0].flatten(), A[:,:,1].flatten(), darts_data.T.flatten(), analytics_data.T.flatten()])
 
 def run(case='mandel', discretizer='mech_discretizer', mesh='rect'):
     if 'rect' in mesh:

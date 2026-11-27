@@ -13,6 +13,7 @@ class Initialize:
         is_barycentric: bool = False,
         aq_idx: int = None,
         h2o_idx: int = None,
+        gravity: float = 9.81e-5,
     ):
         """
         Constructor for Initialize class. It solves the equilibrated vertical distribution in the PT-domain
@@ -22,8 +23,13 @@ class Initialize:
         :param is_barycentric: Bool for barycentric interpolation, default is False
         :param aq_idx: Index of Aq phase
         :param h2o_idx: Index of H2O-component
+        :param gravity: gravity constant [bar/m per kg/m3]: the hydrostatic pressure step is
+            gravity * density * depth step. Pass the gravity of the reservoir (conn_mesh default
+            9.80665e-5) for an initial state in discrete hydrostatic balance; the default 9.81e-5
+            keeps the tables of existing models unchanged
         """
         self.physics = physics
+        self.gravity = gravity
         self.nv = physics.n_vars
         self.thermal = physics.thermal
         self.nc = self.nv - self.thermal
@@ -341,8 +347,8 @@ class Initialize:
             known_idx = cell_idx - 1 if downward else cell_idx + 1
 
             values0, _ = self.evaluate(X[known_idx])
-            gh0 = 9.81 * self.depths[known_idx] * 1e-5
-            gh1 = 9.81 * self.depths[cell_idx] * 1e-5
+            gh0 = self.gravity * self.depths[known_idx]
+            gh1 = self.gravity * self.depths[cell_idx]
 
             # Solve nonlinear unknowns
             # Initialize using same composition, recalculate pressure and evaluate temperature gradient
@@ -511,8 +517,8 @@ class Initialize:
             known_idx = cell_idx - 1 if downward else cell_idx + 1
 
             values0, _ = self.evaluate(X[known_idx])
-            gh0 = 9.81 * self.depths[known_idx] * 1e-5
-            gh1 = 9.81 * self.depths[cell_idx] * 1e-5
+            gh0 = self.gravity * self.depths[known_idx]
+            gh1 = self.gravity * self.depths[cell_idx]
 
             # Solve nonlinear unknowns
             # Initialize using same composition, recalculate pressure and evaluate temperature gradient
