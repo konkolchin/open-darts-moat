@@ -9,7 +9,12 @@ from model import Model
 from darts.engines import *
 import numpy as np
 import os
+import sys
 from math import fabs
+
+# run_and_plot result (and run_all case exit code) when run_python stopped at max_time_steps_num
+# before the requested time; nonzero, so a regression test that hits the cap fails
+STEP_CAP_FLAG = 2
 
 def format_simulation_time(t: float) -> str:
     """Format a simulation time in days as 'D days + M min + S sec + MS msec'."""
@@ -23,6 +28,8 @@ def format_simulation_time(t: float) -> str:
 
 
 def run_python(m, days=0, restart_dt=0, max_time_steps_num=6000, log_3d_body_path=0, init_step = False):
+    """Advance the model by `days`. Returns True when that time was reached, False when the run
+    stopped early because the number of reported steps exceeded max_time_steps_num."""
     if days:
         runtime = days
     else:
@@ -71,8 +78,10 @@ def run_python(m, days=0, restart_dt=0, max_time_steps_num=6000, log_3d_body_pat
                 m.reservoir.write_to_vtk(m.output_directory, m.ith_step + 1, m.physics.engine, dt)
                 m.ith_step += 1
                 if m.ith_step > max_time_steps_num:
-                    print('Exit due to exceed of max_time_steps_num=', max_time_steps_num)
-                    exit(0)
+                    print('Stopped: max_time_steps_num=%d reported steps exceeded at T = %s, '
+                          'requested end T = %s' % (max_time_steps_num, format_simulation_time(t),
+                                                    format_simulation_time(runtime)))
+                    return False
 
             # once the slip has spread over the whole fault, let the step grow to 0.01 s to follow the
             # radiated waves (DAS monitoring); checked on every converged step, since this phase
@@ -142,6 +151,7 @@ def run_python(m, days=0, restart_dt=0, max_time_steps_num=6000, log_3d_body_pat
     print("TS = %d(%d), NI = %d(%d), LI = %d(%d)" % (stats.n_timesteps_total, stats.n_timesteps_wasted,
                                                         stats.n_newton_total, stats.n_newton_wasted,
                                                         stats.n_linear_total, stats.n_linear_wasted))
+    return True
 def get_output_folder(config={'mode': 'quasi_static', 'depletion': {'mode': 'uniform'}, 'friction_law': 'static'}):
     return 'sol_' + config['mode'] + '_' + config['depletion']['mode'] + '_' + config['friction_law']
 def run_and_plot(config: dict, plot_analytics: bool=False, compare_with_ref=False):
@@ -203,11 +213,14 @@ def run_and_plot(config: dict, plot_analytics: bool=False, compare_with_ref=Fals
     ## timestepping
     m.physics.engine.t = 0.0
     time = 0
+    stopped_at_step_cap = False
     for ith_step, dt in enumerate(t):
         time += dt
         m.ts_control.dt_max = dt
         m.ts_control.dt_mult = 10.0
-        run_python(m, dt)
+        if not run_python(m, dt):
+            stopped_at_step_cap = True  # keep the output written so far and still plot it
+            break
         ith_step += 1
 
     m.print_timers()
@@ -224,6 +237,8 @@ def run_and_plot(config: dict, plot_analytics: bool=False, compare_with_ref=Fals
         ret_flag = compare_vtk_with_ref(os.path.join(m.output_directory, vtk_fname),
                                         os.path.join('ref', m.output_directory, vtk_fname),
                                         props=REF_PROPS)
+    if stopped_at_step_cap:
+        ret_flag = STEP_CAP_FLAG
     return ret_flag
 
 
@@ -558,9 +573,10 @@ def run_tests():
 
 def _run_case_worker(case, plot_analytics):
     """Run one case in its own process. Cases run one at a time, so console output does not need to be
-    redirected; the separate process only isolates the case (see run_all)."""
+    redirected; the separate process only isolates the case (see run_all). The process exit code is
+    run_and_plot's result: 0 finished, STEP_CAP_FLAG stopped at max_time_steps_num."""
     os.makedirs(case['output_folder'], exist_ok=True)
-    run_and_plot(config=case, plot_analytics=plot_analytics)
+    sys.exit(run_and_plot(config=case, plot_analytics=plot_analytics))
 
 
 def run_all():
@@ -644,9 +660,10 @@ def run_all():
         results.append((p.name, p.exitcode))
         print('=== case %s finished, exitcode %s ===' % (p.name, p.exitcode))
 
+    status = {0: 'finished', STEP_CAP_FLAG: 'stopped at max_time_steps_num'}
     print('\nAll cases finished:')
     for name, code in results:
-        print('  %-60s exitcode %s' % (name, code))
+        print('  %-60s exitcode %s (%s)' % (name, code, status.get(code, 'failed')))
 
     # labels = ['DARTS: slip_weakening']
     # output_directory = 'sol_mixed_uniform_slip_weakening'
