@@ -9,6 +9,7 @@
   - `save_dfm_well_props()` exports scalar secondary properties in batches through OBL by default, retaining direct evaluation as an option. Optional velocity and rate reconstruction uses exact accepted timestep sizes and start times, with checks against the saved well states. ([!350](https://gitlab.com/open-darts/open-darts/-/merge_requests/350))
   - `StructReservoir` VTK output (`output_to_vtk()`) writes the same files about ten times faster, e.g. 1.2 instead of 15.4 s for 22 snapshots of SPE10 (1.1M cells) ([!391](https://gitlab.com/open-darts/open-darts/-/merge_requests/391)).
   - The CFL number saved with the initial state (e.g. `dynamic/CFL_max` in `reservoir_solution.h5`) is 0 instead of an uninitialised value ([!386](https://gitlab.com/open-darts/open-darts/-/merge_requests/386)).
+  - `plot_well_time_data()` draws the simulated and history well rates as steps ([!354](https://gitlab.com/open-darts/open-darts/-/merge_requests/354)).
 - When the injection composition of a rate-controlled injector changes during a run (e.g. CO2/water switches in WAG), its complete wellhead state is reinitialized (pressure, composition and, in thermal models, temperature or enthalpy), preventing failures caused by a stale injector wellhead state during control switches ([!378](https://gitlab.com/open-darts/open-darts/-/merge_requests/378)). Changing only the injection temperature updates the temperature target enforced during Newton iterations, but does not automatically reinitialize the wellhead temperature or enthalpy in `X` and `Xn`. Single-component injectors also skip this automatic reinitialization.
 - Physics:
   - Poromechanics (`mech_discretizer`, mechanics coupled to the flow): the gravity part of the Biot volumetric strain enters the mass accumulation as a time difference, like the displacement part. It had no old-time term, so every timestep added the same mass: a coupled model with its wells shut in gained about 18.5 bar per step in a low-permeability layer, whatever the step size ([!397](https://gitlab.com/open-darts/open-darts/-/merge_requests/397)).
@@ -35,18 +36,16 @@
   - `chemistry/carbonated_water` on GPU: after a PHREEQC failure the shorter retry starts from the last converged state; it used to restart from the failed state until the minimum timestep stopped the run ([!383](https://gitlab.com/open-darts/open-darts/-/merge_requests/383)).
   - `THM_vs_nucleus_of_strain`: the thermal cases start from a geothermal gradient on an absolute temperature scale instead of T = 0 ([!388](https://gitlab.com/open-darts/open-darts/-/merge_requests/388)).
   - `THM_vs_nucleus_of_strain`: the bottom face is a roller instead of fixed (`STUCK(0, 0)`), and which z face is the free surface follows `idata.mesh.z_axis_direction` ([!388](https://gitlab.com/open-darts/open-darts/-/merge_requests/388)).
-- Geomechanical models run multithreaded ([!358](https://gitlab.com/open-darts/open-darts/-/merge_requests/358)):
-  - `THMCModel` and the example models now run with more than one OpenMP thread.
-  - Fixed the OpenMP Jacobian assembly of the mechanics engines. `mech_discretizer` models also thread the mesh discretization and the stress and Darcy-velocity post-processing; `pm_discretizer` models keep them serial. Results at 1 thread are unchanged.
-  - Faster reading of large gmsh meshes in the `darts.discretizer` reader (`mech_discretizer` and MPFA models); meshes and results are unchanged.
-  - FS-CPR is faster with many threads; results are unchanged.
-  - Linear iteration counts and results depend on the thread count through the FS-CPR flow-stage smoother, so compare with reference data at the thread count it was recorded with.
+- Geomechanical models run multithreaded, and additional optimizations done ([!358](https://gitlab.com/open-darts/open-darts/-/merge_requests/358)):
+  - Jacobian assembly of the mechanics engines, mesh discretization and the stress and Darcy-velocity post-processing are parallelized on CPUs; `pm_discretizer` models keep them serial.
+  - Faster reading of large gmsh meshes.
   - FS-CPR smooths the mechanics stage with l1-Jacobi, whose convergence does not depend on the thread count, instead of hybrid Gauss-Seidel; it is faster on large 3D models with many threads and can be slower at 1 thread. New `FSCPRSolverSpec` options `u_amg_relax_type` / `p_amg_relax_type` select the BoomerAMG smoothers of the mechanics and flow stages.
-  - `THMCModel` solves with GMRES + FS-CPR by default instead of SuperLU; models with fault contacts or `enable_dynamic_mode` keep SuperLU. Builds with the proprietary linear solvers use their own FS-CPR, as before.
+  - `THMCModel` solves with GMRES + FS-CPR by default instead of SuperLU; models with fault contacts or `enable_dynamic_mode` keep SuperLU.
   - `pm_discretizer` models: fixed a Jacobian entry for inflow through the first boundary and the reported `CFL_max` under OpenMP.
-  - The threaded Jacobian assembly no longer leaves rows unassembled when `OMP_THREAD_LIMIT` is below `OMP_NUM_THREADS` or inside an outer OpenMP parallel region.
-  - `THM_vs_nucleus_of_strain`: `rect_*` meshes are regenerated only when their inputs change, and VTK output computes the constant rock fields once.
-  - Windows: `build_darts_cmake.bat` built hypre without OpenMP; fixed, rebuild the thirdparty libraries with `-c`.
+  - `THM_vs_nucleus_of_strain`: `rect_*` meshes are regenerated only when their inputs change, and VTK output computes the constant rock fields once (optimization).
+  - Windows: `build_darts_cmake.bat` built hypre without OpenMP before - fixed now; need to rebuild the thirdparty libraries with `-c` to take effect.
+- Tools:
+  - Reading well controls that change in time from Eclipse schedule files (only some keywords and parameters are supported) and xlsx files, with an option to coarsen the timestep, so the injected volume and heat are preserved (`docs/technical_reference/well_controls.md`) ([!354](https://gitlab.com/open-darts/open-darts/-/merge_requests/354)).
 - Build system and CI/CD:
   - Requires `open-darts-flash==0.15.0` ([!351](https://gitlab.com/open-darts/open-darts/-/merge_requests/351)).
   - `helper_scripts/install_darts.sh` accepts `-j N`, `-jN` and `--jobs N` in any position, and its non-editable install with `--with-deps` replaces an installed open-darts of the same version ([!386](https://gitlab.com/open-darts/open-darts/-/merge_requests/386)).
