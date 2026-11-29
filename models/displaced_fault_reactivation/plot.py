@@ -1,11 +1,12 @@
 import numpy as np
 import os
+import sys
 from main import read_vtk
 from scipy.spatial import cKDTree
 from matplotlib import pyplot as plt
 
-vtk_directory = 'sol_mixed_well_slip_weakening_new_setup_coarse_longerfault.geo'
-#vtk_directory = 'sol_mixed_well_slip_weakening_new_setup_coarse.geo'
+# result folder: first command-line argument, e.g. `python plot.py <folder>`
+vtk_directory = sys.argv[1] if len(sys.argv) > 1 else 'sol_mixed_well_slip_weakening_new_setup_coarse_longerfault.geo'
 prop_names = ['strain', 'strain_rate']
 
 # Horizontal positions (x, m) of the vertical fibers to sample. Each is written into its own

@@ -63,11 +63,8 @@ def last_step(folder):
 
 
 if __name__ == '__main__':
-    folders = sys.argv[1:] or [
-        'sol_mixed_well_slip_weakening_new_setup_coarse.geo',
-        'sol_mixed_well_slip_weakening_new_setup_coarse.geo_PREV_nograv',
-        'sol_mixed_well_slip_weakening_new_setup_coarse_longerfault.geo_PREV',
-    ]
+    # result folders to compare: command-line arguments, default the run_all case
+    folders = sys.argv[1:] or ['sol_mixed_well_slip_weakening_new_setup_coarse_longerfault.geo']
     print('%-52s %-6s %-11s %-6s %-12s %-11s %s'
           % ('run', 'step', 'M0 (N m)', 'Mw', 'rupt. area', 'mean slip', 'max slip'))
     print('-' * 118)

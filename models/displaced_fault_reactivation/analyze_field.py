@@ -12,12 +12,14 @@ window is still strided to stay under the meshio memory-leak ceiling regardless.
 """
 import os
 import re
+import sys
 import numpy as np
 from scipy.spatial import cKDTree
 from matplotlib import pyplot as plt
 from main import read_pvd, read_vtk
 
-data_folder = 'sol_mixed_well_slip_weakening_new_setup_coarse_longerfault.geo'
+# result folder: first command-line argument, e.g. `python analyze_field.py <folder>`
+data_folder = sys.argv[1] if len(sys.argv) > 1 else 'sol_mixed_well_slip_weakening_new_setup_coarse_longerfault.geo'
 
 # ---- field configuration: one dict per field to analyze, all produced from the same VTU reads ----
 # FIELD: cell_data name. COMPONENT: None for a scalar cell field (u_y, v_y, p, ...), or a Voigt

@@ -7,12 +7,15 @@ cell. The multi-time fault_plot.png reuses main.plot_profiles (no duplicated plo
 """
 import os
 import re
+import sys
 import numpy as np
 import meshio
 from matplotlib import pyplot as plt
 from main import read_pvd, plot_profiles
 
-data_folder = 'sol_mixed_uniform_slip_weakening_new_setup_coarse_longerfault.geo'
+# result folder: first command-line argument, e.g. `python plot_slip_area.py <folder>`
+data_folder = (sys.argv[1] if len(sys.argv) > 1
+               else 'sol_mixed_uniform_slip_weakening_new_setup_coarse_longerfault.geo')
 SLIP_EPS = 1e-4              # m; a cell counts as "slipping" above this shear-slip magnitude (0.1 mm)
 DT_DYN_S = 1.0              # s; onset = first step whose dt drops below this (entry to dynamic stepping).
                             # During slow depletion dt ~ days; at rupture nucleation it collapses to ~us.
