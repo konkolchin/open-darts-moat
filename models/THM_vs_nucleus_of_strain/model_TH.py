@@ -116,7 +116,8 @@ class ModelTH(DartsModel):
         # cells and the boundary faces, which reach the top and the bottom of the mesh
         z_nodes = self.reservoir.discretizer.mesh_data.points[:, 2]
         input_depth, input_distribution = initial_state_depth_table(
-            self.physics, self.idata, min_depth=z_nodes.min(), max_depth=z_nodes.max(), thermal=True)
+            self.physics, self.idata, min_depth=z_nodes.min(), max_depth=z_nodes.max(), thermal=True,
+            gravity=9.80665e-5)  # conn_mesh default, the gravity of this flow engine and of reservoir.py
         self.physics.set_initial_conditions_from_depth_table(self.reservoir.mesh, input_distribution=input_distribution,
                                                              input_depth=input_depth)
         n = len(self.reservoir.centers)

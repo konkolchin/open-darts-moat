@@ -16,6 +16,8 @@ import copy
 from scipy.interpolate import griddata as gd
 from functools import reduce
 
+from cases.base import initial_temperature
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # The expensive discretization steps (displacement gradients, interface and
@@ -105,6 +107,10 @@ class UnstructReservoirCustom(UnstructReservoirMech):
 
         self.field_reservoir(model_folder=model_folder, idata=idata, generate_mesh=generate_mesh)
         self.init_reservoir_main(idata=idata)
+        if thermoporoelasticity:
+            # face reference = initial temperature of the face; the adjacent-cell default would be
+            # off by gradient * half a cell on the top and bottom faces
+            self.init_boundary_reference_temperature(self.boundary_initial_temperature())
         t1 = None
         if thermoporoelasticity:
             t1 = np.mean(self.t_init)
@@ -116,7 +122,12 @@ class UnstructReservoirCustom(UnstructReservoirMech):
         return self.idata.initial.pressure_at_ref_depth + self.idata.initial.pressure_gradient * depths
 
     def get_reservoir_initial_temperature(self, depths):
-        return self.idata.initial.temperature_at_ref_depth + self.idata.initial.temperature_gradient * depths
+        return initial_temperature(self.idata, depths)
+
+    def boundary_initial_temperature(self):
+        """Initial temperature [K] at the depth of each boundary face, in boundary order."""
+        b0, b1 = self.discr_mesh.region_ranges[elem_loc.BOUNDARY]
+        return self.get_reservoir_initial_temperature(self.depths[b0:b1])
 
     def field_reservoir(self, idata: InputData, model_folder, generate_mesh=False):
 
@@ -432,40 +443,26 @@ class UnstructReservoirCustom(UnstructReservoirMech):
         self.boundary_conditions[idata.mesh.bnd_tags['BND_X+']] = {'flow': self.bc_type.NO_FLOW,  'mech': self.bc_type.ROLLER }
         self.boundary_conditions[idata.mesh.bnd_tags['BND_Y-']] = {'flow': self.bc_type.NO_FLOW,  'mech': self.bc_type.ROLLER }
         self.boundary_conditions[idata.mesh.bnd_tags['BND_Y+']] = {'flow': self.bc_type.NO_FLOW,  'mech': self.bc_type.ROLLER }
-        if True:  # free Z-
-            self.boundary_conditions[idata.mesh.bnd_tags['BND_Z-']] = {'flow': self.bc_type.NO_FLOW,  'mech': self.bc_type.FREE }
-            self.boundary_conditions[idata.mesh.bnd_tags['BND_Z+']] = {'flow': self.bc_type.NO_FLOW,  'mech': self.bc_type.STUCK(0.,0.)}
-        else:     # free Z+
-            self.boundary_conditions[idata.mesh.bnd_tags['BND_Z-']] = {'flow': self.bc_type.NO_FLOW,  'mech': self.bc_type.ROLLER }
-            self.boundary_conditions[idata.mesh.bnd_tags['BND_Z+']] = {'flow': self.bc_type.NO_FLOW,  'mech': self.bc_type.FREE}
+        # free top surface, roller bottom; which z face is the top follows the z axis of the mesh:
+        # gravity along +z (z is depth) puts the surface on BND_Z-, along -z (elevation) on BND_Z+
+        if self.gravity_direction_from_z_axis(idata.mesh.z_axis_direction) == 'z+':
+            top, bottom = 'BND_Z-', 'BND_Z+'
+        else:
+            top, bottom = 'BND_Z+', 'BND_Z-'
+        self.boundary_conditions[idata.mesh.bnd_tags[top]] = {'flow': self.bc_type.NO_FLOW,  'mech': self.bc_type.FREE }
+        self.boundary_conditions[idata.mesh.bnd_tags[bottom]] = {'flow': self.bc_type.NO_FLOW,  'mech': self.bc_type.ROLLER }
 
         if self.thermoporoelasticity:
+            # fixed temperature; the value of each face is set in update_boundary_conditions
             for key, bc in self.boundary_conditions.items():
                 bc['temp'] = self.bc_type.AQUIFER(0.0)
 
     def update_boundary_conditions(self):
-        return
-        for tag in self.domain_tags[elem_loc.BOUNDARY]:
-            ids = np.where(self.tags == tag)[0] - self.discr_mesh.region_ranges[elem_loc.BOUNDARY][0]
-            bc = self.boundary_conditions[tag]
-            # flow
-            self.bc_rhs[self.n_bc_vars * ids + self.p_bc_var] = bc['flow']['r']
-            # energy
-            if self.thermoporoelasticity:
-                # keep initial temperature at the boundary
-                self.bc_rhs[self.n_bc_vars * ids + self.t_bc_var] = \
-                    self.get_reservoir_initial_temperature(self.depths[ids + self.discr_mesh.region_ranges[elem_loc.BOUNDARY][0]])
-            # mechanics
-            for id in ids:
-                assert (self.adj_matrix_cols[self.id_sorted[id]] == id +
-                        self.discr_mesh.region_ranges[elem_loc.BOUNDARY][0])
-                conn = self.conns[self.id_boundary_conns[id]]
-                n = np.array(conn.n.values)
-                conn_c = np.array(conn.c.values)
-                c1 = np.array(self.centroids[conn.elem_id1].values)
-                if n.dot(conn_c - c1) < 0: n *= -1.0
-                self.bc_rhs[self.n_bc_vars * id + self.u_bc_var:self.n_bc_vars * id + self.u_bc_var + self.n_dim] = \
-                    bc['mech']['rn'] * n + bc['mech']['rt']
+        # hold each boundary face at its initial temperature; flow and mechanics keep the init_bc_rhs values
+        if self.thermoporoelasticity:
+            t_bnd = self.boundary_initial_temperature()
+            self.bc_rhs[self.t_bc_var::self.n_bc_vars] = t_bnd
+            self.bc_rhs_prev[self.t_bc_var::self.n_bc_vars] = t_bnd
 
     def rock_props_from_file(self, idata: InputData):
         """

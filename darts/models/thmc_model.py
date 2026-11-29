@@ -477,6 +477,14 @@ class THMCModel(DartsModel):
         png_suffix='',
     ):
         fail = 0
+        if int(os.environ.get('OMP_NUM_THREADS', 1)) > 1:
+            # FS-CPR's flow-stage smoother depends on the thread count, so iteration counts and the
+            # solution differ from the single-thread reference by solver-tolerance noise.
+            # diff_max_tol is above eps_sol: a value near eps_sol that is flushed to zero in only one
+            # of the two solutions differs by eps_sol.
+            diff_max_tol = max(diff_max_tol, 2e-5)
+            diff_max_normalized_tol = max(diff_max_normalized_tol, 1e-2)
+            rel_diff_tol = max(rel_diff_tol, 100)
         # the difference lower than eps will not be accounted
         eps_sol = {'p': 1e-5, 'ux': 1e-5, 'uy': 1e-5, 'uz': 1e-5}
         get_eps = lambda var_name: (

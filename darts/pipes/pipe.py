@@ -100,7 +100,7 @@ class Pipe:
         friction_model: str | None = None,
         Cmax: float = 1.2,
         Fv: float = 1.0,
-        prop_eval_method: str = "direct",
+        prop_eval_method: str = "OBL",
         diff_method: str = "OBL",
         eps_p: float = 1e-4,
         eps_temp: float = 0.1,
@@ -153,17 +153,14 @@ class Pipe:
         :param Fv: A multiplier on the flooding velocity fraction, set to be 1 by default, and its value can be tuned
                    to fit the observations.
         :type Fv: float
-        :param prop_eval_method: Method for evaluation of wellbore phase properties to calculate phase velocities
-                                 "OBL" for OBL approach and "direct" for direct usage of property evaluators (default)
-                                 Note that using the OBL approach may lead to non-zero phase saturation where saturation
-                                 is expected to be zero or non-one phase saturation where saturation is expected to be 1.
-                                 This leads to instability of evaluation of wellbore phase velocities. To avoid this
-                                 either use a larger OBL resolution or use the direct method as a safe approach.
-                                 If the OBL approach is used, the following point need to be followed when creating
-                                 the model:
-                                 - In output_props of the property container, specify phase saturation, density,
-                                   viscosity, and mass composition of each phase with appropriate names as keys.
-        :type prop_eval_method: str
+        :param prop_eval_method: Method for evaluating phase properties for wellbore velocities.
+                                 Use ``"OBL"`` (default) to interpolate properties or ``"direct"``
+                                 to call the property evaluators directly. OBL requires the property
+                                 container's ``output_props`` to define ``s{phase}``, ``rho{phase}``,
+                                 ``mu{phase}``, and ``x{component}_in_{phase}_mass`` for the
+                                 mobile phases and fluid components. Near phase boundaries, interpolated
+                                 saturations can differ from 0 or 1 and destabilize the velocity calculation.
+                                 Increase OBL resolution or use direct evaluation in that case.
         :param diff_method: Method for differentiation of wellbore phase velocities with respect to the primary
                             variables. "OBL" for OBL diff (default) and "numerical" for numerical diff
         :type diff_method: str

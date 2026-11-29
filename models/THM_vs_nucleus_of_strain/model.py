@@ -10,31 +10,12 @@ from darts.physics.properties.viscosity import MaoDuan2009
 from darts.tools.logging import fmt
 
 from reservoir import UnstructReservoirCustom
-
-class MaoDuan2009Shifted(MaoDuan2009):
-    """MaoDuan2009 viscosity driven by the model's relative temperature scale.
-
-    MaoDuan2009 requires ABSOLUTE temperature in Kelvin, but this model runs on a
-    relative temperature scale with baseline 0 (OBL range -50..50). This wrapper maps
-    the model baseline T=0 to t_abs0 (default 373.15 K), so MaoDuan2009 always sees a
-    physical absolute temperature (~323..423 K over the OBL range) and returns a
-    positive viscosity instead of the negative values that previously stalled the well
-    residual. See set_input_data() t_ref note.
-    """
-    def __init__(self, components, t_abs0=373.15, ions=None, combined_ions=None):
-        super().__init__(components, ions, combined_ions)
-        self.t_abs0 = t_abs0
-
-    def evaluate(self, pressure, temperature, x, rho):
-        return super().evaluate(pressure, temperature + self.t_abs0, x, rho)
-
+from cases.base import initial_temperature
 
 class DensityBasicTdep(DensityBasic):
     """DensityBasic + linear thermal expansion.
     rho(p,T) = dens0 * (1 + compr*(p - p0) - thermal_expn*(T - t0))
-    Unlike MaoDuan2009/Spivey2004, it does NOT need absolute Kelvin: t0 is the
-    model's baseline temperature (this model uses a relative scale with baseline 0),
-    so it stays well-behaved over the operating range and converges.
+    t0 [K] is the temperature at which rho = dens0 (at p0).
     """
     def __init__(self, dens0, compr=0.0, p0=1.0, thermal_expn=0.0, t0=0.0):
         super().__init__(dens0, compr, p0)
@@ -248,34 +229,35 @@ def set_case_well_controls(physics, wells, well_cell_ids, initial_pressure, init
 def set_case_fluid_properties(property_container, physics_type):
     """Fluid correlations of the case on top of the THMCModel.set_physics defaults; shared with model_TH.py."""
     if physics_type == 'single_phase_thermal':
-        # MaoDuan2009 requires ABSOLUTE temperature in Kelvin; this model runs on a relative
-        # temperature scale with baseline 0 (OBL range -50..50). MaoDuan2009Shifted maps the
-        # model baseline T=0 to 373.15 K (assume 100 degrees C in the reservoir)
-        # so the correlation always sees a physical absolute temperature
-        # and returns a positive viscosity. See set_input_data() t_ref note.
+        # the model temperature is absolute [K] (cases/base.py), as MaoDuan2009 requires
         components = property_container.components_name
-        property_container.viscosity_ev = dict([('wat', MaoDuan2009Shifted(components, t_abs0=373.15))])
-        property_container.density_ev = dict([('wat', DensityBasicTdep(dens0=1000))])
+        property_container.viscosity_ev = dict([('wat', MaoDuan2009(components))])
+        property_container.density_ev = dict([('wat', DensityBasicTdep(dens0=1000, t0=20 + 273.15))])
 
 
-def initial_state_depth_table(physics, idata, min_depth, max_depth, thermal):
+def initial_state_depth_table(physics, idata, min_depth, max_depth, thermal, gravity):
     """
-    Hydrostatic depth table of the initial state from p (and T) at the top, as
+    Hydrostatic depth table of the initial state from p (and T) at z = 0, as
     Initialize.solve_up_and_downwards computes it with the case's temperature gradient.
+    The table reaches z = 0 also when the mesh starts deeper, since the known state is the one there
+    (pressure_at_ref_depth, and the initial temperature at z = 0).
+    :param gravity: gravity of the engine [bar/m per kg/m3], so the table is in discrete hydrostatic balance there
     :return: (depths, {variable: values}) for set_initial_conditions_from_depth_table
     """
+    depth_known = 0.0
+    min_depth = min(min_depth, depth_known)
     boundary_state = {}
     if thermal:
-        boundary_state['temperature'] = idata.initial.temperature_at_ref_depth
+        boundary_state['temperature'] = float(initial_temperature(idata, depth_known))
     boundary_state['pressure'] = idata.initial.pressure_at_ref_depth
-    init = Initialize(physics=physics, algorithm='multilinear', is_barycentric=False)
+    init = Initialize(physics=physics, algorithm='multilinear', is_barycentric=False, gravity=gravity)
 
     nb = 100
     nc = physics.nc
     z = np.zeros((nb, nc))
     z[:, 0] = 1 - idata.obl.zero  # liquid is below GOC
     primary_specs = {var: z[:, i] for i, var in enumerate(physics.components[:-1])}
-    X = init.solve_up_and_downwards(depth_bottom=max_depth, depth_top=min_depth, depth_known=min_depth,
+    X = init.solve_up_and_downwards(depth_bottom=max_depth, depth_top=min_depth, depth_known=depth_known,
                                     nb=nb, primary_specs=primary_specs, boundary_state=boundary_state,
                                     dTdh=idata.initial.temperature_gradient).reshape((nb, physics.n_vars))
     return init.depths, {var: X[:, i] for i, var in enumerate(physics.vars)}
@@ -426,7 +408,7 @@ class Model(THMCModel):
             # pressure gradient might vary as the density depends on the temperature
             input_depth, input_distribution = initial_state_depth_table(
                 self.physics, self.idata, min_depth=self.reservoir.depths.min(),
-                max_depth=self.reservoir.depths.max(), thermal=self.thermal)
+                max_depth=self.reservoir.depths.max(), thermal=self.thermal, gravity=self.reservoir.grav)
             set_initial_conditions_from_depth_table(self=self.physics, mesh=self.reservoir.mesh, input_depth=input_depth,
                                                                  input_distribution=input_distribution,
                                                                  input_displacement=self.reservoir.u_init,

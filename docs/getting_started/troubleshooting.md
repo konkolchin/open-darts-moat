@@ -36,6 +36,23 @@ Solution: upgrade conda's libstdc++:
 
 `` LD_PRELOAD=`python -c "import os; import darts; print(os.path.dirname(darts.__file__))"`/libstdc++.so.6 darts main.py ``
 
+4. Silent crash in `numpy.linalg` after mesh generation (Windows)
+
+`Windows fatal exception: code 0xc06d007f`, raised in a `numpy.linalg` call (often from matplotlib) after the
+simulation has finished, with no Python traceback.
+
+Cause: numpy built against MKL (conda-forge) loads `libiomp5md.dll` lazily, at the first LAPACK call.
+`gmsh.initialize()` (gmsh 4.13, used by the mesh generators) can rewrite the process PATH when it is long (seen
+with a ~5000-character PATH from Git Bash). The conda env's `Library\bin` is then gone, and the DLL can no longer be
+found. `os.environ['PATH']` still shows the old value. Importing scipy or matplotlib first does not help, because
+neither loads the DLL until a LAPACK call.
+
+Solutions, any one of:
+
+- make one `numpy.linalg` call before mesh generation, e.g. `np.linalg.inv(np.eye(2))` at the top of the script;
+- write the saved PATH back to the process after mesh generation: `os.environ['PATH'] = os.environ['PATH']`;
+- run from a shell with a shorter PATH.
+
 ### Installation issues
 
 For installing open-DARTS using `helper_scripts\build_install_darts.bat`, Python version 3.11 is required. Using a different Python version may result in errors, displaying the following message:

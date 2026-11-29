@@ -309,30 +309,40 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                 }
             }
 
-            value_t trans_mult = 1;
-            value_t trans_mult_der_i[N_VARS];
-            value_t trans_mult_der_j[N_VARS];
+            // per-phase transmissibility multiplier: harmonic interface average of MULT_OP + p
+            value_t trans_mult[NP];
+            value_t trans_mult_der_i[NP * N_VARS];
+            value_t trans_mult_der_j[NP * N_VARS];
             if (params->enable_permporo && i < n_res_blocks && j < n_res_blocks)
             {
-                // Calculate transmissibility multiplier:
-                mult_i = op_vals_arr[i * N_OPS + MULT_OP];
-                mult_j = op_vals_arr[j * N_OPS + MULT_OP];
-
-                // Take average interface porosity:
-                trans_mult = 2 * mult_i * mult_j / (mult_i + mult_j);
-                for (uint8_t v = 0; v < N_VARS; v++)
+                for (uint8_t p = 0; p < NP; p++)
                 {
+                    mult_i = op_vals_arr[i * N_OPS + MULT_OP + p];
+                    mult_j = op_vals_arr[j * N_OPS + MULT_OP + p];
+                    // a phase blocked on both sides carries no flux; 0/0 would give NaN
+                    if (mult_i + mult_j == 0)
+                    {
+                        trans_mult[p] = 0;
+                        for (uint8_t v = 0; v < N_VARS; v++)
+                            trans_mult_der_i[p * N_VARS + v] = trans_mult_der_j[p * N_VARS + v] = 0;
+                        continue;
+                    }
+                    trans_mult[p] = 2 * mult_i * mult_j / (mult_i + mult_j);
                     const value_t mult_sum_sq = (mult_i + mult_j) * (mult_i + mult_j);
-                    trans_mult_der_i[v] = 2 * mult_j * mult_j / mult_sum_sq * op_ders_arr[(i * N_OPS + MULT_OP) * N_VARS + v];
-                    trans_mult_der_j[v] = 2 * mult_i * mult_i / mult_sum_sq * op_ders_arr[(j * N_OPS + MULT_OP) * N_VARS + v];
+                    for (uint8_t v = 0; v < N_VARS; v++)
+                    {
+                        trans_mult_der_i[p * N_VARS + v] = 2 * mult_j * mult_j / mult_sum_sq * op_ders_arr[(i * N_OPS + MULT_OP + p) * N_VARS + v];
+                        trans_mult_der_j[p * N_VARS + v] = 2 * mult_i * mult_i / mult_sum_sq * op_ders_arr[(j * N_OPS + MULT_OP + p) * N_VARS + v];
+                    }
                 }
             }
             else
             {
-                for (uint8_t v = 0; v < N_VARS; v++)
+                for (uint8_t p = 0; p < NP; p++)
                 {
-                    trans_mult_der_i[v] = 0;
-                    trans_mult_der_j[v] = 0;
+                    trans_mult[p] = 1;
+                    for (uint8_t v = 0; v < N_VARS; v++)
+                        trans_mult_der_i[p * N_VARS + v] = trans_mult_der_j[p * N_VARS + v] = 0;
                 }
             }
 
@@ -414,7 +424,7 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                     // mass and energy outflow with effect of gravity and capillarity
                     for (uint8_t c = 0; c < NE; c++)
                     {
-                        value_t c_flux_coef = trans_mult * op_vals_arr[i * N_OPS + FLUX_OP + p * NE + c] * dt;
+                        value_t c_flux_coef = trans_mult[p] * op_vals_arr[i * N_OPS + FLUX_OP + p * NE + c] * dt;
 
                         if (c < NC)
                         {
@@ -436,12 +446,12 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
 
                         for (uint8_t v = 0; v < N_VARS; v++)
                         {
-                            Jac[diag_idx + c * N_VARS + v] -= (phase_volumetric_rate * trans_mult * op_ders_arr[(i * N_OPS + FLUX_OP + p * NE + c) * N_VARS + v] * dt +
-                                phase_volumetric_rate * trans_mult_der_i[v] * op_vals_arr[i * N_OPS + FLUX_OP + p * NE + c] * dt);
+                            Jac[diag_idx + c * N_VARS + v] -= (phase_volumetric_rate * trans_mult[p] * op_ders_arr[(i * N_OPS + FLUX_OP + p * NE + c) * N_VARS + v] * dt +
+                                phase_volumetric_rate * trans_mult_der_i[p * N_VARS + v] * op_vals_arr[i * N_OPS + FLUX_OP + p * NE + c] * dt);
                             // the harmonic trans_mult depends on the downstream cell j as well
-                            Jac[jac_idx + c * N_VARS + v] -= phase_volumetric_rate * trans_mult_der_j[v] * op_vals_arr[i * N_OPS + FLUX_OP + p * NE + c] * dt;
-                            Jac[diag_idx + c * N_VARS + v] -= phase_vol_rate_der_i[v] * trans_mult * op_vals_arr[i * N_OPS + FLUX_OP + p * NE + c] * dt;
-                            Jac[jac_idx + c * N_VARS + v] -= phase_vol_rate_der_j[v] * trans_mult * op_vals_arr[i * N_OPS + FLUX_OP + p * NE + c] * dt;
+                            Jac[jac_idx + c * N_VARS + v] -= phase_volumetric_rate * trans_mult_der_j[p * N_VARS + v] * op_vals_arr[i * N_OPS + FLUX_OP + p * NE + c] * dt;
+                            Jac[diag_idx + c * N_VARS + v] -= phase_vol_rate_der_i[v] * trans_mult[p] * op_vals_arr[i * N_OPS + FLUX_OP + p * NE + c] * dt;
+                            Jac[jac_idx + c * N_VARS + v] -= phase_vol_rate_der_j[v] * trans_mult[p] * op_vals_arr[i * N_OPS + FLUX_OP + p * NE + c] * dt;
 
                             if (!DFM_conn)   // Add derivatives with respect to pressure
                             {
@@ -470,7 +480,7 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                         }
                     }
                     if (phase_fluxes[p] != 0.0)
-                        phase_fluxes[p] *= -trans_mult * tran[conn_idx] * phase_p_diff / op_vals_arr[i * N_OPS + GRAV_OP + p];
+                        phase_fluxes[p] *= -trans_mult[p] * tran[conn_idx] * phase_p_diff / op_vals_arr[i * N_OPS + GRAV_OP + p];
                 }
                 else
                 {
@@ -516,7 +526,7 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                     // mass and energy inflow with effect of gravity and capillarity
                     for (uint8_t c = 0; c < NE; c++)
                     {
-                        value_t c_flux_coef = trans_mult * op_vals_arr[j * N_OPS + FLUX_OP + p * NE + c] * dt;
+                        value_t c_flux_coef = trans_mult[p] * op_vals_arr[j * N_OPS + FLUX_OP + p * NE + c] * dt;
 
                         if (c < NC)
                         {
@@ -538,12 +548,12 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
 
                         for (uint8_t v = 0; v < N_VARS; v++)
                         {
-                            Jac[jac_idx + c * N_VARS + v] -= (phase_volumetric_rate * trans_mult * op_ders_arr[(j * N_OPS + FLUX_OP + p * NE + c) * N_VARS + v] * dt +
-                                phase_volumetric_rate * trans_mult_der_j[v] * op_vals_arr[j * N_OPS + FLUX_OP + p * NE + c] * dt);
+                            Jac[jac_idx + c * N_VARS + v] -= (phase_volumetric_rate * trans_mult[p] * op_ders_arr[(j * N_OPS + FLUX_OP + p * NE + c) * N_VARS + v] * dt +
+                                phase_volumetric_rate * trans_mult_der_j[p * N_VARS + v] * op_vals_arr[j * N_OPS + FLUX_OP + p * NE + c] * dt);
                             // the harmonic trans_mult depends on the downstream cell i as well
-                            Jac[diag_idx + c * N_VARS + v] -= phase_volumetric_rate * trans_mult_der_i[v] * op_vals_arr[j * N_OPS + FLUX_OP + p * NE + c] * dt;
-                            Jac[diag_idx + c * N_VARS + v] -= phase_vol_rate_der_i[v] * trans_mult * op_vals_arr[j * N_OPS + FLUX_OP + p * NE + c] * dt;
-                            Jac[jac_idx + c * N_VARS + v] -= phase_vol_rate_der_j[v] * trans_mult * op_vals_arr[j * N_OPS + FLUX_OP + p * NE + c] * dt;
+                            Jac[diag_idx + c * N_VARS + v] -= phase_volumetric_rate * trans_mult_der_i[p * N_VARS + v] * op_vals_arr[j * N_OPS + FLUX_OP + p * NE + c] * dt;
+                            Jac[diag_idx + c * N_VARS + v] -= phase_vol_rate_der_i[v] * trans_mult[p] * op_vals_arr[j * N_OPS + FLUX_OP + p * NE + c] * dt;
+                            Jac[jac_idx + c * N_VARS + v] -= phase_vol_rate_der_j[v] * trans_mult[p] * op_vals_arr[j * N_OPS + FLUX_OP + p * NE + c] * dt;
 
                             if (!DFM_conn)   // Add derivatives with respect to pressure
                             {
@@ -572,7 +582,7 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                         }
                     }
                     if (phase_fluxes[p] != 0.0)
-                        phase_fluxes[p] *= -trans_mult * tran[conn_idx] * phase_p_diff / op_vals_arr[j * N_OPS + GRAV_OP + p];
+                        phase_fluxes[p] *= -trans_mult[p] * tran[conn_idx] * phase_p_diff / op_vals_arr[j * N_OPS + GRAV_OP + p];
                 }
             } // end of loop over number of phases for convective operator with gravity and capillarity
 

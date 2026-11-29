@@ -1,15 +1,19 @@
 """Explicit solids (``nc_sol``, ``np_sol``): a solid component held in its own phase gives the
 reservoir and well operators of the same system with the solid as an immobile phase of the
 flash (``nc_sol = 0``, overall mole fractions), i.e. the same mass and energy accumulation,
-conduction weights UPSAT and conduction operators GRAD (T kappa_j of every phase present)."""
+conduction weights UPSAT and conduction operators GRAD (T kappa_j of every phase present).
+The permeability multipliers MULT are those of the fluid phases; a solid phase's stays 0."""
 
 import numpy as np
 import pytest
 
 from darts.engines import value_vector
 from darts.physics.base.operator_evaluator import ReservoirOperators, WellOperators
+from darts.physics.base.physics import PhysicsBase
 from darts.physics.base.property_container import PropertyContainer
-from darts.physics.properties.basic import ConstFunc
+from darts.physics.properties.basic import ConstFunc, PhaseRelPerm
+from darts.physics.properties.density import DensityBasic
+from darts.physics.properties.flash import ConstantK
 
 MW = [18.015, 100.0]  # kg/kmol: fluid component W, solid component S
 RHO = {'V': 0.8, 'S': 917.0}  # kg/m3
@@ -71,3 +75,30 @@ def test_explicit_solid_equals_solid_flash_phase(cls, s_solid):
     ]
     assert explicit[used] == pytest.approx(flash_phase[used], rel=1e-12)
     assert explicit[ops.GRAD_OP + ops.ne + ops.nc] == pytest.approx(270.0 * KAPPA['S'])
+
+
+def test_permeability_multiplier_per_fluid_phase():
+    """With an explicit solid, permporo_mult_ev gives one multiplier per fluid phase (gas, water)."""
+    pc = PropertyContainer(
+        phases_name=['gas', 'wat', 'sol'],
+        components_name=['CO2', 'Ions', 'H2O', 'CaCO3'],
+        Mw=[44.01, 50.04, 18.015, 100.086],
+        nc_sol=1,
+        np_sol=1,
+        temperature=1.0,
+    )
+    pc.flash_ev = ConstantK(3, [10, 1e-12, 1e-1], 1e-12)
+    pc.density_ev = {
+        'gas': DensityBasic(compr=1e-4, dens0=100),
+        'wat': DensityBasic(compr=1e-6, dens0=1000),
+        'sol': ConstFunc(2000.0),
+    }
+    pc.viscosity_ev = {'gas': ConstFunc(0.1), 'wat': ConstFunc(1.0)}
+    pc.rel_perm_ev = {'gas': PhaseRelPerm('gas'), 'wat': PhaseRelPerm('wat')}
+    pc.permporo_mult_ev = ConstFunc(np.array([0.5, 0.25]))
+    pc.check_properties(state_spec=PhysicsBase.StateSpecification.P)
+    ops = ReservoirOperators(pc, thermal=False, dz=0.01)
+    values = value_vector([0.0] * ops.n_ops)
+    ops.evaluate(value_vector([95.0, 0.1, 0.1, 0.5]), values)
+    assert list(pc.ph) == [0, 1]  # both fluid phases present
+    assert np.array(values)[ops.MULT_OP : ops.LAMBDA_OP].tolist() == [0.5, 0.25, 0.0]

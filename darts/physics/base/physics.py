@@ -156,10 +156,10 @@ class PhysicsBase:
 
         n_vars = len(variables)
         # Number of operators = NE /*acc*/ + NE * NP /*flux*/ + NP * /*density*/ + NP /*UPSAT*/
-        # + NE * NP /*gradient*/ + NE /*kinetic*/ + 2 * NP /*gravpc*/ + 1 /*poro*/
+        # + NE * NP /*gradient*/ + NE /*kinetic*/ + 2 * NP /*gravpc*/ + NP /*permeability multiplier*/
         # + NP /*LAMBDA*/ + NP /*SAT*/ + NP /*enthalpy*/ + 2 /*temperature and pressure*/
-        # = NE * (2 * nph + 2) + 7 * nph + 3
-        n_ops = n_vars * (2 * nph + 2) + 7 * nph + 3
+        # = NE * (2 * nph + 2) + 8 * nph + 2
+        n_ops = n_vars * (2 * nph + 2) + 8 * nph + 2
 
         assert sim_eps_multiplier > 1, (
             "sim_eps_multiplier must be > 1 for consistent OBL axes / solution clipping"
