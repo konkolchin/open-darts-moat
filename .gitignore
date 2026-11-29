@@ -64,9 +64,12 @@ results_*/**
 *.vtp
 *.vtu
 
-# Generated meshes and wheels
-*.msh
+# Wheels
 *.whl
+
+# gmsh output written next to each .geo by UnstructDiscretizer; committed meshes
+# elsewhere in the repository are tracked .msh files, so they are not ignored globally
+models/displaced_fault_reactivation/meshes/*.msh
 
 # Generated solver output
 *.sol
