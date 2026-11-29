@@ -1753,15 +1753,18 @@ class UnstructReservoirMech:
                         poisson.get(r, np.nan) for r in regions
                     ]
 
+                    # Biot effective stress sigma_eff = sigma_tot + B p, with the cell's Biot
+                    # tensor B in Voigt form. tot_stress is tension-positive (compression < 0), so
+                    # pore pressure is added: it carries part of the compressive load. For an
+                    # isotropic B only the normal components (0..2) change, never the shear.
+                    biot = self.get_pm_biot_voigt()[
+                        start_geom_cell_id : start_geom_cell_id + cell_size
+                    ]
                     if 'eff_stress' not in cell_data:
                         cell_data['eff_stress'] = []
                     cell_data['eff_stress'].append(
-                        np.zeros((self.n_matrix, 6), dtype=np.float64)
+                        cell_data['tot_stress'][-1] + biot * pressure[:, None]
                     )
-                    for j in range(6):
-                        cell_data['eff_stress'][-1][:, j] = (
-                            np.fabs(cell_data['tot_stress'][-1][:, j]) - pressure
-                        )
 
                     if hasattr(self, 'tot_stress_initial'):
                         if 'delta_tot_stress' not in cell_data:
@@ -1776,14 +1779,8 @@ class UnstructReservoirMech:
 
                         if 'delta_eff_stress' not in cell_data:
                             cell_data['delta_eff_stress'] = []
-                        # change of the Biot effective stress since the initial state,
-                        # delta_sigma_eff = delta_sigma_tot + B delta_p, with the cell's Biot tensor B
-                        # in Voigt form. tot_stress is tension-positive (compression < 0), so pore
-                        # pressure is added: it carries part of the compressive load. For an
-                        # isotropic B only the normal components (0..2) change, never the shear.
-                        biot = self.get_pm_biot_voigt()[
-                            start_geom_cell_id : start_geom_cell_id + cell_size
-                        ]
+                        # change of the Biot effective stress since the initial state, same rule as
+                        # eff_stress above: delta_sigma_eff = delta_sigma_tot + B delta_p
                         stress = (
                             cell_data['delta_tot_stress'][-1]
                             + biot * delta_pressure[:, None]
