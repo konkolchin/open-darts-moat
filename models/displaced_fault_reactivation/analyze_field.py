@@ -16,7 +16,8 @@ import sys
 import numpy as np
 from scipy.spatial import cKDTree
 from matplotlib import pyplot as plt
-from main import read_pvd, read_vtk
+from darts.tools.vtk_io import read_vtk
+from main import read_pvd
 
 # result folder: first command-line argument, e.g. `python analyze_field.py <folder>`
 data_folder = sys.argv[1] if len(sys.argv) > 1 else 'sol_mixed_well_slip_weakening_new_setup_coarse_longerfault.geo'

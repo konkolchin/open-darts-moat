@@ -1,7 +1,7 @@
 import numpy as np
 import os
 import sys
-from main import read_vtk
+from darts.tools.vtk_io import read_vtk
 from scipy.spatial import cKDTree
 from matplotlib import pyplot as plt
 
