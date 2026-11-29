@@ -69,7 +69,7 @@ class Model(THMCModel):
         # enable Pardiso (pypardiso / Intel MKL) direct linear solver if it was set in config.
         self.use_pardiso = config.get('use_pardiso', False)
         self.gravity = config.get('gravity', False)
-        self.top_bc = config.get('top_bc', 'roller')   # 'roller' or 'load' (see notes/boundary.md)
+        self.top_bc = config.get('top_bc', 'roller')   # 'roller' or 'load', see UnstructReservoir.__init__
         if 'cache_discretizer' in config:
             self.cache_discretizer = config['cache_discretizer']
         else:

@@ -256,7 +256,7 @@ def read_pvd(filename):
 def plot_profiles(data_folder: str, labels: list, analytics=None, animate: bool=False,
                   fault_steps=None, signed_slip: bool=False):
     # fault_steps: list of fault-step indices to plot/overlay for the static figure (default:
-    #   [1], the original behavior). Use e.g. the last step for the post-slip profile.
+    #   [1]). Use e.g. the last step for the post-slip profile.
     # signed_slip: keep the sign of slip (as in the animate plots) instead of |slip| (the default,
     #   which matches the positive analytics curves).
     from matplotlib import pyplot as plt
@@ -578,6 +578,7 @@ def _run_case_worker(case, plot_analytics):
 
 
 def run_all():
+    # uncomment `cases += [config]` to enable a case; only mixed/well/coarse_longerfault is on
     cases = []
 
     config = {'mode': 'mixed',
@@ -586,7 +587,6 @@ def run_all():
               'friction_law': 'slip_weakening',
               'use_pardiso': True,
               'mesh_file': 'meshes/new_setup_coarse_longerfault.geo'}
-    # commented: running only mixed/well/coarse for now
     #cases += [config]
 
     config = {'mode': 'mixed',
@@ -595,7 +595,6 @@ def run_all():
               'friction_law': 'slip_weakening',
               'use_pardiso': True,
               'mesh_file': 'meshes/new_setup_coarse.geo'}
-    # commented: running only mixed/well/coarse for now
     #cases += [config]
 
     config = {'mode': 'mixed',
@@ -604,8 +603,6 @@ def run_all():
               'friction_law': 'slip_weakening',
               'use_pardiso': True,
               'mesh_file': 'meshes/new_setup_coarse.geo'}
-    # commented: rerunning only mixed/well/coarse_longerfault for now (fresh u_y after the
-    # displacement-copy fix -- the previous coarse_longerfault run predates it and has u_y == 0)
     #cases += [config]
 
     config = {'mode': 'mixed',

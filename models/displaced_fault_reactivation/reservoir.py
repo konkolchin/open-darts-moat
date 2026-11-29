@@ -32,24 +32,22 @@ class UnstructReservoir(UnstructReservoirMech):
                                     # NOT the initial-equilibrium body force self.unstr_discr.f, which
                                     # already always includes gravity regardless of this flag.
         # Mechanical condition on the TOP boundary (tag 994), set in reservoir_depletion():
-        #   'roller' -- STUCK_ROLLER(0): zero normal displacement (the long-standing setting);
-        #   'load'   -- LOAD(sigma_yy(+H/2)): the overburden traction, -293 bar. The domain top is
-        #               not the free surface, it is a truncation 1250 m below it (both sigma_yy and
-        #               p0 vanish at y = 3500), so it genuinely carries that load. This is the
-        #               condition the never-called initial_stage() applies. See notes/boundary.md.
+        #   'roller' -- STUCK_ROLLER: prescribed normal displacement, the profile interpolated from
+        #               data/analytics/yp.csv (the default);
+        #   'load'   -- LOAD(sigma_yy(+H/2)): the overburden traction. The domain top is not the
+        #               free surface but a truncation 1250 m below it (sigma_yy and p0 vanish at
+        #               y = 3500), so it carries that load. initial_stage() uses the same LOAD.
         assert top_bc in ('roller', 'load'), 'top_bc must be "roller" or "load", got %r' % top_bc
         self.top_bc = top_bc
 
         self.bc_type = bound_cond()  # get predefined constants for boundary conditions
 
         self.cache_discretizer = cache_discretizer
-        # per-mesh cache file so different meshes don't overwrite each other (and parallel runs on
-        # different meshes don't collide on a single shared cache). Also per-gravity-setting and
-        # per-top-BC: pm.grav and the boundary conditions are baked into the cached fluxes/RHS at
-        # discretization time (see reservoir_depletion and the calc_all_fluxes_once() call below), so
-        # runs differing in either must NOT share a cache -- reusing one would silently apply the
-        # other's setting. (The stored hash covers bc_rhs and would catch it, but only by discarding
-        # and rebuilding the cache every time the setting is toggled.)
+        # one cache file per mesh, gravity setting and top BC: pm.grav and the boundary conditions
+        # are baked into the cached fluxes/RHS at discretization time (see reservoir_depletion and
+        # the calc_all_fluxes_once() call below), so runs differing in any of them must not share a
+        # cache. The stored hash covers bc_rhs and would catch a mismatch, but only by discarding
+        # and rebuilding the cache every time a setting is toggled.
         self.cache_filename = 'cached_preprocessing_%s%s%s.pkl' % (
             os.path.basename(mesh_file), '_grav' if gravity else '',
             '_topload' if top_bc == 'load' else '')
@@ -508,13 +506,13 @@ class UnstructReservoir(UnstructReservoirMech):
             elif prop_id == 993:
                mech['rn'] = -np.interp(b_cell.centroid[0], self.pt993, self.uy993)
             elif (prop_id == 994):
-               # NB this loop OVERWRITES whatever rn the boundary_conditions dict was given, with a
-               # prescribed normal DISPLACEMENT interpolated from data/analytics/yp.csv (so the top
-               # is not u_n = 0, it follows that reference profile: u_y ~ -4.6 .. -3.8 m).
-               # With a traction top, rn must instead be the overburden stress -- reusing the CSV
-               # value would feed a displacement in metres to a Neumann condition expecting bars.
+               # this loop overwrites the rn given in the boundary_conditions dict. For the roller
+               # top it is a prescribed normal displacement interpolated from
+               # data/analytics/yp.csv, so the top follows that profile rather than u_n = 0. A
+               # traction top needs the overburden stress here instead: the CSV value is a
+               # displacement in metres, not the stress in bars a LOAD condition expects.
                if self.top_bc == 'load':
-                   mech['rn'] = self.sigma_yy(self.H / 2)     # -293 bar overburden
+                   mech['rn'] = self.sigma_yy(self.H / 2)     # overburden at the domain top
                else:
                    mech['rn'] = np.interp(b_cell.centroid[0], self.pt994, self.uy994)
             self.bc_rhs[4 * bound_id:4 * bound_id + 3] = mech['rn'] * n + mech['rt']
