@@ -177,7 +177,7 @@ def test_three_phase_history_interpolator_templates() -> None:
 
     n_phases = 3
     for n_vars in (2, 3, 4, 5):
-        n_ops = n_vars * (2 * n_phases + 2) + 7 * n_phases + 3
+        n_ops = n_vars * (2 * n_phases + 2) + 8 * n_phases + 2
         for n_history in (1, 2):
             name = f"multilinear_cpu_interpolator_d_{n_vars + n_history}_{n_ops}"
             assert hasattr(itors, name), name

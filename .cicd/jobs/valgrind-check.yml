@@ -38,10 +38,10 @@
     before_script:
         - source /opt/conda/bin/activate
         # libomp must be the same LLVM version as the clang that built the wheel.
-        - conda create -y -n ${CONDA_ENV} -c conda-forge python=${PY_VER} "llvm-openmp=${TSAN_LLVM_VERSION}" ${CHECK_PACKAGES}
+        # The X11/GLU libraries gmsh loads come from conda-forge too: the image
+        # is Ubuntu 18.04, whose apt archive is end-of-life and cannot be relied on.
+        - conda create -y -n ${CONDA_ENV} -c conda-forge python=${PY_VER} "llvm-openmp=${TSAN_LLVM_VERSION}" libglu xorg-libxcursor xorg-libxinerama xorg-libxft ${CHECK_PACKAGES}
         - conda activate ${CONDA_ENV}
-        # for gmsh
-        - apt-get update -qq && apt-get install -y -qq libglu1-mesa-dev libxcursor1 libxinerama1 libxft2
         - export PYTHONUNBUFFERED=1
         - python -m pip install --upgrade pip
         # remove flash installed by its pipelines, and get one from pip

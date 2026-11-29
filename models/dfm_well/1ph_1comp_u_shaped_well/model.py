@@ -139,6 +139,10 @@ class Model(DFMPipeModel):
             property_container.output_props[f"s{phase_name}"] = lambda index=phase_index: property_container.sat[index]
             property_container.output_props[f"rho{phase_name}"] = lambda index=phase_index: property_container.dens[index]
             property_container.output_props[f"mu{phase_name}"] = lambda index=phase_index: property_container.mu[index]
+            for component_index, component_name in enumerate(component_names):
+                property_container.output_props[f"x{component_name}_in_{phase_name}_mass"] = (
+                    lambda phase=phase_index, component=component_index: property_container.x_mass[phase, component]
+                )
 
     def set_wells(self):
         geometry = self.well_geometry

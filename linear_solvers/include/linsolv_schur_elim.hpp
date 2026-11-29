@@ -150,6 +150,9 @@ namespace opendarts
       /// raw-pointer chains). Default false (Python/shared_ptr-owned inners).
       void set_inner_owned(bool owned) { inner_owned = owned; }
 
+      /// The reduced (N-K)-sized matrix the inner chain works on (null before init()).
+      const opendarts::linear_solvers::csr_matrix<M_BLOCK_SIZE> *reduced_matrix() const { return reduced; }
+
       int init(opendarts::linear_solvers::csr_matrix<N_BLOCK_SIZE> *A_input, int max_iters, double tolerance) override
       {
         return this->init(static_cast<opendarts::linear_solvers::csr_matrix_base *>(A_input),
