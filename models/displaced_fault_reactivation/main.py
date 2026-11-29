@@ -160,8 +160,6 @@ def run_and_plot(config: dict, plot_analytics: bool=False, compare_with_ref=Fals
     ## model setup
     m = Model(config=config)
     m.init()
-    # optionally use pypardiso (direct sparse solver) instead of the engine's built-in solver
-    m.use_pardiso = config.get('use_pardiso', False)
     m.output_directory = config.get('output_folder', get_output_folder(config))
     redirect_darts_output(os.path.join(m.output_directory, 'log.txt'))
     m.timer.node["update"] = timer_node()
