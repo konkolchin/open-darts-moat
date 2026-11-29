@@ -1642,8 +1642,16 @@ class UnstructReservoirMech:
         # Physical particle velocity needs the displacement increment over the last timestep,
         # (X - Xn1), NOT engine.dX which is the last Newton increment (~0 at convergence).
         # After post_newtonloop Xn == X (current step) and Xn1 holds the previous step, so
-        # X - Xn1 is exactly u(t+dt) - u(t).
-        Xn1 = np.asarray(engine.Xn1, copy=False)
+        # X - Xn1 is exactly u(t+dt) - u(t). Only engines that keep the previous step expose
+        # Xn1 (engine_pm_cpu); for any other engine the velocity is written as zero.
+        Xn1 = getattr(engine, 'Xn1', None)
+        if Xn1 is not None:
+            Xn1 = np.asarray(Xn1, copy=False)
+        elif not getattr(self, '_warned_no_xn1', False):
+            print(
+                'write_to_vtk: engine has no Xn1, writing zero velocity v_x, v_y, v_z'
+            )
+            self._warned_no_xn1 = True
 
         if not hasattr(self, 'displs_initial'):
             self.displs_initial = dict()
@@ -1831,7 +1839,7 @@ class UnstructReservoirMech:
                         self.strain_prev = cell_data['strain'][-1]
 
                 # if engine.momentum_inertia > 0.0 and dt != 0:  # dynamic simulation
-                if dt != 0:
+                if dt != 0 and Xn1 is not None:
                     # velocity = (u(t+dt) - u(t)) / dt, from the displacement increment X - Xn1
                     days2sec = 86400
                     if 'v_x' not in cell_data:
