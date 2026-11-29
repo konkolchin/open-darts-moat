@@ -37,10 +37,10 @@ public:
   const static uint8_t T_VAR = NC;
 
   // number of operators: NE accumulation operators, NE*NP flux operators, NP density, NP up_constant, NE*NP gradient,
-  //                      NE kinetic rate operators, 2*NP gravity and capillarity, 1 multiplier, NP phase mobility,
+  //                      NE kinetic rate operators, 2*NP gravity and capillarity, NP permeability multipliers, NP phase mobility,
   //                      NP saturation, NP enthalpy, 2 temperature and pressure
   const static uint16_t N_OPS = NE /*acc*/ + NE * NP /*flux*/ + NP /*density*/ + NP /*UPSAT*/ + NE * NP /*gradient*/ +
-                                NE /*kinetic*/ + 2 * NP /*gravpc*/ + 1 /*multiplier*/ + NP /*phase mobility*/ +
+                                NE /*kinetic*/ + 2 * NP /*gravpc*/ + NP /*permeability multiplier per phase*/ + NP /*phase mobility*/ +
                                 NP /*saturation*/ + NP /* enthalpy */ + 2 /*temperature and pressure*/;
 
 
@@ -56,12 +56,12 @@ public:
   // extra operators
   const static uint16_t GRAV_OP = NE + NE * NP + NP + NP + NE * NP + NE;
   const static uint16_t PC_OP = NE + NE * NP + NP + NP + NE * NP + NE + NP;
-  const static uint16_t MULT_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP;
-  const static uint16_t LAMBDA_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP + 1;
-  const static uint16_t SAT_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP + 1 + NP;
-  const static uint16_t ENTH_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP + 1 + NP + NP;
-  const static uint16_t TEMP_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP + 1 + NP + NP + NP;
-  const static uint16_t PRES_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP + 1 + NP + NP + NP + 1;
+  const static uint16_t MULT_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP;  // NP: one per phase
+  const static uint16_t LAMBDA_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP + NP;
+  const static uint16_t SAT_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP + NP + NP;
+  const static uint16_t ENTH_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP + NP + NP + NP;
+  const static uint16_t TEMP_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP + NP + NP + NP + NP;
+  const static uint16_t PRES_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP + NP + NP + NP + NP + 1;
 
   // IMPORTANT: all constants above have to be in agreement with acc_flux_op_set
 
@@ -80,6 +80,7 @@ public:
     free_device_data(mesh_kin_factor_d);
     free_device_data(mesh_grav_coef_d);
     free_device_data(mesh_cell_spe_d);
+    free_device_data(grad_active_d);
     // ... and the adjoint-assembly buffers (only under opt_history_matching;
     // nullptr-initialised, so freeing when unused is a safe no-op).
     free_device_data(dg_dx_n_temp_values_d);
@@ -130,6 +131,8 @@ public:
   value_t *mesh_kin_factor_d = nullptr; // [n_blocks] kin factor for each block
   value_t *mesh_grav_coef_d = nullptr;  // [n_conns] porosity for each block
   value_t *mesh_cell_spe_d = nullptr;   // [n_blocks] specific potential energy for each block
+  int *grad_active_d = nullptr;         // [2] any reservoir block has a non-zero gradient (chi) operator or
+                                        //     derivative in the mass rows / in the energy row (sticky, set once)
 
   // Device-side adjoint assembly buffers (allocated under opt_history_matching,
   // used by adjoint_gradient_assembly_kernel; see engine_super_gpu.tpp).

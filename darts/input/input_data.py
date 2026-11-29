@@ -1,5 +1,7 @@
 import numpy as np
 
+TIME_TOL = 1e-9  # tolerance to compare the times of well controls and report steps, [days] (86 us)
+
 
 class RockProps:
     """
@@ -86,6 +88,9 @@ class MeshData:
         self.bnd_tags = None
         self.matrix_tags = None
         self.mesh_filename = None
+        # direction of the mesh z axis: 'downwards' (z is depth, gravity points to +z)
+        # or 'upwards' (z is elevation, gravity points to -z)
+        self.z_axis_direction = 'downwards'
 
 
 class WellControl:
@@ -362,7 +367,7 @@ class WellData:
         :param bhp: bottom hole pressure, can be None if rate-controlled
         :param bhp_constraint: bottom hole pressure constraint (min for prod and max for inj wells)
         :param inj_temp: injection temperature, [K]
-        :param phase_name # injected phase name, [str], for compositional physics
+        :param phase_name: injected phase name, [str], for compositional physics
         :return:
         """
         self.wells[name].controls.append(
@@ -434,6 +439,59 @@ class WellData:
             inj_composition=inj_composition,
         )
         self.wells[name].controls.append((time, wctrl))
+
+    def check_control_times(self, time_steps, well_names=None, tol: float = TIME_TOL):
+        """
+        Check that DartsModel.run_simulation applies every well control at its time.
+
+        run_simulation calls DartsModel.set_well_controls_idata once at the start of each report step, and that call
+        applies at most one control per well, the next one in the list if it is due. A control is therefore
+        applied at its time only if the controls are sorted by time and each control time within the run
+        is the start of a report step: otherwise it is applied at a later step, or one step later per extra
+        control falling into the same step. The controls after the start of the last report step are not
+        applied and not checked.
+
+        :param time_steps: report step lengths, as idata.sim.time_steps, [days]
+        :param well_names: the wells to check, all wells if None
+        :param tol: how much earlier than the step start a control time may be, [days]
+        :raises ValueError: for the first well with unsorted controls or a control applied late
+        """
+        # the step starts as run_simulation accumulates them, so that the due test below is the same
+        starts = []
+        time = 0.0
+        for dt in time_steps:
+            starts.append(time)
+            time += dt
+        starts = np.array(starts)
+        if starts.size == 0:
+            return
+
+        for name in self.wells if well_names is None else well_names:
+            times = np.array([t for t, _ in self.wells[name].controls], dtype=float)
+            if np.any(np.diff(times) < 0):
+                raise ValueError(
+                    f"well {name}: the controls are not sorted by time: {times.tolist()}"
+                )
+            times = times[times <= starts[-1]]
+            # the step where each control is due: the first start with time <= start
+            step = np.searchsorted(starts, times, side="left")
+            hint = "make the control times report step starts (e.g. time_steps = np.diff(control_times))"
+            late = starts[step] - times > tol
+            if np.any(late):
+                i = int(np.argmax(late))
+                raise ValueError(
+                    f"well {name}: the control at t = {times[i]} days is not at the start of a report step, "
+                    f"it would be applied at t = {starts[step[i]]} days or later; "
+                    + hint
+                )
+            same_step = np.diff(step, prepend=-1) == 0
+            if np.any(same_step):
+                i = int(np.argmax(same_step))
+                raise ValueError(
+                    f"well {name}: the controls at t = {times[i - 1]} and {times[i]} days are both due at the "
+                    f"report step starting at t = {starts[step[i]]} days, only one is applied per step; "
+                    + hint
+                )
 
 
 class OBLParams:

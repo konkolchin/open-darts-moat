@@ -20,7 +20,10 @@
 
 #ifdef WITH_GPU
 
+#include <limits>
+
 #include <cusparse.h>
+#include <cublas_v2.h>
 
 #include "data_types.hpp"
 #include "csr_matrix.hpp"
@@ -40,6 +43,16 @@ namespace opendarts
         serve as a stage preconditioner inside the GPU CPR wrapper.
 
         Ported from the proprietary darts-linear-solvers linsolv_cusparse_ilu.
+
+        Row decoupling (set_decouple_rows): block rows with more than
+        `max_blocks` blocks -- well bodies with many perforations -- and the
+        matching block columns keep only their diagonal block in the structure
+        the ILU(0) factorises, so that such a row is no longer a serial level
+        of the triangular solves (the preconditioner is block Jacobi on those
+        rows). The filtered structure is its own device copy; every setup
+        gathers the matrix values through a block map. Not available in
+        matrix-free mode (factorize_in_place), which factorises into the
+        matrix's own storage.
     */
     template <uint8_t N_BLOCK_SIZE>
     class linsolv_cusparse_ilu : public opendarts::linear_solvers::linsolv_iface_bos<N_BLOCK_SIZE>,
@@ -104,6 +117,46 @@ namespace opendarts
 
       int solve(opendarts::config::mat_float *B, opendarts::config::mat_float *X) override;
 
+      /** Decouple block rows with more than `max_blocks` blocks (0 = off) in the
+       *  factorised structure; see the class description. Call before init(). */
+      void set_decouple_rows(int max_blocks)
+      {
+        decouple_max_blocks_ = max_blocks > 0 ? max_blocks : 0;
+      }
+
+      int get_decouple_rows() const
+      {
+        return decouple_max_blocks_;
+      }
+
+      // Structure the ILU(0) factorises: the matrix's own, or the filtered copy
+      // when rows are decoupled (then get_decouple_map_d() gives, for every
+      // block of the filtered structure, its block index in the matrix).
+      int get_nnzb() const
+      {
+        return nnzb;
+      }
+
+      int get_n_decoupled_rows() const
+      {
+        return n_decoupled_rows_;
+      }
+
+      const int *get_rows_ptr_d() const
+      {
+        return d_bsrRowPtr;
+      }
+
+      const int *get_cols_ind_d() const
+      {
+        return d_bsrColInd;
+      }
+
+      const int *get_decouple_map_d() const
+      {
+        return decouple_map_d_;
+      }
+
       /** Apply the transpose of the ILU(0) preconditioner: X = (LU)^{-T} B =
        *  L^{-T} U^{-T} B, on the SAME factors as the forward solve (transposed
        *  bsrsv2 pair, U^T first then L^T). Device pointers, double precision
@@ -130,8 +183,30 @@ namespace opendarts
       // once per gradient evaluation -- does not leak the previous allocation.
       void free_device_resources() noexcept;
 
+      // Build the filtered block structure of the decoupled rows (host side,
+      // from the matrix's device structure), upload it and rebind
+      // d_bsrRowPtr / d_bsrColInd / nnzb to it. Returns 0 on success.
+      int build_decoupled_structure();
+      void free_decoupled_structure() noexcept;
+
+      // Diagonal block positions in the factorised structure: the matrix's
+      // own when the structure is unfiltered, the filtered copy otherwise.
+      const int *diag_ind_d() const;
+
       // True once init() has allocated device state; gates the re-init guard.
       bool initialized_ = false;
+
+      // Row decoupling (set_decouple_rows): threshold, count of decoupled
+      // rows and the filtered structure on the device -- row pointers,
+      // column indices, diagonal positions and the block map
+      // (filtered block k = matrix block decouple_map_d_[k]).
+      int decouple_max_blocks_ = 0;
+      int n_decoupled_rows_ = 0;
+      bool decouple_reported_ = false; // the structure line is printed by the first init() only
+      int *decouple_rows_ptr_d_ = nullptr;
+      int *decouple_cols_ind_d_ = nullptr;
+      int *decouple_diag_ind_d_ = nullptr;
+      int *decouple_map_d_ = nullptr;
 
       // Factorise into the matrix values themselves rather than a copy.
       int factorize_in_place;
@@ -145,6 +220,43 @@ namespace opendarts
       opendarts::linear_solvers::csr_matrix_base *A_matrix = nullptr;
 
       double *values_d_ilu;
+
+      // Numeric pivot boosting (DARTS_ILU0_BOOST=0 disables, or set a relative
+      // magnitude). An ILU(0) pivot of exactly zero makes the triangular
+      // factors unusable and would abort the whole linear solve, which the
+      // engine reports as a failed step: the timestep is cut, re-assembled at a
+      // new state, and the adaptive OBL interpolator then asks PHREEQC for fresh
+      // supporting points. The singular pivot is the cell-local mineral row,
+      // which is exactly the row Schur elimination removes -- so runs without
+      // it are the ones affected.
+      //
+      // cusparseXbsrilu02_numericBoost replaces any pivot below `tol` with
+      // `boost_val`, keeping the factorisation finite and the solve alive. The
+      // scale is taken from the matrix itself (max |a_ij|, one cublasIdamax per
+      // setup) because the API takes absolute, not relative, thresholds. The
+      // boost is deliberately large: for a preconditioner an
+      // over-sized pivot merely under-corrects that unknown, while an
+      // under-sized one amplifies it. Boosting the degenerate mineral row
+      // therefore means "do not try to correct the mineral unknown where the
+      // mineral is gone".
+      //
+      // The tolerance must be extremely conservative: the unpivoted LU pivots
+      // of healthy diagonal blocks span tens of orders of magnitude without
+      // being zero, so a threshold relative to max|a_ij| would catch legitimate
+      // pivots and wreck the preconditioner. Only a genuine zero -- what
+      // cusparse actually reports -- may be touched, so the tolerance is
+      // ABSOLUTE (an exact zero or a denormal). A relative tolerance only looks
+      // scale-invariant: its anchor is the largest entry of the WHOLE matrix,
+      // not the local pivot scale.
+      int numeric_boost_enabled = 1;
+      double numeric_boost_abs_tol = std::numeric_limits<double>::min();
+      double numeric_boost_rel_val = 1e-7;    // boost_val = this * max|a_ij|
+      bool numeric_boost_reported_ = false;
+      // Members, not locals: cusparseXbsrilu02_numericBoost takes HOST
+      // POINTERS and they must stay alive until the factorisation runs.
+      double numeric_boost_tol_ = 0.0;
+      double numeric_boost_val_ = 0.0;
+      cublasHandle_t cublas_handle_ = nullptr;
 
       // Jacobi-iterated triangular solves (DARTS_ILU0_JACOBI=k, 0 = exact):
       // apply the exact ILU0 factors approximately with k relaxation sweeps

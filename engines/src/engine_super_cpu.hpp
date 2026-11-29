@@ -44,10 +44,10 @@ public:
   const static uint8_t T_VAR = NC;   // Index for thermal variable
 
   // number of operators: NE accumulation operators, NE*NP flux operators, NP density, NP up_constant, NE*NP gradient,
-  //                      NE kinetic rate operators, 2*NP gravity and capillarity, 1 multiplier, NP phase mobility,
+  //                      NE kinetic rate operators, 2*NP gravity and capillarity, NP permeability multipliers, NP phase mobility,
   //                      NP saturation, NP enthalpy, 2 temperature and pressure
   const static uint16_t N_OPS = NE /*acc*/ + NE * NP /*flux*/ + NP /*density*/ + NP /*UPSAT*/ + NE * NP /*gradient*/ +
-                                NE /*kinetic*/ + 2 * NP /*gravpc*/ + 1 /*multiplier*/ + NP /*phase mobility*/ +
+                                NE /*kinetic*/ + 2 * NP /*gravpc*/ + NP /*permeability multiplier per phase*/ + NP /*phase mobility*/ +
                                 NP /*saturation*/ + NP /* enthalpy */ + 2 /*temperature and pressure*/;
 
 
@@ -63,12 +63,12 @@ public:
   // extra operators
   const static uint16_t GRAV_OP = NE + NE * NP + NP + NP + NE * NP + NE;
   const static uint16_t PC_OP = NE + NE * NP + NP + NP + NE * NP + NE + NP;
-  const static uint16_t MULT_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP;
-  const static uint16_t LAMBDA_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP + 1;
-  const static uint16_t SAT_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP + 1 + NP;
-  const static uint16_t ENTH_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP + 1 + NP + NP;
-  const static uint16_t TEMP_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP + 1 + NP + NP + NP;
-  const static uint16_t PRES_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP + 1 + NP + NP + NP + 1;
+  const static uint16_t MULT_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP;  // NP: one per phase
+  const static uint16_t LAMBDA_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP + NP;
+  const static uint16_t SAT_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP + NP + NP;
+  const static uint16_t ENTH_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP + NP + NP + NP;
+  const static uint16_t TEMP_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP + NP + NP + NP + NP;
+  const static uint16_t PRES_OP = NE + NE * NP + NP + NP + NE * NP + NE + 2 * NP + NP + NP + NP + NP + 1;
 
   // IMPORTANT: all constants above have to be in agreement with acc_flux_op_set
 
@@ -94,6 +94,12 @@ public:
   uint16_t get_n_ops() const override { return N_OPS; };
   uint8_t get_n_comps() const override { return NC; };
   uint8_t get_z_var_idx() const override { return Z_VAR; };
+
+  // A gradient (chi) operator has been seen in a mass row / in the energy row of some reservoir block: the
+  // diffusion / conduction block of the assembly is only skipped for rows that never had one (exact zeros).
+  // Sticky: once seen, the row keeps the full assembly path and is not scanned again.
+  bool grad_mass_seen = false;
+  bool grad_energy_seen = false;
 
   // If enthalpy is the primary var, the following axis bounds are also used
   value_t min_axis_temp;  // OBL axis min for temperature

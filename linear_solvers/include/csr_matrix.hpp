@@ -18,6 +18,7 @@
 #define OPENDARTS_LINEAR_SOLVERS_CSR_MATRIX_H
 //--------------------------------------------------------------------------
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -31,6 +32,7 @@
 // at the bottom of csr_matrix for the device API.
 #include <cuda_runtime_api.h>
 #include <cusparse.h>
+#include "gpu_spmv_custom.hpp"
 #endif // WITH_GPU
 
 namespace opendarts
@@ -505,8 +507,19 @@ namespace opendarts
       /** r = alpha * A * u + beta * v, all operands device pointers. */
       int calc_lin_comb_d(const double alpha, const double beta, double *u, double *v, double *r) override;
 
-      /** Releases all device buffers and the cuSPARSE handle. */
+      /** Releases all device buffers, the cuSPARSE handle and the structure
+          cache of the custom SpMV kernel. */
       int free_device();
+
+    private:
+      /** The custom kernel of spmv_kernel_t::custom (gpu_spmv_custom.hpp):
+          created on the first product, freed by free_device(). */
+      std::unique_ptr<gpu_spmv_custom> spmv_custom_;
+
+      /** y = alpha * A * x + beta * v through the custom kernel. Returns
+          gpu_spmv_custom::unsupported when that kernel has no instantiation
+          for the block size (the caller then runs cuSPARSE). */
+      int bsrmv_custom_d(double alpha, const double *x, double beta, const double *v, double *y);
 #endif // WITH_GPU
     };
   } // namespace linear_solvers

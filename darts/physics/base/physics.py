@@ -10,6 +10,7 @@ from functools import total_ordering
 from typing import Any
 
 import numpy as np
+from scipy.interpolate import interp1d
 
 from darts.engines import *
 from darts.interpolators import *
@@ -21,7 +22,6 @@ from darts.physics.base.operator_evaluator import (
     WellCtrlOperators,
     WellOperators,
 )
-from darts.tools.interpolation import linear_interp_extrapolate
 from darts.tools.obl_cache import OblCacheCodec
 
 
@@ -156,10 +156,10 @@ class PhysicsBase:
 
         n_vars = len(variables)
         # Number of operators = NE /*acc*/ + NE * NP /*flux*/ + NP * /*density*/ + NP /*UPSAT*/
-        # + NE * NP /*gradient*/ + NE /*kinetic*/ + 2 * NP /*gravpc*/ + 1 /*poro*/
+        # + NE * NP /*gradient*/ + NE /*kinetic*/ + 2 * NP /*gravpc*/ + NP /*permeability multiplier*/
         # + NP /*LAMBDA*/ + NP /*SAT*/ + NP /*enthalpy*/ + 2 /*temperature and pressure*/
-        # = NE * (2 * nph + 2) + 7 * nph + 3
-        n_ops = n_vars * (2 * nph + 2) + 7 * nph + 3
+        # = NE * (2 * nph + 2) + 8 * nph + 2
+        n_ops = n_vars * (2 * nph + 2) + 8 * nph + 2
 
         assert sim_eps_multiplier > 1, (
             "sim_eps_multiplier must be > 1 for consistent OBL axes / solution clipping"
@@ -292,15 +292,6 @@ class PhysicsBase:
         # presence of this attribute, which is always set.
         self.history = HistoryStateSupport(history_fields)
 
-    def check_properties(self):
-        """
-        Assert all properties have been specified for each phase in each region
-
-        """
-        for region in self.regions:
-            assert self.property_containers[region].check_properties()
-        return
-
     @property
     def has_history(self) -> bool:
         """
@@ -405,11 +396,6 @@ class PhysicsBase:
         # Set state specification in the engine
         self.set_state_spec(state_spec=self.state_spec)
 
-        # Run checks on Physics and PropertyContainer consistency:
-        # Assert all properties have been specified for each phase in each region
-        for region in self.regions:
-            self.property_containers[region].check_properties()
-
         # Set operators and interpolators
         self.set_operators()
         self.set_interpolators(
@@ -466,12 +452,28 @@ class PhysicsBase:
         self.regions.append(region)
         return
 
+    def check_property_containers(self) -> None:
+        """
+        Run :meth:`PropertyContainer.check_properties` on every region: assert that all properties have been
+        specified for each phase and normalize ``flash_ev`` into a dict keyed by the state specification.
+        Idempotent. Called by :meth:`set_operators` rather than :meth:`init_physics`, since the parallel evaluators
+        rebuild a model with ``set_physics()`` and ``set_operators()`` only (see ``ModelEvaluatorFactory``);
+        subclasses overriding :meth:`set_operators` must call it as well.
+        """
+        for region in self.regions:
+            self.property_containers[region].check_properties(
+                state_spec=self.state_spec
+            )
+
     def set_operators(self) -> None:
         """
         Build :class:`ReservoirOperators` for each region, :class:`WellOperators` for the well cells,
         :class:`WellCtrlOperators` for well controls, :class:`ThermalVarOperator` for the thermal
         state variable, and :class:`PropertyOperators` for property evaluation.
+
         """
+        self.check_property_containers()
+
         for region in self.regions:
             self.reservoir_operators[region] = ReservoirOperators(
                 self.property_containers[region],
@@ -548,7 +550,8 @@ class PhysicsBase:
         on the extended axes set (primary OBL axes + one axis per history field); the thermal_var
         interpolator always stays on the primary PT axes.
 
-        :param platform: Switch for CPU/GPU engine, 'cpu' (default) or 'gpu'
+        :param platform: Switch for CPU/GPU engine, 'cpu' (default) or 'gpu'; the property (output) and
+            well-control interpolators are created on the CPU on both platforms
         :type platform: str
         :param itor_type: Type of interpolation method, 'multilinear' (default) or 'linear'
         :type itor_type: str
@@ -600,12 +603,15 @@ class PhysicsBase:
                 is_barycentric=is_barycentric,
             )
 
+            # The property (output) operators are only evaluated from host code (Output, reporting), never by the
+            # engine, and a device interpolator allocates its hypercube hashmap on the GPU for every region: keep
+            # these interpolators on the CPU whatever the engine platform.
             self.property_itor[region], _ = self.create_interpolator(
                 self.property_operators[region],
                 n_ops=self.n_ops,
                 axes_step=operator_axes_step,
                 axes_origin=operator_axes_origin,
-                platform=platform,
+                platform='cpu',
                 algorithm=itor_type,
                 precision=itor_precision,
                 timer_name=f'property {region:d} interpolation',
@@ -626,13 +632,16 @@ class PhysicsBase:
             is_barycentric=is_barycentric,
         )
 
+        # The well-control operators are only ever evaluated on the host, one well state at a time (well
+        # constraints, rates, well-head Jacobian rows): a device interpolator turns each of those into a
+        # host->device->host round trip, so keep this interpolator on the CPU whatever the engine platform.
         self.well_ctrl_itor, self.n_well_ctrl_itor_ops = self.create_interpolator(
             self.well_ctrl_operators,
             n_ops=self.well_ctrl_operators.n_ops,
             axes_step=operator_axes_step,
             axes_origin=operator_axes_origin,
             timer_name='well controls interpolation',
-            platform=platform,
+            platform='cpu',
             algorithm=itor_type,
             precision=itor_precision,
             is_barycentric=is_barycentric,
@@ -934,22 +943,32 @@ class PhysicsBase:
         for ith_var, variable in enumerate(self.vars):
             if variable == "enthalpy" and "enthalpy" not in input_distribution.keys():
                 # Temperature was provided; interpolate P and T to compute enthalpies
-                pressure = linear_interp_extrapolate(
-                    depths, input_depth, input_distribution["pressure"]
+                p_itor = interp1d(
+                    input_depth,
+                    input_distribution["pressure"],
+                    kind="linear",
+                    fill_value="extrapolate",
                 )
+                pressure = p_itor(depths)
 
-                temperature = linear_interp_extrapolate(
-                    depths, input_depth, input_distribution["temperature"]
+                t_itor = interp1d(
+                    input_depth,
+                    input_distribution["temperature"],
+                    kind="linear",
+                    fill_value="extrapolate",
                 )
+                temperature = t_itor(depths)
 
-                zi = np.array(
-                    [
-                        linear_interp_extrapolate(
-                            depths, input_depth, input_distribution[comp]
-                        )
-                        for comp in self.components[:-1]
-                    ]
-                )
+                z_itors = [
+                    interp1d(
+                        input_depth,
+                        input_distribution[comp],
+                        kind="linear",
+                        fill_value="extrapolate",
+                    )
+                    for comp in self.components[:-1]
+                ]
+                zi = np.array([z_itor(depths) for z_itor in z_itors])
 
                 values = np.empty(mesh.n_res_blocks)
                 for j in range(mesh.n_res_blocks):
@@ -962,9 +981,13 @@ class PhysicsBase:
                     )
             else:
                 # Interpolate primary variable directly
-                values = linear_interp_extrapolate(
-                    depths, input_depth, input_distribution[variable]
+                itor = interp1d(
+                    input_depth,
+                    input_distribution[variable],
+                    kind="linear",
+                    fill_value="extrapolate",
                 )
+                values = itor(depths)
 
             values = np.resize(np.asarray(values), mesh.n_res_blocks)
             np.asarray(mesh.initial_state)[ith_var :: self.n_vars] = values
@@ -1268,9 +1291,10 @@ class PhysicsBase:
             # onto one cache file.
             signature_evaluator = getattr(evaluator, "_serial_evaluator", evaluator)
 
-            def cache_filename(itor_token: str) -> str:
+            def cache_filename(itor_token: str, region_token: str = None) -> str:
                 """Cache file name for one spelling of the interpolator identity token."""
-                itor_cache_signature = f"{type(signature_evaluator).__name__}{itor_token}{precision}_{n_dims:d}_{signature_n_ops:d}_{region}"
+                region_tag = region if region_token is None else region_token
+                itor_cache_signature = f"{type(signature_evaluator).__name__}{itor_token}{precision}_{n_dims:d}_{signature_n_ops:d}_{region_tag}"
                 # geenral itor has a different point_data format
                 if general:
                     itor_cache_signature += "_general_"
@@ -1300,13 +1324,21 @@ class PhysicsBase:
             # orphaned and none is duplicated on disk.
             itor_cache_filename = cache_filename('_')
             if not os.path.exists(itor_cache_filename):
-                legacy_cache_filename = cache_filename('_adaptive_')
-                if os.path.exists(legacy_cache_filename):
-                    print(
-                        "Using OBL cache written under the legacy signature:",
-                        legacy_cache_filename,
-                    )
-                    itor_cache_filename = legacy_cache_filename
+                # Older spellings of the same interpolator identity, most recent first.
+                # The untagged-region spelling is only safe for a single-region physics:
+                # with several regions every one of them would fall back onto that one
+                # file, which is exactly the collision the region tag prevents.
+                legacy_names = [cache_filename('_adaptive_')]
+                if region and len(getattr(self, 'regions', [0])) <= 1:
+                    legacy_names.append(cache_filename('_', region_token=''))
+                for legacy_cache_filename in legacy_names:
+                    if os.path.exists(legacy_cache_filename):
+                        print(
+                            "Using OBL cache written under the legacy signature:",
+                            legacy_cache_filename,
+                        )
+                        itor_cache_filename = legacy_cache_filename
+                        break
             # Fast path: a numpy-array snapshot (.keys.npy / .vals.npy) next to the
             # pickle restores the whole cache with one bulk read + a single C++ copy,
             # skipping pickle's per-point object graph and the dict round-trip. Used

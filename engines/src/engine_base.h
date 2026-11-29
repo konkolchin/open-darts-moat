@@ -2,10 +2,12 @@
 #define ENGINE_BASE_HPP
 
 #include <vector>
+#include <algorithm>
 #include <stdexcept>
 #include <unordered_map>
 #include <cmath>
 #include <iostream>
+#include <limits>
 
 #include "globals.h"
 #include "conn_mesh.h"
@@ -13,6 +15,22 @@
 
 #include <pybind11/numpy.h>
 namespace py = pybind11;
+
+// Running maximum of the residual norms that returns a NaN in either argument, so a NaN residual fails the
+// convergence test and the Newton loop rejects the timestep.
+inline value_t max_keep_nan(value_t a, value_t b)
+{
+	return (a > b || std::isnan(a)) ? a : b;
+}
+
+// Denominator of a normalized residual without a hard-coded threshold. A zero norm (a model without wells,
+// a variable whose normalization sums to zero) is replaced by numeric_limits::min(), so a zero residual over
+// it is 0.
+inline value_t safe_denominator(value_t denom)
+{
+	value_t abs_denom = std::fabs(denom);
+	return abs_denom > value_t(0) ? abs_denom : std::numeric_limits<value_t>::min();
+}
 
 template <typename T>
 inline py::array_t<T> get_raw_array(T* arr, size_t size) {
@@ -341,8 +359,23 @@ public:
 	// correct because history values are not Newton unknowns.
 	void project_xop_ders();
 
-	/// @brief report for one newton iteration
+	/// @brief Assemble the Jacobian and residual of one Newton iteration: prepare_assembly, then finish_assembly.
+	/// @return the negative status of prepare_assembly, otherwise the status of finish_assembly
 	virtual int assemble_linear_system(value_t deltat);
+	/// @brief Check well constraints, update injector wellhead states in X and Xn, and evaluate all operators at X.
+	/// @return 0, or -1 if an operator interpolation failed
+	virtual int prepare_assembly(value_t deltat);
+	/// @brief Assemble the Jacobian and residual from the operators of the last prepare_assembly call.
+	virtual int finish_assembly(value_t deltat);
+	/// @brief Check every well's constraints and update injector wellhead states in X and Xn.
+	/// State updates are triggered by changes in prescribed injection composition.
+	/// Copy changed boundary states to the device through the backend hook.
+	void check_constraints_and_update_wellhead_states(value_t deltat);
+protected:
+	/// @brief Backend hook for copying the changed wellhead state in X and Xn to device state.
+	/// The CPU implementation needs no device copy.
+	virtual void copy_wellhead_state_to_device(ms_well& well) {}
+public:
 	virtual int solve_linear_equation();
 	/// @brief commit (converged) or roll back (failed) the timestep state;
 	/// the convergence decision is made by the Python nonlinear solver
@@ -567,7 +600,7 @@ public:
 	bool is_fickian_energy_transport_on;
 
 	// statistics
-	value_t CFL_max; // maximum value of CFL for last Jacobian assebly
+	value_t CFL_max = 0; // maximum value of CFL for last Jacobian assembly
 
 	/// @brief linear iterations/residual of the last solve_linear_equation() call
 	/// (accumulated per timestep by the Python nonlinear solver)
@@ -597,6 +630,19 @@ public:
 		}
 #endif // OPENDARTS_LINEAR_SOLVERS
 		return r_code ? 2 : 0;
+	}
+
+	/// @brief A solve that reports success or a usable iterate (r_code >= 0)
+	/// but leaves a NaN or inf in dX is a hard failure: the direct solvers
+	/// (SuperLU, cuDSS, cuSOLVER) return 0 for a non-finite right-hand side or
+	/// matrix. Returns -1 then, r_code otherwise; checks the host dX, so the
+	/// GPU engine calls it after copying dX_d back.
+	int check_linear_solution(int r_code)
+	{
+		if (r_code < 0 || std::all_of(dX.begin(), dX.end(), [](value_t x) { return std::isfinite(x); }))
+			return r_code;
+		std::cout << "ERROR: Linear solver returned a non-finite solution\n" << std::flush;
+		return -1;
 	}
 
 	value_t newton_update_coefficient; // Newton update coefficient for line search

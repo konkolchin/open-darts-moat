@@ -151,6 +151,9 @@ if %skip_req%==false (
   rem smoothers + SpMV). ON by default. Note it changes solver numerics
   rem (HYPRE's hybrid smoothers go processor-local, so results are not identical
   rem to a sequential HYPRE and iteration counts may shift). HYPRE_OPENMP=0 opts out.
+  rem hypre_omp_flag is set inside this block, so the cmake line below must read it
+  rem with delayed expansion (!hypre_omp_flag!): %%hypre_omp_flag%% would be expanded
+  rem when the whole block is parsed, before this set runs, and come out empty.
   set hypre_omp_flag=-D HYPRE_ENABLE_OPENMP=ON
   if /i "%HYPRE_OPENMP%"=="0" set hypre_omp_flag=
   if /i "%HYPRE_OPENMP%"=="false" set hypre_omp_flag=
@@ -162,7 +165,7 @@ if %skip_req%==false (
         -D HYPRE_BUILD_EXAMPLES=OFF ^
         -D HYPRE_ENABLE_MPI=OFF ^
         -D CMAKE_SUPPRESS_REGENERATION=ON ^
-        %hypre_omp_flag% ^
+        !hypre_omp_flag! ^
         -D CMAKE_INSTALL_PREFIX=..\..\install ^
         -D HYPRE_SEQUENTIAL=ON ../src > ..\..\..\make_hypre.log 2>&1 || goto :error
   msbuild INSTALL.vcxproj /p:Configuration=%config% /p:Platform=x64 -maxCpuCount:8 >> ..\..\..\make_hypre.log 2>&1 || goto :error
@@ -248,7 +251,7 @@ REM build and install
 cmake --build . --config %config% --parallel %NT% > ..\make_darts.log 2>&1 || goto :error
 cmake --build . --config %config% --target INSTALL --parallel %NT% >> ..\make_darts.log 2>&1 || goto :error
 
-if %testing%==true ctest -C %config%  || goto :error
+if %testing%==true ctest -C %config% --output-on-failure  || goto :error
 
 cd ..
 echo ========================================================================
@@ -370,7 +373,7 @@ echo    -h               : displays this help menu.
 echo    -c               : clean rebuild of everything, including thirdparty (HYPRE/SuperLU). Default: reuse existing thirdparty build if present
 echo    -t               : Enable testing: ctest of solvers and install open-darts[test]. Default: don't test
 echo    -w               : Enable generation of python wheel. Default: false
-echo    -m               : Enable Multi-thread MT (OpenMP) build. Engines, interpolators and the in-tree GMRES kernels run in parallel; HYPRE preconditioners (CPR/MGR) are sequential. Default: true
+echo    -m               : Enable Multi-thread MT (OpenMP) build. Engines, interpolators and the in-tree GMRES kernels run in parallel; HYPRE preconditioners (CPR/MGR) are threaded too unless HYPRE_OPENMP=0. Default: true
 echo    -G               : Enable GPU build. Uses the in-tree open-source solvers unless -b is given. Default: false
 echo    -r               : Skip building thirdparty libraries (if you have them already compiled). Default: false
 echo    -a               : Update private artifacts bos_solvers (instead of openDARTS solvers). This is meant to be used by CI/CD. Default: false

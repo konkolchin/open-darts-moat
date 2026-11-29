@@ -10,6 +10,7 @@
 #include <chrono>
 #include <numeric>
 #include <iomanip>
+#include <stdexcept>
 #include <functional>
 #include <unordered_set>
 #include "discretizer.h"
@@ -23,6 +24,72 @@ using std::vector;
 using std::chrono::steady_clock;
 using std::chrono::duration_cast;
 using std::cout;
+
+namespace
+{
+  //! True when every entry of a matrix is a finite number.
+  template <class M>
+  bool all_finite(const M& m)
+  {
+	for (const auto& val : m.values)
+	  if (!(val == val) || !std::isfinite(val))
+		return false;
+	return true;
+  }
+
+  //! Report the cell whose least-squares gradient reconstruction produced a
+  //! non-finite (A^T*A)^-1, then let the caller fail.
+  //!
+  //! A bare assert() is a poor diagnostic here: on Windows it opens a modal
+  //! dialog, which silently blocks unattended and CI runs, and under NDEBUG it
+  //! is compiled out entirely so the NaNs travel on into the transmissibilities.
+  //! Printing the offending cell, its stencil and the singular normal matrix is
+  //! what actually identifies the bad geometry or coefficients.
+  template <class MeshT, class MatA, class MatI, class Stencil>
+  void report_gradient_lsq_failure(const char* what, int cell_id,
+	  const MeshT* msh, const MatA& A, const MatI& ata,
+	  const Stencil& stencil, int stencil_size)
+  {
+	std::ostream& os = cout;
+	const auto flags = os.flags();
+	const auto precision = os.precision();
+	os << "\n==== " << what << " gradient least-squares failed ====\n";
+	os << "  cell id      : " << cell_id << '\n';
+	if (msh && cell_id >= 0 && static_cast<size_t>(cell_id) < msh->centroids.size())
+	{
+	  const auto& c = msh->centroids[cell_id];
+	  os << "  centroid     : (" << c.x << ", " << c.y << ", " << c.z << ")\n";
+	}
+	os << "  stencil size : " << stencil_size << "\n  stencil      :";
+	for (int k = 0; k < stencil_size && static_cast<size_t>(k) < stencil.size(); k++)
+	  os << ' ' << stencil[k];
+	os << '\n';
+
+	os << std::scientific << std::setprecision(6);
+	os << "  A (" << A.M << " x " << A.N << "):\n";
+	for (int r = 0; r < A.M; r++)
+	{
+	  os << "    ";
+	  for (int c = 0; c < A.N; c++) os << std::setw(15) << A(r, c);
+	  os << '\n';
+	}
+	os << "  A^T*A inverse (" << ata.M << " x " << ata.N << "):\n";
+	for (int r = 0; r < ata.M; r++)
+	{
+	  os << "    ";
+	  for (int c = 0; c < ata.N; c++) os << std::setw(15) << ata(r, c);
+	  os << '\n';
+	}
+	os << "  A^T*A is singular or nearly so: the connection vectors of this cell\n"
+	   << "  do not span enough independent directions, or a coefficient fed into\n"
+	   << "  A is already non-finite.\n";
+	os << "================================================\n";
+	os.flush();
+	os.flags(flags);
+	os.precision(precision);
+  }
+}
+
 using std::endl;
 using std::fill;
 using std::pair;
@@ -308,6 +375,18 @@ void Discretizer::reconstruct_pressure_gradients_per_cell(const BoundaryConditio
 
 	// viscosity should be provided from outside
 	const value_t mu = 1.0;
+	const index_t n_matrix_cells = mesh->region_ranges.at(mesh::MATRIX).second;
+
+	// matrix cells are independent: iteration i writes only p_grads[i],
+	// so the loop runs in parallel with thread-private scratch matrices
+	ParallelError par_err;
+#pragma omp parallel
+	{
+	// thread-private copies of the pre-allocated working matrices
+	auto grad_A_work = pre_grad_A_p;
+	auto grad_R_work = pre_grad_R_p;
+	auto grad_rhs_work = pre_grad_rhs_p;
+
 	index_t el_id1, el_id2;
 	uint8_t conns_num, stencil_size;
 	value_t d2, lambda2, scale_boundary;
@@ -316,8 +395,11 @@ void Discretizer::reconstruct_pressure_gradients_per_cell(const BoundaryConditio
 	bool no_neumann_conns, res;
 
 	// loop through the adjacency matrix (matrix cells)
-	for (int i = 0; i < mesh->region_ranges.at(mesh::MATRIX).second; i++)
+#pragma omp for schedule(dynamic, 64)
+	for (int i = 0; i < n_matrix_cells; i++)
 	{
+		if (par_err.failed()) continue;
+
 		// Resize the dims of A and R that depend on the amount of connections
 		conns_num = 0;// mesh->adj_matrix_offset[i + 1] - mesh->adj_matrix_offset[i];
 		for (int j = mesh->adj_matrix_offset[i]; j < mesh->adj_matrix_offset[i + 1]; j++)
@@ -333,13 +415,13 @@ void Discretizer::reconstruct_pressure_gradients_per_cell(const BoundaryConditio
 		if (conns_num != 0)
 		{
 			// matrix of coefficients in front of gradients in equations
-			auto& A = pre_grad_A_p[conns_num];
+			auto& A = grad_A_work[conns_num];
 			A.values = 0.0;
 			// matrix of coefficients in front of pressures and boundary conditions in equations
-			auto& R = pre_grad_R_p[conns_num];
+			auto& R = grad_R_work[conns_num];
 			R.values = 0.0;
 			// free term (gravity) in equations
-			auto& rhs = pre_grad_rhs_p[conns_num];
+			auto& rhs = grad_rhs_work[conns_num];
 			rhs.values = 0.0;
 
 			const auto& el1 = mesh->elems[i];
@@ -440,9 +522,16 @@ void Discretizer::reconstruct_pressure_gradients_per_cell(const BoundaryConditio
 			try {
 				to_invert.inv();
 
-				// check inversion
-				for (const auto& val : to_invert.values)
-					assert(val == val && std::isfinite(val));
+				// check inversion -- a singular normal matrix makes inv() yield NaN/Inf
+				// rather than throw. Report the offending cell instead of asserting:
+				// assert() is compiled out under NDEBUG (the NaNs would then reach the
+				// transmissibilities unnoticed) and pops a modal dialog on Windows.
+				if (!all_finite(to_invert))
+				{
+					if (par_err.set("Matrix is not invertible"))
+					  report_gradient_lsq_failure("pressure", i, mesh, A, to_invert, temp_stencil, stencil_size);
+					continue;
+				}
 
 				auto& cur_grad = p_grads[i];
 				cur_grad.a = to_invert * A.transpose() * R;
@@ -452,7 +541,8 @@ void Discretizer::reconstruct_pressure_gradients_per_cell(const BoundaryConditio
 			}
 			catch (const std::exception&)
 			{
-				throw "Matrix is not invertible";
+				par_err.set("Matrix is not invertible");
+				continue;
 			}
 
 #ifdef DEBUG_TRANS
@@ -480,8 +570,17 @@ void Discretizer::reconstruct_pressure_gradients_per_cell(const BoundaryConditio
 #endif /* DEBUG_TRANS */
 		}
 	}
+	} // end of omp parallel
+	par_err.rethrow();
 
 	// loop through the adjacency matrix (fracture cells)
+	// serial: fracture cells are typically few and share the pre-allocated SVD scratch matrices
+	{
+	index_t el_id1, el_id2;
+	uint8_t conns_num, stencil_size;
+	value_t d2, lambda2;
+	Vector3 n, x1, x2, temp;
+	bool no_neumann_conns, res;
 	for (int i = mesh->region_ranges.at(mesh::FRACTURE).first; i < mesh->region_ranges.at(mesh::FRACTURE).second; i++)
 	{
 		// Resize the dims of A and R that depend on the amount of connections
@@ -656,6 +755,7 @@ void Discretizer::reconstruct_pressure_gradients_per_cell(const BoundaryConditio
 #endif /* DEBUG_TRANS */
 		}
 	}
+	} // end of fracture cells scope
 
 	t2 = steady_clock::now();
 	cout << "Reconstruction of gradients:\t" << duration_cast<std::chrono::milliseconds>(t2 - t1).count() << "\t[ms]" << endl;
@@ -675,6 +775,20 @@ void Discretizer::reconstruct_pressure_temperature_gradients_per_cell(const Boun
 
   // viscosity should be provided from outside
   const value_t mu = 1.0;
+  const index_t n_matrix_cells = mesh->region_ranges.at(mesh::MATRIX).second;
+
+  // matrix cells are independent: iteration i writes only p_grads[i] / t_grads[i],
+  // so the loop runs in parallel with thread-private scratch matrices
+  ParallelError par_err;
+#pragma omp parallel
+  {
+  // thread-private copies of the pre-allocated working matrices
+  auto grad_A_p_work = pre_grad_A_p;
+  auto grad_R_p_work = pre_grad_R_p;
+  auto grad_rhs_p_work = pre_grad_rhs_p;
+  auto grad_A_th_work = pre_grad_A_th;
+  auto grad_R_th_work = pre_grad_R_th;
+
   index_t el_id1, el_id2;
   uint8_t conns_num, stencil_size;
   value_t d2, lambda2, kappa2, scale_boundary;
@@ -684,8 +798,11 @@ void Discretizer::reconstruct_pressure_temperature_gradients_per_cell(const Boun
   std::vector<std::pair<index_t, index_t>> sort_vec(MAX_STENCIL);
 
   // loop through the adjacency matrix (matrix cells)
-  for (int i = 0; i < mesh->region_ranges.at(mesh::MATRIX).second; i++)
+#pragma omp for schedule(dynamic, 64)
+  for (int i = 0; i < n_matrix_cells; i++)
   {
+	if (par_err.failed()) continue;
+
 	// Resize the dims of A and R that depend on the amount of connections
 	conns_num = 0;// mesh->adj_matrix_offset[i + 1] - mesh->adj_matrix_offset[i];
 	for (int j = mesh->adj_matrix_offset[i]; j < mesh->adj_matrix_offset[i + 1]; j++)
@@ -701,19 +818,19 @@ void Discretizer::reconstruct_pressure_temperature_gradients_per_cell(const Boun
 	if (conns_num != 0)
 	{
 	  // matrix of coefficients in front of pressure gradients in equations
-	  auto& A_p = pre_grad_A_p[conns_num];
+	  auto& A_p = grad_A_p_work[conns_num];
 	  A_p.values = 0.0;
 	  // matrix of coefficients in front of pressures and boundary conditions in equations
-	  auto& R_p = pre_grad_R_p[conns_num];
+	  auto& R_p = grad_R_p_work[conns_num];
 	  R_p.values = 0.0;
 	  // free term (gravity) in equations
-	  auto& rhs_p = pre_grad_rhs_p[conns_num];
+	  auto& rhs_p = grad_rhs_p_work[conns_num];
 	  rhs_p.values = 0.0;
 	  // matrix of coefficients in front of temperature gradients in equations
-	  auto& A_th = pre_grad_A_th[conns_num];
+	  auto& A_th = grad_A_th_work[conns_num];
 	  A_th.values = 0.0;
 	  // matrix of coefficients in front of temperature and boundary conditions in equations
-	  auto& R_th = pre_grad_R_th[conns_num];
+	  auto& R_th = grad_R_th_work[conns_num];
 	  R_th.values = 0.0;
 
 
@@ -868,9 +985,16 @@ void Discretizer::reconstruct_pressure_temperature_gradients_per_cell(const Boun
 	  try {
 		to_invert.inv();
 
-		// check inversion
-		for (const auto& val : to_invert.values)
-		  assert(val == val && std::isfinite(val));
+		// check inversion -- a singular normal matrix makes inv() yield NaN/Inf
+		// rather than throw. Report the offending cell instead of asserting:
+		// assert() is compiled out under NDEBUG (the NaNs would then reach the
+		// transmissibilities unnoticed) and pops a modal dialog on Windows.
+		if (!all_finite(to_invert))
+		{
+		  if (par_err.set("Pressure gradient matrix is not invertible"))
+		    report_gradient_lsq_failure("pressure", i, mesh, A_p, to_invert, temp_stencil, stencil_size);
+		  continue;
+		}
 
 		auto& cur_grad = p_grads[i];
 		cur_grad.a = to_invert * A_p.transpose() * R_p;
@@ -880,7 +1004,8 @@ void Discretizer::reconstruct_pressure_temperature_gradients_per_cell(const Boun
 	  }
 	  catch (const std::exception&)
 	  {
-		throw "Pressure gradient matrix is not invertible";
+		par_err.set("Pressure gradient matrix is not invertible");
+		continue;
 	  }
 
 	  // computing the least squares solution for nabla \theta = (A^T * A) ^(-1) * (A^T) * R
@@ -888,9 +1013,16 @@ void Discretizer::reconstruct_pressure_temperature_gradients_per_cell(const Boun
 	  try {
 		to_invert.inv();
 
-		// check inversion
-		for (const auto& val : to_invert.values)
-		  assert(val == val && std::isfinite(val));
+		// check inversion -- a singular normal matrix makes inv() yield NaN/Inf
+		// rather than throw. Report the offending cell instead of asserting:
+		// assert() is compiled out under NDEBUG (the NaNs would then reach the
+		// transmissibilities unnoticed) and pops a modal dialog on Windows.
+		if (!all_finite(to_invert))
+		{
+		  if (par_err.set("Temperature gradient matrix is not invertible"))
+		    report_gradient_lsq_failure("temperature", i, mesh, A_th, to_invert, temp_stencil, stencil_size);
+		  continue;
+		}
 
 		Matrix tempGrad = to_invert * A_th.transpose() * R_th;
 
@@ -901,7 +1033,8 @@ void Discretizer::reconstruct_pressure_temperature_gradients_per_cell(const Boun
 	  }
 	  catch (const std::exception&)
 	  {
-		throw "Temperature gradient matrix is not invertible";
+		par_err.set("Temperature gradient matrix is not invertible");
+		continue;
 	  }
 
 #ifdef DEBUG_TRANS
@@ -929,8 +1062,17 @@ void Discretizer::reconstruct_pressure_temperature_gradients_per_cell(const Boun
 #endif /* DEBUG_TRANS */
 	}
   }
+  } // end of omp parallel
+  par_err.rethrow();
 
   // loop through the adjacency matrix (fracture cells)
+  // serial: fracture cells are typically few and share the pre-allocated SVD scratch matrices
+  {
+  index_t el_id1, el_id2;
+  uint8_t conns_num, stencil_size;
+  value_t d2, lambda2;
+  Vector3 n, x1, x2, temp;
+  bool no_neumann_conns, res;
   for (int i = mesh->region_ranges.at(mesh::FRACTURE).first; i < mesh->region_ranges.at(mesh::FRACTURE).second; i++)
   {
 	// Resize the dims of A and R that depend on the amount of connections
@@ -1105,6 +1247,7 @@ void Discretizer::reconstruct_pressure_temperature_gradients_per_cell(const Boun
 #endif /* DEBUG_TRANS */
 	}
   }
+  } // end of fracture cells scope
 
   t2 = steady_clock::now();
   cout << "Reconstruction of gradients:\t" << duration_cast<std::chrono::milliseconds>(t2 - t1).count() << "\t[ms]" << endl;

@@ -26,7 +26,7 @@
         - |
           WARN_COUNT=$(grep -oP 'OPENDARTS_WARNING_COUNT=\K[0-9]+' make_darts.log 2>/dev/null | tail -1)
           WARN_COUNT=${WARN_COUNT:-0}
-          if [ "$WARN_COUNT" -gt 0 ] && { [ "$CI_COMMIT_BRANCH" = "development" ] || [ "$CI_COMMIT_BRANCH" = "main" ]; }; then
+          if [ "$WARN_COUNT" -gt 0 ] && { [ "${CI_COMMIT_BRANCH:-}" = "development" ] || [ "${CI_COMMIT_BRANCH:-}" = "main" ]; }; then
             echo "FAILED: $WARN_COUNT open-DARTS compilation warning(s) on $CI_COMMIT_BRANCH branch"
             exit 1
           fi
@@ -34,7 +34,7 @@
         - source /opt/conda/bin/activate
         - conda env remove -n ${CONDA_ENV} --yes || true
     needs:
-    - job: docker-image-builder
+    - job: docker-builder-image
       optional: true
     artifacts:
       paths:

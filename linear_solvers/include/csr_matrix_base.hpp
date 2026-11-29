@@ -21,6 +21,7 @@
 #include <string>
 
 #include "data_types.hpp"
+#include "gpu_spmv_kernel.hpp"
 #include "linear_solvers_data_types.hpp"
 
 namespace opendarts
@@ -170,6 +171,18 @@ namespace opendarts
       virtual opendarts::config::index_t *get_cols_ind_d() = 0;  // block column indices on device
       virtual opendarts::config::index_t *get_diag_ind_d() = 0;  // diagonal block indices on device
 #endif // WITH_GPU
+
+      // Device block-SpMV implementation of this matrix (gpu_spmv_kernel.hpp):
+      // the cuSPARSE bsrmv by default or the in-tree kernel (gpu_spmv_custom).
+      // The GPU engine sets it on the Jacobian from sim_params::spmv_kernel;
+      // the wrappers that derive a matrix from it (linsolv_block_row_perm,
+      // linsolv_schur_elim) copy it onto their copies. Read by the WITH_GPU
+      // SpMV entry points of csr_matrix<N> and block_csr_matrix only.
+      void set_spmv_kernel(spmv_kernel_t kernel) { spmv_kernel_ = kernel; }
+      spmv_kernel_t spmv_kernel() const { return spmv_kernel_; }
+
+    private:
+      spmv_kernel_t spmv_kernel_ = spmv_kernel_t::cusparse;
     };
   } // namespace linear_solvers
 } // namespace opendarts

@@ -479,12 +479,47 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::init_jacobian_structure_pme(csr_m
 	std::vector<index_t> &block_m = mesh->block_m;
 	std::vector<index_t> &block_p = mesh->block_p;
 
+#ifdef _OPENMP
+	// 'first touch' rows_ptr and diag_ind so each thread's row range is placed on
+	// its own NUMA node (matches engine_base::init_jacobian_structure)
+#pragma omp parallel
+	{
+		int id = omp_get_thread_num();
+		int nt = omp_get_num_threads();
+		index_t start = row_thread_starts[id];
+		index_t end = row_thread_starts[id + 1];
+
+		numa_set(rows_ptr, 0, start, end);
+		// rows_ptr has n_blocks+1 entries; last thread owns the extra tail entry
+		if (id == nt - 1)
+			rows_ptr[n_blocks] = 0;
+		numa_set(diag_ind, -1, start, end);
+	}
+#else
 	rows_ptr[0] = 0;
 	memset(diag_ind, -1, n_blocks * sizeof(index_t)); // t_long <-----> index_t
+#endif
+
+	// compute rows_ptr as a prefix sum over per-cell stencil sizes (writes into the
+	// already-placed pages, so NUMA placement from the first-touch pass is preserved)
+	for (index_t i = 0; i < n_blocks; i++)
+		rows_ptr[i + 1] = rows_ptr[i] + index_t(mesh->cell_stencil[i].size());
+
+#ifdef _OPENMP
+	// now rows_ptr is known: 'first touch' cols_ind per thread
+#pragma omp parallel
+	{
+		int id = omp_get_thread_num();
+		index_t start = rows_ptr[row_thread_starts[id]];
+		index_t end = rows_ptr[row_thread_starts[id + 1]];
+		numa_set(cols_ind, 0, start, end);
+	}
+#endif
+
+	// fill cols_ind and diag_ind (each row is independent, writes into placed pages)
 	for (index_t i = 0; i < n_blocks; i++)
 	{
 		const auto &cur = mesh->cell_stencil[i];
-		rows_ptr[i + 1] = rows_ptr[i] + cur.size();
 		std::copy_n(cur.data(), cur.size(), cols_ind + rows_ptr[i]);
 		diag_ind[i] = rows_ptr[i] + index_t(find(cur.begin(), cur.end(), i) - cur.begin());
 	}
@@ -566,23 +601,33 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
   memset(Jac, 0, rows[end] * N_VARS_SQ * sizeof(value_t));
 #endif //_OPENMP
 
-  fill_n(Jac, N_VARS * N_VARS * mesh->n_links, 0.0);
-  fill(RHS.begin(), RHS.end(), 0.0);
-  fill(darcy_fluxes.begin(), darcy_fluxes.end(), 0.0);
-  fill(structural_movement_fluxes.begin(), structural_movement_fluxes.end(), 0.0);
-  fill(fick_fluxes.begin(), fick_fluxes.end(), 0.0);
-  fill(hooke_forces.begin(), hooke_forces.end(), 0.0);
-  fill(biot_forces.begin(), biot_forces.end(), 0.0);
+  // connections are sorted by block_m, so every thread processes the contiguous
+  // connection range [conn_start, conn_end) that belongs to its rows [start, end).
+  // (Under OpenMP each thread must start its running conn_id at its own first
+  // connection; starting at 0 would make every thread but the first match no
+  // connections -> cells left without Hooke/Biot/flux coupling.)
+  const index_t conn_start = static_cast<index_t>(std::lower_bound(mesh->block_m.begin(), mesh->block_m.end(), start) - mesh->block_m.begin());
+  const index_t conn_end = static_cast<index_t>(std::lower_bound(mesh->block_m.begin(), mesh->block_m.end(), end) - mesh->block_m.begin());
+
+  // zero only the thread-owned ranges (the per-thread numa_set/memset above already
+  // cleared this thread's Jac rows); a full-array fill here would race with, and
+  // clobber, other threads' accumulation inside the same parallel region.
+  fill(RHS.begin() + start * N_VARS, RHS.begin() + end * N_VARS, 0.0);
+  fill(darcy_fluxes.begin() + conn_start, darcy_fluxes.begin() + conn_end, 0.0);
+  fill(structural_movement_fluxes.begin() + conn_start, structural_movement_fluxes.begin() + conn_end, 0.0);
+  fill(fick_fluxes.begin() + conn_start, fick_fluxes.begin() + conn_end, 0.0);
+  fill(hooke_forces.begin() + ND * conn_start, hooke_forces.begin() + ND * conn_end, 0.0);
+  fill(biot_forces.begin() + ND * conn_start, biot_forces.begin() + ND * conn_end, 0.0);
   if constexpr (THERMAL)
   {
-	fill(fourier_fluxes.begin(), fourier_fluxes.end(), 0.0);
-	fill(thermal_forces.begin(), thermal_forces.end(), 0.0);
+	fill(fourier_fluxes.begin() + conn_start, fourier_fluxes.begin() + conn_end, 0.0);
+	fill(thermal_forces.begin() + ND * conn_start, thermal_forces.begin() + ND * conn_end, 0.0);
   }
 
-  index_t j, upwd_jac_idx[NP], nebr_jac_idx, upwd_idx[NP], diag_idx, conn_id = 0, st_id = 0, conn_st_id = 0,
+  index_t j, upwd_jac_idx[NP], nebr_jac_idx, upwd_idx[NP], diag_idx, conn_id = conn_start, st_id = 0, conn_st_id = 0,
 	  csr_idx_start, csr_idx_end;
   index_t l_ind, r_ind, l_ind1, r_ind1, l_ind2, r_ind2, r_ind3, r_ind4, r_ind5, r_ind6, r_ind7;
-  value_t *cur_bc, *cur_bc_prev, *ref_bc, biot_mult, biot_cur, comp_mult, phi, phi_n, *buf, *buf_prev, *n;
+  value_t *cur_bc, *cur_bc_prev, *ref_bc, *ref_buf, biot_mult, biot_cur, comp_mult, phi, phi_n, *buf, *buf_prev, *n;
   uint8_t d, v, c, p, density_cond;
   value_t gamma_p_diff, p_diff, phase_p_diff[NP], t_diff, gamma_t_diff, phi_i, phi_j, phi_avg, phi_0_avg;
   value_t CFL_in[NC], CFL_out[NC], darcy_component_fluxes[NE];
@@ -672,6 +717,7 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 				  r_ind = N_VARS * stencil[conn_st_id];
 				  buf = &X[r_ind];
 				  buf_prev = &Xn[r_ind];
+				  ref_buf = &Xref[r_ind];
 				  var_map = const_cast<uint8_t*>(T2U);
 			  }
 			  else									// boundary condition
@@ -679,6 +725,7 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 				  r_ind = N_BC_VARS * (stencil[conn_st_id] - n_blocks);
 				  buf = &bc[r_ind];
 				  buf_prev = &bc_prev[r_ind];
+				  ref_buf = &bc_ref[r_ind];
 				  var_map = const_cast<uint8_t*>(BC2U);
 			  }
 
@@ -686,8 +733,14 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 			  r_ind = conn_st_id * N_BIOT_STRAIN;
 			  for (d = 0; d < NT; d++)
 			  {
-				// flux of displacements (u * n)
-				biot_mult += biot_vol_strain_tran[r_ind + d] * buf[var_map[d]];
+				// flux of displacements (u * n); the temperature column takes T - T_ref, as in the Hooke flux
+				value_t x_d = buf[var_map[d]];
+				if constexpr (THERMAL)
+				{
+				  if (d == NT - 1)
+					x_d -= ref_buf[var_map[d]];
+				}
+				biot_mult += biot_vol_strain_tran[r_ind + d] * x_d;
 				// time derivative of the last flux = flux of matrix mass due to structure movement
 				structural_movement_fluxes[conn_id] += biot_vol_strain_tran[r_ind + d] * (buf[var_map[d]] - buf_prev[var_map[d]]) / dt;
 			  }
@@ -793,8 +846,14 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 					r_ind1 = conn_st_id * N_HOOKE + d * NT;
 					for (v = 0; v < NT; v++)
 					{
-					  // Hooke's forces
-					  hooke_forces[l_ind + d] += hooke_tran[r_ind1 + v] * X[r_ind + T2U[v]];
+					  // Hooke's forces; the temperature column takes T - T_ref
+					  value_t x_v = X[r_ind + T2U[v]];
+					  if constexpr (THERMAL)
+					  {
+						if (v == NT - 1)
+						  x_v -= Xref[r_ind + T_VAR];
+					  }
+					  hooke_forces[l_ind + d] += hooke_tran[r_ind1 + v] * x_v;
 					  Jac[l_ind1 + T2U[v]] += hooke_tran[r_ind1 + v];
 					}
 
@@ -802,10 +861,10 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 					biot_forces[l_ind + d] += biot_tran[conn_st_id * N_BIOT + d] * X[r_ind + P_VAR];
 					Jac[l_ind1 + P_VAR] += biot_tran[conn_st_id * N_BIOT + d];
 
-					// Thermal forces
+					// Thermal forces: mesh.ref_temperature is the stress-free state, only T - T_ref loads the skeleton
 					if constexpr (THERMAL)
 					{
-					  thermal_forces[l_ind + d] += thermal_traction_tran[conn_st_id * N_BIOT + d] * X[r_ind + T_VAR];
+					  thermal_forces[l_ind + d] += thermal_traction_tran[conn_st_id * N_BIOT + d] * (X[r_ind + T_VAR] - Xref[r_ind + T_VAR]);
 					  Jac[l_ind1 + T_VAR] += thermal_traction_tran[conn_st_id * N_BIOT + d];
 					}
 				  }
@@ -829,8 +888,17 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 					  l_ind1 = st_id * N_VARS_SQ + (c + P_VAR) * N_VARS;
 					  for (v = 0; v < NT; v++)
 					  {
+						  value_t x_v = X[r_ind + T2U[v]], xn_v = Xn[r_ind + T2U[v]];
+						  if constexpr (THERMAL)
+						  {
+							if (v == NT - 1)
+							{
+							  x_v -= Xref[r_ind + T_VAR];
+							  xn_v -= Xn_ref[r_ind + T_VAR];
+							}
+						  }
 						  RHS[l_ind] += biot_vol_strain_tran[r_ind1 + v] *
-							  (op_vals_arr[i * N_OPS + ACC_OP + c] * X[r_ind + T2U[v]] - op_vals_arr_n[i * N_OPS + ACC_OP + c] * Xn[r_ind + T2U[v]]);
+							  (op_vals_arr[i * N_OPS + ACC_OP + c] * x_v - op_vals_arr_n[i * N_OPS + ACC_OP + c] * xn_v);
 						  Jac[l_ind1 + T2U[v]] += op_vals_arr[i * N_OPS + ACC_OP + c] * biot_vol_strain_tran[r_ind1 + v];
 					  }
 				  }
@@ -853,8 +921,14 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 					  l_ind1 = st_id * N_VARS_SQ + T_VAR * N_VARS;
 					  for (v = 0; v < NT; v++)
 					  {
+						  value_t x_v = X[r_ind + T2U[v]], xn_v = Xn[r_ind + T2U[v]];
+						  if (v == NT - 1)
+						  {
+							x_v -= Xref[r_ind + T_VAR];
+							xn_v -= Xn_ref[r_ind + T_VAR];
+						  }
 						  RHS[l_ind] -= hcap[i] * biot_vol_strain_tran[r_ind1 + v] *
-							  (op_vals_arr[i * N_OPS + TEMP_OP] * X[r_ind + T2U[v]] - op_vals_arr_n[i * N_OPS + TEMP_OP] * Xn[r_ind + T2U[v]]);
+							  (op_vals_arr[i * N_OPS + TEMP_OP] * x_v - op_vals_arr_n[i * N_OPS + TEMP_OP] * xn_v);
 						  Jac[l_ind1 + T2U[v]] -= hcap[i] * biot_vol_strain_tran[r_ind1 + v] * op_vals_arr[i * N_OPS + TEMP_OP];
 					  }
 
@@ -899,8 +973,17 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 					  l_ind = i * N_VARS + P_VAR + c;
 					  for (v = 0; v < NT; v++)
 					  {
+						  value_t x_v = cur_bc[BC2U[v]], xn_v = cur_bc_prev[BC2U[v]];
+						  if constexpr (THERMAL)
+						  {
+							if (v == NT - 1)
+							{
+							  x_v -= ref_bc[BC2U[v]];
+							  xn_v -= ref_bc[BC2U[v]];
+							}
+						  }
 						  RHS[l_ind] += biot_vol_strain_tran[r_ind + v] *
-							  (op_vals_arr[i * N_OPS + ACC_OP + c] * cur_bc[BC2U[v]] - op_vals_arr_n[i * N_OPS + ACC_OP + c] * cur_bc_prev[BC2U[v]]);
+							  (op_vals_arr[i * N_OPS + ACC_OP + c] * x_v - op_vals_arr_n[i * N_OPS + ACC_OP + c] * xn_v);
 					  }
 				  }
 				  // biot term in porosity in gravitational forces
@@ -918,8 +1001,14 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 					  l_ind = i * N_VARS + T_VAR;
 					  for (v = 0; v < NT; v++)
 					  {
+						  value_t x_v = cur_bc[BC2U[v]], xn_v = cur_bc_prev[BC2U[v]];
+						  if (v == NT - 1)
+						  {
+							x_v -= ref_bc[BC2U[v]];
+							xn_v -= ref_bc[BC2U[v]];
+						  }
 						  RHS[l_ind] -= hcap[i] * biot_vol_strain_tran[r_ind + v] *
-							  (op_vals_arr[i * N_OPS + TEMP_OP] * cur_bc[BC2U[v]] - op_vals_arr_n[i * N_OPS + TEMP_OP] * cur_bc_prev[BC2U[v]]);
+							  (op_vals_arr[i * N_OPS + TEMP_OP] * x_v - op_vals_arr_n[i * N_OPS + TEMP_OP] * xn_v);
 					  }
 				  }
 			  }
@@ -956,6 +1045,16 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 										op_vals_arr[j * N_OPS + SAT_OP + p] * op_vals_arr[j * N_OPS + GRAV_OP + p]) / 2;
 				density_cond = 0;
 			  }
+			  // the same average at the previous time step, for the time difference of the Biot accumulation below
+			  if (op_vals_arr_n[i * N_OPS + SAT_OP + p] < EQUALITY_TOLERANCE && op_vals_arr_n[j * N_OPS + SAT_OP + p] < EQUALITY_TOLERANCE)
+				avg_weigthed_density_n = 0.0;
+			  else if (op_vals_arr_n[i * N_OPS + SAT_OP + p] < EQUALITY_TOLERANCE)
+				avg_weigthed_density_n = op_vals_arr_n[j * N_OPS + SAT_OP + p] * op_vals_arr_n[j * N_OPS + GRAV_OP + p];
+			  else if (op_vals_arr_n[j * N_OPS + SAT_OP + p] < EQUALITY_TOLERANCE)
+				avg_weigthed_density_n = op_vals_arr_n[i * N_OPS + SAT_OP + p] * op_vals_arr_n[i * N_OPS + GRAV_OP + p];
+			  else
+				avg_weigthed_density_n = (op_vals_arr_n[i * N_OPS + SAT_OP + p] * op_vals_arr_n[i * N_OPS + GRAV_OP + p] +
+										  op_vals_arr_n[j * N_OPS + SAT_OP + p] * op_vals_arr_n[j * N_OPS + GRAV_OP + p]) / 2;
 			  // store derivatives of 'avg_density' coming with (gravitational) free term
 			  if (density_cond == 0)
 			  {
@@ -990,7 +1089,10 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 				  r_ind4 = (j * N_OPS + GRAV_OP + p) * N_STATE;
 				  r_ind5 = (j * N_OPS + SAT_OP + p) * N_STATE;
 
-				  RHS[l_ind2] += avg_weigthed_density * biot_vol_strain_rhs[conn_id] * op_vals_arr[i * N_OPS + ACC_OP + c];
+				  // gravity part of the Biot volumetric strain in the accumulation: a time difference like the
+				  // displacement part; without the old-time term every step would add the same mass
+				  RHS[l_ind2] += biot_vol_strain_rhs[conn_id] * (avg_weigthed_density * op_vals_arr[i * N_OPS + ACC_OP + c] -
+																 avg_weigthed_density_n * op_vals_arr_n[i * N_OPS + ACC_OP + c]);
 				  for (v = 0; v < NE; v++)
 				  {
 					  // 1. mobility derivative
@@ -1242,7 +1344,11 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 	for (uint8_t d = 0; d < ND; d++)
 	{
 		Jac[N_VARS_SQ * diag_ind[w->well_head_idx] + (U_VAR + d) * N_VARS + U_VAR + d] = 1.0;
-		Jac[N_VARS_SQ * diag_ind[w->well_body_idx] + (U_VAR + d) * N_VARS + U_VAR + d] = 1.0;
+
+		for (index_t p = 0; p < w->n_segments; p++)
+		{
+			Jac[N_VARS_SQ * diag_ind[w->well_body_idx + p] + (U_VAR + d) * N_VARS + U_VAR + d] = 1.0;
+		}
 	}
   }
 
@@ -1273,8 +1379,12 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::eval_stresses_and_velocities()
   const index_t n_wells = n_blocks - n_res_blocks;
   constexpr uint8_t n_sym = (ND + 1) * ND / 2;
 
+  // cells are independent: iteration i writes only its own slices of
+  // total_stresses / effective_stresses / darcy_velocities
+#pragma omp parallel
+  {
   linalg::Vector3 t_face, n;
-  index_t counter, conn_id = 0, j, tmp, tmp1;
+  index_t counter, conn_id, j, tmp, tmp1;
   value_t p_grad_vals[ND], p_face;
   value_t cur_total_tractions[ND * mesh::MAX_CONNS_PER_ELEM_GMSH];
   value_t cur_effective_tractions[ND * mesh::MAX_CONNS_PER_ELEM_GMSH];
@@ -1282,8 +1392,12 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::eval_stresses_and_velocities()
   value_t Ndelta[ND][n_sym] = {0.0};
   value_t w[n_sym];
 
+#pragma omp for schedule(dynamic, 64)
   for (index_t i = 0; i < n_matrix; i++)
   {
+	// first connection of cell i (connections are sorted by block_m)
+	conn_id = static_cast<index_t>(std::lower_bound(mesh->block_m.begin(), mesh->block_m.end(), i) - mesh->block_m.begin());
+
 	// evaluate pressure gradient
 	const auto& p_grad = discr->p_grads[i];
 
@@ -1384,6 +1498,7 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::eval_stresses_and_velocities()
 	  }
 	}
   }
+  } // end of omp parallel
 
   return 0;
 }
@@ -1392,12 +1507,10 @@ template <uint8_t NC, uint8_t NP, bool THERMAL>
 int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_linear_system(value_t deltat)
 {
 	newton_update_coefficient = 1.0;
-	// switch constraints if needed
+	// Check well constraints.
+	// Update injector wellhead states only when the prescribed injection compositions change.
 	timer->node["jacobian assembly"].start();
-	for (ms_well *w : wells)
-	{
-		w->check_constraints(deltat, X);
-	}
+	this->check_constraints_and_update_wellhead_states(deltat);
 
 	// evaluate all operators and their derivatives
 	timer->node["jacobian assembly"].node["interpolation"].start();
@@ -1530,6 +1643,7 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::solve_linear_equation()
 	timer->node["linear solver solve"].start();
 	r_code = linear_solver->solve(&RHS[0], &dX[0]);
 	timer->node["linear solver solve"].stop();
+	r_code = check_linear_solution(r_code);
 
 	if (print_linear_system) //changed this to write jacobian to file!
 	{
@@ -1698,19 +1812,19 @@ std::vector<value_t> engine_super_elastic_cpu<NC, NP, THERMAL>::calc_newton_dev_
 	// mass normalization
 	for (int c = 0; c < NC; c++)
 	{
-		dev_by_balance[0] = std::max(dev_by_balance[0], sqrt(dev[P_VAR + c] / norm[P_VAR + c]));
+		dev_by_balance[0] = max_keep_nan(dev_by_balance[0], sqrt(dev[P_VAR + c] / safe_denominator(norm[P_VAR + c])));
 	}
 	dev_p_prev = dev_p;		dev_p = dev_by_balance[0];
 	// energy normalization
 	if (THERMAL)
 	{
-		dev_by_balance[2] = std::max(dev_by_balance[2], sqrt(dev[T_VAR] / norm[T_VAR]));
+		dev_by_balance[2] = max_keep_nan(dev_by_balance[2], sqrt(dev[T_VAR] / safe_denominator(norm[T_VAR])));
 		dev_e_prev = dev_e;		dev_e = dev_by_balance[2];
 	}
 	// momentum normalization
 	for (int c = 0; c < ND; c++)
 	{
-		dev_by_balance[1] = std::max(dev_by_balance[1], sqrt(dev[U_VAR + c] / norm[U_VAR + c]));
+		dev_by_balance[1] = max_keep_nan(dev_by_balance[1], sqrt(dev[U_VAR + c] / safe_denominator(norm[U_VAR + c])));
 	}
 	dev_u_prev = dev_u;		dev_u = dev_by_balance[1];
 	// gap norm
@@ -1755,7 +1869,7 @@ double engine_super_elastic_cpu<NC, NP, THERMAL>::calc_well_residual_L2()
 
 	for (int v = 0; v < NE; v++)
 	{
-		residual = std::max(residual, sqrt(res[v] / norm[v]));
+		residual = max_keep_nan(residual, sqrt(res[v] / safe_denominator(norm[v])));
 	}
 
 	well_residual_prev_dt = well_residual_last_dt;

@@ -19,6 +19,7 @@
 
 #include "block_csr_matrix.hpp"
 #include "block_csr_io.hpp"
+#include "omp_partition.hpp"
 
 #ifdef WITH_GPU
 #include "gpu_bsr_spmv.hpp"
@@ -75,10 +76,13 @@ namespace opendarts
       gpu_spmv_.reset(); // stale once the structure / values change
 #endif
 
-      // Fresh, zero-initialised values buffer (nnzb * nb * nb).
+      // Fresh, zero-initialised values buffer (nnzb * nb * nb), zeroed by the
+      // assembly team so the pages are spread over the threads' NUMA nodes.
       const std::size_t n = static_cast<std::size_t>(structure_->n_blocks())
         * static_cast<std::size_t>(block_size) * static_cast<std::size_t>(block_size);
-      values_ = dual_array<mat_float>(n);
+      values_ = dual_array<mat_float>();
+      values_.resize_uninitialised(n);
+      first_touch_fill(values_.host_data(), n, static_cast<mat_float>(0));
 
       refresh_base_fields();
     }
@@ -212,6 +216,9 @@ namespace opendarts
     void block_csr_matrix::sync_to_device() const
     {
       structure_->sync_structure_to_device();
+      // a host-dirty structure is re-uploaded into the same device buffers
+      if (gpu_spmv_)
+        gpu_spmv_->invalidate_custom();
       values_.sync_to_device();
     }
 
@@ -277,6 +284,9 @@ namespace opendarts
       // first-time !device_populated_ path.
       structure_->mark_structure_modified();
       structure_->sync_structure_to_device();
+      // the custom SpMV kernel's long-row list describes the structure being replaced
+      if (gpu_spmv_)
+        gpu_spmv_->invalidate_custom();
       return 0;
     }
 

@@ -29,8 +29,9 @@
 #ifdef WITH_CUDSS
 #include "linsolv_cudss.hpp"
 #endif
-#include "linsolv_mcsgs.hpp"
+#include "gpu_spmv_kernel.hpp"
 #include "linsolv_schur_elim.hpp"
+#include "linsolv_block_row_perm.hpp"
 #ifdef OPENDARTS_GPU_HAS_AMGX
 #include "linsolv_amgx.hpp"
 #include "linsolv_cpr_gpu.hpp"
@@ -40,7 +41,29 @@
 #endif
 #define KERNEL_BLOCK_SIZE 128
 
+#ifdef OPENDARTS_LINEAR_SOLVERS
+/// cuSPARSE block ILU(0) with the optional well-row decoupling applied.
+template <uint8_t NV>
+inline opendarts::linear_solvers::linsolv_cusparse_ilu<NV> *make_gpu_cusparse_ilu(int decouple_rows)
+{
+  auto *ilu = new opendarts::linear_solvers::linsolv_cusparse_ilu<NV>();
+  if (decouple_rows > 0)
+    ilu->set_decouple_rows(decouple_rows);
+  return ilu;
+}
+#endif
+
 #if defined(OPENDARTS_LINEAR_SOLVERS) && defined(OPENDARTS_GPU_HAS_AMGX)
+/// Stage that the DARTS_CPR_STAGE2 experiment hook puts in place of the block
+/// ILU(0) of the AMGX-CPR chain: "amgx" or "amgx_bs1"; empty when the variable
+/// is unset or names neither.
+inline std::string gpu_cpr_stage2_hook()
+{
+  const char *env = std::getenv("DARTS_CPR_STAGE2");
+  const std::string name = env ? env : "";
+  return (name == "amgx" || name == "amgx_bs1") ? name : std::string();
+}
+
 /// Build the in-tree GPU AMGX-CPR chain for block size NV: Krylov outer
 /// (GMRES or BiCGStab) around linsolv_cpr_gpu with AMGX on the pressure
 /// system and cuSPARSE block-ILU(0) (or a DARTS_CPR_STAGE2 experiment hook)
@@ -50,40 +73,46 @@
 template <uint8_t NV>
 inline opendarts::linear_solvers::linsolv_iface *make_gpu_amgx_cpr_chain(
     int device_num, bool use_bicgstab, std::string &linear_solver_type_str,
-    int amgx_reuse_override = -1)
+    int amgx_reuse_override = -1, bool normalize_pressure_rows = false,
+    int gmres_restart = 0, int ilu0_decouple_rows = 0)
 {
   using namespace opendarts::linear_solvers;
   auto *cpr = new linsolv_cpr_gpu<NV>;
   cpr->p_solver_setup_gpu = 1;
   cpr->p_solver_solve_gpu = 1;
   cpr->p_solver_requires_diag_first = 0;
+  // Off for every ordinary chain: see linsolv_cpr_gpu.hpp. Only the local-
+  // elimination wrapper below asks for it.
+  cpr->normalize_pressure_rows = normalize_pressure_rows ? 1 : 0;
   cpr->set_p_system_prec(new linsolv_amgx<1>(device_num, 1, amgx_reuse_override));
-  // Stage-2 experiment hook: DARTS_CPR_STAGE2=amgx swaps the exact
-  // (latency-bound) block-ILU(0) for a second AMGX instance on the full
-  // system; configure it via amgx_config_bs<NV>.json in the run directory.
-  const char *stage2_env = std::getenv("DARTS_CPR_STAGE2");
-  if (stage2_env && std::string(stage2_env) == std::string("amgx"))
+  // Stage-2 experiment hook: DARTS_CPR_STAGE2=amgx (or amgx_bs1) swaps the exact
+  // (latency-bound) block-ILU(0) for a second AMGX instance on the full system,
+  // configured via amgx_config_bs<NV>.json in the run directory and scalar-
+  // expanded, so that well-row diagonals become invertible scalars, which
+  // D^-1-based smoothers (Jacobi/DILU) require.
+  std::string stage_tag = "ILU";
+  if (!gpu_cpr_stage2_hook().empty())
+  {
     cpr->set_prec(new linsolv_amgx<NV>(device_num, 1, amgx_reuse_override));
-  else if (stage2_env && std::string(stage2_env) == std::string("amgx_bs1"))
-    // scalar-expanded full system: well-row diagonals become invertible
-    // scalars, which D^-1-based smoothers (Jacobi/DILU) require
-    cpr->set_prec(new linsolv_amgx<NV>(device_num, 1, amgx_reuse_override));
-  else if (stage2_env && std::string(stage2_env) == std::string("mcsgs"))
-    // opendarts multicolor symmetric block-Gauss-Seidel: latency-friendly
-    // stage-2 with identity fallback on singular (well-row) diagonals
-    cpr->set_prec(new linsolv_mcsgs<NV>());
+    stage_tag = "AMGX";
+  }
   else
-    cpr->set_prec(new linsolv_cusparse_ilu<NV>());
+    cpr->set_prec(make_gpu_cusparse_ilu<NV>(ilu0_decouple_rows));
   if (use_bicgstab)
   {
     auto *bicgstab = new linsolv_bicgstab<NV>();
     bicgstab->set_prec(cpr);
-    linear_solver_type_str = "GPU_BICGSTAB_CPR_AMGX_ILU";
+    linear_solver_type_str = "GPU_BICGSTAB_CPR_AMGX_" + stage_tag;
     return bicgstab;
   }
   auto *gmres = new linsolv_gmres_gpu<NV>();
   gmres->set_prec(cpr);
-  linear_solver_type_str = "GPU_GMRES_CPR_AMGX_ILU";
+  // Krylov dimension of the outer restart cycle. Zero keeps linsolv_gmres_gpu's
+  // own default (50); anything else comes from sim_params::gmres_restart, whose
+  // declaration records the measurements behind the setting.
+  if (gmres_restart > 0)
+    gmres->set_restart(gmres_restart);
+  linear_solver_type_str = "GPU_GMRES_CPR_AMGX_" + stage_tag;
   return gmres;
 }
 
@@ -93,7 +122,8 @@ inline opendarts::linear_solvers::linsolv_iface *make_gpu_amgx_cpr_chain(
 template <uint8_t NV, uint8_t KELIM>
 inline opendarts::linear_solvers::linsolv_iface *make_gpu_schur_elim_chain(
     int device_num, bool use_bicgstab, const std::vector<int> &erows,
-    const std::vector<int> &ecols, std::string &tag)
+    const std::vector<int> &ecols, std::string &tag, int gmres_restart = 0,
+    bool normalize_pressure_rows = true, int ilu0_decouple_rows = 0)
 {
   auto *wrap = new opendarts::linear_solvers::linsolv_schur_elim<NV, KELIM>(
       /*on_device=*/true, erows, ecols, 0.0);
@@ -102,8 +132,24 @@ inline opendarts::linear_solvers::linsolv_iface *make_gpu_schur_elim_chain(
   // reused AMGX hierarchy (measured: setup failures, wasted Newtons). Disable
   // adaptive hierarchy reuse for THIS chain's AMGX instances only -- other
   // AMGX instances in the process keep the default behaviour.
+  // Condensing a cell-local equation changes the True-IMPES reference
+  // equation, which rescales every pressure row by an arbitrary per-cell
+  // factor (the reduced and full pressure operators are the same operator up
+  // to that factor). Normalising each row by its diagonal divides it back
+  // out; without it AMG saw 32-79% of the rows sign-flipped and the chain
+  // diverged. This is the ONLY chain that wants it.
+  // Only WITHOUT a block_row_perm: the reduced reference equation is then the
+  // first retained balance (the Ca balance in the calcite model), whose scale
+  // varies by orders of magnitude between cells, and dividing each pressure row
+  // by its diagonal is what keeps AMG alive at all. With the permutation the
+  // reference is the retained flowing balance with its physical scale, and the
+  // sign-only scaling of the default chain is the better one by far.
+  // DARTS_CPR_NORMALIZE_ROWS overrides the choice (diagnostic).
+  bool normalize_rows = normalize_pressure_rows;
+  if (const char *env = std::getenv("DARTS_CPR_NORMALIZE_ROWS"))
+    normalize_rows = env[0] && env[0] != '0';
   wrap->set_prec(make_gpu_amgx_cpr_chain<NV - KELIM>(device_num, use_bicgstab, tag,
-      /*amgx_reuse_override=*/0));
+      /*amgx_reuse_override=*/0, normalize_rows, gmres_restart, ilu0_decouple_rows));
   wrap->set_inner_owned(true);  // engine deletes only the top-level solver
   tag += " + SCHUR_ELIM(K=" + std::to_string((int)KELIM) + ")";
   return wrap;
@@ -162,6 +208,13 @@ public:
 
   /// @brief report for one newton iteration
   virtual int assemble_linear_system(value_t deltat) override;
+  /// The split assembly serves DFM wells, which run only on the CPU.
+  int prepare_assembly(value_t) override { throw std::runtime_error("prepare_assembly is not available on GPU engines"); }
+  int finish_assembly(value_t) override { throw std::runtime_error("finish_assembly is not available on GPU engines"); }
+protected:
+  /// @brief Copy this wellhead's pressure, composition, and thermal variable from X/Xn to X_d/Xn_d.
+  void copy_wellhead_state_to_device(ms_well& well) override;
+public:
   virtual int solve_linear_equation() override;
   virtual int post_newtonloop(value_t deltat, value_t time, index_t converged) override;
 
@@ -359,6 +412,20 @@ int engine_base_gpu::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_li
 #else
   (static_cast<csr_matrix<N_VARS> *>(Jacobian))->init(mesh_->n_blocks, mesh_->n_blocks, N_VARS, mesh_->n_conns + mesh_->n_blocks);
 #endif
+#ifdef OPENDARTS_LINEAR_SOLVERS
+  // Device block SpMV of the Jacobian (sim_params::spmv_kernel), a
+  // csr_matrix_base setting of the open-source matrices: the Krylov matvec
+  // and the CPR residual update run through it, and the wrappers that derive
+  // a matrix from the Jacobian (linsolv_block_row_perm, linsolv_schur_elim)
+  // copy the setting onto their copies.
+  {
+    opendarts::linear_solvers::spmv_kernel_t spmv_kernel;
+    if (!opendarts::linear_solvers::spmv_kernel_from_name(params->spmv_kernel, spmv_kernel))
+      throw std::runtime_error("unknown GPU SpMV kernel '" + params->spmv_kernel +
+          "' (sim_params.spmv_kernel); expected cusparse or custom");
+    Jacobian->set_spmv_kernel(spmv_kernel);
+  }
+#endif
 
   int matrix_free = 0;
   if (params->assembly_kernel == 13)
@@ -408,13 +475,39 @@ int engine_base_gpu::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_li
 #endif
 
   std::string linear_solver_type_str;
+  // Which of cell_order / ilu0_decouple_rows the chain built below honours; a set
+  // option the chain cannot apply is reported, not dropped silently. A re-init
+  // (model.reset()) keeps the chain the engine built at its first init.
+  const bool chain_kept = linear_solver && linear_solver_owned;
+  bool cell_order_applied = chain_kept, ilu0_decouple_applied = chain_kept;
   // Guard on the injected solver too, matching the CPU factory: an injected
   // solver must never be shadowed by a freshly built one.
   if (!linear_solver && !linear_solver_external)
   {
     // Factory-allocated solvers are engine-owned and deleted in ~engine_base.
     linear_solver_owned = true;
+    // An EXPLICIT request must fail rather than run something else, and it must
+    // fail BEFORE a chain exists: a throw from here leaves linear_solver null, so
+    // a corrected re-init builds the chain the user asked for.
+    if (!params->block_row_perm.empty())
+    {
 #ifdef OPENDARTS_LINEAR_SOLVERS
+      if ((int)params->block_row_perm.size() != (int)N_VARS)
+        throw std::runtime_error("block_row_perm must have n_vars = " + std::to_string((int)N_VARS) +
+            " entries, got " + std::to_string(params->block_row_perm.size()));
+      // Combined with schur_elim_count the Schur pairs, given in the ORIGINAL
+      // equation numbering, are translated into the permuted one below: the
+      // permutation wrapper is the outermost stage, so the Schur wrapper sees
+      // permuted block rows and its reduced system keeps them in that order.
+#else
+      throw std::runtime_error("block_row_perm needs the open-source linear solvers "
+          "(OPENDARTS_LINEAR_SOLVERS); this build cannot honour it");
+#endif
+    }
+#ifdef OPENDARTS_LINEAR_SOLVERS
+    if (!params->cell_order.empty() && (index_t)params->cell_order.size() != mesh_->n_blocks)
+      throw std::runtime_error("cell_order has " + std::to_string(params->cell_order.size()) +
+          " entries but the mesh has " + std::to_string(mesh_->n_blocks) + " blocks");
     // Open-source GPU build: the proprietary bos GMRES/CPR/AMG solvers are
     // stubbed out, so the full linear_type-driven factory below cannot run.
     // Honor the explicitly requested in-tree GPU solvers (direct solvers:
@@ -449,6 +542,8 @@ int engine_base_gpu::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_li
       if constexpr (N_VARS > 1)
       {
         const bool use_bicgstab = (params->linear_type == sim_params::GPU_BICGSTAB_CPR_AMGX);
+        // the DARTS_CPR_STAGE2 hook replaces the ILU(0) that the decoupling acts on
+        ilu0_decouple_applied = gpu_cpr_stage2_hook().empty();
         if (params->schur_elim_count > 0)
         {
           // Mineral-equation Schur elimination: exact per-cell condensation of K
@@ -456,8 +551,22 @@ int engine_base_gpu::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_li
           // reduced block size (N_VARS-K) as the inner solver. The reduced block
           // must stay >= 2 for the CPR split, so K <= N_VARS-2.
           const int Kelim = params->schur_elim_count;
-          const std::vector<int> &er = params->schur_elim_rows;
+          std::vector<int> er = params->schur_elim_rows;
           const std::vector<int> &ec = params->schur_elim_cols;
+          if (!params->block_row_perm.empty())
+          {
+            // block_row_perm[r] = original equation placed in local row r
+            for (int &row : er)
+            {
+              int found = -1;
+              for (int r = 0; r < (int)params->block_row_perm.size(); ++r)
+                if (params->block_row_perm[r] == row) found = r;
+              if (found < 0)
+                throw std::runtime_error("schur_elim_rows entry " + std::to_string(row) +
+                    " is not an equation of block_row_perm");
+              row = found;
+            }
+          }
           if ((int)er.size() != Kelim || (int)ec.size() != Kelim)
             throw std::runtime_error("schur_elim: schur_elim_rows/cols length must equal "
                 "schur_elim_count (K)");
@@ -466,10 +575,10 @@ int engine_base_gpu::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_li
           {
             switch (Kelim)
             {
-              case 1: if constexpr (N_VARS >= 3) linear_solver = make_gpu_schur_elim_chain<N_VARS, 1>(device_num, use_bicgstab, er, ec, linear_solver_type_str); break;
-              case 2: if constexpr (N_VARS >= 4) linear_solver = make_gpu_schur_elim_chain<N_VARS, 2>(device_num, use_bicgstab, er, ec, linear_solver_type_str); break;
-              case 3: if constexpr (N_VARS >= 5) linear_solver = make_gpu_schur_elim_chain<N_VARS, 3>(device_num, use_bicgstab, er, ec, linear_solver_type_str); break;
-              case 4: if constexpr (N_VARS >= 6) linear_solver = make_gpu_schur_elim_chain<N_VARS, 4>(device_num, use_bicgstab, er, ec, linear_solver_type_str); break;
+              case 1: if constexpr (N_VARS >= 3) linear_solver = make_gpu_schur_elim_chain<N_VARS, 1>(device_num, use_bicgstab, er, ec, linear_solver_type_str, params->gmres_restart, /*normalize_pressure_rows=*/params->block_row_perm.empty(), params->ilu0_decouple_rows); break;
+              case 2: if constexpr (N_VARS >= 4) linear_solver = make_gpu_schur_elim_chain<N_VARS, 2>(device_num, use_bicgstab, er, ec, linear_solver_type_str, params->gmres_restart, /*normalize_pressure_rows=*/params->block_row_perm.empty(), params->ilu0_decouple_rows); break;
+              case 3: if constexpr (N_VARS >= 5) linear_solver = make_gpu_schur_elim_chain<N_VARS, 3>(device_num, use_bicgstab, er, ec, linear_solver_type_str, params->gmres_restart, /*normalize_pressure_rows=*/params->block_row_perm.empty(), params->ilu0_decouple_rows); break;
+              case 4: if constexpr (N_VARS >= 6) linear_solver = make_gpu_schur_elim_chain<N_VARS, 4>(device_num, use_bicgstab, er, ec, linear_solver_type_str, params->gmres_restart, /*normalize_pressure_rows=*/params->block_row_perm.empty(), params->ilu0_decouple_rows); break;
               default: break;
             }
           }
@@ -484,7 +593,8 @@ int engine_base_gpu::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_li
         else
         {
           linear_solver = make_gpu_amgx_cpr_chain<N_VARS>(device_num, use_bicgstab,
-              linear_solver_type_str);
+              linear_solver_type_str, /*amgx_reuse_override=*/-1,
+              /*normalize_pressure_rows=*/false, params->gmres_restart, params->ilu0_decouple_rows);
         }
       }
       else
@@ -499,10 +609,56 @@ int engine_base_gpu::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_li
     if (!linear_solver)
     {
       linsolv_bicgstab<N_VARS> *bicgstab = new linsolv_bicgstab<N_VARS>();
-      bicgstab->set_prec(new linsolv_cusparse_ilu<N_VARS>());
+      bicgstab->set_prec(make_gpu_cusparse_ilu<N_VARS>(params->ilu0_decouple_rows));
       linear_solver = bicgstab;
       linear_solver_type_str = "GPU_BICGSTAB_CUSPARSE_ILU";
+      ilu0_decouple_applied = true;
     }
+    // Reordering wrapper, applied to WHICHEVER chain was built -- the BiCGStab +
+    // ILU(0) fallback is the one most exposed:
+    //  - block-local equation order (block_row_perm): the chain then solves
+    //    P A x = P b (same x). See linsolv_block_row_perm.hpp for why an
+    //    unpivoted block ILU needs it when the first local equation is a
+    //    mineral balance. Every block row except the well HEADS: their rows
+    //    hold control and state-copy equations, not component balances. Well
+    //    BODY rows carry the same balances as the reservoir cells and are
+    //    permuted with them; a Schur elimination wrapped inside then finds its
+    //    eliminated equation in the same local row everywhere (an unpermuted
+    //    body row 1 is a flowing balance whose perforation fluxes reach the
+    //    eliminated columns of neighbouring cells, which the wrapper rejects as
+    //    a multi-level chain).
+    //  - cell order (cell_order): the chain sees the symmetrically permuted
+    //    system P A P^T and the wrapper scatters the solution back, so a tile
+    //    red-black order shortens the level chain of the ILU(0) triangular
+    //    solves without touching the engine's numbering.
+    // Without an equation order the wrapper gets the identity, so a cell order
+    // alone also goes through it.
+    if ((!params->block_row_perm.empty() || !params->cell_order.empty()) && N_VARS > 1)
+    {
+      std::vector<int> well_heads;
+      for (ms_well *w : well_list_)
+        well_heads.push_back((int)w->well_head_idx);
+      std::vector<int> eq_perm = params->block_row_perm;
+      if (eq_perm.empty())
+        for (int r = 0; r < (int)N_VARS; ++r)
+          eq_perm.push_back(r);
+      auto *wrap = new opendarts::linear_solvers::linsolv_block_row_perm<N_VARS>(
+          /*on_device=*/true, eq_perm, mesh_->n_blocks, well_heads);
+      wrap->set_prec(linear_solver);
+      wrap->set_inner_owned(true);  // engine deletes only the top-level solver
+      linear_solver = wrap;
+      if (!params->cell_order.empty())
+      {
+        wrap->set_cell_order(params->cell_order);
+        cell_order_applied = true;
+      }
+      if (!params->block_row_perm.empty())
+        linear_solver_type_str += " + BLOCK_ROW_PERM";
+      if (!params->cell_order.empty())
+        linear_solver_type_str += " + CELL_ORDER";
+    }
+    if (ilu0_decouple_applied && params->ilu0_decouple_rows > 0)
+      linear_solver_type_str += " + ILU0_DECOUPLE(" + std::to_string(params->ilu0_decouple_rows) + ")";
 #else
     switch (params->linear_type)
     {
@@ -706,7 +862,22 @@ int engine_base_gpu::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_li
         ? std::string("external (injected via set_linear_solver)")
         : external_solver_name;
   }
+#ifdef OPENDARTS_LINEAR_SOLVERS
+  if (Jacobian->spmv_kernel() == opendarts::linear_solvers::spmv_kernel_t::custom)
+    linear_solver_type_str += " + SPMV_CUSTOM";
+#endif
   std::cout << "Linear solver type is " << linear_solver_type_str << std::endl;
+  // cell_order needs the reordering wrapper of the open-source build (block size > 1),
+  // ilu0_decouple_rows a block ILU(0) stage and spmv_kernel the open-source matrices;
+  // elsewhere they stay in sim_params unused
+  if (!params->cell_order.empty() && !cell_order_applied)
+    std::cout << "Warning: sim_params.cell_order is set but not applied by " << linear_solver_type_str << std::endl;
+  if (params->ilu0_decouple_rows > 0 && !ilu0_decouple_applied)
+    std::cout << "Warning: sim_params.ilu0_decouple_rows is set but not applied by " << linear_solver_type_str << std::endl;
+#ifndef OPENDARTS_LINEAR_SOLVERS
+  if (!params->spmv_kernel.empty())
+    std::cout << "Warning: sim_params.spmv_kernel is set but not applied by " << linear_solver_type_str << std::endl;
+#endif
 
   // *** allocate host data ***
 

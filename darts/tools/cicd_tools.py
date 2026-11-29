@@ -1,3 +1,10 @@
+"""
+Helpers for the model test suite (models/run_test_suite2.py).
+
+vtk solutions are stored as references and compared with them by `save_vtk_ref()` and
+`compare_vtk_with_ref()` in darts.tools.vtk_io.
+"""
+
 import os
 import pickle
 import platform
@@ -22,6 +29,8 @@ def check_performance(
 ):
     """
     Function to check the performance data to make sure whether the performance has been changed
+
+    A NaN or inf in the current or the reference solution fails the comparison.
     """
     diff_norm_normalized_tol = diff_norm_normalized_tol_
     diff_abs_max_normalized_tol = diff_abs_max_normalized_tol_
@@ -119,14 +128,17 @@ def check_performance(
                 denom = sol_range if use_range else sol_scale
                 diff_norm_normalized = diff_norm / (len(sol_et) * denom)
                 diff_abs_max_normalized = np.max(diff_abs) / denom
+                # fails unless within tolerance, so a NaN in either solution fails
                 if use_range:
-                    is_failed = (
-                        diff_norm_normalized > diff_norm_normalized_tol
-                        or diff_abs_max_normalized > diff_abs_max_normalized_tol
+                    is_failed = not (
+                        diff_norm_normalized <= diff_norm_normalized_tol
+                        and diff_abs_max_normalized <= diff_abs_max_normalized_tol
                     )
                     scale_label = "range"
                 else:
-                    is_failed = diff_abs_max_normalized > diff_abs_max_normalized_tol
+                    is_failed = not (
+                        diff_abs_max_normalized <= diff_abs_max_normalized_tol
+                    )
                     scale_label = "scale"
                 if is_failed:
                     fail += 1
@@ -228,17 +240,8 @@ def get_performance_data(m):
     perf_data['wasted newton iterations'] = m.nonlinear_solver.stats.n_newton_wasted
     perf_data['linear iterations'] = m.nonlinear_solver.stats.n_linear_total
     perf_data['wasted linear iterations'] = m.nonlinear_solver.stats.n_linear_wasted
-
-    sim = m.timer.node['simulation']
-    jac = sim.node['jacobian assembly']
-    perf_data['simulation time'] = sim.get_timer()
-    perf_data['linearization time'] = jac.get_timer()
-    perf_data['linear solver time'] = (
-        sim.node['linear solver solve'].get_timer()
-        + sim.node['linear solver setup'].get_timer()
-    )
-    interp = jac.node['interpolation']
-    perf_data['interpolation incl. generation time'] = interp.get_timer()
+    # No wall-clock timings: they vary from run to run and would make reference files
+    # differ between runs with identical results. Read them from m.timer instead.
 
     return perf_data
 

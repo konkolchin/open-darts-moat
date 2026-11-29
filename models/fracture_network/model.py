@@ -5,7 +5,6 @@ from darts.physics.base.physics import PhysicsBase
 from darts.physics.iapws_physics import IAPWSPhysics
 from darts.physics.base.property_container import PropertyContainer
 from dartsflash.mixtures import DARTSFlash, CompData, EoS, IAPWS
-from darts.physics.properties.eos_properties import EoSDensity, EoSEnthalpy
 from darts.physics.properties.basic import ConstFunc, PhaseRelPerm
 from darts.physics.properties.viscosity import MaoDuan2009
 from darts.reservoirs.unstruct_reservoir import UnstructReservoir
@@ -14,6 +13,8 @@ import os
 import numpy as np
 import meshio
 from darts.input.input_data import InputData
+
+from examples.input_default import get_inj_well_coords, get_prod_well_coords
 
 def fmt(x):
     return '{:.3}'.format(x)
@@ -27,6 +28,11 @@ class Model(DartsModel):
         self.idata = idata
         input_data = idata.geom
 
+        # per-report-step output of run_simulation, see do_after_step
+        self.report_step = 0  # number of report steps done
+        self.output_vtk_period = None  # VTK output every output_vtk_period-th report step; None - no VTK output
+        self.vtk_properties = None  # properties written to VTK
+
         # Measure time spend on reading/initialization
         self.timer.node["initialization"].start()
 
@@ -36,8 +42,8 @@ class Model(DartsModel):
         poro = idata.rock.porosity  # Matrix porosity [-]
         frac_aper = idata.geom['frac_aper']  # Aperture of fracture cells (but also takes a list of apertures for each segment) [m]
 
-        self.inj_well_coords = idata.geom['inj_well_coords']
-        self.prod_well_coords = idata.geom['prod_well_coords']
+        self.inj_well_coords = get_inj_well_coords(idata)
+        self.prod_well_coords = get_prod_well_coords(idata)
 
         if input_data['mesh_filename'] is None:
             fname = '_' + idata.geom['mesh_prefix'] + '_' + str(idata.geom['char_len']) + '.msh'
@@ -146,11 +152,10 @@ class Model(DartsModel):
             # PXFlash temperature root-finding to the IAPWS liquid range: the default
             # t_min=100 K lets the solver sample far below the ice point, where IAPWS-95
             # density bisection diverges ("LIQUID MINIMUM BISECTION not converged").
-            mixture.init_flash(flash_type=DARTSFlash.FlashType.PHFlash,
-                                t_min=273.15, t_max=575., t_init=350.)
+            self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PHFlash,
+                                     t_min=273.15, t_max=575., t_init=350.)
         else:
-            mixture.init_flash(flash_type=DARTSFlash.FlashType.PTFlash)
-        self.physics.set_mixture(mixture)
+            self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PTFlash)
 
         """ Set property container and define properties """
         pc = PropertyContainer(phases_name=phases, components_name=components,
@@ -160,8 +165,8 @@ class Model(DartsModel):
         pc.flash_ev = self.physics.get_flash_ev()
 
         pc.density_ev = {
-            'V': EoSDensity(eos=mixture.eos["IAPWS"], root_flag=EoS.RootFlag.MAX),
-            'L': EoSDensity(eos=mixture.eos["IAPWS"], root_flag=EoS.RootFlag.MIN),
+            'V': self.physics.get_density_ev_from_flash(phase_idx=0),
+            'L': self.physics.get_density_ev_from_flash(phase_idx=1),
         }
         pc.viscosity_ev = {
             'V': ConstFunc(0.01),                  # cP, steam
@@ -177,7 +182,7 @@ class Model(DartsModel):
         }
         pc.conductivity_ev = {
             'V': ConstFunc(0.0),
-            'L': ConstFunc(172.8),                 # kJ/m/day/K, matches geothermal default
+            'L': ConstFunc(52.0),                 # kJ/m/day/K
         }
         # output_props exposes derived T (K) via the property interpolator
         pc.output_props = {'temperature': lambda: pc.temperature}
@@ -220,6 +225,20 @@ class Model(DartsModel):
         self.nonlinear_solver.spec.chop.factor = 0.2    # chop criterion
         self.linear_solver.spec.tolerance = 1e-5
 
+    def do_after_step(self):
+        """
+        Called by run_simulation after each report step: VTK output of the first and then of every
+        output_vtk_period-th report step to output_folder, and the pressure and temperature ranges.
+        """
+        self.report_step += 1
+        if self.output_vtk_period is not None and (self.report_step - 1) % self.output_vtk_period == 0:
+            timesteps, property_array = self.output.output_properties(output_properties=self.vtk_properties,
+                                                                      ts_idx=self.report_step, engine=True)
+            self.output.output_to_vtk(output_data=[timesteps, property_array], ith_step=self.report_step,
+                                      output_directory=self.output_folder)
+        self.print_range(self.physics.engine.t, part='cells')
+        self.print_range(self.physics.engine.t, part='fracs')
+
     def print_range(self, time, part='cells'):
         depth = np.array(self.reservoir.mesh.depth, copy=True)
         start, end = self.get_mat_frac_range(part)
@@ -255,57 +274,57 @@ class Model(DartsModel):
             return self.physics.set_initial_conditions_from_array(self.reservoir.mesh,
                                                                   input_distribution=input_distribution)
 
-    def well_is_inj(self, wname : str):  # determine well control by its name
-        return "I" in wname
-
     def set_well_controls(self):
-        wctrl = self.idata.well_data.controls
-        inj_rate = wctrl.inj_rate
-        prod_rate = wctrl.prod_rate
+        # init() calls this before the initial conditions are set, while the default controls depend on them,
+        # so the controls are applied in reset()
+        pass
 
-        P = self.get_pressure('full')
-        T = self.get_temperature('full')
+    def reset(self):
+        # Default controls are resolved here, from the initial state, for the wells without controls in idata,
+        # right before the engine is initialized (also on the restart path); the BHP constraints are set with them
+        self.add_default_well_controls()
+        self.set_well_controls_idata(time=0.)
+        super().reset()
 
-        if P.size == 0:
-            inj_temp = 300.
-            inj_rate = 0.
-            prod_rate = 0.
+    def add_default_well_controls(self):
+        """
+        Add the constant controls from idata.well_data.controls to the wells without controls in idata.well_data.
+        BHP and injection temperature not given explicitly are taken relative to the reservoir state at the top
+        perforation of the well.
+        """
+        wdata = self.idata.well_data
+        wctrl = wdata.controls
 
-        for i, w in enumerate(self.reservoir.wells):
+        # Until the engine is initialized the reservoir state is in mesh.initial_state, laid out as [P, T, P, T, ...]
+        nvars = 2
+        X = np.array(self.physics.engine.X, copy=True)
+        if X.size == 0:
+            X = np.array(self.reservoir.mesh.initial_state, copy=True)
+        start, end = self.get_mat_frac_range('full')
+        P = X[nvars*start:nvars*end:nvars]
+        T = X[nvars*start + 1:nvars*end:nvars]
+
+        for w in self.reservoir.wells:
+            if len(wdata.wells[w.name].controls):  # controls are already defined by the case
+                continue
             well_top_perf_idx = self.well_perf_loc[w.name][0]
-            if self.well_is_inj(w.name):
-                if inj_rate is None:  # BHP control
-                    inj_bhp = P[well_top_perf_idx] + wctrl.delta_p_prod  # rsv block pressure at the top perforation + delta_p
-                    inj_temp = T[well_top_perf_idx] - wctrl.delta_temp
-                    self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP,
-                                                   is_inj=True, target=inj_bhp, inj_composition=[], inj_temp=inj_temp)
+            if wdata.well_is_inj(w.name):
+                inj_temp = wctrl.inj_temp if wctrl.inj_temp is not None else T[well_top_perf_idx] - wctrl.delta_temp
+                if wctrl.inj_rate is None:
+                    inj_bhp = wctrl.inj_bhp if wctrl.inj_bhp is not None else P[well_top_perf_idx] + wctrl.delta_p_inj
+                    wdata.add_inj_bhp_control(name=w.name, bhp=inj_bhp, temperature=inj_temp)
                 else:
-                    # Rate Control
-                    self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.VOLUMETRIC_RATE,
-                                                   is_inj=True, target=inj_rate, phase_name='L', inj_composition=[], inj_temp=inj_temp)
-                    # BHP Constraint
-                    self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP,
-                                                   is_inj=True, target=wctrl.inj_bhp_constraint, inj_composition=[],
-                                                   inj_temp=inj_temp)
+                    wdata.add_inj_rate_control(name=w.name, rate=wctrl.inj_rate, rate_type=wctrl.rate_type,
+                                               bhp_constraint=wctrl.inj_bhp_constraint, temperature=inj_temp,
+                                               phase_name=wctrl.phase_name)
             else:
-                if prod_rate is None:  # BHP control
-                    prod_bhp = P[well_top_perf_idx] - wctrl.delta_p_prod  # rsv block pressure at the top perforation - delta_p
-                    self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP,
-                                                   is_inj=False, target=prod_bhp)
+                if wctrl.prod_rate is None:
+                    prod_bhp = wctrl.prod_bhp if wctrl.prod_bhp is not None else P[well_top_perf_idx] - wctrl.delta_p_prod
+                    wdata.add_prd_bhp_control(name=w.name, bhp=prod_bhp)
                 else:
-                    # Rate Control
-                    self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.VOLUMETRIC_RATE,
-                                                   is_inj=False, target=-np.abs(prod_rate), phase_name='L')
-                    # BHP Constraint
-                    self.physics.set_well_controls(wctrl=w.control, control_type=well_control_iface.BHP,
-                                                   is_inj=False, target=wctrl.prod_bhp_constraint)
-
-            # print(w.name,
-            #       w.well_head_depth,
-            #       w.control.target_pressure if hasattr(w.control, 'target_pressure') else '',
-            #       w.control.target_temperature if hasattr(w.control, 'target_temperature') else '',
-            #       w.control.target_rate if hasattr(w.control, 'target_rate') else '')
-        return 0
+                    wdata.add_prd_rate_control(name=w.name, rate=wctrl.prod_rate, rate_type=wctrl.rate_type,
+                                               bhp_constraint=wctrl.prod_bhp_constraint,
+                                               phase_name=wctrl.phase_name)
 
     def get_mat_frac_range(self, part):
         # order: fracture, matrix

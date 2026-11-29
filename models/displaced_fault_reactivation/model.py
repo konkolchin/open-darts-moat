@@ -18,7 +18,7 @@ class DisplacedFaultNewtonSolver(MechanicsNewtonSolver):
         res = engine.calc_newton_dev()
         engine.dev_p = res[0]
         engine.dev_u = res[1]
-        engine.dev_g = res[2] if len(res) > 2 and res[2] == res[2] else 0.0
+        engine.dev_g = res[2] if len(res) > 2 else 0.0
         return res[0], res[1], engine.dev_g
 
     def on_mech_iteration(self, i, dev_p, dev_u, dev_third, well_residual):
@@ -28,7 +28,7 @@ class DisplacedFaultNewtonSolver(MechanicsNewtonSolver):
         )
 
     def check_early_break(self, i) -> bool:
-        if self.engine.dev_g > self.model.cut_off_gap_residual:
+        if not self.engine.dev_g <= self.model.cut_off_gap_residual:  # a NaN gap fails too
             print(
                 'Restart newton iterations due to exceed of contact residual '
                 'cut-off exceeded!!!'
@@ -162,7 +162,7 @@ class Model(THMCModel):
             p_var=engine.P_VAR,
             z_var=engine.Z_VAR,
             u_var=engine.U_VAR,
-            nc=engine.N_VARS - 3,
+            nc=engine.get_n_vars() - 3,
         )
         # 1e-10 / 500, not the sim_params defaults (1e-5 / 50). Until !280 this model
         # ran a *direct* solve (ls_params[0] = cpu_superlu), and ref/*/solution_fault1.vtu
@@ -256,9 +256,11 @@ class Model(THMCModel):
             print('well perforation location prod:', pt_right)
             self.id_prod = np.linalg.norm(centroids - pt_right, axis=1).argmin()
 
-            self.reservoir.add_well("PROD001", depth=self.reservoir.unstr_discr.depth_all_cells[self.id_prod])
-            self.reservoir.add_perforation(self.reservoir.wells[-1], int(self.id_prod),
-                                           well_index=well_index)
+            self.reservoir.add_well("PROD001")
+            self.reservoir.add_perforation("PROD001", int(self.id_prod), well_index=well_index)
+            # the well is controlled at the depth of its only perforated cell
+            well = self.reservoir.get_well("PROD001")
+            well.well_head_depth = well.well_body_depth = self.reservoir.unstr_discr.depth_all_cells[self.id_prod]
     def set_input_data(self):
         pass
     def set_initial_conditions(self):

@@ -11,6 +11,7 @@ from darts.tools.plot_darts import plot_temp_darts
 import pickle
 from darts.input.input_data import InputData
 from set_case import set_input_data
+from darts.tools.well_rates import add_history_to_time_data
 
 def run_simulation(idata : InputData, platform : str ='cpu'):
     print('Running simulation for case', idata.geom['case_name'])
@@ -25,11 +26,6 @@ def run_simulation(idata : InputData, platform : str ='cpu'):
 
     m.init(verbose = True, platform=platform)
     m.set_output(output_folder = output_directory)
-
-    # Specify some other time-related properties (NOTE: all time parameters are in [days])
-    size_report_step = 60  # Size of the reporting step
-    num_report_steps = 12*5   # Number of reporting steps (see above)
-    output_vtk_period = 12  # output each output_vtk_period-th step results to tk
 
     output_properties_main = m.physics.vars  # only main variables
     output_properties_with_temperature = output_properties_main + ['temperature']
@@ -50,28 +46,33 @@ def run_simulation(idata : InputData, platform : str ='cpu'):
     # m.output.save_data_to_h5(kind = 'reservoir')
     ###m.output.output_to_vtk(ith_step=0, output_directory=output_directory)
 
-    sim_time = 0.
-    m.print_range(sim_time, part='cells')
-    m.print_range(sim_time, part='fracs')
+    m.print_range(0., part='cells')
+    m.print_range(0., part='fracs')
 
-    # Run over all reporting time-steps:
-    for ith_step in range(num_report_steps):
-        m.run(size_report_step)
-
-        if ith_step % output_vtk_period == 0:
-            timesteps, property_array = m.output.output_properties(output_properties=output_properties_with_temperature,
-                                                                   ts_idx=ith_step+1, engine=True)
-            m.output.output_to_vtk(output_data=[timesteps, property_array], ith_step=ith_step+1, output_directory=output_directory)
-
-        sim_time += size_report_step
-        m.print_range(sim_time, part='cells')
-        m.print_range(sim_time, part='fracs')
+    # run over the report steps of idata.sim.time_steps with the well controls scheduled in idata;
+    # Model.do_after_step writes VTK and prints the ranges after each step
+    m.output_vtk_period = 12  # VTK output of every 12th report step
+    m.vtk_properties = output_properties_with_temperature
+    m.run_simulation()  # on a failed step it stops there; the results so far are still saved below
 
     m.print_timers()
     m.print_stat()
 
-    # compute and save well time data
-    time_data_dict = m.output.store_well_time_data(save_output_files=True)
+    # compute and save well time data, with the history data if the case has it
+    time_data = pd.DataFrame(m.output.store_well_time_data())
+    if hasattr(m.idata.well_data, 'history'):
+        time_data = add_history_to_time_data(time_data, m.idata.well_data.history)
+    file_base = os.path.join(output_directory, 'well_time_data')
+    time_data.to_pickle(file_base + '.pkl')
+    time_data.to_excel(file_base + '.xlsx', index=False)
+
+    # plot mass and volumetric rates (perforations, by_sum_perfs and at_wh) and BHP/BHT, with the history if any
+    m.output.plot_well_time_data(phase_molar_rate=False,
+                                 phase_mass_rate=True,
+                                 phase_volumetric_rate=True,
+                                 component_molar_rate=False,
+                                 component_mass_rate=False,
+                                 energy_rate=False)
 
     return m
 

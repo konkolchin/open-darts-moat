@@ -35,6 +35,7 @@
 // the matrix public API or the backend adapters.
 
 #include <cstddef>
+#include <memory>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -51,6 +52,39 @@ namespace opendarts
 {
   namespace linear_solvers
   {
+    /** @brief Allocator whose argument-less construct() default-initialises.
+
+        For trivially constructible T this leaves new elements uninitialised,
+        so growing a vector does not write (and thereby place) its pages; the
+        owner can then first-touch them in parallel. construct() with
+        arguments behaves as usual.
+    */
+    template <class T, class A = std::allocator<T>>
+    class default_init_allocator : public A
+    {
+      using traits = std::allocator_traits<A>;
+
+    public:
+      template <class U>
+      struct rebind
+      {
+        using other = default_init_allocator<U, typename traits::template rebind_alloc<U>>;
+      };
+
+      using A::A;
+
+      template <class U>
+      void construct(U *ptr) noexcept(std::is_nothrow_default_constructible_v<U>)
+      {
+        ::new (static_cast<void *>(ptr)) U;
+      }
+      template <class U, class... Args>
+      void construct(U *ptr, Args &&...args)
+      {
+        traits::construct(static_cast<A &>(*this), ptr, std::forward<Args>(args)...);
+      }
+    };
+
     /** @brief Contiguous array mirrored between host and (CUDA) device memory.
 
         Move-only: an implicit copy would silently duplicate device memory.
@@ -71,7 +105,7 @@ namespace opendarts
       dual_array() noexcept = default;
 
       /** Allocates a host buffer of @p n value-initialised elements. */
-      explicit dual_array(size_type n) : host_(n) {}
+      explicit dual_array(size_type n) : host_(n, T{}) {}
 
       ~dual_array() { free_device(); }
 
@@ -107,6 +141,18 @@ namespace opendarts
           value-initialised). Any device buffer is invalidated and freed: a
           resize changes the layout, so a stale device copy must not survive. */
       void resize(size_type n)
+      {
+        host_.resize(n, T{});
+        free_device();
+        host_modified_ = true;
+        device_modified_ = false;
+      }
+
+      /** Like resize(), but new elements are left uninitialised, so their
+          pages are not touched yet. The caller must write every new element
+          before reading it; writing them from the threads that will later use
+          them places the pages on those threads' NUMA nodes (first touch). */
+      void resize_uninitialised(size_type n)
       {
         host_.resize(n);
         free_device();
@@ -235,7 +281,7 @@ namespace opendarts
       void free_device() const noexcept {}
 #endif // WITH_GPU
 
-      std::vector<T> host_;
+      std::vector<T, default_init_allocator<T>> host_;
       mutable bool host_modified_ = false;
       mutable bool device_modified_ = false;
     };

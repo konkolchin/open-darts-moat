@@ -7,9 +7,10 @@ from darts.physics.base.physics import PhysicsBase
 from darts.physics.base.property_container import PropertyContainer
 from darts.physics.iapws_physics import IAPWSPhysics
 from dartsflash.mixtures import DARTSFlash, CompData, EoS, IAPWS
-from darts.physics.properties.eos_properties import EoSDensity, EoSEnthalpy
 from darts.physics.properties.basic import ConstFunc, PhaseRelPerm, RockCompactionEvaluator
 from darts.physics.properties.viscosity import MaoDuan2009
+
+from sch_well_controls import schedule_name
 
 from darts.input.input_data import InputData
 from set_case import set_input_data
@@ -76,11 +77,10 @@ class ModelGeothermal(Model_CPG):
 
         mixture = IAPWS(iapws_ideal=True, ice_phase=False)
         if is_ph:
-            mixture.init_flash(flash_type=DARTSFlash.FlashType.PHFlash,
-                               t_min=273.15, t_max=575., t_init=350.)
+            self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PHFlash,
+                                     t_min=273.15, t_max=575., t_init=350.)
         else:
-            mixture.init_flash(flash_type=DARTSFlash.FlashType.PTFlash)
-        self.physics.set_mixture(mixture)
+            self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PTFlash)
 
         pc = PropertyContainer(phases_name=phases, components_name=components,
                                Mw=comp_data.Mw, eps_z=zero)
@@ -92,8 +92,8 @@ class ModelGeothermal(Model_CPG):
         pc.flash_ev = self.physics.get_flash_ev()
 
         pc.density_ev = {
-            'V': EoSDensity(eos=mixture.eos["IAPWS"], root_flag=EoS.RootFlag.MAX),
-            'L': EoSDensity(eos=mixture.eos["IAPWS"], root_flag=EoS.RootFlag.MIN),
+            'V': self.physics.get_density_ev_from_flash(phase_idx=0),
+            'L': self.physics.get_density_ev_from_flash(phase_idx=1),
         }
         pc.viscosity_ev = {
             'V': ConstFunc(0.01),                # cP, steam
@@ -109,7 +109,7 @@ class ModelGeothermal(Model_CPG):
         }
         pc.conductivity_ev = {
             'V': ConstFunc(0.0),
-            'L': ConstFunc(172.8),       # kJ/m/day/K, matches geothermal default
+            'L': ConstFunc(52.0),        # kJ/m/day/K
         }
         # output_props exposes derived T (K) via the property interpolator
         pc.output_props = {'temperature': lambda: pc.temperature}
@@ -241,6 +241,8 @@ class ModelGeothermal(Model_CPG):
                 wdata.add_prd_rate_control(time=(i+1)*y2d, name=wname, rate=0,    rate_type=well_control_iface.VOLUMETRIC_RATE, bhp_constraint=5, phase_name='L')
                 wdata.add_prd_rate_control(time=(i+2)*y2d, name=wname, rate=5500, rate_type=well_control_iface.VOLUMETRIC_RATE, bhp_constraint=5, phase_name='L')
                 wdata.add_prd_rate_control(time=(i+3)*y2d, name=wname, rate=0,    rate_type=well_control_iface.VOLUMETRIC_RATE, bhp_constraint=5, phase_name='L')
+        elif schedule_name(case) is not None:
+            pass  # the controls changing in time are read from the schedule file in set_input_data()
         else:
             assert False, 'Unknown wctrl_type' +  case
 

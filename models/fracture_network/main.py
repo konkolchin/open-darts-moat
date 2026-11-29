@@ -52,8 +52,6 @@ def check_performance_local(m, case):
         pkl_suffix = '_gpu'
     elif os.getenv('ODLS') != None and os.getenv('ODLS') == '-a':
         pkl_suffix = '_iter'
-    else:
-        pkl_suffix = '_odls'
     print('pkl_suffix=', pkl_suffix)
 
     file_name = os.path.join('ref', 'perf_' + platform.system().lower()[:3] + pkl_suffix + '_' + case + '.pkl')
@@ -94,6 +92,9 @@ if __name__ == "__main__":
     #cases_list += ['case_1_burden_U2']
     #cases_list += ['case_1_burden_O1_U1']
     #cases_list += ['case_1_burden_O2_U2']
+
+    #cases_list += ['case_1_well_rates']
+    #cases_list += ['case_1_well_rates_monthly', 'case_1_well_rates_yearly']
 
     ##cases_list = ['case_2']
     #cases_list += ['case_3']

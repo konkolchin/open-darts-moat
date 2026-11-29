@@ -10,7 +10,6 @@ from darts.physics.base.physics import PhysicsBase
 from darts.physics.base.property_container import PropertyContainer
 from darts.physics.iapws_physics import IAPWSPhysics, EoSPhysics
 from dartsflash.mixtures import DARTSFlash, CompData, EoS, IAPWS
-from darts.physics.properties.eos_properties import EoSDensity, EoSEnthalpy
 from darts.physics.properties.basic import ConstFunc, PhaseRelPerm
 from darts.physics.properties.viscosity import MaoDuan2009
 
@@ -125,24 +124,21 @@ class Model(DartsModel):
         self.physics.add_property_region(pc)
 
         mixture = IAPWS(iapws_ideal=True, ice_phase=False)
-        mixture.init_flash(flash_type=DARTSFlash.FlashType.PTFlash)
-        self.physics.set_mixture(mixture)
+        self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PTFlash)
 
         pc.flash_ev = self.physics.get_flash_ev()
 
         pc.density_ev = {
-            'V': EoSDensity(eos=mixture.eos["IAPWS"], root_flag=EoS.MAX),
-            'L': EoSDensity(eos=mixture.eos["IAPWS"], root_flag=EoS.MIN),
+            'V': self.physics.get_density_ev_from_flash(phase_idx=0),
+            'L': self.physics.get_density_ev_from_flash(phase_idx=1),
         }
         pc.viscosity_ev = {
             'V': ConstFunc(0.01),         # cP, steam
             'L': MaoDuan2009(components),  # cP, liquid water (pressure/temperature-dependent)
         }
         pc.enthalpy_ev = {
-            'V': EoSEnthalpy(eos=mixture.eos["IAPWS"], root_flag=EoS.MAX),
-            'L': EoSEnthalpy(eos=mixture.eos["IAPWS"], root_flag=EoS.MIN),
-            # 'V': self.physics.get_enthalpy_ev_from_flash(phase_idx=0),
-            # 'L': self.physics.get_enthalpy_ev_from_flash(phase_idx=1),
+            'V': self.physics.get_enthalpy_ev_from_flash(phase_idx=0),
+            'L': self.physics.get_enthalpy_ev_from_flash(phase_idx=1),
         }
         pc.rel_perm_ev = {
             'V': PhaseRelPerm("gas", swc=0.0),
@@ -150,7 +146,7 @@ class Model(DartsModel):
         }
         pc.conductivity_ev = {
             'V': ConstFunc(0.0),
-            'L': ConstFunc(172.8),        # kJ/m/day/K, matches geothermal default
+            'L': ConstFunc(52.0),        # kJ/m/day/K
         }
         # output_props exposes derived T (K) via the property interpolator
         pc.output_props = {'temperature': lambda: pc.temperature}

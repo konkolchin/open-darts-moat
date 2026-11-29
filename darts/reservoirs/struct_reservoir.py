@@ -15,6 +15,45 @@ from darts.reservoirs.mesh.struct_discretizer import StructDiscretizer
 from darts.reservoirs.reservoir_base import ReservoirBase
 
 
+def _grid_to_vtk(*args, **kwargs):
+    """pyevtk.hl.gridToVTK with the binary data blocks written by numpy.
+
+    pyevtk's writers call struct.pack in Python for every value, and for every point of
+    the interleaved coordinates. Plain contiguous arrays of one dtype are written with
+    tobytes() instead: the same bytes, except that float32 signalling NaNs stay
+    signalling (pyevtk makes them quiet). Other input goes to pyevtk's writers, which
+    keep their checks. pyevtk's writers are restored on return.
+    """
+    import pyevtk.vtk as vtk
+    from pyevtk.hl import gridToVTK
+
+    write_array, write_arrays = vtk.writeArrayToFile, vtk.writeArraysToFile
+
+    def plain(a, like):
+        same = type(a) is np.ndarray and (a.dtype, a.size) == (like.dtype, like.size)
+        return same and (a.flags.c_contiguous or a.flags.f_contiguous)
+
+    def fast_array(stream, data):
+        if not plain(data, data):
+            return write_array(stream, data)
+        data = np.ravel(data, order="F")
+        stream.write(data.astype(data.dtype.newbyteorder("="), copy=False).tobytes())
+
+    def fast_arrays(stream, x, y, z):
+        if not all(plain(a, x) for a in (x, y, z)):
+            return write_arrays(stream, x, y, z)
+        xyz = np.empty((x.size, 3), dtype=x.dtype.newbyteorder("="))  # x0 y0 z0 x1 ...
+        for i, a in enumerate((x, y, z)):
+            xyz[:, i] = np.ravel(a, order="F")
+        stream.write(xyz.tobytes())
+
+    vtk.writeArrayToFile, vtk.writeArraysToFile = fast_array, fast_arrays
+    try:
+        return gridToVTK(*args, **kwargs)
+    finally:
+        vtk.writeArrayToFile, vtk.writeArraysToFile = write_array, write_arrays
+
+
 class StructReservoir(ReservoirBase):
     def __init__(
         self,
@@ -227,11 +266,15 @@ class StructReservoir(ReservoirBase):
         segment_direction: str = "z_axis",
         skin: float = 0.0,
         ms_epm: bool = None,
-        with_peaceman_for_coupled_well_reservoir: bool = False,
+        with_peaceman_for_dfm_well: bool = False,
         verbose: bool = False,
     ):
         """
         Function to add a perforation to the well
+
+        :param with_peaceman_for_dfm_well: If True and the well is of type DFM, it uses the modified Darcy's law based
+                                           on the Peaceman model. Otherwise, it uses the Darcy's law without modification.
+        :type with_peaceman_for_dfm_well: bool
         """
         well = self.get_well(well_name)
 
@@ -241,8 +284,8 @@ class StructReservoir(ReservoirBase):
             assert well_seg_idx is None, (
                 "If the well is of the EPM type, well_seg_idx must not be specified!"
             )
-            assert with_peaceman_for_coupled_well_reservoir is False, (
-                "Coupled well-reservoir can be used only if the well type if DFM!"
+            assert with_peaceman_for_dfm_well is False, (
+                "with_peaceman_for_dfm_well can be True only if the well type is DFM!"
             )
             res_block_local, wi, wid = self.discretizer.calc_well_index(
                 i,
@@ -259,16 +302,14 @@ class StructReservoir(ReservoirBase):
             assert ms_epm is None, (
                 "If the well is of the DFM type, ms_epm must not be specified!"
             )
-            res_block_local, wi, wid = (
-                self.discretizer.calc_well_index_for_coupled_well_reservoir(
-                    i,
-                    j,
-                    k,
-                    well_diameter=well_diameter,
-                    segment_direction=segment_direction,
-                    with_peaceman=with_peaceman_for_coupled_well_reservoir,
-                    skin=skin,
-                )
+            res_block_local, wi, wid = self.discretizer.calc_well_index_for_dfm_well(
+                i,
+                j,
+                k,
+                well_diameter=well_diameter,
+                segment_direction=segment_direction,
+                with_peaceman=with_peaceman_for_dfm_well,
+                skin=skin,
             )
 
         if well_index is None:
@@ -284,6 +325,7 @@ class StructReservoir(ReservoirBase):
             else:
                 well_block = 0
         elif well.ms_type == ms_well.MS_Type.DFM:
+            # Subtract 2 from the specified well_seg_idx because the index is 1-based here and DFM wells don't have the ghost cell.
             well_block = well_seg_idx - 2
 
         # add completion only if target block is active
@@ -324,9 +366,11 @@ class StructReservoir(ReservoirBase):
                         f'Neglected duplicate perforation for well {well.name} to block [{i:d}, {j:d}, {k:d}]'
                     )
                     return
+
             well.perforations = well.perforations + [
                 (well_block, res_block_local, well_index, well_indexD)
             ]
+
             if verbose:
                 print(
                     f'Added perforation for well {well.name} to block {res_block_local:d} '
@@ -459,8 +503,6 @@ class StructReservoir(ReservoirBase):
         :param export_grid_data: Switch for mesh properties output, default is True
         :type export_grid_data: bool
         """
-        from pyevtk.hl import gridToVTK
-
         self.vtk_initialized = True
         self.vtk_z = 0
         self.vtk_y = 0
@@ -508,7 +550,7 @@ class StructReservoir(ReservoirBase):
             mesh_filename = output_directory + "/mesh"
 
             if self.vtk_grid_type == 0:
-                gridToVTK(
+                _grid_to_vtk(
                     mesh_filename,
                     self.vtk_x,
                     self.vtk_y,
@@ -548,7 +590,6 @@ class StructReservoir(ReservoirBase):
         :param data: Data for output
         :type data: dict
         """
-        from pyevtk.hl import gridToVTK
         from pyevtk.vtk import VtkGroup
 
         # only for the first export call
@@ -568,7 +609,7 @@ class StructReservoir(ReservoirBase):
             cell_data[prop_names[name]] = global_array
 
         if self.vtk_grid_type == 0:
-            vtk_file_name = gridToVTK(
+            vtk_file_name = _grid_to_vtk(
                 vtk_file_name, self.vtk_x, self.vtk_y, self.vtk_z, cellData=cell_data
             )
         else:

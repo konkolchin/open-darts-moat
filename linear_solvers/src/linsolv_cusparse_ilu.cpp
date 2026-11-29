@@ -17,6 +17,8 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cmath>
+#include <vector>
 
 #include <cuda_runtime.h>
 
@@ -35,6 +37,22 @@ namespace opendarts
 {
   namespace linear_solvers
   {
+    namespace ilu_decouple
+    {
+      // dst[k] = src[map[k]] blockwise (bs2 values per block), converting to
+      // the ILU storage precision: the value refresh of a filtered structure.
+      template <typename fp_dst>
+      __global__ void gather_blocks_kernel(const long long n_values, const int bs2, const int *map,
+        const double *src, fp_dst *dst)
+      {
+        const long long t = blockIdx.x * (long long)blockDim.x + threadIdx.x;
+        if (t >= n_values)
+          return;
+        const long long k = t / bs2, e = t - k * bs2;
+        dst[t] = static_cast<fp_dst>(src[(long long)map[k] * bs2 + e]);
+      }
+    } // namespace ilu_decouple
+
     namespace ilu_jacobi
     {
       // Gauss-Jordan inversion of the U diagonal blocks of the combined
@@ -203,8 +221,108 @@ namespace opendarts
     }
 
     template <uint8_t N_BLOCK_SIZE>
+    void linsolv_cusparse_ilu<N_BLOCK_SIZE>::free_decoupled_structure() noexcept
+    {
+      if (decouple_rows_ptr_d_)
+        cudaFree(decouple_rows_ptr_d_);
+      if (decouple_cols_ind_d_)
+        cudaFree(decouple_cols_ind_d_);
+      if (decouple_diag_ind_d_)
+        cudaFree(decouple_diag_ind_d_);
+      if (decouple_map_d_)
+        cudaFree(decouple_map_d_);
+      decouple_rows_ptr_d_ = decouple_cols_ind_d_ = decouple_diag_ind_d_ = decouple_map_d_ = nullptr;
+      n_decoupled_rows_ = 0;
+    }
+
+    template <uint8_t N_BLOCK_SIZE>
+    const int *linsolv_cusparse_ilu<N_BLOCK_SIZE>::diag_ind_d() const
+    {
+      return decouple_map_d_ ? decouple_diag_ind_d_ : A_matrix->get_diag_ind_d();
+    }
+
+    template <uint8_t N_BLOCK_SIZE>
+    int linsolv_cusparse_ilu<N_BLOCK_SIZE>::build_decoupled_structure()
+    {
+      if (factorize_in_place)
+      {
+        printf("Error! cusparse ILU(0): row decoupling (set_decouple_rows) is not available in "
+               "matrix-free mode (factorize_in_place)\n");
+        return -1;
+      }
+      free_decoupled_structure();
+      // Host copy of the matrix structure from the device: the same source for
+      // the legacy csr_matrix and the unified block_csr_matrix.
+      std::vector<int> rows_ptr(mb + 1), cols_ind(nnzb);
+      if (cudaMemcpy(rows_ptr.data(), d_bsrRowPtr, sizeof(int) * (mb + 1), cudaMemcpyDeviceToHost) != cudaSuccess
+          || cudaMemcpy(cols_ind.data(), d_bsrColInd, sizeof(int) * nnzb, cudaMemcpyDeviceToHost) != cudaSuccess)
+      {
+        printf("Error! Can't copy the matrix structure to the host (linsolv_cusparse_ilu)\n");
+        return -1;
+      }
+      std::vector<char> long_row(mb, 0);
+      n_decoupled_rows_ = 0;
+      for (int i = 0; i < mb; i++)
+        if (rows_ptr[i + 1] - rows_ptr[i] > decouple_max_blocks_)
+        {
+          long_row[i] = 1;
+          n_decoupled_rows_++;
+        }
+      // A block (i, j) survives when it is diagonal or neither its row nor its
+      // column is decoupled; the order within a row is kept.
+      std::vector<int> rows_ptr_f(mb + 1, 0), cols_ind_f, map, diag_ind_f(mb, -1);
+      cols_ind_f.reserve(nnzb);
+      map.reserve(nnzb);
+      for (int i = 0; i < mb; i++)
+      {
+        for (int k = rows_ptr[i]; k < rows_ptr[i + 1]; k++)
+        {
+          const int j = cols_ind[k];
+          if (j == i || (!long_row[i] && !long_row[j]))
+          {
+            if (j == i)
+              diag_ind_f[i] = (int)cols_ind_f.size();
+            cols_ind_f.push_back(j);
+            map.push_back(k);
+          }
+        }
+        rows_ptr_f[i + 1] = (int)cols_ind_f.size();
+      }
+      const int nnzb_f = (int)cols_ind_f.size();
+      if (!decouple_reported_)
+      {
+        printf("cusparse ILU(0): %d block rows with more than %d blocks decoupled (nnzb %d -> %d)\n",
+          n_decoupled_rows_, decouple_max_blocks_, nnzb, nnzb_f);
+        decouple_reported_ = true;
+      }
+      // No row exceeds the threshold: the ILU(0) keeps the matrix's own structure.
+      if (n_decoupled_rows_ == 0)
+        return 0;
+      if (cudaMalloc((void **)&decouple_rows_ptr_d_, sizeof(int) * (mb + 1)) != cudaSuccess
+          || cudaMalloc((void **)&decouple_cols_ind_d_, sizeof(int) * nnzb_f) != cudaSuccess
+          || cudaMalloc((void **)&decouple_diag_ind_d_, sizeof(int) * mb) != cudaSuccess
+          || cudaMalloc((void **)&decouple_map_d_, sizeof(int) * nnzb_f) != cudaSuccess
+          || cudaMemcpy(decouple_rows_ptr_d_, rows_ptr_f.data(), sizeof(int) * (mb + 1), cudaMemcpyHostToDevice) != cudaSuccess
+          || cudaMemcpy(decouple_cols_ind_d_, cols_ind_f.data(), sizeof(int) * nnzb_f, cudaMemcpyHostToDevice) != cudaSuccess
+          || cudaMemcpy(decouple_diag_ind_d_, diag_ind_f.data(), sizeof(int) * mb, cudaMemcpyHostToDevice) != cudaSuccess
+          || cudaMemcpy(decouple_map_d_, map.data(), sizeof(int) * nnzb_f, cudaMemcpyHostToDevice) != cudaSuccess)
+      {
+        printf("Error! Can't allocate or upload the decoupled structure (linsolv_cusparse_ilu)\n");
+        free_decoupled_structure();
+        return -1;
+      }
+      d_bsrRowPtr = decouple_rows_ptr_d_;
+      d_bsrColInd = decouple_cols_ind_d_;
+      nnzb = nnzb_f;
+      return 0;
+    }
+
+    template <uint8_t N_BLOCK_SIZE>
     void linsolv_cusparse_ilu<N_BLOCK_SIZE>::free_device_resources() noexcept
     {
+      // The filtered structure is allocated before the rest of init() and is
+      // released even when that init() did not complete.
+      free_decoupled_structure();
       if (!initialized_)
         return;
       if (single_precision)
@@ -265,6 +383,11 @@ namespace opendarts
     linsolv_cusparse_ilu<N_BLOCK_SIZE>::~linsolv_cusparse_ilu()
     {
       free_device_resources();
+      if (cublas_handle_)
+      {
+        cublasDestroy(cublas_handle_);
+        cublas_handle_ = nullptr;
+      }
     }
 
     template <uint8_t N_BLOCK_SIZE>
@@ -287,6 +410,17 @@ namespace opendarts
         free_device_resources();
 
       A_matrix = A_input;
+      mb = A_matrix->n_rows;
+      nnzb = A_matrix->n_non_zeros;
+      d_bsrRowPtr = A_matrix->get_rows_ptr_d();
+      d_bsrColInd = A_matrix->get_cols_ind_d();
+
+      // Row decoupling rebinds the structure (and nnzb) before anything is
+      // sized on it. It runs before the cuSPARSE handle is created, so that a
+      // failed decoupling leaves nothing allocated.
+      if (decouple_max_blocks_ > 0 && build_decoupled_structure())
+        return -1;
+
       // Try to share the cuSPARSE handle the matrix already owns (legacy
       // csr_matrix<N> creates one per matrix); if the matrix is a
       // block_csr_matrix (or any csr_matrix_base subclass without a
@@ -309,11 +443,6 @@ namespace opendarts
         }
         owns_handle_ = true;
       }
-
-      mb = A_matrix->n_rows;
-      nnzb = A_matrix->n_non_zeros;
-      d_bsrRowPtr = A_matrix->get_rows_ptr_d();
-      d_bsrColInd = A_matrix->get_cols_ind_d();
 
       if (single_precision)
       {
@@ -400,6 +529,18 @@ namespace opendarts
       cusparseCreateBsrsv2Info(&info_L);
       cusparseCreateBsrsv2Info(&info_U);
 
+      // Pivot-boost configuration (see linsolv_cusparse_ilu.hpp). cublas is
+      // used only for the one-call max|a_ij| that sets the absolute threshold.
+      if (const char *boost_env = std::getenv("DARTS_ILU0_BOOST"))
+      {
+        const double v = atof(boost_env);
+        numeric_boost_enabled = (v != 0.0);
+        if (v > 0.0)
+          numeric_boost_rel_val = v;
+      }
+      if (numeric_boost_enabled && !cublas_handle_)
+        cublasCreate(&cublas_handle_);
+
       // step 3: query and allocate the work buffer.
       if (single_precision)
       {
@@ -467,7 +608,27 @@ namespace opendarts
       if (!A_matrix)
         init(matrix, 0, 1.0);
 
-      if (single_precision)
+      if (decouple_map_d_)
+      {
+        // Filtered structure: gather the surviving blocks through the map
+        // (converting to float in single-precision mode).
+        constexpr int bs2 = N_BLOCK_SIZE * N_BLOCK_SIZE;
+        const long long n_values = (long long)nnzb * bs2;
+        const unsigned grid = (unsigned)((n_values + 255) / 256);
+        if (single_precision)
+          ilu_decouple::gather_blocks_kernel<float><<<grid, 256>>>(n_values, bs2, decouple_map_d_,
+            A_matrix->get_values_d(), values_d_ilu_sfp);
+        else
+          ilu_decouple::gather_blocks_kernel<double><<<grid, 256>>>(n_values, bs2, decouple_map_d_,
+            A_matrix->get_values_d(), values_d_ilu);
+        cudaStat = cudaGetLastError();
+        if (cudaStat != cudaSuccess)
+        {
+          printf("Error! Can't gather the matrix values (linsolv_cusparse_ilu)\n");
+          return -1;
+        }
+      }
+      else if (single_precision)
       {
         opendarts::linear_solvers::copy_device_data(values_d_ilu_sfp, A_matrix->get_values_d(),
           nnzb * N_BLOCK_SIZE * N_BLOCK_SIZE);
@@ -487,7 +648,38 @@ namespace opendarts
         }
       }
 
-      // step 5: M = L * U.
+      // step 5: M = L * U. Boost degenerate pivots first so that a singular
+      // diagonal block (the exhausted-mineral row) yields a usable, merely
+      // under-correcting factorisation instead of aborting the linear solve
+      // and triggering a timestep cut -- see the header for the rationale.
+      if (numeric_boost_enabled && !single_precision && cublas_handle_)
+      {
+        int imax = 0;
+        const int n_values = nnzb * N_BLOCK_SIZE * N_BLOCK_SIZE;
+        double scale = 0.0;
+        if (cublasIdamax(cublas_handle_, n_values, values_d_ilu, 1, &imax)
+                == CUBLAS_STATUS_SUCCESS && imax > 0)
+          cudaMemcpy(&scale, values_d_ilu + (imax - 1), sizeof(double),
+                     cudaMemcpyDeviceToHost);
+        scale = std::fabs(scale);
+        if (scale > 0.0)
+        {
+          // ABSOLUTE tolerance: only an exact zero may be boosted. Scaling it
+          // by max|a_ij| would catch ordinary pivots whenever the matrix has a
+          // wide dynamic range -- see the header.
+          numeric_boost_tol_ = numeric_boost_abs_tol;
+          numeric_boost_val_ = numeric_boost_rel_val * scale;
+          cusparseDbsrilu02_numericBoost(handle, info_M, 1, &numeric_boost_tol_,
+                                         &numeric_boost_val_);
+          if (!numeric_boost_reported_)
+          {
+            numeric_boost_reported_ = true;
+            printf("cusparse ILU(0): pivot boosting on (|a|max %.3e, tol %.3e, "
+                   "boost %.3e); set DARTS_ILU0_BOOST=0 to disable\n",
+                   scale, numeric_boost_tol_, numeric_boost_val_);
+          }
+        }
+      }
       if (single_precision)
         cusparseSbsrilu02(handle, dir, mb, nnzb, descr_M, values_d_ilu_sfp,
           d_bsrRowPtr, d_bsrColInd, N_BLOCK_SIZE, info_M, policy_M, pBufferM);
@@ -508,7 +700,8 @@ namespace opendarts
         {
           numerical_zero = pivot_row;
           printf("cusparse ILU(0): zero pivot at block row %d -- "
-                 "factorisation unusable\n", pivot_row);
+                 "factorisation unusable (pivot boosting %s)\n", pivot_row,
+                 numeric_boost_enabled ? "on" : "off");
           this->timer_setup->node["ILU(0)"].stop();
           return -1;
         }
@@ -519,7 +712,7 @@ namespace opendarts
         // Refresh the inverted U diagonal blocks for the Jacobi-iterated apply.
         const int grid = (mb + 255) / 256;
         ilu_jacobi::invert_u_diag_kernel<N_BLOCK_SIZE><<<grid, 256>>>(
-          mb, A_matrix->get_diag_ind_d(), values_d_ilu, inv_udiag_d);
+          mb, diag_ind_d(), values_d_ilu, inv_udiag_d);
       }
 
       this->timer_setup->node["ILU(0)"].stop();
@@ -559,7 +752,7 @@ namespace opendarts
           // level-scheduled solves. Each sweep's error contracts through the
           // strictly-triangular (nilpotent) iteration matrix; k is the
           // accuracy/cost knob (DARTS_ILU0_JACOBI).
-          const int *diag_ind_d = A_matrix->get_diag_ind_d();
+          const int *diag_ind = diag_ind_d();
           const int grid = (mb + 255) / 256;
           const size_t vec_bytes = sizeof(double) * (size_t)mb * N_BLOCK_SIZE;
 
@@ -569,7 +762,7 @@ namespace opendarts
           for (int sweep = 0; sweep < jacobi_sweeps; sweep++)
           {
             ilu_jacobi::l_sweep_kernel<N_BLOCK_SIZE><<<grid, 256>>>(
-              mb, d_bsrRowPtr, d_bsrColInd, diag_ind_d, values_d_ilu, cur_rhs, y_old, y_new);
+              mb, d_bsrRowPtr, d_bsrColInd, diag_ind, values_d_ilu, cur_rhs, y_old, y_new);
             double *t = y_old;
             y_old = y_new;
             y_new = t;
@@ -583,7 +776,7 @@ namespace opendarts
           for (int sweep = 0; sweep < jacobi_sweeps_u; sweep++)
           {
             ilu_jacobi::u_sweep_kernel<N_BLOCK_SIZE><<<grid, 256>>>(
-              mb, d_bsrRowPtr, d_bsrColInd, diag_ind_d, values_d_ilu, inv_udiag_d, y_old, z_old, z_new);
+              mb, d_bsrRowPtr, d_bsrColInd, diag_ind, values_d_ilu, inv_udiag_d, y_old, z_old, z_new);
             double *t = z_old;
             z_old = z_new;
             z_new = t;

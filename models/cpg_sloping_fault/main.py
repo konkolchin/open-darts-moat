@@ -7,6 +7,7 @@ from darts.engines import redirect_darts_output
 from darts.tools.plot_darts import *
 from darts.tools.logging import redirect_all_output, abort_redirection
 from darts.tools.cicd_tools import check_performance, save_performance_data
+from darts.tools.well_rates import add_history_to_time_data
 
 from model_geothermal import ModelGeothermal
 from model_deadoil import ModelDeadOil
@@ -135,8 +136,20 @@ def run(physics_type : str, case: str, out_dir: str, export_vtk=True, redirect_l
 
     if not(m.idata.supress_all_output):
         # compute and save well time data
-        td = m.output.store_well_time_data(save_output_files=False)
+        td = m.output.store_well_time_data(save_output_files=True)
         time_data = pd.DataFrame.from_dict(td)
+        # the history of the wells (the rates from the schedule file, if the case reads them), plotted over the
+        # simulated data by plot_well_time_data
+        if hasattr(m.idata.well_data, 'history'):
+            time_data = add_history_to_time_data(time_data, m.idata.well_data.history)
+            time_data.to_pickle(os.path.join(out_dir, 'well_time_data.pkl'))
+        # plot mass and volumetric rates (by_sum_perfs and at_wh) and BHP/BHT
+        m.output.plot_well_time_data(phase_molar_rate=False,
+                                     phase_mass_rate=True,
+                                     phase_volumetric_rate=True,
+                                     component_molar_rate=False,
+                                     component_mass_rate=False,
+                                     energy_rate=False)
         # add_columns_time_data(time_data)
 
         # COMPUTE TIME DATA AT FIXED REPORTING STEPS
@@ -256,8 +269,6 @@ def check_performance_local(m, case, physics_type):
         pkl_suffix = '_gpu'
     elif os.getenv('ODLS') != None and os.getenv('ODLS') == '-a':
         pkl_suffix = '_iter'
-    else:
-        pkl_suffix = '_odls'
     print('pkl_suffix=', pkl_suffix)
 
     file_name = os.path.join('ref', 'perf_' + platform.system().lower()[:3] + pkl_suffix +
@@ -305,17 +316,25 @@ if __name__ == '__main__':
 
     cases_list = []
     #cases_list += ['generate_5x3x4']
-    cases_list += ['generate_51x51x1']
+    #cases_list += ['generate_51x51x1']
     #cases_list += ['generate_51x51x1_faultmult']
     #cases_list += ['generate_100x100x100']
-    #cases_list += ['40x40x10']
+    cases_list += ['40x40x10']
     #cases_list += ['40x40x10_hcap']
     #cases_list += ['40x40x10_regions']
 
     well_controls = []
-    #well_controls += ['wrate']
+    well_controls += ['wrate']
     #well_controls += ['wbhp']
-    well_controls += ['wperiodic']
+    #well_controls += ['wperiodic']
+    # controls changing in time, read from meshes/40x40x10/*.DATA (darts.tools.ecl_schedule)
+    #well_controls += ['wsch_daily']  # a report step per day: 1826 steps
+    #well_controls += ['wsch_monthly']
+    #well_controls += ['whist']
+    # '_coarse' averages the controls over monthly report steps
+    #well_controls += ['wsch_daily_coarse']
+    # rates above what the wells can deliver in some intervals: the BHP limit is reached (BHP control)
+    well_controls += ['wsch_bhp']
 
     for physics_type in physics_list:
         for case_geom in cases_list:
@@ -328,7 +347,7 @@ if __name__ == '__main__':
                                                                                         case=case, out_dir=out_dir,
                                                                                         redirect_log=False,
                                                                                         platform=platform,
-                                                                                        export_vtk = True,
+                                                                                        export_vtk = wctrl != 'wsch_daily',  # no vtk output for 1826 report steps
                                                                                         )
 
                 # one can read well results from pkl file to add/change well plots without re-running the model

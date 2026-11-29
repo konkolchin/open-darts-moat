@@ -11,14 +11,14 @@ set -o pipefail
 ################################################################################
 Help_Info()
 {
-  echo "$(basename "$0") [-h] [-c] [-t] [-w] [-m] [-r] [-a] [-b BOS_SOLVER_DIRECTORY] [-d INSTALL CONFIGURATION] [-j NUM THREADS] [-g g++-13] [-p] [-v]"
+  echo "$(basename "$0") [-h] [-c] [-t] [-w] [-m] [-r] [-a] [-b BOS_SOLVER_DIRECTORY] [-d INSTALL CONFIGURATION] [-j NUM THREADS] [-g g++-13] [-p] [-v] [-T]"
   echo "   Script to install opendarts on unix (linux and macOS)."
   echo "USAGE: "
   echo "   -h               : displays this help menu."
   echo "   -c               : clean rebuild of everything, including thirdparty (HYPRE/SuperLU). Default: reuse existing thirdparty build if present"
   echo "   -t               : Enable testing: ctest of solvers and install open-darts[test]. Default: don't test"
   echo "   -w               : Enable generation of python wheel. Default: false"
-  echo "   -m               : Enable Multi-thread MT (OpenMP) build. Engines, interpolators and the in-tree GMRES kernels run in parallel; HYPRE preconditioners (CPR/MGR) are sequential. Default: true"
+  echo "   -m               : Enable Multi-thread MT (OpenMP) build. Engines, interpolators and the in-tree GMRES kernels run in parallel; HYPRE preconditioners (CPR/MGR) are threaded too unless HYPRE_OPENMP=0. Default: true"
   echo "   -G               : Enable GPU build. Uses the in-tree open-source solvers unless -b is given. Default: false"
   echo "   -r               : Skip building thirdparty libraries (if you have them already compiled). Default: false"
   echo "   -a               : Update private artifacts bos_solvers (instead of openDARTS solvers). This is meant to be used by CI/CD. Default: false"
@@ -27,8 +27,11 @@ Help_Info()
   echo "   -j N             : Set number of threads (N) for compilation. Default: 8. Example: -j 4"
   echo "   -g g++VER        : Specify a compiler (g++) version. Example: -g g++-13"
   echo "   -p               : Enable building & installing IPhreeqc and Reaktoro (OFF by default, requires active Conda env)"
-  echo "   -v               : Enable build with valgrind support (OFF by default)"
+  echo "   -v               : Enable build with valgrind support (OFF by default). Forces -d Debug, also together with -T (one build for both checks)."
+  echo "   -T               : Enable build with ThreadSanitizer support (-fsanitize=thread, OFF by default). Forces -d RelWithDebInfo, or Debug with -v. The data-race check (helper_scripts/tsan_check.py) needs Clang + LLVM libomp: use with -g clang++ (or CC/CXX)."
   echo "   CUDA_ARCH env var: Specify CUDA architecture(s), e.g. \"70\" or \"70;80\""
+  echo "   CPU_ARCH env var : -march value for the GPU build host code: native (default), an explicit"
+  echo "                      ISA baseline such as x86-64-v3 for redistributable builds, or off."
   echo "   HYPRE_OPENMP env : Build HYPRE with OpenMP (parallel BoomerAMG/ILU in CPR/MGR). Default: true; set HYPRE_OPENMP=0 to build HYPRE sequentially. Slightly changes solver numerics. Requires -c to (re)build HYPRE."
 }
 
@@ -96,10 +99,12 @@ NT=8              # Number of threads by default 8
 gpp_version=g++   # Version of g++
 special_gpp=false # Whether a special compiler version (g++) is specified.
 valgrind=false    # Whether support valgrind profiling or not
+tsan=false        # Whether to build with ThreadSanitizer support (-fsanitize=thread)
 CUDA_ARCH="${CUDA_ARCH:-}"
+CPU_ARCH="${CPU_ARCH:-}"   # -march baseline for the GPU build; empty leaves the CMake default (native)
 HYPRE_OPENMP="${HYPRE_OPENMP:-true}" # Build HYPRE with its own OpenMP threading (on by default; HYPRE_OPENMP=0 opts out)
 
-while getopts ":chtwmrab:d:j:g:Gpv" option; do
+while getopts ":chtwmrab:d:j:g:GpvT" option; do
     case "$option" in
         h) # Display help
            Help_Info
@@ -134,6 +139,8 @@ while getopts ":chtwmrab:d:j:g:Gpv" option; do
            phreeqc=true;;
         v) # Valgrind build => Debug + symbols
            valgrind=true;;
+        T) # ThreadSanitizer build => RelWithDebInfo + -fsanitize=thread
+           tsan=true;;
     esac
 done
 
@@ -143,7 +150,13 @@ done
 # even when -g gcc/g++ was requested for the main build.
 thirdparty_compiler_flags=""
 if [[ "$special_gpp" == true ]]; then
-    gcc_version="${gpp_version/g++/gcc}"
+    # g++-14 -> gcc-14, clang++-20 -> clang-20. The g++ pattern must not be applied to
+    # "clang++" (it contains "g++" and would become "clangcc").
+    if [[ "$gpp_version" == *clang++* ]]; then
+        gcc_version="${gpp_version/clang++/clang}"
+    else
+        gcc_version="${gpp_version/g++/gcc}"
+    fi
     thirdparty_compiler_flags="-D CMAKE_C_COMPILER=${gcc_version} -D CMAKE_CXX_COMPILER=${gpp_version}"
 fi
 
@@ -161,6 +174,17 @@ fi
 # If valgrind requested, force Debug early (affects thirdparty builds)
 if [[ "$valgrind" = true ]]; then
     config="Debug"
+fi
+
+# TSan: RelWithDebInfo, since -O0 adds to TSan's own slowdown; with -v the Debug
+# type stays, which ENABLE_VALGRIND compiles with -O2 -g. Thirdparty
+# (HYPRE/SuperLU) is not instrumented, so races inside it are not seen.
+if [[ "$tsan" = true && "$valgrind" != true ]]; then
+    config="RelWithDebInfo"
+fi
+if [[ "$tsan" = true && "$GPU" == true ]]; then
+    echo "Error: -T (ThreadSanitizer) cannot be combined with -G (GPU build)" >&2
+    exit 1
 fi
 
 if [ "$iter_solvers" == false ]; then
@@ -282,10 +306,19 @@ if [[ "$skip_req" == false ]]; then
     else
         echo "-- HYPRE OpenMP enabled (HYPRE_ENABLE_OPENMP=ON)"
     fi
+    # A Debug HYPRE traps floating-point exceptions in the whole process
+    # (feenableexcept in HYPRE_Initialize). A TSan build runs natively, where
+    # Clang may compute a division before the test that guards it (allowed when
+    # exceptions do not trap), and the run then dies with SIGFPE.
+    hypre_fpe_flag=""
+    if [[ "$tsan" == true ]]; then
+        hypre_fpe_flag="-D HYPRE_ENABLE_FPE_TRAP=OFF"
+    fi
     cmake -D HYPRE_BUILD_TESTS=OFF \
           -D HYPRE_BUILD_EXAMPLES=OFF \
           -D HYPRE_ENABLE_MPI=OFF \
           ${hypre_omp_flag} \
+          ${hypre_fpe_flag} \
           ${thirdparty_compiler_flags} \
           -D CMAKE_BUILD_TYPE=${config} \
           -D CMAKE_POSITION_INDEPENDENT_CODE=ON \
@@ -390,6 +423,9 @@ cmake_options="-D CMAKE_BUILD_TYPE=${config}"
 if [[ "$valgrind" = true ]]; then
     cmake_options+=" -D ENABLE_VALGRIND=ON"
 fi
+if [[ "$tsan" = true ]]; then
+    cmake_options+=" -D ENABLE_TSAN=ON"
+fi
 if [[ "$testing" == true ]]; then
     cmake_options+=" -D ENABLE_TESTING=ON"
 fi
@@ -425,12 +461,40 @@ if [[ ! -z "$CUDA_ARCH" ]]; then
     cmake_options+=" -D CUDA_ARCH=${CUDA_ARCH}"
 fi
 
+if [[ ! -z "$CPU_ARCH" ]]; then
+    cmake_options+=" -D CPU_ARCH=${CPU_ARCH}"
+fi
+
 if [[ -n "${OD_CMAKE_ARGS:-}" ]]; then
     cmake_options+=" ${OD_CMAKE_ARGS}"
 fi
 
 echo -e "CMake options: $cmake_options\n" # Report to user the CMake options
-cmake $cmake_options .. 2>&1 | tee ../make_darts.log
+
+# Run a build step, appending its output to make_darts.log. In a TSan build the
+# output goes to the log only (keeps the CI job log short: Clang emits hundreds
+# of warnings); on failure the end of the log is printed so the error is visible
+# without downloading the artifact, then the script fails. Other builds also
+# stream the output to the console.
+run_logged() {
+    if [[ "$tsan" != true ]]; then
+        "$@" 2>&1 | tee -a ../make_darts.log
+        return
+    fi
+    local rc=0
+    "$@" >> ../make_darts.log 2>&1 || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+        echo "ERROR: '$*' failed (exit $rc); last 200 lines of $(cd .. && pwd)/make_darts.log:" >&2
+        tail -n 200 ../make_darts.log >&2
+        exit "$rc"
+    fi
+}
+
+if [[ "$tsan" == true ]]; then
+    echo "-- open-DARTS CMake/compiler output is written to $(cd .. && pwd)/make_darts.log"
+fi
+: > ../make_darts.log
+run_logged cmake $cmake_options ..
 
 # Build and install openDARTS
 # Under valgrind (-O2 -g) the auto-generated super_part*.cpp / rates_part*.cpp /
@@ -443,20 +507,17 @@ cmake $cmake_options .. 2>&1 | tee ../make_darts.log
 #      headroom regardless of NT or runner memory profile.
 #   2. The follow-up full-build pass at -j NT then only links / copies the already
 #      compiled interpolator objects; no large recompiles happen there.
-# Also pass -l so make backs off if the system load average climbs (extra safety
-# when the runner is shared).
-if [[ "$valgrind" == true ]]; then
+if [[ "$valgrind" == true || "$tsan" == true ]]; then
     HEAVY_NT=2
     if [[ "$NT" -lt "$HEAVY_NT" ]]; then HEAVY_NT="$NT"; fi
-    LOAD_LIMIT=$(( NT / 2 > 0 ? NT / 2 : 1 ))
-    echo "-- Pre-building interpolators target with -j $HEAVY_NT -l $LOAD_LIMIT (valgrind OOM mitigation)"
-    make interpolators -j "$HEAVY_NT" -l "$LOAD_LIMIT" 2>&1 | tee -a ../make_darts.log
+    echo "-- Pre-building interpolators target with -j $HEAVY_NT (valgrind/tsan OOM mitigation)"
+    run_logged make interpolators -j "$HEAVY_NT"
 fi
-cmake --build . --target install --parallel "$NT" 2>&1 | tee -a ../make_darts.log
+run_logged cmake --build . --target install --parallel "$NT"
 
 # Test
 if [[ "$testing" == true ]]; then
-    ctest
+    ctest --output-on-failure
 fi
 
 cd ../
@@ -501,19 +562,76 @@ report_build_summary()
   local warn_pattern=': warning[: #]'
   local err_pattern=': error[: #]'
 
-  # (component_name, log_file) pairs
+  # (component_name, log_file) pairs for the thirdparty libraries this script
+  # builds in their own make invocation, each with a log of its own.
   local components=(
     "Hypre:make_hypre.log"
     "SuperLU:make_superlu.log"
     "IPhreeqc:make_iphreeqc.log"
-    "open-DARTS:make_darts.log"
   )
 
-  # Count warnings/errors and print the summary table in a single pass over
-  # components (avoid reading make_darts.log while appending). Bash 3.2 (the
-  # default /bin/bash on macOS) has no associative arrays, so counts are kept
-  # in plain scalars per iteration rather than a name-indexed map.
-  local darts_warnings=0
+  # AMGX has no log of its own: the main CMake build compiles it in-tree
+  # (add_subdirectory(thirdparty/AMGX) in the top-level CMakeLists), so its
+  # diagnostics land in make_darts.log next to ours and have to be split out of
+  # that single log. Two reliable markers do it: a thirdparty/AMGX path (AMGX
+  # sources and headers) and the amgx:: namespace (AMGX compiles thrust/cub
+  # under THRUST_CUB_WRAPPED_NAMESPACE=amgx, so its template-instantiation
+  # warnings -- reported against nvcc intermediate stub files outside the source
+  # tree -- carry 'amgx::'; open-DARTS uses plain thrust::, never amgx::).
+  local amgx_re='thirdparty/AMGX|amgx::'
+  # Anything else under thirdparty/ (pybind11 / MshIO headers pulled into our
+  # TUs, ...) is likewise not open-DARTS code and must not gate CI on our count.
+  local nonproject_re='thirdparty/|amgx::'
+
+  # Count first, print second. Every component is counted here, in one pass, and
+  # the block below only formats what this pass produced: that block is piped
+  # through `tee -a make_darts.log`, so a grep run from inside it would read the
+  # very log the summary is being appended to.
+  local rows=()
+  local entry name logfile warn_count err_count
+
+  for entry in "${components[@]}"; do
+    name="${entry%%:*}"
+    logfile="${entry##*:}"
+    [[ -f "$logfile" ]] || continue
+    warn_count=$(grep -cE "$warn_pattern" "$logfile" 2>/dev/null || true)
+    err_count=$(grep -cE "$err_pattern" "$logfile" 2>/dev/null || true)
+    rows+=("$(printf " %-14s | %8d | %6d" "$name" "$warn_count" "$err_count")")
+  done
+
+  # make_darts.log is shared by three sets of diagnostics -- AMGX, other
+  # thirdparty headers compiled into our TUs, and open-DARTS itself -- so it is
+  # classified by the regexes above rather than counted as a whole.
+  # Every count below ends in `|| true`: grep exits 1 when nothing matches (a
+  # clean CPU build has no AMGX lines at all), which under `set -e -o pipefail`
+  # would abort the whole build script here, after a successful build.
+  local darts_warnings=0 darts_errors=0
+  local amgx_warnings=0 amgx_errors=0 amgx_unique=0
+  local other_tp_warnings=0 other_tp_errors=0
+  if [[ -f make_darts.log ]]; then
+    darts_warnings=$(grep -E "$warn_pattern" make_darts.log 2>/dev/null | grep -Ecv "$nonproject_re" || true)
+    darts_errors=$(grep -E "$err_pattern" make_darts.log 2>/dev/null | grep -Ecv "$nonproject_re" || true)
+    amgx_warnings=$(grep -E "$warn_pattern" make_darts.log 2>/dev/null | grep -Ec "$amgx_re" || true)
+    amgx_errors=$(grep -E "$err_pattern" make_darts.log 2>/dev/null | grep -Ec "$amgx_re" || true)
+    amgx_unique=$(grep -E "$warn_pattern" make_darts.log 2>/dev/null | grep -E "$amgx_re" | sort -u | wc -l | tr -d ' ' || true)
+    # thirdparty but not AMGX -- counted so that no diagnostic in make_darts.log
+    # falls between the open-DARTS and AMGX rows and goes unnoticed.
+    other_tp_warnings=$(grep -E "$warn_pattern" make_darts.log 2>/dev/null | grep -E "$nonproject_re" | grep -Ecv "$amgx_re" || true)
+    other_tp_errors=$(grep -E "$err_pattern" make_darts.log 2>/dev/null | grep -E "$nonproject_re" | grep -Ecv "$amgx_re" || true)
+  fi
+
+  # AMGX is built for GPU configurations only (WITH_AMGX defaults ON there, and
+  # -G initialises the submodule); report its row whenever it took part in this
+  # build, including a clean 0 | 0, so the table shows it was actually checked.
+  if [[ ( "$GPU" == true && "${OD_CMAKE_ARGS:-}" != *"WITH_AMGX=OFF"* ) || $amgx_warnings -gt 0 || $amgx_errors -gt 0 ]]; then
+    rows+=("$(printf " %-14s | %8d | %6d" "AMGX" "$amgx_warnings" "$amgx_errors")")
+  fi
+  if [[ $other_tp_warnings -gt 0 || $other_tp_errors -gt 0 ]]; then
+    rows+=("$(printf " %-14s | %8d | %6d" "other 3rdparty" "$other_tp_warnings" "$other_tp_errors")")
+  fi
+  if [[ -f make_darts.log ]]; then
+    rows+=("$(printf " %-14s | %8d | %6d" "open-DARTS" "$darts_warnings" "$darts_errors")")
+  fi
 
   {
     echo ""
@@ -523,30 +641,9 @@ report_build_summary()
     printf " %-14s | %8s | %6s\n" "Component" "Warnings" "Errors"
     echo " -----------------------------------------"
 
-    for entry in "${components[@]}"; do
-      local name="${entry%%:*}"
-      local logfile="${entry##*:}"
-      if [[ -f "$logfile" ]]; then
-        local warn_count err_count
-        if [[ "$name" == "open-DARTS" ]]; then
-          # make_darts.log also captures the thirdparty AMGX subdirectory build
-          # (add_subdirectory in the main CMake). AMGX's own deprecation warnings
-          # are NOT open-DARTS warnings and must not gate CI. Exclude them by two
-          # reliable markers: a 'thirdparty/' path (AMGX headers) and the amgx::
-          # namespace (AMGX compiles thrust/cub under THRUST_CUB_WRAPPED_NAMESPACE
-          # =amgx, so its template-instantiation warnings -- reported against nvcc
-          # intermediate stub files outside the source tree -- carry 'amgx::';
-          # open-DARTS uses plain thrust::, never amgx::).
-          local _amgx_re='thirdparty/|amgx::'
-          warn_count=$(grep -E "$warn_pattern" "$logfile" 2>/dev/null | grep -Ecv "$_amgx_re" || true)
-          err_count=$(grep -E "$err_pattern" "$logfile" 2>/dev/null | grep -Ecv "$_amgx_re" || true)
-          darts_warnings=$warn_count
-        else
-          warn_count=$(grep -cE "$warn_pattern" "$logfile" 2>/dev/null || true)
-          err_count=$(grep -cE "$err_pattern" "$logfile" 2>/dev/null || true)
-        fi
-        printf " %-14s | %8d | %6d\n" "$name" "$warn_count" "$err_count"
-      fi
+    local row
+    for row in "${rows[@]}"; do
+      echo "$row"
     done
 
     echo "========================================="
@@ -554,11 +651,22 @@ report_build_summary()
     if [[ $darts_warnings -gt 0 ]]; then
       echo ""
       echo " open-DARTS unique warnings:"
-      # Same AMGX exclusion as the count above (thirdparty/ paths + amgx:: stubs).
-      grep -E "$warn_pattern" make_darts.log 2>/dev/null | grep -Ev "thirdparty/|amgx::" | sort -u | head -100
+      # Same thirdparty exclusion as the count above (thirdparty/ paths + amgx:: stubs).
+      # `|| true`: head closing the pipe early (more unique warnings than the cap)
+      # makes the upstream grep fail, which under `set -e -o pipefail` would abort
+      # this subshell before OPENDARTS_WARNING_COUNT below is printed.
+      grep -E "$warn_pattern" make_darts.log 2>/dev/null | grep -Ev "$nonproject_re" | sort -u | head -100 || true
+    fi
+
+    if [[ $amgx_warnings -gt 0 ]]; then
+      echo ""
+      echo " AMGX warnings ($amgx_unique unique, thirdparty code -- not gating), first 10:"
+      grep -E "$warn_pattern" make_darts.log 2>/dev/null | grep -E "$amgx_re" | sort -u | head -10 || true
     fi
 
     echo ""
+    # Only open-DARTS warnings gate CI (.cicd/jobs/*.yml parse this one line);
+    # thirdparty counts stay in the table above.
     echo "OPENDARTS_WARNING_COUNT=$darts_warnings"
   } | tee -a make_darts.log
 }
