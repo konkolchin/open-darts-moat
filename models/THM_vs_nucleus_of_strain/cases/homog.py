@@ -185,6 +185,29 @@ def homog_k0_2D_lc100():
     return refine_mesh(homog_k0_2D(), 100.)
 
 
+def set_reservoir_perm(idata, perm):
+    # reservoir (tag 99991) permeability in mD, the vertical one 10x lower as in _homog; returns idata
+    for name, scale in (('permx', 1.), ('permy', 1.), ('permz', 0.1)):
+        k = np.array(getattr(idata.rock, name), dtype=float)
+        k[0] = perm * scale
+        setattr(idata.rock, name, k)
+    return idata
+
+
+def homog_k0_2D_k10():
+    # homog_k0_2D with a 10 mD reservoir: the sand is poorly connected and the pressure near the wells
+    # changes by tens of bar, so the 2D fault crosses the criterion
+    return set_reservoir_perm(homog_k0_2D(), 10.)
+
+
+def homog_k0_2D_k10_lc200():
+    return refine_mesh(homog_k0_2D_k10(), 200.)
+
+
+def homog_k0_2D_k10_lc100():
+    return refine_mesh(homog_k0_2D_k10(), 100.)
+
+
 def refine_mesh_along_strike(idata, y0=4000., y1=6000., dy=250.):
     # shorter y layers (dy instead of layer_dy) between y0 and y1, where the wells and the cold patch on
     # the fault are: the fault faces there are dy long along strike. Returns idata.

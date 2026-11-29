@@ -1,6 +1,6 @@
 import numpy as np
 from cases.homog import *
-from cases.homog import _set_wells_west_x, _swap_wells, refine_mesh, refine_mesh_along_strike
+from cases.homog import _set_wells_west_x, _swap_wells, refine_mesh, refine_mesh_along_strike, set_reservoir_perm
 from cases.base import recompute_rock_derived, set_single_y_layer, set_zero_rate, _set_mesh_tags
 
 
@@ -131,6 +131,22 @@ def heter_k0_2D_lc200():
 def heter_k0_2D_lc100():
     # heter_k0_2D on a mesh four times as fine in the cross-section
     return refine_mesh(heter_k0_2D(), 100.)
+
+
+def heter_k0_2D_k10():
+    # heter_k0_2D with a 10 mD reservoir and a sand stiffer than its burdens (E 20 GPa sand, 10 GPa shale)
+    idata = set_reservoir_perm(heter_k0_2D(), 10.)
+    idata.rock.E = np.array([20.0, 10.0, 10.0]) * 1e4  # [bar]
+    recompute_rock_derived(idata)
+    return idata
+
+
+def heter_k0_2D_k10_lc200():
+    return refine_mesh(heter_k0_2D_k10(), 200.)
+
+
+def heter_k0_2D_k10_lc100():
+    return refine_mesh(heter_k0_2D_k10(), 100.)
 
 
 def heter_k0_lc200_y250():
