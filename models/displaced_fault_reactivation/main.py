@@ -74,10 +74,11 @@ def run_python(m, days=0, restart_dt=0, max_time_steps_num=6000, log_3d_body_pat
                     print('Exit due to exceed of max_time_steps_num=', max_time_steps_num)
                     exit(0)
 
-            # for DAS monitoring stage: manually increase the timestep after the slip is finished
-            #if m.slip_area[-1] > 0.999999:
-            #    dt = max_dt
-            #el
+            # once the slip has spread over the whole fault, let the step grow to 0.01 s to follow the
+            # radiated waves (DAS monitoring); checked on every converged step, since this phase
+            # usually converges without any cut
+            if m.enable_dynamic_mode and m.slip_area and m.slip_area[-1] > 0.999999:
+                max_dt = 0.01 / 86400
             if m.nonlinear_solver.status.n_newton < 4:
                 dt *= 1.5
             if dt > max_dt:
@@ -113,8 +114,6 @@ def run_python(m, days=0, restart_dt=0, max_time_steps_num=6000, log_3d_body_pat
                     # Proprietary build: legacy engine-side solver bank switch.
                     m.physics.engine.active_linear_solver_id = 1
                 print("Fully dynamic mode enabled!!!")
-            if m.slip_area[-1] > 0.999999: # if slip is finished allow timestep to grow larger (for monitoring the waves - DAS)
-                max_dt = 0.01 / 86400 # 0.01 sec
 
             print("Cut timestep to %.5e" % dt)
 
