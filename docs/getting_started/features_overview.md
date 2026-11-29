@@ -60,11 +60,14 @@ See [Reservoir](../technical_reference/reservoir.md) for details.
 ## Wells
 
 * Wells with BHP and molar, mass, volumetric or advective-heat rate controls and
-  constraints, which may change in time.
+  constraints, which may change in time: listed with their start times in the input data, or read
+  from an Eclipse schedule (`WCONINJE`, `WCONPROD`, `WCONINJH`, `WCONHIST`, `WTEMP`) or an xlsx time
+  series, optionally averaged over coarser intervals that keep the injected volume and heat
+  (`darts.tools.well_rates`). The rates of the file are plotted as history over the simulated well data.
 * **Drift-flux pipe model** (`DFMPipeModel`, `darts.pipes`) for multiphase flow in the
   wellbore coupled to the reservoir (`dfm_well`).
 
-See [Wells](../technical_reference/wells.md) for details.
+See [Wells](../technical_reference/wells.md) and [Well controls changing in time](../technical_reference/well_controls.md) for details.
 
 ## Initial conditions
 
