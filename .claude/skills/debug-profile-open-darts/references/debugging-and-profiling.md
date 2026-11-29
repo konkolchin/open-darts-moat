@@ -79,13 +79,12 @@ a click, so a non-interactive run (pytest, the model suite, an agent) hangs.
 it at start-up when its folder is on `PYTHONPATH`, so no script changes:
 
 ```powershell
-$env:PYTHONPATH = "<repo>\helper_scripts\no_crash_dialogs"
-$env:OMP_NUM_THREADS = "1"   # the mechanics models need one thread
+$env:PYTHONPATH = "<repo>\helper_scripts\no_crash_dialogs;$env:PYTHONPATH"
 python -m pytest tests/test_mech_discretizer_consistency.py -v -s
 ```
 
 ```cmd
-set PYTHONPATH=<repo>\helper_scripts\no_crash_dialogs
+set PYTHONPATH=<repo>\helper_scripts\no_crash_dialogs;%PYTHONPATH%
 ```
 
 With it, CRT reports go to stderr and the process ends; `faulthandler` prints the

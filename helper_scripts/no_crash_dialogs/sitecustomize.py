@@ -3,8 +3,8 @@
 Python imports sitecustomize at start-up when its folder is on PYTHONPATH, so every
 process of a run (pytest, darts, subprocesses) gets this without code changes:
 
-    set PYTHONPATH=<repo>\\helper_scripts\\no_crash_dialogs        (cmd)
-    $env:PYTHONPATH = "<repo>\\helper_scripts\\no_crash_dialogs"   (PowerShell)
+    set PYTHONPATH=<repo>\\helper_scripts\\no_crash_dialogs;%PYTHONPATH%                  (cmd)
+    $env:PYTHONPATH = "<repo>\\helper_scripts\\no_crash_dialogs;$env:PYTHONPATH"   (PowerShell)
 
 A Debug (/MDd) build checks container bounds and _ASSERTs; a failure opens the
 "Abort / Retry / Ignore" (debug) box and the process waits for a click, so a
