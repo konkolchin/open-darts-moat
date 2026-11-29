@@ -58,6 +58,8 @@ variables:
   # VTK; the values below run them for all models, with VTK. Other variables of its gpu job, such as
   # TESTBENCH_EXCLUDE_VARIANTS, can be set for a pipeline and are forwarded as well.
   RUN_TESTBENCH: "0"
+  # the testbench branch (or tag) to run, e.g. the source branch of a testbench merge request
+  TESTBENCH_BRANCH: "main"
   TESTBENCH_MODELS: ""
   # all but the smoke tests (tier mr), the hours-long full tier and the unvalidated manual variants, licence-restricted
   # ones included

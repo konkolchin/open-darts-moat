@@ -81,6 +81,7 @@ Set for one pipeline in the *Run pipeline* form, through the API or in a pipelin
 | `UPDATE_APPTAINER_IMAGE` | unset | `1`: rebuild the builder image even if one with the same key exists |
 | `UPDATE_RUNTIME_IMAGE` | unset | `1`: rebuild the runtime image even if one with the same key exists |
 | `RUN_TESTBENCH` | `0` | `1`: `trigger-testbench` runs the model testbench in this pipeline's runtime image (set it for a scheduled, manual or API pipeline) |
+| `TESTBENCH_BRANCH` | `main` | testbench branch (or tag) to run, e.g. the source branch of a testbench merge request |
 | `TESTBENCH_MODELS` | empty: all models | testbench models to run, space-separated |
 | `TESTBENCH_TIER` | `nightly weekly` | testbench tiers to run: all but the smoke tests (`mr`), the hours-long `full` tier and the unvalidated `manual` variants |
 | `TESTBENCH_VTK` | `1` | `1`: a VTK snapshot of every `DartsModel.run()` and an animation per variant, kept as testbench artefacts |

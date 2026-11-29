@@ -56,6 +56,7 @@
   - Windows: `build_darts_cmake.bat` built hypre without OpenMP; fixed, rebuild the thirdparty libraries with `-c`.
 - Build system and CI/CD:
   - Requires `open-darts-flash==0.15.0` ([!351](https://gitlab.com/open-darts/open-darts/-/merge_requests/351)).
+  - CI: `TESTBENCH_BRANCH` (default `main`) selects the testbench branch that `RUN_TESTBENCH=1` runs, e.g. the branch of a testbench merge request ([!393](https://gitlab.com/open-darts/open-darts/-/merge_requests/393)).
   - `helper_scripts/install_darts.sh` accepts `-j N`, `-jN` and `--jobs N` in any position, and its non-editable install with `--with-deps` replaces an installed open-darts of the same version ([!386](https://gitlab.com/open-darts/open-darts/-/merge_requests/386)).
   - The reference checks of the model test suite (`check_performance`, `THMCModel.check_performance_data`, `compare_vtk_with_ref`, the well time-series comparison), the poroelastic convergence test and the linear-solver unit tests fail on a NaN or inf in the results; a NaN solution used to pass them. ([`6232b457`](https://gitlab.com/open-darts/open-darts/-/commit/6232b457))
   - Linear solvers are built for exactly the block sizes the engines use, up to `OPENDARTS_MAX_DIMS + 1` (9 by default) instead of at least 13, which cuts the compile time of the block-size-dependent solver sources by a third; every solver accepts that whole range, also in builds with `OPENDARTS_MAX_DIMS >= 13` (FS-CPR took block sizes 4-8 only) ([!362](https://gitlab.com/open-darts/open-darts/-/merge_requests/362)).

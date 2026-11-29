@@ -1,10 +1,10 @@
 # Model testbench runs (https://gitlab.com/open-darts/testbench) inside this pipeline's GPU runtime image.
 #
 # Off by default (RUN_TESTBENCH=0 in .gitlab-ci.yml). With RUN_TESTBENCH=1 set for the pipeline (web form, API or
-# schedule) the job starts a pipeline in open-darts/testbench whose gpu job (testbench .cicd/jobs/gpu.yml) runs on the
-# tahiti runner, inside the SIF that apptainer-runtime-gpu-image built here, and runs the variants of TESTBENCH_MODELS
-# in the tiers of TESTBENCH_TIER (defaults in .gitlab-ci.yml: all models, nightly and weekly), each on the GPU if its
-# manifest lists it, else on the CPU after the GPU runs.
+# schedule) the job starts a pipeline in open-darts/testbench (on TESTBENCH_BRANCH, default main) whose gpu job
+# (testbench .cicd/jobs/gpu.yml) runs on the tahiti runner, inside the SIF that apptainer-runtime-gpu-image built here,
+# and runs the variants of TESTBENCH_MODELS in the tiers of TESTBENCH_TIER (defaults in .gitlab-ci.yml: all models,
+# nightly and weekly), each on the GPU if its manifest lists it, else on the CPU after the GPU runs.
 # strategy: depend makes this job, and so this pipeline, fail when the testbench run fails.
 #
 # The image is passed as RUNTIME_IMAGE (that job's dotenv): the SIF apptainer-runtime-gpu-image built for this commit,
@@ -26,7 +26,7 @@ trigger-testbench:
     # only these global defaults: the rules below read RUN_TESTBENCH, and inherit also limits what they can see;
     # the rest of this project's pipeline switches are not forwarded
     inherit:
-        variables: [RUN_TESTBENCH, TESTBENCH_MODELS, TESTBENCH_TIER, TESTBENCH_VTK]
+        variables: [RUN_TESTBENCH, TESTBENCH_BRANCH, TESTBENCH_MODELS, TESTBENCH_TIER, TESTBENCH_VTK]
     variables:
         RUNTIME_IMAGE: $RUNTIME_IMAGE
         OPEN_DARTS_PROJECT: $CI_PROJECT_PATH
@@ -35,7 +35,7 @@ trigger-testbench:
         OPEN_DARTS_PIPELINE_URL: $CI_PIPELINE_URL
     trigger:
         project: open-darts/testbench
-        branch: main
+        branch: $TESTBENCH_BRANCH
         strategy: depend
         forward:
             yaml_variables: true
