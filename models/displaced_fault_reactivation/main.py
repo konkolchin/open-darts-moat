@@ -9,10 +9,9 @@ from model import Model
 from darts.engines import *
 import numpy as np
 import os
-import sys
 from math import fabs
 
-# run_and_plot result (and run_all case exit code) when run_python stopped at max_time_steps_num
+# run_and_plot result when run_python stopped at max_time_steps_num
 # before the requested time; nonzero, so a regression test that hits the cap fails
 STEP_CAP_FLAG = 2
 
@@ -96,8 +95,7 @@ def run_python(m, days=0, restart_dt=0, max_time_steps_num=6000, log_3d_body_pat
             if t + dt > runtime:
                dt = runtime - t
         elif not m.enable_dynamic_mode:
-            print("No converged solution found!")
-            exit(-1)
+            raise RuntimeError('No converged solution found (quasi-static stage, dt = %g d)' % dt)
         else:
             new_time -= dt
             if dt / mult_dt > 1.e-8 / 86400:
@@ -569,14 +567,6 @@ def run_tests():
     else:
         print('All tests passed successfully!')
 
-def _run_case_worker(case, plot_analytics):
-    """Run one case in its own process. Cases run one at a time, so console output does not need to be
-    redirected; the separate process only isolates the case (see run_all). The process exit code is
-    run_and_plot's result: 0 finished, STEP_CAP_FLAG stopped at max_time_steps_num."""
-    os.makedirs(case['output_folder'], exist_ok=True)
-    sys.exit(run_and_plot(config=case, plot_analytics=plot_analytics))
-
-
 def run_all():
     # uncomment `cases += [config]` to enable a case; only mixed/well/coarse_longerfault is on
     cases = []
@@ -635,34 +625,43 @@ def run_all():
     # commented because it is very long
     # cases += [config]
 
-    # Run the cases ONE AT A TIME. Building the discretizer cache needs tens of GB resident for the
-    # larger meshes, so running the cases concurrently exhausts RAM. Each case still gets its own
-    # process: the DARTS C++ engine keeps global state between runs, and run_python calls exit() on
-    # failure, which in an in-process loop would abort the whole sweep on the first failing case.
-    import multiprocessing as mp
+    run_cases(cases)
 
+    # labels = ['DARTS: slip_weakening']
+    # output_directory = 'sol_mixed_uniform_slip_weakening'
+    # plot_profiles(data_folder=output_directory, labels=labels, analytics=None, animate=True)
+
+
+def run_cases(cases):
+    """Run the cases one after another in this process (the larger meshes need tens of GB to
+    discretize, so they cannot run side by side). A case that raises is reported as failed and the
+    sweep moves on to the next one. Returns [(output_folder, status), ...]."""
     results = []
     for case in cases:
         # each case needs a unique output folder (run_and_plot reads config['output_folder'])
         case.setdefault('output_folder', 'sol_%s_%s_%s_%s' % (
             case['mode'], case['depletion']['mode'], case['friction_law'],
             os.path.basename(case['mesh_file'])))
+        os.makedirs(case['output_folder'], exist_ok=True)
         plot_analytics = case['mode'] == 'quasi_static' and case['friction_law'] in ('static', 'slip_weakening')
-        p = mp.Process(target=_run_case_worker, args=(case, plot_analytics), name=case['output_folder'])
-        print('\n=== running case %s ===' % p.name)
-        p.start()
-        p.join()
-        results.append((p.name, p.exitcode))
-        print('=== case %s finished, exitcode %s ===' % (p.name, p.exitcode))
+        print('\n=== running case %s ===' % case['output_folder'])
+        try:
+            status = ('stopped at max_time_steps_num'
+                      if run_and_plot(config=case, plot_analytics=plot_analytics) == STEP_CAP_FLAG
+                      else 'finished')
+        # SystemExit too: library code calls sys.exit() on some input errors (e.g. an unreadable
+        # mesh), which would otherwise end the whole sweep
+        except (Exception, SystemExit) as e:
+            status = 'failed: %s: %s' % (type(e).__name__, e)
+        results.append((case['output_folder'], status))
+        print('=== case %s: %s ===' % (case['output_folder'], status))
 
-    status = {0: 'finished', STEP_CAP_FLAG: 'stopped at max_time_steps_num'}
-    print('\nAll cases finished:')
-    for name, code in results:
-        print('  %-60s exitcode %s (%s)' % (name, code, status.get(code, 'failed')))
+    print('\nAll cases:')
+    for name, status in results:
+        print('  %-60s %s' % (name, status))
 
-    # labels = ['DARTS: slip_weakening']
-    # output_directory = 'sol_mixed_uniform_slip_weakening'
-    # plot_profiles(data_folder=output_directory, labels=labels, analytics=None, animate=True)
+    return results
+
 
 if __name__ == '__main__':
     run_tests()
