@@ -1571,6 +1571,29 @@ class UnstructReservoirMech:
         print(f'Writing data to VTK file for {ith_step:d}-th reporting step')
         return 0
 
+    def get_pm_biot_voigt(self):
+        """
+        Biot tensor of every matrix cell, as an (n_matrix, 6) array in the Voigt order of the
+        mech_operators stresses (xx, yy, zz, yz, xz, xy). Read once from the pm_discretizer
+        (self.pm.biots, one 3x3 tensor per cell) and cached: Biot coefficients do not change in time.
+        """
+        if getattr(self, '_pm_biot_voigt', None) is None:
+            b = np.array([m.values for m in self.pm.biots], dtype=np.float64).reshape(
+                -1, 3, 3
+            )
+            self._pm_biot_voigt = np.stack(
+                [
+                    b[:, 0, 0],
+                    b[:, 1, 1],
+                    b[:, 2, 2],
+                    b[:, 1, 2],
+                    b[:, 0, 2],
+                    b[:, 0, 1],
+                ],
+                axis=1,
+            )
+        return self._pm_biot_voigt
+
     def write_to_vtk_pm_discretizer(self, output_directory, ith_step, engine, dt):
         '''
         Class method which writes output of unstructured grid to VTK format
@@ -1753,16 +1776,25 @@ class UnstructReservoirMech:
 
                         if 'delta_eff_stress' not in cell_data:
                             cell_data['delta_eff_stress'] = []
-                        # Biot effective stress sigma_tot - biot*p. Pore pressure is isotropic, so it
-                        # enters only the normal components (0..2), never the shear (3..5). The
-                        # strain below is computed from this same stress.
-                        biot = getattr(self, 'biot', 1.0)
-                        stress = cell_data['delta_tot_stress'][-1].copy()
-                        stress[:, 0:3] -= biot * delta_pressure[:, None]
+                        # change of the Biot effective stress since the initial state,
+                        # delta_sigma_eff = delta_sigma_tot + B delta_p, with the cell's Biot tensor B
+                        # in Voigt form. tot_stress is tension-positive (compression < 0), so pore
+                        # pressure is added: it carries part of the compressive load. For an
+                        # isotropic B only the normal components (0..2) change, never the shear.
+                        biot = self.get_pm_biot_voigt()[
+                            start_geom_cell_id : start_geom_cell_id + cell_size
+                        ]
+                        stress = (
+                            cell_data['delta_tot_stress'][-1]
+                            + biot * delta_pressure[:, None]
+                        )
                         cell_data['delta_eff_stress'].append(stress)
 
-                        # compute strain from stress and geomech props
-                        # https://en.wikipedia.org/wiki/Hooke%27s_law, In matrix form, Hooke's law for isotropic materials can be written as
+                        # strain change from the effective stress change by Hooke's law for an
+                        # isotropic material, https://en.wikipedia.org/wiki/Hooke%27s_law .
+                        # Tension-positive like the stress: extension > 0, compaction < 0, the
+                        # sign of the displacement gradient a DAS fiber measures. Shear
+                        # components are engineering shear strains, sigma_ij / G.
                         if 'strain' not in cell_data:
                             cell_data['strain'] = []
                         cell_data['strain'].append(
@@ -1771,20 +1803,17 @@ class UnstructReservoirMech:
                         E = cell_data['E'][-1]
                         poisson = cell_data['poisson'][-1]
                         cell_data['strain'][-1][:, 0] = (
-                            -(stress[:, 0] - poisson * (stress[:, 1] + stress[:, 2]))
-                            / E
-                        )
+                            stress[:, 0] - poisson * (stress[:, 1] + stress[:, 2])
+                        ) / E
                         cell_data['strain'][-1][:, 1] = (
-                            -(stress[:, 1] - poisson * (stress[:, 0] + stress[:, 2]))
-                            / E
-                        )
+                            stress[:, 1] - poisson * (stress[:, 0] + stress[:, 2])
+                        ) / E
                         cell_data['strain'][-1][:, 2] = (
-                            -(stress[:, 2] - poisson * (stress[:, 0] + stress[:, 1]))
-                            / E
-                        )
+                            stress[:, 2] - poisson * (stress[:, 0] + stress[:, 1])
+                        ) / E
                         for k in range(3, 6):  # shear part
                             cell_data['strain'][-1][:, k] = (
-                                -(2.0 + 2.0 * poisson) * stress[:, k] / E
+                                (2.0 + 2.0 * poisson) * stress[:, k] / E
                             )
 
                         # compute strain rate
