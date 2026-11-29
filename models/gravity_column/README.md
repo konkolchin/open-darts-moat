@@ -47,7 +47,7 @@ where it dissolves; where both schemes enter they agree within 2 %. Neutral buoy
 static to machine precision, the zero scheme lifts 487 / 244 / 122 kg (Δz = 20 / 10 / 5 m). The zero density of an
 absent phase is therefore an inconsistent discretization of the gravity term; the incipient density reproduces the
 analytics to within the half-cell error. The override is written for a binary mixture; a multicomponent fluid needs
-a choice of the incipient composition. Background, literature and the SPE11 evidence: `absent_phase_density.tex`.
+a choice of the incipient composition.
 
 ## Files
 
