@@ -47,8 +47,8 @@ by the same script as figures 1–4 of the tracer page, with `darts.wells.well_i
    lengths L_d along the axes. Where the permeability tensor has off-diagonal entries, the lengths are scaled so that
    a straight piece gets the continuum Kh (`projection_lengths()`). A group sums the lengths of its pieces.
 5. Peaceman per axis: for axis d, the section across it holds the two other sizes and permeabilities (figure 5b).
-   Peaceman's anisotropic radius r0_d = 0.28·sqrt(q·D_a² + D_b²/q)/(q + 1/q), with q = (k_b/k_a)^(1/4), is the radius
-   at which the well's pressure equals the cell pressure, and
+   Peaceman's anisotropic radius r0_d = 0.28·sqrt(q²·D_a² + D_b²/q²)/(q + 1/q), with q = (k_b/k_a)^(1/4), is the
+   radius at which the pressure of steady radial flow to the well equals the cell pressure, and
    $\mathrm{CF}_d = 2\pi c_D \sqrt{k_a k_b}\, L_d / (\ln(r_{0,d}/r_w) + S)$. r0 below 1.1·r_w is raised to it.
 6. Quadrature: $\mathrm{CF} = (\mathrm{CF}_1^2 + \mathrm{CF}_2^2 + \mathrm{CF}_3^2)^{1/2}$. A vertical well in a
    layer-cake cell uses only CF_3 (kx·ky across it), a horizontal well along x only CF_1 (ky·kz); a deviated piece
