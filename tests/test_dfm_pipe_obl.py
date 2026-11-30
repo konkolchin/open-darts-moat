@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from darts.engines import index_vector, redirect_darts_output, value_vector
+from darts.engines import index_vector, value_vector
 from darts.pipes.pipe import Pipe
 
 MODELS = Path(__file__).resolve().parents[1] / "models" / "dfm_well"
@@ -74,7 +74,6 @@ def run(
     if not engine_ops:
         patch.setattr(Pipe, "eval_phase_vels", evaluate_itor)
     module = load(work / "model.py", patch)
-    redirect_darts_output("run.log")
     m = module.Model()
     if before_init is not None:
         before_init(m)
