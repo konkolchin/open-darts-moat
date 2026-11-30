@@ -22,7 +22,7 @@
   * `AdaptiveSolverSpec` accepts only engine-resident CPU registry specs as candidates. Passing a `GPUSolverSpec`
     or a Python-resident solver (`PETScSolverSpec`, `PardisoSolverSpec`) raises a `TypeError` at construction.
 
-* Wells along arbitrary trajectories: see the known limitations in {ref}`wells-trajectories`.
+* Wells along arbitrary trajectories: see the known limitations in [Wells along arbitrary trajectories](../technical_reference/well_traj.md).
 
 * Mesh
   * A mesh must contain at least two cells, so that it has at least one cell-to-cell connection; a single-cell mesh is not supported.

@@ -840,7 +840,7 @@ class PhysicsBase:
             "physics.set_well_controls() is not supported: give each well its control with "
             "DartsModel.set_well_control(name, ...) in set_well_controls(), e.g. "
             "bhp=150.0, or rate=1000.0, rate_type=well_control_iface.MOLAR_RATE, bhp=150.0 "
-            "(docs/technical_reference/wells.md)"
+            "(docs/technical_reference/well_control.md)"
         )
 
     # determine_obl_bounds() was removed. With the multi-index-keyed adaptive

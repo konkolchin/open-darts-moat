@@ -1,6 +1,6 @@
 """
-Figures of docs/technical_reference/wells.md, sections "How the tracer intersects the mesh"
-(figures 1-4) and "How the well index is computed" (figures 5-6).
+Figures of docs/technical_reference/well_trace.md (figures 1-4) and
+docs/technical_reference/well_index.md (figures 5-6).
 
 Run from the repository root with an installed open-DARTS (the figures are written next to
 this script):

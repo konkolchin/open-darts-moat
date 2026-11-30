@@ -65,7 +65,7 @@ See [Reservoir](../technical_reference/reservoir.md) for details.
   wellbore coupled to the reservoir (`dfm_well`).
 * **Wells along arbitrary trajectories** (`darts.wells`): EPM and DFM wells along deviated,
   horizontal and multilateral paths, traced through structured, corner-point, unstructured and
-  radial grids, with projection connection factors ({ref}`wells-trajectories`).
+  radial grids, with projection connection factors ([Wells along arbitrary trajectories](../technical_reference/well_traj.md)).
 
 See [Wells](../technical_reference/wells.md) for details.
 

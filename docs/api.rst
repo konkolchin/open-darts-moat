@@ -240,7 +240,7 @@ Wells
 #####
 
 The :mod:`darts.wells` package builds EPM and DFM wells along arbitrary trajectories; see
-:ref:`wells-trajectories`.
+:doc:`technical_reference/well_traj`.
 
 Building wells
 **************
