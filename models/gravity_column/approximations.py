@@ -17,42 +17,17 @@ from pathlib import Path
 import numpy as np
 from darts.engines import redirect_darts_output, sim_params
 from main import ENTRY_KG, H_STAR, SG_TOL, thresholds
-from model import AbsentPhaseDensityOperators, ColumnPhysics, Model
+from model import Model
 
 APPROX = [(scheme, density) for scheme in ('ppu', 'ihu') for density in ('present', 'incipient', 'saturation')]
 COLOR = {'present': '#C3312F', 'incipient': '#00A6D6', 'saturation': '#E69F00'}
 MARKER = {'present': 'o', 'incipient': 's', 'saturation': '^'}
 
 
-class PresenceOperators(AbsentPhaseDensityOperators):
-    """AbsentPhaseDensityOperators whose saturation operator holds 1 for a present phase and 0 for an absent one. With
-    the engine's saturation-weighted face density (weights s + 1e-10) the gravity term then takes the mean over the
-    cells that hold the phase: the phase-present average. In this isothermal model without wells the saturation
-    operator enters only these weights."""
-
-    def evaluate(self, state, values):
-        ret = super().evaluate(state, values)
-        sat = values.to_numpy()[self.SAT_OP:self.SAT_OP + self.property.np_fl]
-        sat[:] = sat > 0.0                                # the base fills the saturations of the present phases only
-        return ret
-
-
-class PresencePhysics(ColumnPhysics):
-    """ColumnPhysics with PresenceOperators in every region."""
-
-    def set_operators(self):
-        super().set_operators()
-        for region in self.regions:
-            self.reservoir_operators[region] = PresenceOperators(
-                self.property_containers[region], self.thermal, extrapolation_flag=self.extrapolation_flag, dz=self.dz)
-
-
 def build(scheme, density, out, *args, **kwargs):
     """A fresh, initialised Model(*args, **kwargs) with the given approximation; the operators hold the incipient
     density of an absent phase for all three densities."""
-    m = Model(*args, absent_density='incipient', **kwargs)
-    if density == 'present':
-        m.physics.__class__ = PresencePhysics             # before init, which builds the operators
+    m = Model(*args, absent_density='incipient', face='present' if density == 'present' else None, **kwargs)
     m.params.gravity_face_density = (sim_params.grav_density_saturation if density in ('present', 'saturation')
                                      else sim_params.grav_density_mean)
     m.init(discr_type='tpfa', platform='cpu', verbose=False)

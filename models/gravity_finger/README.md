@@ -151,7 +151,7 @@ PPU and IHU, each with three densities of a phase in the gravity term of a conne
 mean over the cells that hold the phase (the saturation weights of the engine with the saturations replaced by 1 or 0
 in the operators); `incipient`, the mean of the two cells with the density of the incipient phase where the phase is
 absent; `saturation`, the mean weighted with the saturations. The operators hold the density of the incipient phase
-where a phase is absent for all three. It writes
+where a phase is absent for all three (`darts/physics/base/absent_phase_density.py`). It writes
 `results/gas_cap.csv`, `results/gas_cap_series.csv`, `results/gas_cap_fields.npz` and two figures. Here c is the
 concentration of the brine below the contact (1 where gas is present), "dissolved" the CO2 dissolved there over what
 the layer holds when saturated, J its rate of change and t_on the lowest minimum of J. By that measure the closed

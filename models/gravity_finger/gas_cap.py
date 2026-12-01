@@ -45,7 +45,7 @@ from model import (
     Model,
 )
 
-from darts.physics.base.operator_evaluator import ReservoirOperators
+from darts.physics.base.absent_phase_density import AbsentPhaseDensity
 from darts.physics.base.physics import PhysicsBase
 from darts.physics.base.property_container import PropertyContainer
 from darts.physics.properties.basic import CapillaryPressure, ConstFunc, PhaseRelPerm
@@ -77,54 +77,18 @@ def saturation(z):
     return (1.0 - gas) / RHO_M[1] / ((1.0 - gas) / RHO_M[1] + gas / RHO_M[0])
 
 
-class AbsentPhaseDensityOperators(ReservoirOperators):
-    """ReservoirOperators whose gravity operator of an absent phase holds the density of the incipient phase: that
-    of the phase in a two-phase state at the cell pressure, which is unique for a binary mixture. The base class
-    leaves it at 0."""
-
-    def evaluate(self, state, values):
-        if self.apply_extrapolation(state, values):
-            return 0
-        ret = super().evaluate(state, values)
-        prop = self.property
-        absent = [j for j in range(prop.np_fl) if j not in np.atleast_1d(prop.ph)]
-        if absent:
-            prop.evaluate(np.array([np.asarray(state)[0], 0.5]))       # an overall composition with both phases
-            values.to_numpy()[[self.GRAV_OP + j for j in absent]] = prop.dens[absent]
-        return ret
-
-
 class IncipientDensityPhysics(PhysicsBase):
-    """PhysicsBase with AbsentPhaseDensityOperators as its reservoir operators."""
+    """PhysicsBase whose operators hold the density of the incipient phase where a phase is absent: that of the phase
+    in a two-phase state at the cell pressure, which is unique for a binary mixture (``AbsentPhaseDensity``). With
+    ``face='present'`` the saturation operator holds 1 for a present and 0 for an absent phase."""
+
+    def __init__(self, *args, face=None, **kwargs):
+        self.absent_phase_density = AbsentPhaseDensity((0.5,), face=face)
+        super().__init__(*args, **kwargs)
 
     def set_operators(self):
         super().set_operators()
-        for region in self.regions:
-            self.reservoir_operators[region] = AbsentPhaseDensityOperators(
-                self.property_containers[region], self.thermal, extrapolation_flag=self.extrapolation_flag, dz=self.dz)
-
-
-class PresenceOperators(AbsentPhaseDensityOperators):
-    """AbsentPhaseDensityOperators whose saturation operator holds 1 for a present phase and 0 for an absent one. With
-    the engine's saturation-weighted face density (weights s + 1e-10) the gravity term then takes the mean over the
-    cells that hold the phase: the phase-present average. In this isothermal model without wells the saturation
-    operator enters only these weights."""
-
-    def evaluate(self, state, values):
-        ret = super().evaluate(state, values)
-        sat = values.to_numpy()[self.SAT_OP:self.SAT_OP + self.property.np_fl]
-        sat[:] = sat > 0.0                                # the base fills the saturations of the present phases only
-        return ret
-
-
-class PresencePhysics(PhysicsBase):
-    """PhysicsBase with PresenceOperators as its reservoir operators."""
-
-    def set_operators(self):
-        super().set_operators()
-        for region in self.regions:
-            self.reservoir_operators[region] = PresenceOperators(
-                self.property_containers[region], self.thermal, extrapolation_flag=self.extrapolation_flag, dz=self.dz)
+        self.absent_phase_density.install(self)
 
 
 class GasCapModel(Model):
@@ -170,9 +134,10 @@ class GasCapModel(Model):
         pc.diffusion_ev = {'gas': ConstFunc(np.zeros(len(COMPONENTS))),
                            'wat': ConstFunc(np.full(len(COMPONENTS), DIFFUSION))}
         self.container = pc
-        physics = PresencePhysics if self.density == 'present' else IncipientDensityPhysics
-        self.physics = physics(COMPONENTS, PHASES, self.timer, axes_step=[1.0, Z_STEP], axes_origin=[0.0, zero],
-                               epsilon_z=zero, extrapolation_flag=False, state_spec=PhysicsBase.StateSpecification.P)
+        self.physics = IncipientDensityPhysics(COMPONENTS, PHASES, self.timer, axes_step=[1.0, Z_STEP],
+                                               axes_origin=[0.0, zero], epsilon_z=zero, extrapolation_flag=False,
+                                               state_spec=PhysicsBase.StateSpecification.P,
+                                               face='present' if self.density == 'present' else None)
         self.physics.add_property_region(pc, 0)
 
     def init(self, *args, **kwargs):
