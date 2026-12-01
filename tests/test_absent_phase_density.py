@@ -83,7 +83,7 @@ def mixture(components):
     return m
 
 
-def tie_line_flash(components, **kwargs):
+def tie_line_flash(components):
     """TieLineFlash on a Mixture of its own, which no flash uses."""
     m = mixture(components)
     vl = m.eos['VL']
@@ -94,7 +94,6 @@ def tie_line_flash(components, **kwargs):
         m.eos['Aq'],
         EoSDensity(eos=vl),
         Garcia2001(components),
-        **kwargs,
     )
 
 
@@ -200,16 +199,6 @@ def test_negative_flash_continues_the_tie_line(ternary):
     nu, x, y = ternary.carrier_line(P, T)  # without CH4
     assert x[0] == y[0] == 0.0
     np.testing.assert_allclose((1.0 - nu) * x + nu * y, [0.0, 0.5, 0.5], atol=1e-15)
-
-
-def test_fast_rachford_rice(ternary):
-    """The Newton exit of Rachford-Rice changes the tie-line at round-off only."""
-    fast = tie_line_flash(TERNARY, fast_rachford_rice=True)
-    for state in (BRINE, GAS, TWO):
-        nu, x, y = ternary.split(P, T, z_of(state))
-        nu_fast, x_fast, y_fast = fast.split(P, T, z_of(state))
-        assert nu_fast == pytest.approx(nu, rel=1e-10)
-        np.testing.assert_allclose([x_fast, y_fast], [x, y], rtol=0.0, atol=1e-10)
 
 
 def test_rules_at_single_phase_nodes(container, ternary):

@@ -4,100 +4,12 @@ import math
 
 import numpy as np
 
+from darts.physics.properties.flash import RR2
+
 # a component other than the carrier and water with z_i <= Z_FACE lies on a face
 Z_FACE = 1e-10
 TOL = 1e-10  # tolerance of the fixed point on ln K
 TOL_FLOOR = 1e-7  # a fixed point that stalls below this residual is accepted
-
-
-def _rachford_rice(
-    z, k, w0=None, pole0=None, tol=1e-15, max_iter=100, newton_exit=False
-):
-    """
-    Root nu of sum_i z_i (K_i - 1) / (1 + nu (K_i - 1)) = 0 between the poles of the components present (z_i > 0).
-
-    The sign of f(0) = sum_i z_i (K_i - 1) gives the side of nu = 0; the unknown is w = 1 + nu (K_p - 1) in (0, 1],
-    the denominator of the pole on that side (K_p = K_max for nu < 0, K_min for nu > 0), in which every denominator
-    d_i = (K_p - K_i + w (K_i - 1)) / (K_p - 1) is positive and free of cancellation. Newton in ln w, safeguarded by
-    bisection; (w0, pole0) of the previous call start it. A Newton step that leaves the open bracket is replaced by
-    bisection, also a converged step at a bracket end, after which the bisection runs until the bracket is below
-    the tolerance; with ``newton_exit`` a Newton step below the tolerance ends the iteration before that test.
-
-    :returns: (nu, x, y, w, pole), or None with fewer than two components present or without a window
-        (no K_i above 1 or none below 1)
-    """
-    n = len(z)
-    present = [i for i in range(n) if z[i] > 0.0]
-    if len(present) < 2:
-        return None
-    kmax, kmin = max(k[i] for i in present), min(k[i] for i in present)
-    if not (kmax > 1.0 > kmin) or not (math.isfinite(kmax) and kmin > 0.0):
-        return None
-    f0 = 0.0
-    for i in present:
-        f0 += z[i] * (k[i] - 1.0)
-    x = [0.0] * n
-    if f0 == 0.0:
-        for i in present:
-            x[i] = z[i]
-        return 0.0, x, [k[i] * x[i] for i in range(n)], 1.0, -1
-    if f0 < 0.0:
-        pole = max(present, key=lambda i: k[i])
-    else:
-        pole = min(present, key=lambda i: k[i])
-    kp = k[pole]
-    kp1 = kp - 1.0
-    zp = z[pole]
-    others = [i for i in present if i != pole]
-    a = {i: (kp - k[i]) / kp1 for i in others}
-    b = {i: (k[i] - 1.0) / kp1 for i in others}
-    rneg = 0.0
-    r0 = 0.0
-    for i in others:
-        if b[i] < 0.0:
-            rneg -= z[i] * b[i]
-        r0 += z[i] * b[i] / a[i]
-    w_lo = min(1.0, 0.5 * zp / rneg) if rneg > 0.0 else 1.0
-    u_lo, u_hi = math.log(w_lo), 0.0
-    if w0 is not None and pole0 == pole and w_lo < w0 < 1.0:
-        u = math.log(w0)
-    elif r0 < 0.0 and zp / (-r0) < 1.0:
-        u = max(math.log(zp / (-r0)), u_lo)
-    else:
-        u = 0.5 * (u_lo + u_hi)
-    for _ in range(max_iter):
-        w = math.exp(u)
-        g = zp / w
-        dg = -g
-        for i in others:
-            d = a[i] + w * b[i]
-            t = z[i] * b[i] / d
-            g += t
-            dg -= w * t * b[i] / d
-        if g > 0.0:
-            u_lo = u
-        elif g < 0.0:
-            u_hi = u
-        else:
-            break
-        u_new = u - g / dg
-        eps = tol * max(1.0, abs(u))
-        if newton_exit and abs(u_new - u) <= eps:
-            u = u_new
-            break
-        if not (u_lo < u_new < u_hi):
-            u_new = 0.5 * (u_lo + u_hi)
-        if abs(u_new - u) <= eps or u_hi - u_lo <= eps:
-            u = u_new
-            break
-        u = u_new
-    w = math.exp(u)
-    nu = (w - 1.0) / kp1
-    x[pole] = zp / w
-    for i in others:
-        x[i] = z[i] / (a[i] + w * b[i])
-    y = [k[i] * x[i] for i in range(n)]
-    return nu, x, y, w, pole
 
 
 def _solve_small(J, rhs):
@@ -228,12 +140,12 @@ class TieLineFlash:
     fraction nu: the negative flash (Whitson and Michelsen 1989). The split z = (1 - nu) x + nu y, with brine x and
     gas y of equal fugacities of every component present in z (z_i > 0; the others are absent from x and y), is
     solved by successive substitution on ln K, K_i = y_i / x_i, switching to Newton; for given K, nu is the root of
-    Rachford-Rice in the whole window 1 / (1 - K_max) < nu < 1 / (1 - K_min) between the poles of the components
-    present. nu < 0: z lies on the extension of the tie-line beyond its brine end; nu > 1: beyond its gas end. On a
-    face, where components other than the carrier and water have z_i <= Z_FACE, the tie-line of the sub-system
-    without them is taken if it lies on the brine side (nu <= 0) inside their poles (1 + nu (K_i - 1) > 0 with K_i
-    at infinite dilution), the limit of the tie-line of z as these z_i go to 0. The iteration starts from the K of a
-    brine and a gas rich in the carrier; there is no search for other roots.
+    Rachford-Rice (``RR2``) in the whole window 1 / (1 - K_max) < nu < 1 / (1 - K_min) between the poles of the
+    components present. nu < 0: z lies on the extension of the tie-line beyond its brine end; nu > 1: beyond its gas
+    end. On a face, where components other than the carrier and water have z_i <= Z_FACE, the tie-line of the
+    sub-system without them is taken if it lies on the brine side (nu <= 0) inside their poles (1 + nu (K_i - 1) > 0
+    with K_i at infinite dilution), the limit of the tie-line of z as these z_i go to 0. The iteration starts from the
+    K of a brine and a gas rich in the carrier; there is no search for other roots.
 
     The fugacity coefficients and densities come from EoS objects of a darts-flash Mixture used only here: a
     darts-flash PT flash leaves the EoS objects of its Mixture with the temperature parameters of that flash, so the
@@ -255,7 +167,6 @@ class TieLineFlash:
         density_brine,
         carrier='CO2',
         water='H2O',
-        fast_rachford_rice=False,
     ):
         """
         :param components: component names, the order of every composition
@@ -266,9 +177,6 @@ class TieLineFlash:
         :param density_brine: brine mass density, ``evaluate(p, T, x)``, e.g. ``Garcia2001(components)``
         :param carrier: the main gas component (``carrier_line``, start of the iteration)
         :param water: the water component
-        :param fast_rachford_rice: the Rachford-Rice solves of ``split`` end at the first Newton step below their
-            tolerance instead of bisecting the bracket of a converged step down to it: faster, with results that
-            differ at round-off
         """
         evs = (density_gas, density_brine)
         if any(getattr(ev, 'flash_ev', None) is not None for ev in evs):
@@ -281,7 +189,6 @@ class TieLineFlash:
         self.W = self.components.index(water)
         self.C = self.components.index(carrier)
         self.others = [i for i in range(self.n) if i not in (self.W, self.C)]
-        self.fast_rachford_rice = fast_rachford_rice
 
     def split(self, p, T, z):
         """
@@ -397,17 +304,14 @@ class TieLineFlash:
         if len(present) < 2:
             return None
         k0 = self._default_k(p, T)
-        state = {'w': None, 'pole': None}  # Rachford-Rice of the previous call
+        za = np.array(zz)
         gas, brine = self.eos_gas, self.eos_brine
 
         def g(lk):
-            k = [math.exp(v) for v in lk]
-            out = _rachford_rice(
-                zz, k, state['w'], state['pole'], newton_exit=self.fast_rachford_rice
-            )
-            if out is None:
+            (nu, _), (y, x) = RR2(np.array([math.exp(v) for v in lk]), za)
+            if math.isnan(nu):
                 return None
-            nu, x, y, state['w'], state['pole'] = out
+            x, y = x.tolist(), y.tolist()
             lv = gas.lnphi(p, T, y)
             la = brine.lnphi(p, T, x)
             return [la[i] - lv[i] for i in range(n)], (nu, x, y)
