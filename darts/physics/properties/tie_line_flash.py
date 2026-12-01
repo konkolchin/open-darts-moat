@@ -10,14 +10,18 @@ TOL = 1e-10  # tolerance of the fixed point on ln K
 TOL_FLOOR = 1e-7  # a fixed point that stalls below this residual is accepted
 
 
-def _rachford_rice(z, k, w0=None, pole0=None, tol=1e-15, max_iter=100):
+def _rachford_rice(
+    z, k, w0=None, pole0=None, tol=1e-15, max_iter=100, newton_exit=False
+):
     """
     Root nu of sum_i z_i (K_i - 1) / (1 + nu (K_i - 1)) = 0 between the poles of the components present (z_i > 0).
 
     The sign of f(0) = sum_i z_i (K_i - 1) gives the side of nu = 0; the unknown is w = 1 + nu (K_p - 1) in (0, 1],
     the denominator of the pole on that side (K_p = K_max for nu < 0, K_min for nu > 0), in which every denominator
     d_i = (K_p - K_i + w (K_i - 1)) / (K_p - 1) is positive and free of cancellation. Newton in ln w, safeguarded by
-    bisection; (w0, pole0) of the previous call start it.
+    bisection; (w0, pole0) of the previous call start it. A Newton step that leaves the open bracket is replaced by
+    bisection, also a converged step at a bracket end, after which the bisection runs until the bracket is below
+    the tolerance; with ``newton_exit`` a Newton step below the tolerance ends the iteration before that test.
 
     :returns: (nu, x, y, w, pole), or None with fewer than two components present or without a window
         (no K_i above 1 or none below 1)
@@ -77,9 +81,12 @@ def _rachford_rice(z, k, w0=None, pole0=None, tol=1e-15, max_iter=100):
         else:
             break
         u_new = u - g / dg
+        eps = tol * max(1.0, abs(u))
+        if newton_exit and abs(u_new - u) <= eps:
+            u = u_new
+            break
         if not (u_lo < u_new < u_hi):
             u_new = 0.5 * (u_lo + u_hi)
-        eps = tol * max(1.0, abs(u))
         if abs(u_new - u) <= eps or u_hi - u_lo <= eps:
             u = u_new
             break
@@ -248,6 +255,7 @@ class TieLineFlash:
         density_brine,
         carrier='CO2',
         water='H2O',
+        fast_rachford_rice=False,
     ):
         """
         :param components: component names, the order of every composition
@@ -258,6 +266,9 @@ class TieLineFlash:
         :param density_brine: brine mass density, ``evaluate(p, T, x)``, e.g. ``Garcia2001(components)``
         :param carrier: the main gas component (``carrier_line``, start of the iteration)
         :param water: the water component
+        :param fast_rachford_rice: the Rachford-Rice solves of ``split`` end at the first Newton step below their
+            tolerance instead of bisecting the bracket of a converged step down to it: faster, with results that
+            differ at round-off
         """
         evs = (density_gas, density_brine)
         if any(getattr(ev, 'flash_ev', None) is not None for ev in evs):
@@ -270,6 +281,7 @@ class TieLineFlash:
         self.W = self.components.index(water)
         self.C = self.components.index(carrier)
         self.others = [i for i in range(self.n) if i not in (self.W, self.C)]
+        self.fast_rachford_rice = fast_rachford_rice
 
     def split(self, p, T, z):
         """
@@ -390,7 +402,9 @@ class TieLineFlash:
 
         def g(lk):
             k = [math.exp(v) for v in lk]
-            out = _rachford_rice(zz, k, state['w'], state['pole'])
+            out = _rachford_rice(
+                zz, k, state['w'], state['pole'], newton_exit=self.fast_rachford_rice
+            )
             if out is None:
                 return None
             nu, x, y, state['w'], state['pole'] = out
