@@ -46,7 +46,7 @@ class ColumnPhysics(PhysicsBase):
             raise ValueError(f"absent_density {absent_density!r}: 'zero' or 'incipient'")
         if face is not None and absent_density == 'zero':
             raise ValueError(f"face {face!r} needs absent_density='incipient'")
-        # any overall gas fraction inside the two-phase window gives the one tie line of the binary at the cell p
+        # any overall gas fraction inside the two-phase window gives the one tie-line of the binary at the cell p
         self.absent_phase_density = AbsentPhaseDensity((0.5,), face=face) if absent_density == 'incipient' else None
         super().__init__(*args, **kwargs)
 

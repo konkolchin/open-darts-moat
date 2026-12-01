@@ -4,8 +4,8 @@ Density of an absent phase in the gravity term, and saturation weights of the gr
 :class:`ReservoirOperators` hold 0 in ``GRAV_OP`` of a phase absent from a state, so the gravity term of a face
 between a cell with and a cell without the phase averages the density with 0. The operators of
 :class:`AbsentPhaseDensity` write into ``GRAV_OP`` of every absent phase the density of the phase that would form
-there, the incipient phase: that of the tie line through a two-phase composition at the pressure and temperature of
-the state. The rules 'binary' and 'nfp' choose another tie line for an absent gas, and the face options write the
+there, the incipient phase: that of the tie-line through a two-phase composition at the pressure and temperature of
+the state. The rules 'binary' and 'nfp' choose another tie-line for an absent gas, and the face options write the
 saturation operator ``SAT_OP`` of the reservoir operators: 'present' 1 or 0 for a present or absent fluid phase,
 'signed' the signed saturation of the negative flash for the absent phase of a single-phase state.
 
@@ -34,13 +34,13 @@ class AbsentPhaseDensity:
     Density of an absent phase and the face option of the reservoir operators; :meth:`install` puts them in place.
 
     Rules for the density of an absent gas in a state with brine only (an absent brine, and every absent phase in
-    the well operators, always take the 'injected' tie line):
+    the well operators, always take the 'injected' tie-line):
 
-    - 'injected': the tie line of the property-container flash of the composition ``incipient_z`` at the pressure
+    - 'injected': the tie-line of the property-container flash of the composition ``incipient_z`` at the pressure
       and temperature of the state; a phase that this flash does not give, or whose density is not finite, keeps 0.
-      For a binary every two-phase composition gives this one tie line. With impurities, :meth:`injected_z` builds
+      For a binary every two-phase composition gives this one tie-line. With impurities, :meth:`injected_z` builds
       half water and half the dry injected gas.
-    - 'binary': the gas of the tie line of the carrier-water binary, the other components absent
+    - 'binary': the gas of the tie-line of the carrier-water binary, the other components absent
       (:meth:`TieLineFlash.carrier_line`); where it does not converge, that of 'injected'.
     - 'nfp': the gas of the negative flash through the composition of the state, where it converges at nu < 0
       (:meth:`TieLineFlash.split`); elsewhere that of 'injected'.
@@ -210,7 +210,7 @@ class _AbsentPhaseDensity:
 
     def _single_phase_node(self, state, v, phase):
         """Rules 'binary' and 'nfp' and the face 'signed' at a node that holds ``phase`` only; a node where they find no
-        tie line, or where an evaluator fails, keeps the 'injected' density and gets the weight -1."""
+        tie-line, or where an evaluator fails, keeps the 'injected' density and gets the weight -1."""
         cfg = self.absent_phase_density
         tlf, signed = cfg.tie_line_flash, cfg.face == 'signed'
         brine = phase == self.brine

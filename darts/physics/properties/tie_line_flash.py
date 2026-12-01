@@ -1,4 +1,4 @@
-"""Tie line through a composition without the bounds 0 < nu < 1: the negative flash."""
+"""Tie-line through a composition without the bounds 0 < nu < 1: the negative flash."""
 
 import math
 
@@ -224,15 +224,15 @@ def _norm(v):
 
 class TieLineFlash:
     """
-    Tie line through a composition z at pressure p and temperature T without the bounds 0 < nu < 1 on its gas
+    Tie-line through a composition z at pressure p and temperature T without the bounds 0 < nu < 1 on its gas
     fraction nu: the negative flash (Whitson and Michelsen 1989). The split z = (1 - nu) x + nu y, with brine x and
     gas y of equal fugacities of every component present in z (z_i > 0; the others are absent from x and y), is
     solved by successive substitution on ln K, K_i = y_i / x_i, switching to Newton; for given K, nu is the root of
     Rachford-Rice in the whole window 1 / (1 - K_max) < nu < 1 / (1 - K_min) between the poles of the components
-    present. nu < 0: z lies on the extension of the tie line beyond its brine end; nu > 1: beyond its gas end. On a
-    face, where components other than the carrier and water have z_i <= Z_FACE, the tie line of the sub-system
+    present. nu < 0: z lies on the extension of the tie-line beyond its brine end; nu > 1: beyond its gas end. On a
+    face, where components other than the carrier and water have z_i <= Z_FACE, the tie-line of the sub-system
     without them is taken if it lies on the brine side (nu <= 0) inside their poles (1 + nu (K_i - 1) > 0 with K_i
-    at infinite dilution), the limit of the tie line of z as these z_i go to 0. The iteration starts from the K of a
+    at infinite dilution), the limit of the tie-line of z as these z_i go to 0. The iteration starts from the K of a
     brine and a gas rich in the carrier; there is no search for other roots.
 
     The fugacity coefficients and densities come from EoS objects of a darts-flash Mixture used only here: a
@@ -285,7 +285,7 @@ class TieLineFlash:
 
     def split(self, p, T, z):
         """
-        Tie line through z: the face rule on a face, else the negative flash of z.
+        Tie-line through z: the face rule on a face, else the negative flash of z.
 
         :returns: (nu, x, y), or None
         """
@@ -304,7 +304,7 @@ class TieLineFlash:
 
     def carrier_line(self, p, T):
         """
-        Tie line of the carrier-water binary, the other components absent; nu is that of the composition
+        Tie-line of the carrier-water binary, the other components absent; nu is that of the composition
         (e_water + e_carrier) / 2 on it.
 
         :returns: (nu, x, y), or None
@@ -315,7 +315,7 @@ class TieLineFlash:
         idx = [i for i in range(n) if i != w]
         gas, brine = self.eos_gas, self.eos_brine
 
-        # the tie line of K whose gas has the dry composition s: sum_i y_i / K_i = 1
+        # the tie-line of K whose gas has the dry composition s: sum_i y_i / K_i = 1
         def g(lk):
             k = [math.exp(v) for v in lk]
             a = 0.0
@@ -430,7 +430,7 @@ class TieLineFlash:
         return float(nu), x / x.sum(), y / y.sum(), K
 
     def _face_root(self, p, T, z, face):
-        """Tie line of the sub-system without the face components if it lies on the brine side (nu <= 0) inside
+        """Tie-line of the sub-system without the face components if it lies on the brine side (nu <= 0) inside
         their poles; None otherwise."""
         zs = z.copy()
         zs[face] = 0.0

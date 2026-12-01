@@ -48,7 +48,7 @@ where it dissolves; where both schemes enter they agree within 2 %. Neutral buoy
 static to machine precision, the zero scheme lifts 487 / 244 / 122 kg (Δz = 20 / 10 / 5 m). The zero density of an
 absent phase is therefore an inconsistent discretization of the gravity term; the incipient density reproduces the
 analytics to within the half-cell error. With impurities the incipient composition needs a rule; `AbsentPhaseDensity`
-offers the injected-stream tie line, the CO2 tie line and the negative flash.
+offers the injected-stream and the binary reference tie-lines and the negative flash.
 
 ## Files
 

@@ -32,7 +32,7 @@ BRINE, GAS, TWO = (P, 1e-11, 0.009), (P, 0.05, 0.949), (P, *INJECTED_Z)
 
 
 class NoTieLine:
-    """A tie-line flash that finds no tie line."""
+    """A tie-line flash that finds no tie-line."""
 
     components = TERNARY
 
@@ -51,7 +51,7 @@ class Failing:
 
 
 class NaNGas:
-    """A gas density that is NaN for gas holding CH4, e.g. that of the 'injected' tie line."""
+    """A gas density that is NaN for gas holding CH4, e.g. that of the 'injected' tie-line."""
 
     def __init__(self, ev):
         self.ev = ev
@@ -167,7 +167,7 @@ def test_binary_carrier_line_is_the_two_phase_flash(binary):
     assert nu == pytest.approx(res.nu[0], rel=1e-6)
     expected = binary.densities(P, T, X[1], X[0])
     assert binary.densities(P, T, x, y) == pytest.approx(expected, rel=1e-6)
-    # one tie line per (p, T): the negative flash of a brine and of a gas gives it too
+    # one tie-line per (p, T): the negative flash of a brine and of a gas gives it too
     for z, brine in (([0.01, 0.99], True), ([0.999, 0.001], False)):
         nu_z, _, y_z = binary.split(P, T, z)
         assert nu_z < 0.0 if brine else nu_z > 1.0
@@ -203,7 +203,7 @@ def test_negative_flash_continues_the_tie_line(ternary):
 
 
 def test_fast_rachford_rice(ternary):
-    """The Newton exit of Rachford-Rice changes the tie line at round-off only."""
+    """The Newton exit of Rachford-Rice changes the tie-line at round-off only."""
     fast = tie_line_flash(TERNARY, fast_rachford_rice=True)
     for state in (BRINE, GAS, TWO):
         nu, x, y = ternary.split(P, T, z_of(state))
@@ -263,7 +263,7 @@ def test_faces(container, ternary):
 
 
 def test_failures_keep_the_defaults(container, ternary):
-    """No tie line or a failing evaluator: the 'injected' density and the weight -1; a failed 'injected' flash:
+    """No tie-line or a failing evaluator: the 'injected' density and the weight -1; a failed 'injected' flash:
     the 0 of ReservoirOperators."""
     injected = phase_densities(container, TWO)[0]
     failing = TieLineFlash(
