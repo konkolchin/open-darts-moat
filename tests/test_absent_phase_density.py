@@ -221,7 +221,7 @@ def test_rules_at_single_phase_nodes(container, ternary):
     carrier = ternary.carrier_line(P, T)
     expected = {
         'injected': injected[0],
-        'co2': ternary.densities(P, T, carrier[1], carrier[2])[0],
+        'binary': ternary.densities(P, T, carrier[1], carrier[2])[0],
         'nfp': ternary.densities(P, T, split[1], split[2])[0],
     }
     assert len(set(expected.values())) == 3  # the rules differ with an impurity
@@ -274,7 +274,7 @@ def test_failures_keep_the_defaults(container, ternary):
         Failing(),
         Garcia2001(TERNARY),
     )
-    for rule in ('co2', 'nfp'):
+    for rule in ('binary', 'nfp'):
         for tlf in (NoTieLine(), failing):
             face = 'signed' if rule == 'nfp' else None
             ops = operators(container, rule=rule, face=face, tie_line_flash=tlf)
@@ -293,7 +293,7 @@ def test_thermal_states(ternary):
     """PT states: the incipient flash and the rules at the temperature of the state."""
     pc = property_container(thermal=True)
     temperatures = (310.0, 340.0)
-    for rule in ('injected', 'co2', 'nfp'):
+    for rule in ('injected', 'binary', 'nfp'):
         ops = operators(pc, rule=rule, tie_line_flash=ternary)
         for t in temperatures:
             if rule == 'injected':
@@ -301,7 +301,7 @@ def test_thermal_states(ternary):
             else:
                 r = (
                     ternary.carrier_line(P, t)
-                    if rule == 'co2'
+                    if rule == 'binary'
                     else ternary.split(P, t, z_of(BRINE))
                 )
                 rho = ternary.densities(P, t, r[1], r[2])[0]
@@ -339,7 +339,7 @@ def test_configuration(container, binary, ternary):
     for kw in (
         dict(rule='solute'),
         dict(face='mean'),
-        dict(rule='co2'),
+        dict(rule='binary'),
         dict(rule='nfp'),
         dict(face='signed', tie_line_flash=ternary),
     ):
@@ -353,9 +353,11 @@ def test_configuration(container, binary, ternary):
 
     build(AbsentPhaseDensity(INJECTED_Z, gas='gas'))  # 'injected' needs no phase names
     for config in (
-        AbsentPhaseDensity(INJECTED_Z, rule='co2', tie_line_flash=ternary, gas='gas'),
+        AbsentPhaseDensity(
+            INJECTED_Z, rule='binary', tie_line_flash=ternary, gas='gas'
+        ),
         AbsentPhaseDensity((0.5,)),
-        AbsentPhaseDensity(INJECTED_Z, rule='co2', tie_line_flash=binary),
+        AbsentPhaseDensity(INJECTED_Z, rule='binary', tie_line_flash=binary),
     ):
         with pytest.raises(ValueError):
             build(config)

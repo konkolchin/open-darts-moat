@@ -5,7 +5,7 @@ Density of an absent phase in the gravity term, and saturation weights of the gr
 between a cell with and a cell without the phase averages the density with 0. The operators of
 :class:`AbsentPhaseDensity` write into ``GRAV_OP`` of every absent phase the density of the phase that would form
 there, the incipient phase: that of the tie line through a two-phase composition at the pressure and temperature of
-the state. The rules 'co2' and 'nfp' choose another tie line for an absent gas, and the face options write the
+the state. The rules 'binary' and 'nfp' choose another tie line for an absent gas, and the face options write the
 saturation operator ``SAT_OP`` of the reservoir operators: 'present' 1 or 0 for a present or absent fluid phase,
 'signed' the signed saturation of the negative flash for the absent phase of a single-phase state.
 
@@ -40,18 +40,18 @@ class AbsentPhaseDensity:
       and temperature of the state; a phase that this flash does not give, or whose density is not finite, keeps 0.
       For a binary every two-phase composition gives this one tie line. With impurities, :meth:`injected_z` builds
       half water and half the dry injected gas.
-    - 'co2': the gas of the carrier-water tie line, the other components absent
+    - 'binary': the gas of the tie line of the carrier-water binary, the other components absent
       (:meth:`TieLineFlash.carrier_line`); where it does not converge, that of 'injected'.
     - 'nfp': the gas of the negative flash through the composition of the state, where it converges at nu < 0
       (:meth:`TieLineFlash.split`); elsewhere that of 'injected'.
 
     :param incipient_z: the nc - 1 state compositions (last component eliminated) of the 'injected' flash
-    :param rule: 'injected', 'co2' or 'nfp'
+    :param rule: 'injected', 'binary' or 'nfp'
     :param face: None, 'present' or 'signed' (rule 'nfp' only): see the module docstring
     :param tie_line_flash: :class:`darts.physics.properties.tie_line_flash.TieLineFlash` of the property
-        containers' components, for the rules 'co2' and 'nfp'
-    :param gas: name of the gas phase, for the rules 'co2' and 'nfp'
-    :param brine: name of the brine phase, for the rules 'co2' and 'nfp'
+        containers' components, for the rules 'binary' and 'nfp'
+    :param gas: name of the gas phase, for the rules 'binary' and 'nfp'
+    :param brine: name of the brine phase, for the rules 'binary' and 'nfp'
     """
 
     def __init__(
@@ -63,8 +63,8 @@ class AbsentPhaseDensity:
         gas='V',
         brine='Aq',
     ):
-        if rule not in ('injected', 'co2', 'nfp'):
-            raise ValueError(f"rule {rule!r}: 'injected', 'co2' or 'nfp'")
+        if rule not in ('injected', 'binary', 'nfp'):
+            raise ValueError(f"rule {rule!r}: 'injected', 'binary' or 'nfp'")
         if face not in (None, 'present', 'signed'):
             raise ValueError(f"face {face!r}: None, 'present' or 'signed'")
         if face == 'signed' and rule != 'nfp':
@@ -209,7 +209,7 @@ class _AbsentPhaseDensity:
         return ret
 
     def _single_phase_node(self, state, v, phase):
-        """Rules 'co2' and 'nfp' and the face 'signed' at a node that holds ``phase`` only; a node where they find no
+        """Rules 'binary' and 'nfp' and the face 'signed' at a node that holds ``phase`` only; a node where they find no
         tie line, or where an evaluator fails, keeps the 'injected' density and gets the weight -1."""
         cfg = self.absent_phase_density
         tlf, signed = cfg.tie_line_flash, cfg.face == 'signed'
@@ -223,7 +223,7 @@ class _AbsentPhaseDensity:
                 r = tlf.split(p, T, z)
                 if r is not None and r[0] > 1.0:
                     s = tlf.signed_saturations(p, T, *r)[1]
-            elif cfg.rule == 'co2':
+            elif cfg.rule == 'binary':
                 rho = self.carrier_densities.get((p, T))
                 if rho is None:
                     r = tlf.carrier_line(p, T)
