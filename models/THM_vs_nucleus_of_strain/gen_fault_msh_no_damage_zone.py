@@ -2,6 +2,8 @@ import gmsh
 import math
 import os
 
+import numpy as np
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -23,7 +25,7 @@ def gen_fault_msh_no_damage_zone(fault=False, mesh_dir='no_damage_zone', mesh_ro
                                  domain_w=DOMAIN_W, domain_h=DOMAIN_H, layer_dy=LAYER_DY,
                                  reservoir_thickness=RESERVOIR_THICKNESS, fault_offset=FAULT_OFFSET,
                                  depth_shift=DEPTH_SHIFT, mesh_lc=MESH_LC, rsv_x_range=None, rsv_y_range=None,
-                                 y_fine=None, *, bnd_tags, matrix_tags, fault_tag):
+                                 y_fine=None, y_layers=None, fine_zones=None, *, bnd_tags, matrix_tags, fault_tag):
     """
     Generate the simulation mesh (fault=False) or its fault-tagged twin (fault=True).
 
@@ -59,6 +61,12 @@ def gen_fault_msh_no_damage_zone(fault=False, mesh_dir='no_damage_zone', mesh_ro
     :param y_fine: (y1, y2, dy) [m], shorter extrusion layers of dy between y1 and y2 (on the layer_dy
         layers), layer_dy outside; it refines the fault along strike over that range only. None: layer_dy
         everywhere.
+    :param y_layers: explicit extrusion layer thicknesses along y [m], from y = 0, summing to domain_h; it replaces
+        layer_dy and cannot be combined with y_fine or rsv_y_range. None: layer_dy (and y_fine).
+    :param fine_zones: dict(size, dist_min, dist_max, wells_x, wells_z): a target size `size` [m] within dist_min of
+        the fault trace and of the vertical well columns x in wells_x over z in wells_z = (z1, z2), growing to mesh_lc
+        at dist_max. gmsh takes the smaller of this and the point sizes, so the section away from the fault and the
+        wells keeps its usual sizes. The section is extruded, so these sizes hold in every y layer. None: off.
     """
     gmsh.initialize()
     # redirect gmsh's own Info:/Warning: output to a .log file (written below) instead of
@@ -206,6 +214,12 @@ def gen_fault_msh_no_damage_zone(fault=False, mesh_dir='no_damage_zone', mesh_ro
     # in segments split at the lateral reservoir ends along y, each starting from the y = y0 face of
     # the last, so neighbouring segments share their faces
     y_breaks = [0.0, H] if rsv_y_range is None else [0.0] + [float(y) for y in rsv_y_range] + [H]
+    if y_layers is not None:
+        if y_fine is not None or rsv_y_range is not None:
+            raise ValueError('y_layers cannot be combined with y_fine or rsv_y_range')
+        y_layers = [float(v) for v in y_layers]
+        if min(y_layers) <= 0. or abs(sum(y_layers) - H) > 1e-6 * H:
+            raise ValueError(f'y_layers must be positive and sum to domain_h = {H:g} m, they sum to {sum(y_layers):g} m')
     if y_fine is not None:
         fine_y0, fine_y1, fine_dy = (float(v) for v in y_fine)
         y_breaks = sorted(set(y_breaks) | {fine_y0, fine_y1})
@@ -220,8 +234,14 @@ def gen_fault_msh_no_damage_zone(fault=False, mesh_dir='no_damage_zone', mesh_ro
             raise ValueError(f'rsv_y_range {rsv_y_range} and y_fine {y_fine} must lie inside (0, {H:g}) on the '
                              f'{dy:g} m layers')
         inside = rsv_y_range is None or (y0 >= rsv_y_range[0] - tol and y1 <= rsv_y_range[1] + tol)
+        if y_layers is not None:  # one layer per entry, at the cumulative heights
+            num_elements = [1] * len(y_layers)
+            heights = list(np.cumsum(y_layers) / H)
+            heights[-1] = 1.0
+        else:
+            num_elements, heights = [int(round(n_layers))], []
         for surf in surfaces_to_extrude:
-            extruded = geo.extrude([(2, start[surf])], 0, y1 - y0, 0, [int(round(n_layers))], recombine=True)
+            extruded = geo.extrude([(2, start[surf])], 0, y1 - y0, 0, num_elements, heights, recombine=True)
             start[surf] = extruded[0][1]  # the far face, where the next segment starts
             surface_volumes[surf].append((extruded[1][1], inside))
     geo.synchronize()
@@ -229,6 +249,8 @@ def gen_fault_msh_no_damage_zone(fault=False, mesh_dir='no_damage_zone', mesh_ro
         print(f"reservoir laterally limited to y = {rsv_y_range[0]:g} .. {rsv_y_range[1]:g} m")
     if y_fine is not None:
         print(f"extrusion layers of {fine_dy:g} m at y = {fine_y0:g} .. {fine_y1:g} m, {layer_dy:g} m elsewhere")
+    if y_layers is not None:
+        print(f"{len(y_layers)} extrusion layers of {min(y_layers):g} .. {max(y_layers):g} m")
 
     all_surfaces = gmsh.model.getEntities(2)
 
@@ -368,6 +390,34 @@ def gen_fault_msh_no_damage_zone(fault=False, mesh_dir='no_damage_zone', mesh_ro
             gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
         except Exception as e:
             print(f"[WARN] Well refinement setup failed: {e}")
+
+    if fine_zones is not None:
+        # background size field: fine at the fault trace (distance to its curves) and at the well columns (boxes),
+        # growing to lc; combined with the point sizes by taking the smaller one
+        fz = fine_zones
+        size, d_min, d_max = float(fz['size']), float(fz['dist_min']), float(fz['dist_max'])
+        field = gmsh.model.mesh.field
+        f_dist = field.add('Distance')
+        field.setNumbers(f_dist, 'CurvesList', [l13, l14, l15, l16, l17])
+        field.setNumber(f_dist, 'Sampling', 400)
+        f_fault = field.add('Threshold')
+        field.setNumber(f_fault, 'InField', f_dist)
+        for name, value in (('SizeMin', size), ('SizeMax', lc), ('DistMin', d_min), ('DistMax', d_max)):
+            field.setNumber(f_fault, name, value)
+        zone_fields = [f_fault]
+        z1, z2 = (float(z) for z in fz.get('wells_z', (D - b, D + b)))
+        for wx in fz.get('wells_x', []):
+            f_box = field.add('Box')
+            for name, value in (('VIn', size), ('VOut', lc), ('XMin', float(wx) - d_min), ('XMax', float(wx) + d_min),
+                                ('YMin', -1.0), ('YMax', H + 1.0), ('ZMin', z1 - d_min), ('ZMax', z2 + d_min),
+                                ('Thickness', d_max - d_min)):
+                field.setNumber(f_box, name, value)
+            zone_fields.append(f_box)
+        f_min = field.add('Min')
+        field.setNumbers(f_min, 'FieldsList', zone_fields)
+        field.setAsBackgroundMesh(f_min)
+        print(f"fine zones: {size:g} m within {d_min:g} m of the fault and of the wells at x = {list(fz.get('wells_x', []))}, "
+              f"z = {z1:g} .. {z2:g} m, back to {lc:g} m at {d_max:g} m")
 
     mesh_filename = "mesh.msh"
     if fault:

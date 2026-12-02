@@ -218,6 +218,70 @@ def refine_mesh_along_strike(idata, y0=4000., y1=6000., dy=250.):
     return idata
 
 
+def _well_coords(idata):
+    o = idata.other
+    return [c for c in (getattr(o, 'inj_well_coords', None), getattr(o, 'prod_well_coords', None)) if c is not None]
+
+
+def refine_fault_and_wells(idata, size=10., dist_min=20., dist_max=300.):
+    # cells of `size` within dist_min of the fault trace and of the well columns (over the west reservoir block,
+    # where the wells perforate), growing back to mesh_lc at dist_max (gen_fault_msh_no_damage_zone: fine_zones).
+    # The section is extruded, so the fine band runs along the whole strike. Returns idata.
+    o = idata.other
+    thickness, offset = getattr(o, 'reservoir_thickness', 300.), getattr(o, 'fault_offset', 200.)
+    mid = 2500. + getattr(o, 'depth_shift', 0.)
+    z1, z2 = mid - (thickness - offset) / 2., mid + (thickness + offset) / 2.  # west block top and base
+    o.mesh_fine_zones = dict(size=size, dist_min=dist_min, dist_max=dist_max,
+                             wells_x=sorted({float(c[0]) for c in _well_coords(idata)}), wells_z=(z1, z2))
+    return idata
+
+
+def graded_y_layers(domain_h, wells_y, dy_core, dy_max=1000., ratio=1.3, margin=500.):
+    # extrusion layers along y: a core of dy_core from about `margin` before the first well to `margin` after the
+    # last, placed so that every well is at a layer centre (the well spacing must be a multiple of dy_core), then
+    # layers growing by `ratio` up to dy_max towards y = 0 and y = domain_h, scaled to fill each side exactly
+    wells_y = sorted(float(y) for y in wells_y)
+    if any(abs((y - wells_y[0]) / dy_core - round((y - wells_y[0]) / dy_core)) > 1e-6 for y in wells_y):
+        raise ValueError(f'the well spacing along y ({wells_y}) must be a multiple of dy_core = {dy_core:g} m')
+    extra = dy_core * (np.ceil(margin / dy_core) + 0.5)
+    y0, y1 = wells_y[0] - extra, wells_y[-1] + extra
+
+    def side(length):
+        sizes, total, h = [], 0., dy_core
+        while True:
+            h = min(h * ratio, dy_max)
+            if total + h > length:
+                if length - total > 0.5 * h or not sizes:
+                    sizes.append(h)
+                break
+            sizes.append(h)
+            total += h
+        s = np.array(sizes)
+        return s * length / s.sum()
+
+    core = np.full(int(round((y1 - y0) / dy_core)), dy_core)
+    return [float(v) for v in np.concatenate([side(y0)[::-1], core, side(domain_h - y1)])]
+
+
+def grade_mesh_along_strike(idata, dy_core=50., dy_max=1000., ratio=1.3):
+    # graded extrusion layers along y (graded_y_layers): dy_core around the wells, each well at a layer centre,
+    # coarsening towards the y boundaries (gen_fault_msh_no_damage_zone: y_layers). Returns idata.
+    o = idata.other
+    o.mesh_y_layers = graded_y_layers(o.domain_h, [c[1] for c in _well_coords(idata)], dy_core, dy_max, ratio)
+    o.max_memory_fraction = 0.9  # about 480 k cells with fine_zones on the 400 m section, as the refined mesh
+    return idata
+
+
+def homog_k0_fine():
+    # homog_k0 with 10 m cells at the fault and the well column and 50 m y layers around the wells (notes/mesh.md)
+    return grade_mesh_along_strike(refine_fault_and_wells(homog_k0()))
+
+
+def homog_k0_2D_fine():
+    # homog_k0_2D with 10 m cells at the fault and the well columns: the cross-section of homog_k0_fine
+    return refine_fault_and_wells(homog_k0_2D())
+
+
 def homog_k0_lc200_y250():
     # homog_k0 on a mesh twice as fine in the cross-section, with 250 m y layers over y 4 to 6 km
     return refine_mesh_along_strike(refine_mesh(homog_k0(), 200.))

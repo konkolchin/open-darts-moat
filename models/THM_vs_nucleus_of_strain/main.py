@@ -128,6 +128,19 @@ def generate_unstructured_mesh(case, idata=None, bulk_mesh_size=None, force=Fals
             if vertical_hex or layered:
                 raise ValueError('mesh_y_fine is an option of gen_fault_msh_no_damage_zone only')
             refine['y_fine'] = [float(x) for x in y_fine]
+        # explicit y layer thicknesses and the fine zones at the fault and the wells (gen_fault_msh_no_damage_zone:
+        # y_layers, fine_zones), passed only when set, as y_fine
+        y_layers = getattr(idata.other, 'mesh_y_layers', None)
+        fine_zones = getattr(idata.other, 'mesh_fine_zones', None)
+        if (y_layers is not None or fine_zones is not None) and (vertical_hex or layered):
+            raise ValueError('mesh_y_layers and mesh_fine_zones are options of gen_fault_msh_no_damage_zone only')
+        if y_layers is not None:
+            refine['y_layers'] = [float(x) for x in y_layers]
+        if fine_zones is not None:
+            refine['fine_zones'] = {'size': float(fine_zones['size']), 'dist_min': float(fine_zones['dist_min']),
+                                    'dist_max': float(fine_zones['dist_max']),
+                                    'wells_x': [float(x) for x in fine_zones.get('wells_x', [])],
+                                    'wells_z': [float(z) for z in fine_zones['wells_z']]}
         if layered:
             if any(v is not None for v in ranges.values()):
                 raise ValueError('gen_fault_msh_layered has no lateral reservoir limits (rsv_x_range, rsv_y_range)')
@@ -960,7 +973,10 @@ if __name__ == '__main__':
     #cases += ['heter_equilibrium', 'heter_k0', 'homog_k0']
     #cases += ['heter_k0']
     # homog and heter, both with one K0 for the whole domain
-    cases += ['homog_k0', 'heter_k0']
+    #cases += ['homog_k0', 'heter_k0']
+    # the same on the fine mesh: 10 m cells at the fault and the well column, 50 m y layers around the wells
+    # (cases.homog.refine_fault_and_wells, grade_mesh_along_strike); about 480 k cells and 43 GB each
+    cases += ['homog_k0_fine', 'heter_k0_fine']
     # same as homog but with the mechanics->flow coupling on
     #cases += ['homog_coupled']
     # vertical fault, hexahedral mesh (gen_fault_msh_vertical_hex)

@@ -1,6 +1,7 @@
 import numpy as np
 from cases.homog import *
-from cases.homog import _set_wells_west_x, _swap_wells, refine_mesh, refine_mesh_along_strike, set_reservoir_perm
+from cases.homog import (_set_wells_west_x, _swap_wells, refine_mesh, refine_mesh_along_strike, set_reservoir_perm,
+                         refine_fault_and_wells, grade_mesh_along_strike)
 from cases.base import recompute_rock_derived, set_single_y_layer, set_zero_rate, _set_mesh_tags
 
 
@@ -162,6 +163,16 @@ def heter_k0_2D_k10_lc100():
 def heter_k0_lc200_y250():
     # heter_k0 on a mesh twice as fine in the cross-section, with 250 m y layers over y 4 to 6 km
     return refine_mesh_along_strike(refine_mesh(heter_k0(), 200.))
+
+
+def heter_k0_fine():
+    # heter_k0 with 10 m cells at the fault and the well column and 50 m y layers around the wells (notes/mesh.md)
+    return grade_mesh_along_strike(refine_fault_and_wells(heter_k0()))
+
+
+def heter_k0_2D_fine():
+    # heter_k0_2D with 10 m cells at the fault and the well columns: the cross-section of heter_k0_fine
+    return refine_fault_and_wells(heter_k0_2D())
 
 
 def heter_k0_2D_rock_file():
