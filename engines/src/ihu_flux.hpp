@@ -43,12 +43,14 @@ OPENDARTS_HOST_DEVICE inline void gravity_face_weights(value_t s_i, value_t s_j,
 // GRAV_DENS selects the face density of the gravity term (gravity_face_weights; the saturation weights are Eq. (14)).
 // gamma is one value for both phases, where Eq. (30) gives one per phase, and the reference potential of Eq. (26) has
 // no capillary part.
+// With enable_permporo the permeability multiplier of a phase, the harmonic face average of MULT_OP + p as in the PPU
+// flux, scales the mobilities of that phase in both cells, and so every part of its flux.
 // Bosma et al. (2022), doi:10.1016/j.cma.2021.114288, Eqs. (14), (25)-(27) and (32)-(38).
 template <class Engine, uint8_t GRAV_DENS>
 OPENDARTS_HOST_DEVICE void ihu_face_flux(const value_t* oi, const value_t* oj, const value_t* odi, const value_t* odj,
                                          value_t pi, value_t pj, value_t transmissibility, value_t gravity,
                                          value_t spe_i, value_t spe_j, value_t gamma, value_t reference_density,
-                                         value_t (&flux)[2][Engine::NE],
+                                         bool enable_permporo, value_t (&flux)[2][Engine::NE],
                                          value_t (&der_i)[Engine::NE][Engine::N_VARS],
                                          value_t (&der_j)[Engine::NE][Engine::N_VARS],
                                          value_t (&phase_volume_flux)[2])
@@ -94,6 +96,26 @@ OPENDARTS_HOST_DEVICE void ihu_face_flux(const value_t* oi, const value_t* oj, c
             }
             dcapillary[p][v] = -odi[(Engine::PC_OP + p) * NV + v];
             dcapillary[p][NV + v] = odj[(Engine::PC_OP + p) * NV + v];
+        }
+        if (enable_permporo)
+        {
+            const value_t mult_i = oi[Engine::MULT_OP + p], mult_j = oj[Engine::MULT_OP + p];
+            const value_t mult_sum = mult_i + mult_j;
+            // a phase blocked on both sides carries no flux; 0/0 would give NaN
+            const value_t mult = mult_sum == 0 ? 0 : 2 * mult_i * mult_j / mult_sum;
+            const value_t dmult_i = mult_sum == 0 ? 0 : 2 * mult_j * mult_j / (mult_sum * mult_sum);
+            const value_t dmult_j = mult_sum == 0 ? 0 : 2 * mult_i * mult_i / (mult_sum * mult_sum);
+            for (int s = 0; s < 2; ++s)
+            {
+                for (int v = 0; v < NV; ++v)
+                {
+                    dmobility[p][s][v] = mult * dmobility[p][s][v]
+                        + mobility[p][s] * dmult_i * odi[(Engine::MULT_OP + p) * NV + v];
+                    dmobility[p][s][NV + v] = mult * dmobility[p][s][NV + v]
+                        + mobility[p][s] * dmult_j * odj[(Engine::MULT_OP + p) * NV + v];
+                }
+                mobility[p][s] *= mult;
+            }
         }
         const value_t potential = pi - pj - gravity_potential[p] + capillary_potential[p];
         value_t beta = potential >= 0 ? 1 : 0;

@@ -423,7 +423,7 @@ template <class Engine, uint8_t GRAV_DENS>
 __global__ void
 ihu_face_kernel(const index_t n_faces, const index_t *faces, const value_t *X, const value_t *op_vals_arr,
                 const value_t *op_ders_arr, const value_t *tran, const value_t *grav_coef, const value_t *cell_spe,
-                value_t gamma, value_t rho_ref, value_t *face_values)
+                value_t gamma, value_t rho_ref, const bool enable_permporo, value_t *face_values)
 {
   constexpr int NE = Engine::NE, NV = Engine::N_VARS, N_OPS = Engine::N_OPS;
   const index_t f = blockIdx.x * blockDim.x + threadIdx.x;
@@ -433,8 +433,8 @@ ihu_face_kernel(const index_t n_faces, const index_t *faces, const value_t *X, c
   value_t flux[2][NE], der_a[NE][NV], der_b[NE][NV], volume_flux[2];
   ihu_face_flux<Engine, GRAV_DENS>(&op_vals_arr[a * N_OPS], &op_vals_arr[b * N_OPS], &op_ders_arr[a * N_OPS * NV],
                                    &op_ders_arr[b * N_OPS * NV], X[a * NV + Engine::P_VAR], X[b * NV + Engine::P_VAR],
-                                   tran[c], grav_coef[c], cell_spe[a], cell_spe[b], gamma, rho_ref, flux, der_a, der_b,
-                                   volume_flux);
+                                   tran[c], grav_coef[c], cell_spe[a], cell_spe[b], gamma, rho_ref, enable_permporo,
+                                   flux, der_a, der_b, volume_flux);
   value_t *r = face_values + f * NE * (2 * NV + 1);
   for (int e = 0; e < NE; ++e)
   {
@@ -1106,10 +1106,9 @@ int engine_super_gpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
   const bool use_ihu = flux_scheme == "ihu";
   if (flux_scheme != "ppu" && !use_ihu)
     throw std::invalid_argument("flux_scheme must be 'ppu' or 'ihu'");
-  if (use_ihu && (NP != 2 || mesh->has_dfm_well || opt_history_matching || !mesh->velocity_appr.empty()
-      || params->enable_permporo))
-    throw std::invalid_argument("IHU on the GPU supports two-phase flow without DFM wells, adjoints, velocity "
-                                "reconstruction or permeability multipliers");
+  if (use_ihu && (NP != 2 || mesh->has_dfm_well || opt_history_matching || !mesh->velocity_appr.empty()))
+    throw std::invalid_argument("IHU on the GPU supports two-phase flow without DFM wells, adjoints or velocity "
+                                "reconstruction");
   if (use_ihu && (!std::isfinite(ihu_smoothing) || ihu_smoothing < 0
       || !std::isfinite(ihu_reference_density) || ihu_reference_density <= 0))
     throw std::invalid_argument("IHU requires finite nonnegative smoothing and positive reference density");
@@ -1161,7 +1160,7 @@ int engine_super_gpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                                     : ihu_face_kernel<E, sim_params::GRAV_DENSITY_MEAN>;
       face_kernel KERNEL_1D(ihu_n_faces, 1, 128)(ihu_n_faces, ihu_faces_d, X_d, op_vals_arr_d, op_ders_arr_d,
                                                  mesh_tran_d, mesh_grav_coef_d, mesh_cell_spe_d, ihu_smoothing,
-                                                 ihu_reference_density, ihu_face_values_d);
+                                                 ihu_reference_density, params->enable_permporo, ihu_face_values_d);
     }
 #define SUPER_GPU_ASSEMBLY_KERNEL(GRAV_DENS, IHU)                                                                     \
   assemble_jacobian_array_kernel<NC, NP, NE, N_VARS, P_VAR, T_VAR, N_OPS, ACC_OP, FLUX_OP, DENS_OP, UPSAT_OP, GRAD_OP,  \

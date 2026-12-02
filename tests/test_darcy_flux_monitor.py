@@ -26,14 +26,29 @@ RUN = dict(
 )
 
 
-def make_column(tmp_path, density=None, scheme="ppu"):
-    """140 m gas column (above the seal capacity, so gas enters the seal) under 40 m of seal."""
+class PhaseMultipliers:
+    """``permporo_mult_ev`` with one constant permeability multiplier per phase."""
+
+    def __init__(self, values):
+        self.values = np.array(values, dtype=float)
+
+    def evaluate(self, phi_f):
+        return self.values
+
+
+def make_column(tmp_path, density=None, scheme="ppu", mult=None):
+    """140 m gas column (above the seal capacity, so gas enters the seal) under 40 m
+    of seal; ``mult``: per-phase permeability multipliers (``enable_permporo``)."""
     spec = importlib.util.spec_from_file_location("gravity_column_model", COLUMN)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     model = module.Model(14, 4, dz=10.0)
     if density is not None:
         model.params.gravity_face_density = density
+    if mult is not None:
+        model.params.enable_permporo = True
+        for container in model.physics.property_containers.values():
+            container.permporo_mult_ev = PhaseMultipliers(mult)
     model.init(discr_type="tpfa", platform="cpu", verbose=False)
     model.physics.engine.flux_scheme = scheme
     model.set_output(
@@ -113,14 +128,16 @@ def test_probe_restores_the_state_and_detach_the_solver(column):
     assert len(monitor.iterations()) == rows
 
 
-@pytest.mark.parametrize("density", ["mean", "saturation"])
+@pytest.mark.parametrize(
+    "density, mult", [("mean", None), ("saturation", None), ("mean", [1.0, 0.4])]
+)
 @pytest.mark.parametrize("scheme", ["ppu", "ihu"])
-def test_flux_schemes_and_face_densities(tmp_path, monkeypatch, scheme, density):
+def test_flux_schemes_and_face_densities(tmp_path, monkeypatch, scheme, density, mult):
     from darts.engines import sim_params
 
     monkeypatch.chdir(tmp_path)
     column = make_column(
-        tmp_path, getattr(sim_params, f"grav_density_{density}"), scheme
+        tmp_path, getattr(sim_params, f"grav_density_{density}"), scheme, mult
     )
     engine, mesh = column.physics.engine, column.reservoir.mesh
     engine.enable_flux_output()
@@ -128,6 +145,12 @@ def test_flux_schemes_and_face_densities(tmp_path, monkeypatch, scheme, density)
     # IHU inside the sand and inside the seal, PPU on the sand/seal interface
     assert monitor.fi.size == (monitor.m.size - 1 if scheme == "ihu" else 0)
     column.run(60.0, **RUN)
+    if mult is not None:  # the multipliers reach the engine's operators
+        ops = np.asarray(engine.op_vals_arr).reshape(mesh.n_blocks, -1)
+        lay = monitor.layout
+        np.testing.assert_array_equal(
+            ops[:, lay.MULT : lay.MULT + 2], [mult] * mesh.n_blocks
+        )
     iterations = monitor.iterations()
     assert column.cell_properties()["mass_gas"][column.seal].sum() > 100.0
 

@@ -178,8 +178,6 @@ class DarcyFluxMonitor:
         if self.scheme == "ihu":
             if self.nph != 2:
                 raise NotImplementedError("IHU is two-phase")
-            if self.permporo:
-                raise NotImplementedError("IHU takes no permeability multipliers")
             self.fi = np.flatnonzero(self.res_face & (op_num[self.m] == op_num[self.p]))
             self.ihu_gamma = float(engine.ihu_smoothing)
             self.ihu_rho_ref = float(engine.ihu_reference_density)
@@ -393,7 +391,7 @@ class DarcyFluxMonitor:
         }
         if self.spe is not None:  # potential energy of the phase mass in the energy row
             P["FL"][:, :, -1] += G * self.spe[:, None]
-        ihu = self._ihu(X, P)
+        ihu = self._ihu(X, P, mult[self.fi])
         nf = self.m.size
         faces["F"] = np.empty((nf, nph, ne))
         faces["up"] = np.empty((nf, nph), bool)
@@ -406,16 +404,18 @@ class DarcyFluxMonitor:
         faces.update(ihu=ihu, P=P)
         return faces
 
-    def _ihu(self, X, P):
+    def _ihu(self, X, P, mult):
         """WA-HU TV fluxes of engines/src/ihu_flux.hpp out of ``block_m`` on the IHU
-        faces (``F``: n, 2, n_eqs) from the cell values ``P`` of the operators, the
-        donors and terms that decide its switches, and the intermediate values
+        faces (``F``: n, 2, n_eqs) from the cell values ``P`` of the operators and
+        the face multipliers ``mult`` (n, 2) of the phase mobilities, the donors and
+        terms that decide its switches, and the intermediate values
         :meth:`_ihu_change` linearizes.
         Expressions follow the kernel's order of operations."""
         f = self.fi
         m, p = self.m[f], self.p[f]
         T, g = self.tran[f], self.grav[f]
-        lm, lp = P["LAM"][m], P["LAM"][p]
+        Lm, Lp = P["LAM"][m], P["LAM"][p]
+        lm, lp = mult * Lm, mult * Lp
         w = _face_weights(
             self.saturation_weights, P["S"][m], P["S"][p], P["G"][m], P["G"][p]
         )
@@ -474,6 +474,9 @@ class DarcyFluxMonitor:
             active=(lv > 0) | (gx["ex"] > 0)[:, None] | (cx["ex"] > 0)[:, None],
             pot=pot,
             w=w,
+            mult=mult,
+            Lm=Lm,
+            Lp=Lp,
             lm=lm,
             lp=lp,
             smooth=smooth,
@@ -491,14 +494,16 @@ class DarcyFluxMonitor:
             FLp=FLp,
         )
 
-    def _ihu_change(self, c, dX, dP):
+    def _ihu_change(self, c, dX, dP, dmult):
         """Change of the fluxes of :meth:`_ihu` (intermediates ``c``) that the
-        kernel's derivatives predict for the update ``dX`` and the cell changes
-        ``dP`` of the operators, at fixed donors."""
+        kernel's derivatives predict for the update ``dX``, the cell changes ``dP``
+        of the operators and the change ``dmult`` of the face multipliers, at fixed
+        donors."""
         f = self.fi
         m, p = self.m[f], self.p[f]
         T, g = self.tran[f], self.grav[f]
-        dlm, dlp = dP["LAM"][m], dP["LAM"][p]
+        dlm = c["mult"] * dP["LAM"][m] + dmult * c["Lm"]
+        dlp = c["mult"] * dP["LAM"][p] + dmult * c["Lp"]
         dgp = g[:, None] * _face_density_change(
             c["w"], dP["G"][m], dP["G"][p], dP["S"][m], dP["S"][p]
         )
@@ -572,11 +577,11 @@ class DarcyFluxMonitor:
         dflu = np.where(up[..., None], dFL[m], dFL[p])
         mult = prev["mult"][pf]
         dFp = -(mult * dq)[..., None] * pp["flu"] - (mult * pp["q"])[..., None] * dflu
+        dmult = np.zeros((self.m.size, self.nph))
         if self.permporo:
             r, dM, M = self.res_face, contract("dM"), prev["M"]
             Mm, Mp = M[self.m[r]], M[self.p[r]]
             s = Mm + Mp
-            dmult = np.zeros((self.m.size, self.nph))
             dmult[r] = np.where(
                 s == 0,
                 0.0,
@@ -597,7 +602,7 @@ class DarcyFluxMonitor:
         if self.spe is not None:
             dP["FL"] = dFL.copy()
             dP["FL"][:, :, -1] += dG * self.spe[:, None]
-        dF[fi] = self._ihu_change(prev["ihu"], dX, dP)
+        dF[fi] = self._ihu_change(prev["ihu"], dX, dP, dmult[fi])
         return dF
 
     def _normalizer(self, norm, pv_acc):

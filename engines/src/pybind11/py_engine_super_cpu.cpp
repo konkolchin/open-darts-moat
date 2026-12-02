@@ -43,15 +43,15 @@ void pybind_engine_super_cpu(py::module &m)
                                py::array_t<value_t, py::array::c_style | py::array::forcecast> di,
                                py::array_t<value_t, py::array::c_style | py::array::forcecast> dj,
                                value_t pi, value_t pj, value_t tran, value_t gravity,
-                               value_t gamma, value_t reference_density) {
+                               value_t gamma, value_t reference_density, bool enable_permporo) {
       using E = engine_super_cpu<3, 2, false>;
       if (oi.size() != E::N_OPS || oj.size() != E::N_OPS
           || di.size() != E::N_OPS * E::N_VARS || dj.size() != E::N_OPS * E::N_VARS)
           throw std::invalid_argument("Expected three-component, two-phase super-engine operators and derivatives");
       value_t flux[2][3], deri[3][3], derj[3][3], phase_flux[2];
       ihu_face_flux<E, sim_params::GRAV_DENSITY_MEAN>(oi.data(), oj.data(), di.data(), dj.data(), pi, pj, tran,
-                                                       gravity, 0.0, 0.0, gamma, reference_density, flux, deri, derj,
-                                                       phase_flux);
+                                                       gravity, 0.0, 0.0, gamma, reference_density, enable_permporo,
+                                                       flux, deri, derj, phase_flux);
       py::array_t<value_t> f({2, 3}), a({3, 3}), b({3, 3});
       py::array_t<value_t> q(std::vector<py::ssize_t>{2}, std::vector<py::ssize_t>{sizeof(value_t)});
       std::memcpy(f.mutable_data(), flux, sizeof(flux));

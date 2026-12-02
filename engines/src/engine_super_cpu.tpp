@@ -101,8 +101,8 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
     const bool use_ihu = flux_scheme == "ihu";
     if (flux_scheme != "ppu" && !use_ihu)
         throw std::invalid_argument("flux_scheme must be 'ppu' or 'ihu'");
-    if (use_ihu && (NP != 2 || mesh->has_dfm_well || opt_history_matching || params->enable_permporo))
-        throw std::invalid_argument("IHU supports two-phase flow without DFM wells, adjoints or permeability multipliers");
+    if (use_ihu && (NP != 2 || mesh->has_dfm_well || opt_history_matching))
+        throw std::invalid_argument("IHU supports two-phase flow without DFM wells or adjoints");
     if (use_ihu && (!std::isfinite(ihu_smoothing) || ihu_smoothing < 0
         || !std::isfinite(ihu_reference_density) || ihu_reference_density <= 0))
         throw std::invalid_argument("IHU requires finite nonnegative smoothing and positive reference density");
@@ -240,8 +240,8 @@ int engine_super_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
             ihu_face_flux<engine_super_cpu<NC, NP, THERMAL>, GRAV_DENS>(
                 &op_vals_arr[a * N_OPS], &op_vals_arr[b * N_OPS], &op_ders_arr[a * N_OPS * N_VARS],
                 &op_ders_arr[b * N_OPS * N_VARS], X[a * N_VARS + P_VAR], X[b * N_VARS + P_VAR], tran[c], grav_coef[c],
-                cell_spe[a], cell_spe[b], ihu_smoothing, ihu_reference_density, r.flux, r.der_i, r.der_j,
-                r.volume_flux);
+                cell_spe[a], cell_spe[b], ihu_smoothing, ihu_reference_density, params->enable_permporo, r.flux,
+                r.der_i, r.der_j, r.volume_flux);
         }
     }
 
