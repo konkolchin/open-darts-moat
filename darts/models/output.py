@@ -1432,11 +1432,12 @@ class Output:
         else:
             timesteps, property_array = output_data[0], output_data[1]
 
+        # Some reservoir types, such as StructReservoirWithLGR, do not expose
+        # a standard discretizer object. Treat them as conforming unless they
+        # explicitly report fracture cells through frac_cells_tot.
+        reservoir_discretizer = getattr(self.reservoir, "discretizer", None)
         non_conform = (
-            1
-            if hasattr(self.reservoir.discretizer, "frac_cells_tot")
-            and self.reservoir.discretizer.frac_cells_tot > 0
-            else 0
+            1 if getattr(reservoir_discretizer, "frac_cells_tot", 0) > 0 else 0
         )
 
         if non_conform:
@@ -1468,14 +1469,7 @@ class Output:
         else:
             frac_property_array = {}
 
-        # units to prop names
-        self.set_units()
-        prop_names = {}
-        for _i, name in enumerate(property_array.keys()):
-            if name in self.properties + self.physics.vars:
-                prop_names[name] = name + self.variable_units[name]
-            else:
-                prop_names[name] = name
+        prop_names = self._vtk_property_names(property_array.keys())
 
         for t, time in enumerate(timesteps):
             data = np.array([property_array[name][t] for name in property_array])
@@ -1494,6 +1488,14 @@ class Output:
 
         self.timer.node["vtk_output"].stop()
         self.timer.stop()
+
+    def _vtk_property_names(self, property_names) -> dict:
+        self.set_units()
+        known_names = self.properties + self.physics.vars
+        return {
+            name: name + self.variable_units[name] if name in known_names else name
+            for name in property_names
+        }
 
     def output_to_xarray(
         self,
@@ -1882,6 +1884,8 @@ class Output:
         ith_step: int,
         output_properties: list = None,
         output_directory: str = None,
+        *,
+        match_reservoir_vtk: bool = False,
     ):
         """
         Evaluate and store well primary and secondary variables of the ith step in vtp files
@@ -1892,6 +1896,7 @@ class Output:
         :type output_properties: list
         :param output_directory: Directory of where to save vtp files
         :type output_directory: str
+        :param match_reservoir_vtk: Align the trajectory horizontally to the perforations and use reservoir VTK property labels.
         """
         if not self.has_dfm_well:
             return
@@ -1908,23 +1913,42 @@ class Output:
         time, output_data = self.well_output_properties(
             output_properties=output_properties, ith_step=ith_step
         )
+        prop_names = (
+            self._vtk_property_names(output_data) if match_reservoir_vtk else {}
+        )
 
         if not hasattr(self, "_vtp_time_series"):
             self._vtp_time_series = {}
         output_key = os.path.abspath(output_directory)
         output_time_series = self._vtp_time_series.setdefault(output_key, {})
 
-        # Store well primary and seconday props in vtp files
-        for w_name in self.wells.keys():
+        for well in self.reservoir.wells:
+            w_name = well.name
+            if w_name not in self.wells:
+                continue
+
             geometry = self.wells[w_name].geometry
             nodes_coords = np.array(geometry.xyz_nodes, dtype=float, copy=True)
-            # Convert DARTS depth (positive downward) to ParaView Z (positive upward).
+            if match_reservoir_vtk and well.perforations:
+                self._align_well_vtp_xy(well, nodes_coords)
             nodes_coords[:, 2] *= -1
+
+            well_output_data = self._slice_well_output_properties(
+                well_name=w_name,
+                output_properties=output_data,
+                first_block_idx=well.well_head_idx - self.reservoir.mesh.n_res_blocks,
+                num_segments=geometry.num_segments,
+            )
+            if match_reservoir_vtk:
+                well_output_data = {
+                    prop_names[name]: values
+                    for name, values in well_output_data.items()
+                }
 
             self.write_well_output_properties_to_vtp(
                 well_name=w_name,
                 nodes_xyz=nodes_coords,
-                output_properties=output_data,
+                output_properties=well_output_data,
                 ith_step=ith_step,
                 output_directory=output_directory,
             )
@@ -1939,6 +1963,53 @@ class Output:
 
         self.timer.node["vtp_output"].stop()
         self.timer.stop()
+
+    @staticmethod
+    def _slice_well_output_properties(
+        well_name: str,
+        output_properties: dict,
+        first_block_idx: int,
+        num_segments: int,
+    ) -> dict:
+        well_output_properties = {}
+        last_block_idx = first_block_idx + num_segments
+        for name, vals in output_properties.items():
+            arr = np.asarray(vals).reshape(-1)
+            if first_block_idx < 0 or last_block_idx > arr.shape[0]:
+                raise ValueError(
+                    f"Cannot write '{name}' for well '{well_name}': "
+                    f"well block slice [{first_block_idx}, {last_block_idx}) "
+                    f"is outside the output length {arr.shape[0]}."
+                )
+            well_output_properties[name] = arr[first_block_idx:last_block_idx]
+
+        return well_output_properties
+
+    def _align_well_vtp_xy(self, well, nodes_coords: np.ndarray) -> None:
+        cell_indices = np.asarray([perf[1] for perf in well.perforations], dtype=int)
+        # Perforation segment indices start after the wellhead segment.
+        segment_indices = np.asarray(
+            [perf[0] + 1 for perf in well.perforations], dtype=int
+        )
+        if (
+            np.any(cell_indices < 0)
+            or np.any(cell_indices >= self.reservoir.mesh.n_res_blocks)
+            or np.any(segment_indices < 0)
+            or np.any(segment_indices >= len(nodes_coords) - 1)
+        ):
+            raise ValueError(f"Invalid perforation indices for well {well.name!r}.")
+
+        cell_centers = self._get_output_cell_centers()
+        if len(cell_centers) != self.reservoir.mesh.n_res_blocks:
+            cell_indices = np.asarray(self.reservoir.discretizer.local_to_global)[
+                cell_indices
+            ]
+        segment_xy = 0.5 * (
+            nodes_coords[segment_indices, :2] + nodes_coords[segment_indices + 1, :2]
+        )
+        nodes_coords[:, :2] += np.mean(
+            cell_centers[cell_indices, :2] - segment_xy, axis=0
+        )
 
     def _write_wells_pvd(self, output_directory: str, output_time_series: dict):
         """

@@ -1,4 +1,6 @@
 # #.#.# [Future]
+- Reservoirs:
+  - Structured reservoirs support static local grid refinement and adaptive mesh refinement, with examples for EPM and DFM wells. ([!276](https://gitlab.com/open-darts/open-darts/-/merge_requests/276))
 - DFM wells ([!350](https://gitlab.com/open-darts/open-darts/-/merge_requests/350)):
   - Add a closed-loop U-shaped geothermal water example to the test suite in models/dfm_well/1ph_1comp_u_shaped_well.
   - Support U-shaped and other non-monotonic-depth trajectories: `PETREL_PipeGeometry` derives depths and connection inclinations from the survey. Hydrostatic initialization handles both legs consistently, with temperature referenced to the selected pipe-head segment.
