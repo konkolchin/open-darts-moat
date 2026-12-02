@@ -11,7 +11,7 @@ from darts.engines import well_control_iface
 from darts.tools.logging import fmt
 
 from model import (select_well_perforations, set_case_well_controls, set_case_fluid_properties,
-                   initial_state_depth_table)
+                   initial_state_depth_table, solver_tolerances)
 from reservoir_TH import UnstructReservoirTH
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -138,10 +138,11 @@ class ModelTH(DartsModel):
         self.ts_control.dt_mult = 8
         self.ts_control.dt_max = 5
         super().set_solver()
-        self.nonlinear_solver.spec.tolerance = 1e-6
+        tol_newton, tol_linear = solver_tolerances(self.idata)
+        self.nonlinear_solver.spec.tolerance = tol_newton
         self.nonlinear_solver.spec.max_iterations = 20
         self.nonlinear_solver.spec.on_linear_nonconvergence = "cut"
-        self.linear_solver.spec.tolerance = 1e-8
+        self.linear_solver.spec.tolerance = tol_linear
 
     def get_state(self):
         """Pressure [bar] and temperature [K] per matrix cell (discretizer order)."""

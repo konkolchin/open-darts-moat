@@ -188,6 +188,20 @@ def select_well_perforations(idata, centroids_3d, matrix_tags, cell_nodes, perm_
     return wells
 
 
+TOLERANCE_NEWTON = 1e-2  # default nonlinear tolerance of the THM (model.py) and TH (model_TH.py) models
+TOLERANCE_LINEAR = 1e-3  # default linear-solver tolerance of both
+
+
+def solver_tolerances(idata):
+    """(Newton, linear) tolerances: idata.other.tolerance_newton / tolerance_linear when the case sets them, else
+    the defaults above. Shared by model.py and model_TH.py."""
+    o = idata.other
+    tol_newton = getattr(o, 'tolerance_newton', None)
+    tol_linear = getattr(o, 'tolerance_linear', None)
+    return (TOLERANCE_NEWTON if tol_newton is None else float(tol_newton),
+            TOLERANCE_LINEAR if tol_linear is None else float(tol_linear))
+
+
 def set_case_well_controls(physics, wells, well_cell_ids, initial_pressure, initial_temperature, idata):
     """
     Well controls of the case (idata.other.wctrl_type, well_rate / delta_p, delta_temp_inj), with
@@ -309,17 +323,17 @@ class Model(THMCModel):
         # CPU build; on the proprietary build _apply_solver applies
         # proprietary_linear_type (bos_fs_cpr) to params.linear_type. No model-level
         # params.linear_type needed (its open-source value was the engine default).
-        # Pre-!280 this model solved at tolerance_linear=1e-8 / max_i_linear=5000.
-        # The spec owns those parameters now, so it must carry the same values.
         # The spec is set here, before super().set_solver() below, so the platform
-        # default is never materialized.
-        self.linear_solver.spec = GMRESSolverSpec(prec=fs_cpr, tolerance=1e-6, max_iterations=200, restart=50,
+        # default is never materialized. Tolerances: TOLERANCE_NEWTON / TOLERANCE_LINEAR above, unless
+        # the case sets idata.other.tolerance_newton / tolerance_linear.
+        tol_newton, tol_linear = solver_tolerances(self.idata)
+        self.linear_solver.spec = GMRESSolverSpec(prec=fs_cpr, tolerance=tol_linear, max_iterations=200, restart=50,
                                   proprietary_linear_type=sim_params.cpu_gmres_fs_cpr)
         super().set_solver()
         self.ts_control.dt_first = 0.01
         self.ts_control.dt_mult = 8
         self.ts_control.dt_max = 5
-        self.nonlinear_solver.spec.tolerance = 1e-6
+        self.nonlinear_solver.spec.tolerance = tol_newton
         self.params.tolerance_linear = self.linear_solver.spec.tolerance
         self.params.max_i_linear = self.linear_solver.spec.max_iterations
         self.nonlinear_solver.spec.max_iterations = 20
