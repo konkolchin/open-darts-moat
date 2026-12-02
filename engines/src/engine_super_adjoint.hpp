@@ -163,38 +163,21 @@ int super_engine_adjoint_assembly_host_loops(Engine &e, value_t dt, std::vector<
       if (i == j)
         continue;
 
-      value_t trans_mult = 1;
-      value_t trans_mult_der_i[N_VARS];
-      value_t trans_mult_der_j[N_VARS];
-      if (params->enable_permporo && i < mesh->n_res_blocks && j < mesh->n_res_blocks)
-      {
-        // Calculate transmissibility multiplier:
-        mult_i = op_vals_arr[i * N_OPS + MULT_OP];
-        mult_j = op_vals_arr[j * N_OPS + MULT_OP];
-
-        // Take average interface porosity:
-        trans_mult = 2 * mult_i * mult_j / (mult_i + mult_j);
-        for (uint8_t v = 0; v < N_VARS; v++)
-        {
-          trans_mult_der_i[v] = mult_j * trans_mult / (mult_i + mult_j) * op_ders_arr[(i * N_OPS + MULT_OP) * N_VARS + v];
-          trans_mult_der_j[v] = mult_i * trans_mult / (mult_i + mult_j) * op_ders_arr[(j * N_OPS + MULT_OP) * N_VARS + v];
-        }
-      }
-      else
-      {
-        for (uint8_t v = 0; v < N_VARS; v++)
-        {
-          trans_mult_der_i[v] = 0;
-          trans_mult_der_j[v] = 0;
-        }
-      }
-
       p_diff = X[j * N_VARS + P_VAR] - X[i * N_VARS + P_VAR];
 
 
       // [2] fill offdiagonal part + contribute to diagonal, only fluid part is considered in energy equation
       for (uint8_t p = 0; p < NP; p++)
       { // loop over number of phases for convective operator
+
+        // per-phase transmissibility multiplier: harmonic interface average of MULT_OP + p
+        value_t trans_mult = 1;
+        if (params->enable_permporo && i < mesh->n_res_blocks && j < mesh->n_res_blocks)
+        {
+          mult_i = op_vals_arr[i * N_OPS + MULT_OP + p];
+          mult_j = op_vals_arr[j * N_OPS + MULT_OP + p];
+          trans_mult = (mult_i + mult_j == 0) ? 0 : 2 * mult_i * mult_j / (mult_i + mult_j);
+        }
 
         // calculate gravity term for phase p
         value_t avg_density = (op_vals_arr[i * N_OPS + GRAV_OP + p] + op_vals_arr[j * N_OPS + GRAV_OP + p]) / 2;

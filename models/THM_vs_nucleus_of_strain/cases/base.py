@@ -367,13 +367,22 @@ def _set_fluid_data(idata):
 
 
 def _set_initial_conditions(idata):
-    # non-zero initial temperature does not converge properly (check t_ref implementation)
+    # Absolute initial temperature [K], T(z) = temperature_at_ref_depth + temperature_gradient * (z - reference_depth_for_temperature).
+    # It is also the stress-free reference of the mechanics and the temperature the boundaries are held at.
+    # Default: rising with depth, 15 degrees C at the surface and 30 K/km. A case changes the three fields below.
     idata.initial.reference_depth_for_temperature = 0.0  # [m]
-    idata.initial.temperature_gradient = 0.0             # [K/m]
-    idata.initial.temperature_at_ref_depth = 0.0         # [K]
+    idata.initial.temperature_gradient = 0.03            # [K/m]
+    idata.initial.temperature_at_ref_depth = 15 + 273.15  # [K] 15 degrees C
     # pressure_gradient used only for reservoir.p_init; actual initial pressure is from equilibrium
     idata.initial.pressure_gradient = 0.1   # [bar/m]
     idata.initial.pressure_at_ref_depth = 1.0  # [bar] at z = 0
+
+
+def initial_temperature(idata, depths):
+    """Initial temperature [K] at the given depths [m]: uniform, or linear along a geothermal gradient."""
+    init = idata.initial
+    return init.temperature_at_ref_depth + init.temperature_gradient * (
+        np.asarray(depths, dtype=float) - init.reference_depth_for_temperature)
 
 
 def _set_wells(idata):
@@ -455,7 +464,8 @@ def _set_obl(idata):
     idata.obl.epsilon_z = 1e-10   # composition-axis offset passed to the physics
 
     p_min, p_max = 0.0, 1000.0    # [bar]
-    t_min, t_max = -50.0, 50.0    # [K]
+    # [K] 10..200 degrees C covers the initial temperatures down to 6 km and the injection temperature
+    t_min, t_max = 10 + 273.15, 200 + 273.15
     z_min, z_max = idata.obl.zero, 1 - idata.obl.zero
 
     # OBL grid: origin + step per axis, step = (axis_max - axis_min) / (n_points - 1)

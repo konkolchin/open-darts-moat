@@ -631,7 +631,7 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
   index_t j, upwd_jac_idx[NP], nebr_jac_idx, upwd_idx[NP], diag_idx, conn_id = conn_start, st_id = 0, conn_st_id = 0,
 	  csr_idx_start, csr_idx_end;
   index_t l_ind, r_ind, l_ind1, r_ind1, l_ind2, r_ind2, r_ind3, r_ind4, r_ind5, r_ind6, r_ind7;
-  value_t *cur_bc, *cur_bc_prev, *ref_bc, biot_mult, biot_cur, comp_mult, phi, phi_n, *buf, *buf_prev, *n;
+  value_t *cur_bc, *cur_bc_prev, *ref_bc, *ref_buf, biot_mult, biot_cur, comp_mult, phi, phi_n, *buf, *buf_prev, *n;
   uint8_t d, v, c, p, density_cond;
   value_t gamma_p_diff, p_diff, phase_p_diff[NP], t_diff, gamma_t_diff, phi_i, phi_j, phi_avg, phi_0_avg;
   value_t CFL_in[NC], CFL_out[NC], darcy_component_fluxes[NE];
@@ -721,6 +721,7 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 				  r_ind = N_VARS * stencil[conn_st_id];
 				  buf = &X[r_ind];
 				  buf_prev = &Xn[r_ind];
+				  ref_buf = &Xref[r_ind];
 				  var_map = const_cast<uint8_t*>(T2U);
 			  }
 			  else									// boundary condition
@@ -728,6 +729,7 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 				  r_ind = N_BC_VARS * (stencil[conn_st_id] - n_blocks);
 				  buf = &bc[r_ind];
 				  buf_prev = &bc_prev[r_ind];
+				  ref_buf = &bc_ref[r_ind];
 				  var_map = const_cast<uint8_t*>(BC2U);
 			  }
 
@@ -735,8 +737,14 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 			  r_ind = conn_st_id * N_BIOT_STRAIN;
 			  for (d = 0; d < NT; d++)
 			  {
-				// flux of displacements (u * n)
-				biot_mult += biot_vol_strain_tran[r_ind + d] * buf[var_map[d]];
+				// flux of displacements (u * n); the temperature column takes T - T_ref, as in the Hooke flux
+				value_t x_d = buf[var_map[d]];
+				if constexpr (THERMAL)
+				{
+				  if (d == NT - 1)
+					x_d -= ref_buf[var_map[d]];
+				}
+				biot_mult += biot_vol_strain_tran[r_ind + d] * x_d;
 				// time derivative of the last flux = flux of matrix mass due to structure movement
 				structural_movement_fluxes[conn_id] += biot_vol_strain_tran[r_ind + d] * (buf[var_map[d]] - buf_prev[var_map[d]]) / dt;
 			  }
@@ -842,8 +850,14 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 					r_ind1 = conn_st_id * N_HOOKE + d * NT;
 					for (v = 0; v < NT; v++)
 					{
-					  // Hooke's forces
-					  hooke_forces[l_ind + d] += hooke_tran[r_ind1 + v] * X[r_ind + T2U[v]];
+					  // Hooke's forces; the temperature column takes T - T_ref
+					  value_t x_v = X[r_ind + T2U[v]];
+					  if constexpr (THERMAL)
+					  {
+						if (v == NT - 1)
+						  x_v -= Xref[r_ind + T_VAR];
+					  }
+					  hooke_forces[l_ind + d] += hooke_tran[r_ind1 + v] * x_v;
 					  Jac[l_ind1 + T2U[v]] += hooke_tran[r_ind1 + v];
 					}
 
@@ -851,10 +865,10 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 					biot_forces[l_ind + d] += biot_tran[conn_st_id * N_BIOT + d] * X[r_ind + P_VAR];
 					Jac[l_ind1 + P_VAR] += biot_tran[conn_st_id * N_BIOT + d];
 
-					// Thermal forces
+					// Thermal forces: mesh.ref_temperature is the stress-free state, only T - T_ref loads the skeleton
 					if constexpr (THERMAL)
 					{
-					  thermal_forces[l_ind + d] += thermal_traction_tran[conn_st_id * N_BIOT + d] * X[r_ind + T_VAR];
+					  thermal_forces[l_ind + d] += thermal_traction_tran[conn_st_id * N_BIOT + d] * (X[r_ind + T_VAR] - Xref[r_ind + T_VAR]);
 					  Jac[l_ind1 + T_VAR] += thermal_traction_tran[conn_st_id * N_BIOT + d];
 					}
 				  }
@@ -878,8 +892,17 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 					  l_ind1 = st_id * N_VARS_SQ + (c + P_VAR) * N_VARS;
 					  for (v = 0; v < NT; v++)
 					  {
+						  value_t x_v = X[r_ind + T2U[v]], xn_v = Xn[r_ind + T2U[v]];
+						  if constexpr (THERMAL)
+						  {
+							if (v == NT - 1)
+							{
+							  x_v -= Xref[r_ind + T_VAR];
+							  xn_v -= Xn_ref[r_ind + T_VAR];
+							}
+						  }
 						  RHS[l_ind] += biot_vol_strain_tran[r_ind1 + v] *
-							  (op_vals_arr[i * N_OPS + ACC_OP + c] * X[r_ind + T2U[v]] - op_vals_arr_n[i * N_OPS + ACC_OP + c] * Xn[r_ind + T2U[v]]);
+							  (op_vals_arr[i * N_OPS + ACC_OP + c] * x_v - op_vals_arr_n[i * N_OPS + ACC_OP + c] * xn_v);
 						  Jac[l_ind1 + T2U[v]] += op_vals_arr[i * N_OPS + ACC_OP + c] * biot_vol_strain_tran[r_ind1 + v];
 					  }
 				  }
@@ -902,8 +925,14 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 					  l_ind1 = st_id * N_VARS_SQ + T_VAR * N_VARS;
 					  for (v = 0; v < NT; v++)
 					  {
+						  value_t x_v = X[r_ind + T2U[v]], xn_v = Xn[r_ind + T2U[v]];
+						  if (v == NT - 1)
+						  {
+							x_v -= Xref[r_ind + T_VAR];
+							xn_v -= Xn_ref[r_ind + T_VAR];
+						  }
 						  RHS[l_ind] -= hcap[i] * biot_vol_strain_tran[r_ind1 + v] *
-							  (op_vals_arr[i * N_OPS + TEMP_OP] * X[r_ind + T2U[v]] - op_vals_arr_n[i * N_OPS + TEMP_OP] * Xn[r_ind + T2U[v]]);
+							  (op_vals_arr[i * N_OPS + TEMP_OP] * x_v - op_vals_arr_n[i * N_OPS + TEMP_OP] * xn_v);
 						  Jac[l_ind1 + T2U[v]] -= hcap[i] * biot_vol_strain_tran[r_ind1 + v] * op_vals_arr[i * N_OPS + TEMP_OP];
 					  }
 
@@ -948,8 +977,17 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 					  l_ind = i * N_VARS + P_VAR + c;
 					  for (v = 0; v < NT; v++)
 					  {
+						  value_t x_v = cur_bc[BC2U[v]], xn_v = cur_bc_prev[BC2U[v]];
+						  if constexpr (THERMAL)
+						  {
+							if (v == NT - 1)
+							{
+							  x_v -= ref_bc[BC2U[v]];
+							  xn_v -= ref_bc[BC2U[v]];
+							}
+						  }
 						  RHS[l_ind] += biot_vol_strain_tran[r_ind + v] *
-							  (op_vals_arr[i * N_OPS + ACC_OP + c] * cur_bc[BC2U[v]] - op_vals_arr_n[i * N_OPS + ACC_OP + c] * cur_bc_prev[BC2U[v]]);
+							  (op_vals_arr[i * N_OPS + ACC_OP + c] * x_v - op_vals_arr_n[i * N_OPS + ACC_OP + c] * xn_v);
 					  }
 				  }
 				  // biot term in porosity in gravitational forces
@@ -967,8 +1005,14 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 					  l_ind = i * N_VARS + T_VAR;
 					  for (v = 0; v < NT; v++)
 					  {
+						  value_t x_v = cur_bc[BC2U[v]], xn_v = cur_bc_prev[BC2U[v]];
+						  if (v == NT - 1)
+						  {
+							x_v -= ref_bc[BC2U[v]];
+							xn_v -= ref_bc[BC2U[v]];
+						  }
 						  RHS[l_ind] -= hcap[i] * biot_vol_strain_tran[r_ind + v] *
-							  (op_vals_arr[i * N_OPS + TEMP_OP] * cur_bc[BC2U[v]] - op_vals_arr_n[i * N_OPS + TEMP_OP] * cur_bc_prev[BC2U[v]]);
+							  (op_vals_arr[i * N_OPS + TEMP_OP] * x_v - op_vals_arr_n[i * N_OPS + TEMP_OP] * xn_v);
 					  }
 				  }
 			  }
@@ -1005,6 +1049,16 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 										op_vals_arr[j * N_OPS + SAT_OP + p] * op_vals_arr[j * N_OPS + GRAV_OP + p]) / 2;
 				density_cond = 0;
 			  }
+			  // the same average at the previous time step, for the time difference of the Biot accumulation below
+			  if (op_vals_arr_n[i * N_OPS + SAT_OP + p] < EQUALITY_TOLERANCE && op_vals_arr_n[j * N_OPS + SAT_OP + p] < EQUALITY_TOLERANCE)
+				avg_weigthed_density_n = 0.0;
+			  else if (op_vals_arr_n[i * N_OPS + SAT_OP + p] < EQUALITY_TOLERANCE)
+				avg_weigthed_density_n = op_vals_arr_n[j * N_OPS + SAT_OP + p] * op_vals_arr_n[j * N_OPS + GRAV_OP + p];
+			  else if (op_vals_arr_n[j * N_OPS + SAT_OP + p] < EQUALITY_TOLERANCE)
+				avg_weigthed_density_n = op_vals_arr_n[i * N_OPS + SAT_OP + p] * op_vals_arr_n[i * N_OPS + GRAV_OP + p];
+			  else
+				avg_weigthed_density_n = (op_vals_arr_n[i * N_OPS + SAT_OP + p] * op_vals_arr_n[i * N_OPS + GRAV_OP + p] +
+										  op_vals_arr_n[j * N_OPS + SAT_OP + p] * op_vals_arr_n[j * N_OPS + GRAV_OP + p]) / 2;
 			  // store derivatives of 'avg_density' coming with (gravitational) free term
 			  if (density_cond == 0)
 			  {
@@ -1039,7 +1093,10 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 				  r_ind4 = (j * N_OPS + GRAV_OP + p) * N_STATE;
 				  r_ind5 = (j * N_OPS + SAT_OP + p) * N_STATE;
 
-				  RHS[l_ind2] += avg_weigthed_density * biot_vol_strain_rhs[conn_id] * op_vals_arr[i * N_OPS + ACC_OP + c];
+				  // gravity part of the Biot volumetric strain in the accumulation: a time difference like the
+				  // displacement part; without the old-time term every step would add the same mass
+				  RHS[l_ind2] += biot_vol_strain_rhs[conn_id] * (avg_weigthed_density * op_vals_arr[i * N_OPS + ACC_OP + c] -
+																 avg_weigthed_density_n * op_vals_arr_n[i * N_OPS + ACC_OP + c]);
 				  for (v = 0; v < NE; v++)
 				  {
 					  // 1. mobility derivative

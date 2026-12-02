@@ -96,6 +96,7 @@ namespace opendarts
 
     gpu_bsr_spmv::gpu_bsr_spmv(gpu_bsr_spmv &&other) noexcept
       : matrix_(other.matrix_), handle_(other.handle_), descr_(other.descr_),
+        custom_(std::move(other.custom_)),
         scalar_csr_descr_(other.scalar_csr_descr_),
         scalar_csr_row_ptr_d_(other.scalar_csr_row_ptr_d_),
         scalar_csr_col_ind_d_(other.scalar_csr_col_ind_d_),
@@ -127,6 +128,7 @@ namespace opendarts
         matrix_ = other.matrix_;
         handle_ = other.handle_;
         descr_ = other.descr_;
+        custom_ = std::move(other.custom_);
         scalar_csr_descr_ = other.scalar_csr_descr_;
         scalar_csr_row_ptr_d_ = other.scalar_csr_row_ptr_d_;
         scalar_csr_col_ind_d_ = other.scalar_csr_col_ind_d_;
@@ -216,6 +218,13 @@ namespace opendarts
       // Const access: SpMV only READS the matrix; the non-const accessor
       // would spuriously mark the device side modified.
       const block_csr_matrix &m_src = *matrix_;
+      if (m_src.spmv_kernel() == spmv_kernel_t::custom)
+      {
+        const int rc = custom_.bsrmv(m_src.block_size(), mb, nnzb, m_src.row_ptr_device(), m_src.col_ind_device(),
+          m_src.values_device(), alpha, x_d, beta, y_d, y_d);
+        if (rc != gpu_spmv_custom::unsupported)
+          return rc;
+      }
       const cusparseStatus_t status = cusparseDbsrmv(handle_, CUSPARSE_DIRECTION_ROW,
         CUSPARSE_OPERATION_NON_TRANSPOSE, mb, mb, nnzb, &alpha, descr_,
         m_src.values_device(), m_src.row_ptr_device(), m_src.col_ind_device(),
@@ -241,6 +250,16 @@ namespace opendarts
     int gpu_bsr_spmv::calc_lin_comb_d(double alpha, double beta, const double *u_d,
       const double *v_d, double *r_d) const
     {
+      const block_csr_matrix &m_src = *matrix_;
+      if (m_src.spmv_kernel() == spmv_kernel_t::custom)
+      {
+        // fused: the kernel reads v and writes r in one pass
+        const int rc = custom_.bsrmv(m_src.block_size(), static_cast<int>(m_src.n_block_rows()),
+          static_cast<int>(m_src.n_blocks()), m_src.row_ptr_device(), m_src.col_ind_device(), m_src.values_device(),
+          alpha, u_d, beta, v_d, r_d);
+        if (rc != gpu_spmv_custom::unsupported)
+          return rc;
+      }
       // r = beta * v, then r = alpha * A * u + beta * r  ->  alpha*A*u + beta*v.
       const std::size_t bytes = static_cast<std::size_t>(matrix_->scalar_n_rows()) * sizeof(double);
       if (r_d != v_d)

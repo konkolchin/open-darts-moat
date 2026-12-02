@@ -134,7 +134,9 @@ namespace opendarts
       [[nodiscard]] const index_t *col_ind_device() const;
       [[nodiscard]] const index_t *diag_ind_device() const;
 
-      /** Mirrors structure + values to device (host -> device). */
+      /** Mirrors structure + values to device (host -> device). A structure
+          changed after its first upload goes through copy_struct_to_device(),
+          which also resets the custom SpMV's long-row cache. */
       void sync_to_device() const;
       /** Brings the values back from device (device -> host). */
       void sync_to_host();

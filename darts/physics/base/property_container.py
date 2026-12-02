@@ -5,7 +5,11 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from darts.engines import value_vector
-from darts.physics.properties.basic import ConstFunc, RockCompactionEvaluator
+from darts.physics.properties.basic import (
+    ConstFunc,
+    RockCompactionEvaluator,
+    Tortuosity,
+)
 from darts.physics.properties.flash import Flash
 from darts.physics.properties.hysteresis import (
     HistoryAwareCapPressure,
@@ -154,13 +158,14 @@ class PropertyContainer:
         self.IFT_ev = {}
 
         self.rel_perm_ev = []
-        self.rel_well_perm_ev = []
         self.rock_compr_ev = RockCompactionEvaluator(compres=rock_comp)
         self.rock_density_ev = ConstFunc(2650.0)
         self.capillary_pressure_ev = ConstFunc(np.zeros(self.np_fl))
         self.diffusion_ev = {
             ph: ConstFunc(np.zeros(self.nc_fl)) for ph in phases_name[: self.np_fl]
         }
+        # tortuosity factor of each fluid phase in its diffusion weight: 1 by default
+        self.tortuosity_ev = {ph: Tortuosity() for ph in phases_name[: self.np_fl]}
         self.kinetic_rate_ev = {}
         self.energy_source_ev = {}
         self.permporo_mult_ev = ConstFunc(1.0)
@@ -254,6 +259,7 @@ class PropertyContainer:
         flux_evs = {
             "viscosity": self.viscosity_ev,
             "diffusion": self.diffusion_ev,
+            "tortuosity": self.tortuosity_ev,
             "rel_perm": self.rel_perm_ev,
         }
 
@@ -628,8 +634,9 @@ class PropertyContainer:
         all points when it returns ``None``. An implementation must give for every evaluated point the values
         :meth:`evaluate` gives for that state; when it repeats the arithmetic of :meth:`evaluate` operation by
         operation the operator values are bitwise identical to the scalar ones. The operator sets themselves call
-        ``diffusion_ev[phase].evaluate()`` once per batch and ``permporo_mult_ev.evaluate(phi_f)`` once per distinct
-        ``phi_f``, and use the scalar path for thermal physics and for states that need composition extrapolation.
+        ``diffusion_ev[phase].evaluate()`` once per batch, ``permporo_mult_ev.evaluate(phi_f)`` once per distinct
+        ``phi_f`` and a ``tortuosity_ev[phase]`` other than the default point by point, and use the scalar path
+        for thermal physics and for states that need composition extrapolation.
         A subclass that overrides :meth:`evaluate` must override this method too: the operator sets do not use a
         batch form defined above the class that last overrides :meth:`evaluate`.
 

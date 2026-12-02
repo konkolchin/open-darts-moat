@@ -704,12 +704,24 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
 
 # Properties compared with the reference. Displacements and effective-stress
 # change carry the mechanical response; pressure/temperature carry the flow part
-# it is coupled to. The remaining vtk arrays are either constant model input
-# (perm, E, poisson, poro) or algebraic combinations of the compared ones
-# (tot_stress, eff_stress, strain), so they are left out to keep the reference
-# files small.
-REF_PROPS = ['pressure', 'temperature', 'ux', 'uy', 'uz', 'delta_eff_stress']
+# it is coupled to. Displacements and stress change are measured from the initial
+# equilibrium, so they cannot see that equilibrium itself; tot_stress contains it,
+# which makes it the only compared field sensitive to the stress-free reference
+# (mesh.ref_temperature, mesh.bc_ref). The remaining vtk arrays are either
+# constant model input (perm, E, poisson, poro) or follow from the compared ones
+# (eff_stress, strain), so they are left out to keep the reference files small.
+REF_PROPS = ['pressure', 'temperature', 'ux', 'uy', 'uz', 'delta_eff_stress', 'tot_stress']
 REF_TIMESTEP = 1  # reported timestep to compare (the last one in the test configuration)
+
+
+def ref_abs_tolerance():
+    # FS-CPR's flow-stage smoother depends on the thread count, so a multithreaded run differs from
+    # the single-thread reference by solver-tolerance noise (about 1e-6 in pressure and effective stress).
+    # Single thread: one reference serves all platforms and holds Windows output; Linux differs by rounding
+    # and needs about 2e-7 in delta_eff_stress, whose values near zero get no help from the relative
+    # tolerance. Other builds may need more (a GPU build needed 4e-6), so check a failure of that size
+    # against this before treating it as a regression.
+    return 1e-4 if int(os.environ.get('OMP_NUM_THREADS', 1)) > 1 else 1e-6
 
 
 
@@ -750,10 +762,10 @@ def run_test(args: list = [], platform='cpu'):
         # but a difference from the old one still fails the test
         differs = 0
         if os.path.exists(vtk_ref_fname):
-            differs = compare_vtk_with_ref(vtk_cur_fname, vtk_ref_fname, props=REF_PROPS, abs_tolerance=1e-7)
+            differs = compare_vtk_with_ref(vtk_cur_fname, vtk_ref_fname, props=REF_PROPS, abs_tolerance=ref_abs_tolerance())
         save_vtk_ref(vtk_cur_fname, vtk_ref_fname, props=REF_PROPS)
         return differs, 0.0
-    return compare_vtk_with_ref(vtk_cur_fname, vtk_ref_fname, props=REF_PROPS, abs_tolerance=1e-7), time.time() - t0
+    return compare_vtk_with_ref(vtk_cur_fname, vtk_ref_fname, props=REF_PROPS, abs_tolerance=ref_abs_tolerance()), time.time() - t0
 
 
 # The cases the CI suite runs for this model, copied from run_test_suite2.run_testing

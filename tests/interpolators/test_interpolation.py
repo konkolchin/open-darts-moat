@@ -104,7 +104,7 @@ def get_interpolator_class(algorithm, platform, precision, n_dims, n_ops):
 )
 def test_interpolator_convergence(itor_type, n_dim, is_barycentric, norm):
     zero = 1.0e-9
-    n_ops = 6 * n_dim + 17
+    n_ops = 6 * n_dim + 18  # 42 for n_dim=4: two-phase super-engine family
     axes_min = n_dim * [-1 - zero]
     axes_max = n_dim * [1 + zero]
     evaluator = Nonlinear(n_dim, n_ops)
@@ -209,7 +209,7 @@ def test_interpolator_convergence(itor_type, n_dim, is_barycentric, norm):
 )
 def test_linearity_preservation(itor_type, n_dim, is_barycentric):
     zero = 1.0e-9
-    n_ops = 6 * n_dim + 17
+    n_ops = 6 * n_dim + 18  # 42 for n_dim=4: two-phase super-engine family
     n_axes_points = n_dim * [128]
     axes_min = [1] + (n_dim - 1) * [zero]
     axes_max = [300] + (n_dim - 1) * [1.0 - zero]
@@ -339,7 +339,7 @@ def test_evaluate_batch_consistency(n_dim=4):
     (Linear does not override it), used by the adaptive interpolator to
     materialize missing supporting points in one call.
     """
-    n_ops = 6 * n_dim + 17
+    n_ops = 6 * n_dim + 18
     evaluator = Linear(n_dim, n_ops)
     n_pts = 64
     rng = np.random.default_rng(1)
@@ -374,7 +374,7 @@ def test_parallel_evaluator(start_method, n_pts, n_dim=4):
     in-process path (2), one-point pool chunks (3) and multi-point chunks with a
     shorter last one (301).
     """
-    n_ops = 6 * n_dim + 17
+    n_ops = 6 * n_dim + 18
     factory = functools.partial(Linear, n_dim, n_ops)
     par_eval = ParallelEvaluator(
         evaluator_factory=factory, n_workers=4, start_method=start_method
@@ -415,7 +415,7 @@ class Failing(Linear):
 @pytest.mark.parametrize("n_pts", [3, 301])
 def test_parallel_evaluator_exception(n_pts, n_dim=4):
     """An evaluator exception in a worker reaches the caller, as without the pool."""
-    n_ops = 6 * n_dim + 17
+    n_ops = 6 * n_dim + 18
     factory = functools.partial(Failing, n_dim, n_ops)
     par_eval = ParallelEvaluator(evaluator_factory=factory, n_workers=4)
     states = np.full(n_pts * n_dim, 0.5)
@@ -434,7 +434,7 @@ def test_shared_evaluator_pool(n_dim=4):
     one pool of n_workers processes, several ParallelEvaluator wrappers each
     routing batches through the shared pool with their own key.
     """
-    n_ops = 6 * n_dim + 17
+    n_ops = 6 * n_dim + 18
     factory_lin = functools.partial(Linear, n_dim, n_ops)
     factory_nlin = functools.partial(Nonlinear, n_dim, n_ops)
 

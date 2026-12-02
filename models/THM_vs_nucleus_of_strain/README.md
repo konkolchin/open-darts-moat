@@ -234,18 +234,18 @@ HTML and PDF summary reports (`proxy_vs_thm_2d.html`, `proxy_vs_thm_report.pdf`)
 - Wells are placed by finding the mesh cell whose centroid is closest to the requested (X, Y, Z) perforation coordinate; well index is computed using the Peaceman formula.
 
 **Optional: temperature-dependent fluid properties** (`model.py`)
-The two classes below are defined in `model.py` but are **not active by default**. They can be enabled by overriding the property containers after `set_physics()` is called (see `set_physics_dummy` in `model.py` for an example):
+Thermal cases set both properties in `Model.set_physics()`:
 
 | Class | Replaces | What it adds |
 |-------|----------|--------------|
-| `MaoDuan2009Shifted` | constant viscosity | State-dependent water viscosity via the Mao-Duan 2009 correlation. Wraps `MaoDuan2009` and shifts the model's relative temperature axis (baseline 0) to absolute Kelvin by adding `t_abs0=373.15 K` (100 °C), so the correlation always receives a physical temperature. |
-| `DensityBasicTdep` | `DensityBasic` | Adds a linear thermal-expansion correction: `ρ(p,T) = ρ₀ · (1 + c·(p−p₀) − β·(T−T₀))`, where `β` is the volumetric thermal expansion coefficient. |
+| `MaoDuan2009` (darts) | constant viscosity | State-dependent water viscosity via the Mao-Duan 2009 correlation, of the absolute model temperature [K]. |
+| `DensityBasicTdep` | `DensityBasic` | Adds a linear thermal-expansion correction: `ρ(p,T) = ρ₀ · (1 + c·(p−p₀) − β_f·(T−T₀))`, where `β_f` is the volumetric thermal expansion coefficient of the fluid (`thermal_expn`; not the thermal stress coefficient of the rock). |
 
 ### Reservoir (`reservoir.py`)
 
 - Inherits `UnstructReservoirMech`.
-- Boundary conditions: roller (no normal displacement) on all lateral and bottom faces; free top surface.
-- Thermal BC: aquifer (constant temperature) on all boundaries.
+- Boundary conditions: roller (no normal displacement, free sliding) on the lateral and bottom faces; free top surface. Which z face is the top follows `idata.mesh.z_axis_direction`: `BND_Z-` when z is depth (`'downwards'`, all cases here), `BND_Z+` when z is elevation.
+- Thermal BC: aquifer on all boundaries, each face held at its initial temperature (it varies with depth along a geothermal gradient).
 - Rock properties are assigned either by nearest-neighbour interpolation from a structured grid or per Gmsh physical tag.
 - Discretization cache (off by default): the expensive discretizer steps are stored in `<mesh_root>/<case>/.cache/discretization_*.npz` and reused while the mesh, tags, boundary conditions, rock data, gravity and the discretizer build are unchanged. A changed input gives a new file; a corrupt file falls back to discretizing; only the 2 latest files are kept. Enable with `idata.other.cache_discretization = True` or `run(..., cache_discretization=True)`.
 
@@ -307,14 +307,12 @@ Output goes into `results/.../thm_vs_nucleus_plots_timestep_<N>/` for each proce
 - **Geomechanics decoupled from flow by default** (`main.py`, `decouple_geomech=True`).
   The volumetric-strain transmissibility terms that feed mechanics back into porosity (and therefore pressure) are zeroed out. This is a common approximation for field-scale problems where the mechanical compaction signal is small compared to the fluid driving force.
 
-- **Temperature scale is relative, not absolute** (`cases/base.py`, `MaoDuan2009Shifted`).
-  The OBL range spans −50 to +50 K around a baseline of 0. `MaoDuan2009Shifted` maps that baseline to 373.15 K (100 °C) before calling the correlation. If the actual reservoir temperature differs significantly from 100 °C, `t_abs0` in `MaoDuan2009Shifted.__init__` must be adjusted.
+- **Initial temperature: geothermal gradient by default** (`cases/base.py`).
+  The temperature is absolute [K]: `T(z) = temperature_at_ref_depth + temperature_gradient * (z - reference_depth_for_temperature)`, by default 15 °C at the surface and 30 K/km. A case changes it with `idata.initial.temperature_at_ref_depth`, `temperature_gradient` (0 gives a uniform temperature) and `reference_depth_for_temperature`.
+  It is the stress-free reference of the mechanics (`mesh.ref_temperature`; the engine loads the rock with `T - T_ref` only), so it does not change the initial stress state, and the boundaries are held at it. The OBL temperature axis is fixed at 10..200 °C (`_set_obl` in `cases/base.py`), which covers the initial temperatures down to 6 km and the injection temperature; a case outside it has to change the axis.
 
 - **Single-phase water physics** (`model.py`, `ModelProperties.evaluate`).
   `ModelProperties.evaluate` uses a trivial flash: water is assumed to be always single-phase liquid.
-
-- **Initial temperature is uniform and equal to zero** (`cases/base.py`).
-  `idata.initial.temperature_at_ref_depth = 0` and `idata.initial.temperature_gradient = 0`, so there is no geothermal gradient. The temperature field starts flat and evolves only through injection/production. Enabling a gradient requires setting both parameters and adjusting `t_abs0` in `MaoDuan2009Shifted` so the correlation receives a physically meaningful absolute temperature at every depth.
 
 ### Geomechanical proxy
 

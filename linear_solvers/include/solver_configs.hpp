@@ -290,8 +290,9 @@ namespace opendarts
      *
      *  The sub-preconditioners (HYPRE BoomerAMG for both U and PPSS stages)
      *  are created internally by the factory using these knobs; nested
-     *  preconditioner spec injection is not yet supported. Block sizes 4..8
-     *  are supported (ND = 3 hard-coded; NE = N_BLOCK_SIZE - 3 in 1..5).
+     *  preconditioner spec injection is not yet supported. Block sizes 4..
+     *  OD_LINSOLV_NMAX are supported (ND = 3 hard-coded; NE = N_BLOCK_SIZE - 3
+     *  flow equations).
      *  ``n_fracs > 0`` selects FS_UPG (contact mechanics): the fracture
      *  cells [n_res, n_res + n_fracs) carry gap unknowns in their
      *  displacement rows / columns, which are eliminated from the

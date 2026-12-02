@@ -24,6 +24,7 @@
 
 #include "csr_matrix.hpp"
 #include "linear_solver.hpp"
+#include "linsolv_block_sizes.hpp"
 #include "linsolv_cpr.hpp"
 #include "linsolv_schur_elim.hpp"
 #include "linsolv_fs_cpr.hpp"
@@ -42,9 +43,17 @@ namespace opendarts
   {
     namespace
     {
-      // open-DARTS instantiates the block-templated solvers for N = 1..13.
+      // Block sizes of the per-N solvers built here: 1..OD_LINSOLV_NMAX (the
+      // Schur-elimination and FS-CPR wrappers start higher, see their
+      // dispatchers).
       constexpr int MIN_BLOCK_SIZE = 1;
-      constexpr int MAX_BLOCK_SIZE = 13;
+      constexpr int MAX_BLOCK_SIZE = opendarts::linear_solvers::linsolv_nmax;
+
+      [[noreturn]] void throw_unsupported_block_size(const char *solver, int block_size, int n_min)
+      {
+        throw std::runtime_error(std::string(solver) + ": unsupported block size " + std::to_string(block_size) +
+            " (supported: " + std::to_string(n_min) + ".." + std::to_string(MAX_BLOCK_SIZE) + ").");
+      }
 
       using solver_handle = std::shared_ptr<opendarts::linear_solvers::linear_solver>;
 
@@ -92,26 +101,9 @@ namespace opendarts
       solver_handle build_mgr_for_block_size(int block_size,
           const opendarts::linear_solvers::mgr_solver_config &config)
       {
-        switch (block_size)
-        {
-          case 1:  return build_mgr<1>(config);
-          case 2:  return build_mgr<2>(config);
-          case 3:  return build_mgr<3>(config);
-          case 4:  return build_mgr<4>(config);
-          case 5:  return build_mgr<5>(config);
-          case 6:  return build_mgr<6>(config);
-          case 7:  return build_mgr<7>(config);
-          case 8:  return build_mgr<8>(config);
-          case 9:  return build_mgr<9>(config);
-          case 10: return build_mgr<10>(config);
-          case 11: return build_mgr<11>(config);
-          case 12: return build_mgr<12>(config);
-          case 13: return build_mgr<13>(config);
-          default:
-            throw std::runtime_error("MGR solver: unsupported block size " +
-                std::to_string(block_size) + " (supported: " +
-                std::to_string(MIN_BLOCK_SIZE) + ".." + std::to_string(MAX_BLOCK_SIZE) + ").");
-        }
+        return dispatch_block_size<MIN_BLOCK_SIZE>(block_size,
+            [&]<int N>() -> solver_handle { return build_mgr<N>(config); },
+            [&]() -> solver_handle { throw_unsupported_block_size("MGR solver", block_size, MIN_BLOCK_SIZE); });
       }
 
       // Factory registered under the name "mgr".
@@ -138,26 +130,9 @@ namespace opendarts
 
       solver_handle build_superlu_for_block_size(int block_size)
       {
-        switch (block_size)
-        {
-          case 1:  return build_superlu<1>();
-          case 2:  return build_superlu<2>();
-          case 3:  return build_superlu<3>();
-          case 4:  return build_superlu<4>();
-          case 5:  return build_superlu<5>();
-          case 6:  return build_superlu<6>();
-          case 7:  return build_superlu<7>();
-          case 8:  return build_superlu<8>();
-          case 9:  return build_superlu<9>();
-          case 10: return build_superlu<10>();
-          case 11: return build_superlu<11>();
-          case 12: return build_superlu<12>();
-          case 13: return build_superlu<13>();
-          default:
-            throw std::runtime_error("SuperLU solver: unsupported block size " +
-                std::to_string(block_size) + " (supported: " +
-                std::to_string(MIN_BLOCK_SIZE) + ".." + std::to_string(MAX_BLOCK_SIZE) + ").");
-        }
+        return dispatch_block_size<MIN_BLOCK_SIZE>(block_size,
+            [&]<int N>() -> solver_handle { return build_superlu<N>(); },
+            [&]() -> solver_handle { throw_unsupported_block_size("SuperLU solver", block_size, MIN_BLOCK_SIZE); });
       }
 
       // Factory registered under the name "superlu". SuperLU is a direct solver
@@ -182,26 +157,9 @@ namespace opendarts
       solver_handle build_gmres_for_block_size(int block_size,
           const opendarts::linear_solvers::gmres_solver_config &config)
       {
-        switch (block_size)
-        {
-          case 1:  return build_gmres<1>(config);
-          case 2:  return build_gmres<2>(config);
-          case 3:  return build_gmres<3>(config);
-          case 4:  return build_gmres<4>(config);
-          case 5:  return build_gmres<5>(config);
-          case 6:  return build_gmres<6>(config);
-          case 7:  return build_gmres<7>(config);
-          case 8:  return build_gmres<8>(config);
-          case 9:  return build_gmres<9>(config);
-          case 10: return build_gmres<10>(config);
-          case 11: return build_gmres<11>(config);
-          case 12: return build_gmres<12>(config);
-          case 13: return build_gmres<13>(config);
-          default:
-            throw std::runtime_error("GMRES solver: unsupported block size " +
-                std::to_string(block_size) + " (supported: " +
-                std::to_string(MIN_BLOCK_SIZE) + ".." + std::to_string(MAX_BLOCK_SIZE) + ").");
-        }
+        return dispatch_block_size<MIN_BLOCK_SIZE>(block_size,
+            [&]<int N>() -> solver_handle { return build_gmres<N>(config); },
+            [&]() -> solver_handle { throw_unsupported_block_size("GMRES solver", block_size, MIN_BLOCK_SIZE); });
       }
 
       // Factory registered under the name "gmres".
@@ -228,25 +186,9 @@ namespace opendarts
       solver_handle build_cpr_for_block_size(int block_size,
           const opendarts::linear_solvers::cpr_solver_config &config)
       {
-        switch (block_size)
-        {
-          case 1:  return build_cpr<1>(config);
-          case 2:  return build_cpr<2>(config);
-          case 3:  return build_cpr<3>(config);
-          case 4:  return build_cpr<4>(config);
-          case 5:  return build_cpr<5>(config);
-          case 6:  return build_cpr<6>(config);
-          case 7:  return build_cpr<7>(config);
-          case 8:  return build_cpr<8>(config);
-          case 9:  return build_cpr<9>(config);
-          case 10: return build_cpr<10>(config);
-          case 11: return build_cpr<11>(config);
-          case 12: return build_cpr<12>(config);
-          case 13: return build_cpr<13>(config);
-          default:
-            throw std::runtime_error("CPR solver: unsupported block size " +
-                std::to_string(block_size));
-        }
+        return dispatch_block_size<MIN_BLOCK_SIZE>(block_size,
+            [&]<int N>() -> solver_handle { return build_cpr<N>(config); },
+            [&]() -> solver_handle { throw_unsupported_block_size("CPR solver", block_size, MIN_BLOCK_SIZE); });
       }
 
       // Factory registered under the name "cpr".
@@ -290,42 +232,13 @@ namespace opendarts
             " (supported: 1 <= K <= min(4, N-1)).");
       }
 
+      // Block size 1 has nothing to eliminate.
       solver_handle build_schur_elim_for_block_size(int block_size, int k,
           const opendarts::linear_solvers::schur_elim_solver_config &config)
       {
-        // The case range must stay in lock-step with the explicit (N, K)
-        // instantiations in linsolv_schur_elim.cpp, both driven by OD_SE_NMAX
-        // (= max(OPENDARTS_MAX_DIMS+1, 13), set by linear_solvers CMake).
-#ifndef OD_SE_NMAX
-#define OD_SE_NMAX 13
-#endif
-        switch (block_size)
-        {
-          case 2:  return build_schur_elim_k<2>(k, config);
-          case 3:  return build_schur_elim_k<3>(k, config);
-          case 4:  return build_schur_elim_k<4>(k, config);
-          case 5:  return build_schur_elim_k<5>(k, config);
-          case 6:  return build_schur_elim_k<6>(k, config);
-          case 7:  return build_schur_elim_k<7>(k, config);
-          case 8:  return build_schur_elim_k<8>(k, config);
-          case 9:  return build_schur_elim_k<9>(k, config);
-          case 10: return build_schur_elim_k<10>(k, config);
-          case 11: return build_schur_elim_k<11>(k, config);
-          case 12: return build_schur_elim_k<12>(k, config);
-          case 13: return build_schur_elim_k<13>(k, config);
-#if OD_SE_NMAX >= 14
-          case 14: return build_schur_elim_k<14>(k, config);
-#endif
-#if OD_SE_NMAX >= 15
-          case 15: return build_schur_elim_k<15>(k, config);
-#endif
-#if OD_SE_NMAX >= 16
-          case 16: return build_schur_elim_k<16>(k, config);
-#endif
-          default:
-            throw std::runtime_error("Schur elimination wrapper: unsupported block size " +
-                std::to_string(block_size) + " (supported: 2.." + std::to_string(OD_SE_NMAX) + ").");
-        }
+        return dispatch_block_size<2>(block_size,
+            [&]<int N>() -> solver_handle { return build_schur_elim_k<N>(k, config); },
+            [&]() -> solver_handle { throw_unsupported_block_size("Schur elimination wrapper", block_size, 2); });
       }
 
       // Factory registered under the name "schur_elim".
@@ -349,7 +262,7 @@ namespace opendarts
       // on the flow / pressure (P or PPSS) subsystem driven by a Schur
       // complement. Sub-preconditioners are created here and injected via
       // ``set_prec`` -- nested preconditioner spec injection is not yet
-      // supported. Block sizes 4..8 are supported (ND = 3, NE = N - 3).
+      // supported. Block sizes 4..OD_LINSOLV_NMAX are supported (ND = 3, NE = N - 3).
       //
       // Sub-prec adapter: linsolv_hypre_amg<N> intentionally does NOT inherit
       // from linsolv_iface (it predates the unified interface and wraps HYPRE
@@ -560,22 +473,15 @@ namespace opendarts
         return solver;
       }
 
+      // A block holds the ND = 3 displacements and at least one flow equation.
       solver_handle build_fs_cpr_for_block_size(int block_size,
           const opendarts::linear_solvers::fs_cpr_solver_config &config,
           std::uint8_t P_VAR, std::uint8_t Z_VAR,
           std::uint8_t U_VAR, std::uint8_t NC)
       {
-        switch (block_size)
-        {
-          case 4: return build_fs_cpr<4>(config, P_VAR, Z_VAR, U_VAR, NC);
-          case 5: return build_fs_cpr<5>(config, P_VAR, Z_VAR, U_VAR, NC);
-          case 6: return build_fs_cpr<6>(config, P_VAR, Z_VAR, U_VAR, NC);
-          case 7: return build_fs_cpr<7>(config, P_VAR, Z_VAR, U_VAR, NC);
-          case 8: return build_fs_cpr<8>(config, P_VAR, Z_VAR, U_VAR, NC);
-          default:
-            throw std::runtime_error("FS-CPR solver: unsupported block size " +
-                std::to_string(block_size) + " (supported: 4..8)");
-        }
+        return dispatch_block_size<4>(block_size,
+            [&]<int N>() -> solver_handle { return build_fs_cpr<N>(config, P_VAR, Z_VAR, U_VAR, NC); },
+            [&]() -> solver_handle { throw_unsupported_block_size("FS-CPR solver", block_size, 4); });
       }
 
       // Factory registered under the name "fs_cpr".

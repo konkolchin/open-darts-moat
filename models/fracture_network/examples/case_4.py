@@ -42,8 +42,8 @@ def input_data_case_4():
 
     # well controls
     wctrl = idata.well_data.controls
-    wctrl.rate_prod = 0  # m3/day
-    wctrl.rate_inj = 1000  # m3/day
+    wctrl.prod_rate = 0  # kg/day
+    wctrl.inj_rate = 1000  # kg/day
     wctrl.delta_temp = 40 # inj_temp = initial_temp - delta_temp
 
     idata.rock.heat_capacity = 2200. # [kJ/m3/K]
