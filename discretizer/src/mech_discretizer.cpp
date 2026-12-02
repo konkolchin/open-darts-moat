@@ -1698,11 +1698,18 @@ void MechDiscretizer<MODE>::calc_fault_vol_strain_mech(index_t cell_id, index_t 
 
 	// cell values of both matrix neighbours and the fracture (gap) cell
 	row_coef = r11 * (coef_biot * T2);
+	B1n = biots[cell_id] * n;
 
+	// The face displacement on this side is u_cell + r11 * det * T2 * (u_m2 - u_cell - jump) + gradient
+	// terms. The Biot term takes the full face displacement, as calc_matrix_matrix_mech does on the
+	// other faces of the cell, so the cell's own displacement enters with B1n^T. With only the
+	// correction part (u_face - u_cell, the pm_discretizer contact form) a rigid translation along the
+	// fault normal would change the cell's volumetric strain, and the fault-adjacent mass rows would no
+	// longer match the Biot pressure terms of the momentum rows: the coupled system then grows.
 	res1 = findInVector(vs_approx.stencil, cell_id);
 	if (res1.first) { id1 = res1.second; }
 	else { printf("Gradient within %d cell does not depend on its value!\n", cell_id);	exit(-1); }
-	vs_approx.a(n_unknowns * id1, { ND }, { 1 }) -= row_coef.values;
+	vs_approx.a(n_unknowns * id1, { ND }, { 1 }) += B1n.values - row_coef.values;
 
 	res1 = findInVector(vs_approx.stencil, m2);
 	if (res1.first) { id2 = res1.second; }
@@ -1727,7 +1734,6 @@ void MechDiscretizer<MODE>::calc_fault_vol_strain_mech(index_t cell_id, index_t 
 		copy_n(std::begin(vs_approx.a.values), vs_approx.a.N, std::begin(a_new.values));
 		vs_approx.a = a_new;
 	}
-	B1n = biots[cell_id] * n;
 	B2n = biots[m2] * n;
 	vs_approx.a(n_unknowns * idf, { ND }, { 1 }) -= sign * row_coef.values;
 	vs_approx.a.values[n_unknowns * idf + ND] += r11 * r2 * (coef_biot * (B1n - B2n)).values[0];

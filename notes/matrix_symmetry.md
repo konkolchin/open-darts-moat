@@ -136,10 +136,70 @@ pressure: low fault permeability only slows it because less flow feeds the mode.
 would also remove the flow across the fault (the two sides touch only through the fault cells) and the
 fault pressure of the Terzaghi slip criterion (see [pT_variable_fault.md](pT_variable_fault.md)).
 
+## 5. The defect and the fix
+
+**Defect.** `MechDiscretizer::calc_fault_vol_strain_mech` (the Biot u·n term of a matrix cell at its
+fault face) wrote only the correction part of the face displacement,
+Bᵀn · r₁₁ det T₂ (u_m2 − u_cell − jump) + gradient terms, i.e. Bᵀn·(u_face − u_cell). All other faces
+(`calc_matrix_matrix_mech`) use the full face displacement Bᵀn·u_face. Mixing the two forms in one cell
+leaves −Bᵀ(Σ_fault faces n A)·u_cell in its volumetric strain: a rigid translation along the fault
+normal changes the strain of every fault-adjacent cell (up to 0.33 of the row scale; 1e-16 elsewhere).
+The term is used twice: +vs in the matrix cell's mass row (matrix → fault connection) and −vs in the
+fault cell's mass row (fault → matrix connection), so both rows carry the defect. The form comes from
+pm_discretizer: `calc_contact_flux_new` also omits the cell's own Bᵀn (`A1_tilde`), which
+`calc_matrix_flux` includes.
+
+**Fix.** Add Bᵀn to the cell's own displacement entries in `calc_fault_vol_strain_mech` (one line; the
+fault row follows automatically). Offline, on the rebuilt per-connection coupling (exact to 2e-16):
+
+| variant | unstable θ | translation response |
+|---|---|---|
+| as assembled | 0.045 s⁻¹ | 0.33 |
+| face displacement corrected (matrix and fault rows) | none | 8e-16 |
+| corrected + fault row with Biot 1 | none | 8e-16 |
+| corrected and moved to the fault row only | 0.055 s⁻¹ | 0.41 |
+| fault row with Biot 1 only | 0.043 s⁻¹ | 0.33 |
+
+Correcting only the matrix rows (without the fault-row counterpart) gives 0.34 s⁻¹. The fault cells'
+Biot coefficient is the rock's (0.72 for Dinantian), not 1; 1 is not needed.
+
+**Runs with the fix** (rebuilt engines, lab model with restart 200, 1 thread):
+
+| run | before | after |
+|---|---|---|
+| coarse homog cylinder, FS-CPR-G | fails at 0.0024 d | finished, 49 steps, 214 s, 50.4 lin. iter. per Newton iter. |
+| coarse homog cylinder, Pardiso | fails at 0.0023 d | finished, 221 s; FS-CPR-G matches it to 1.4e-7 |
+| homog box, FS-CPR-G | finished, 25.6 per Newton | finished, 22.2 per Newton |
+
+The step-start flow residual of the cylinder stays at 0.025 from step 4 to 49 (it grew ×2.4 per step
+before); top-point pressure at most 0.80 MPa. Box results change by up to 2 % in pressure, 1–2e-4 in
+fault stresses and axial stress, 2e-5 in axial displacement.
+
+## 6. Why only the coarse homog cylinder failed
+
+Every contact mesh had the defect. Fixed Jacobians dumped at step 4, with the identity term taken out
+again to reproduce the old code:
+
+| mesh (old code, dt = 12 s) | θ [1/s] | θ·dt | implicit-Euler factor 1/(1 − θ dt) | observed |
+|---|---|---|---|---|
+| homog box (1 331 blocks) | 0.0061 | 0.07 | 1.08 | finishes; step-start residual drifts 0.021 → 0.023 |
+| coarse homog cylinder (2 950) | 0.045 | 0.54 | 2.2 | blows up at ~0.0023 d |
+| fine homog cylinder (40 551) | 1.56 | 18.7 | −0.056 | finishes, residual flat |
+
+All three are unstable in the semi-discrete sense; whether a run sees it depends on θ·dt. Implicit
+Euler amplifies a mode only for 0 < θ·dt < 2, fastest near 1. The box grows too slowly to show within
+49 steps; the fine cylinder's mode is so fast that the 12 s step lands it in the damped range (it would
+grow for dt below ~1.3 s, e.g. after step cuts); the coarse cylinder sits near the worst value. With
+the fix none of the three has an unstable mode.
+
+**mech_discretizer only?** No: pm_discretizer has the same omission. The lab homog cylinder with
+pm_discretizer contact (SuperLU) finishes its 49 steps, but its step-start residual grows from 0.06 to
+270 (about ×1.2 per step); pm's output has no pressure column to check the solution. Not fixed there
+yet: pm_discretizer is used by other models whose results would change.
+
 ## Next steps
 
-- Read how mech_discretizer builds the volumetric-strain stencil (mass rows) of a cell with contact
-  faces, against the Biot force on those faces (momentum rows); find why they stop mirroring each other
-  at fault faces.
-- Then test the candidate change offline first (eig.py on the dumped Jacobian), and on the coarse
-  cylinder run.
+- Decide on the same one-term fix in `pm_discretizer::calc_contact_flux_new` (affects other pm contact
+  models).
+- Rerun the field contact case (heter_biot09_thm_contact) and the regression models with mech contact:
+  the fix changes their results slightly.
