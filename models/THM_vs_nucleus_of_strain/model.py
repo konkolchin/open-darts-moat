@@ -189,7 +189,7 @@ def select_well_perforations(idata, centroids_3d, matrix_tags, cell_nodes, perm_
 
 
 TOLERANCE_NEWTON = 1e-2  # default nonlinear tolerance of the THM (model.py) and TH (model_TH.py) models
-TOLERANCE_LINEAR = 1e-3  # default linear-solver tolerance of both
+TOLERANCE_LINEAR = 1e-4  # default linear-solver tolerance of both
 
 
 def solver_tolerances(idata):
