@@ -141,6 +141,16 @@ def heter_k0_2D_k10():
     return idata
 
 
+def heter_k0_2D_k10_no_th_stress():
+    # heter_k0_2D_k10 without thermal stress, as heter_k0_no_th_stress: heter_k0_2D_k10 minus this case is
+    # the stress change caused by the temperature alone, this case the poroelastic part (pressure, including
+    # what diffuses into the over- and underburden)
+    idata = heter_k0_2D_k10()
+    idata.rock.th_expn_orig = np.zeros(len(idata.other.matrix_tags))
+    recompute_rock_derived(idata)
+    return idata
+
+
 def heter_k0_2D_k10_lc200():
     return refine_mesh(heter_k0_2D_k10(), 200.)
 
