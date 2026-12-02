@@ -10,10 +10,9 @@ import pandas as pd
 from darts.engines import (
     ms_well,
     redirect_darts_output,
-    sim_params,
 )
 
-from darts.models.cicd_model import CICDModel
+from darts.models.dfm_pipe_model import DFMPipeModel
 from darts.pipes.define_pipe_geometry import PipeGeometry
 from darts.pipes.pipe import Pipe
 from darts.pipes.set_initial_conditions import LinearAmbientTemperature
@@ -48,7 +47,7 @@ def load_python_module(module_name: str, path: Path):
     return module
 
 
-def load_dfm_model_class() -> type[CICDModel]:
+def load_dfm_model_class() -> type[DFMPipeModel]:
     module = load_python_module("lgr_dfm_thermal_model", DFM_MODEL_PATH)
     return module.Model
 
@@ -72,7 +71,7 @@ WELL_PARENT_CELLS = {
 class DFMAMRComparisonModel(BaseDFMModel):
     def __init__(self, grid_kind: str):
         self.grid_kind = grid_kind
-        CICDModel.__init__(self)
+        DFMPipeModel.__init__(self)
 
         self.timer.node["initialization"].start()
 
@@ -100,18 +99,11 @@ class DFMAMRComparisonModel(BaseDFMModel):
         self.set_reservoir()
         self.reservoir.grav_acceleration_for_spe = 9.80665
         self.set_physics()
-        self.set_sim_params(
-            first_ts=1e-7,
-            mult_ts=2,
-            max_ts=AMR_STARTUP_MAX_TS if self.use_amr else FINE_STARTUP_MAX_TS,
-            runtime=RUNTIME_DAYS,
-            tol_newton=1e-3,
-            tol_linear=1e-4,
-            it_newton=12,
-            it_linear=60,
-            newton_type=sim_params.newton_local_chop,
-            coupled_well_res_norm_method=2,
-        )
+        self.ts_control.dt_first = 1e-7
+        self.ts_control.dt_min = 1e-15
+        self.ts_control.dt_mult = 2
+        self.ts_control.dt_max = AMR_STARTUP_MAX_TS if self.use_amr else FINE_STARTUP_MAX_TS
+        self.ts_control.runtime = RUNTIME_DAYS
 
         self.timer.node["initialization"].stop()
 
@@ -223,6 +215,7 @@ class DFMAMRComparisonModel(BaseDFMModel):
             self.physics,
             self.reservoir,
             initial_conditions,
+            prop_eval_method="direct",
         )
 
         self.reservoir.add_well(
@@ -237,7 +230,7 @@ class DFMAMRComparisonModel(BaseDFMModel):
             well_seg_idx=well_geometry.num_segments,
             well_diameter=well_geometry.pipe_ID,
             well_indexD=None,
-            with_peaceman_for_coupled_well_reservoir=True,
+            with_peaceman_for_dfm_well=True,
         )
 
     def _fine_cell_in_parent(
@@ -307,13 +300,13 @@ def write_solution_output(
 def update_time_step_controls(model: DFMAMRComparisonModel) -> None:
     current_time = model.physics.engine.t
     if current_time < 0.03:
-        model.data_ts.dt_max = (
+        model.ts_control.dt_max = (
             AMR_STARTUP_MAX_TS if model.grid_kind == "amr" else FINE_STARTUP_MAX_TS
         )
     elif current_time < 1.0:
-        model.data_ts.dt_max = MID_MAX_TS
+        model.ts_control.dt_max = MID_MAX_TS
     else:
-        model.data_ts.dt_max = LONG_MAX_TS
+        model.ts_control.dt_max = LONG_MAX_TS
 
 
 def required_output_columns(df: pd.DataFrame) -> list[str]:
@@ -350,10 +343,12 @@ def collect_latest_well_data(
 ) -> pd.DataFrame:
     well_data = pd.DataFrame(
         model.output.store_well_time_data(
-            phase_molar_rates=True,
-            phase_mass_rates=False,
-            phase_volumetric_rates=False,
-            advective_heat_rates=False,
+            phase_molar_rate=True,
+            phase_mass_rate=False,
+            phase_volumetric_rate=False,
+            component_molar_rate=False,
+            component_mass_rate=False,
+            energy_rate=False,
             save_output_files=False,
         )
     )
@@ -381,7 +376,7 @@ def run_case(case_name: str, grid_kind: str) -> pd.DataFrame:
             save_well_data=False,
             save_well_data_after_run=True,
             save_reservoir_data=False,
-            verbose=False,
+            verbose=True,
         )
 
         latest_data = collect_latest_well_data(model, last_time)
@@ -391,7 +386,7 @@ def run_case(case_name: str, grid_kind: str) -> pd.DataFrame:
             last_time = float(latest_data["time"].max())
 
         if grid_kind == "amr":
-            if model.adapt_lgr(verbose=False) and hasattr(
+            if model.adapt_lgr(verbose=True) and hasattr(
                 model, "_well_output_configured"
             ):
                 delattr(model, "_well_output_configured")

@@ -1,13 +1,14 @@
 import numpy as np
-from darts.engines import ms_well, sim_params, value_vector, well_control_iface
+from darts.engines import ms_well, value_vector, well_control_iface
 
-from darts.models.cicd_model import CICDModel
+from darts.linear_solvers import SuperLUSolverSpec
+from darts.models.dfm_pipe_model import DFMPipeModel
+from darts.physics.base.physics import PhysicsBase
+from darts.physics.base.property_container import PropertyContainer
 from darts.physics.properties.basic import ConstFunc, PhaseRelPerm
 from darts.physics.properties.density import DensityBasic
 from darts.physics.properties.enthalpy import EnthalpyBasic
 from darts.physics.properties.flash import ConstantK
-from darts.physics.super.physics import Compositional
-from darts.physics.super.property_container import PropertyContainer
 from darts.pipes.define_pipe_geometry import PipeGeometry
 from darts.pipes.interfacial_tension import IFT_multicomponent_MCM
 from darts.pipes.pipe import Pipe
@@ -21,7 +22,7 @@ from darts.reservoirs.struct_reservoir import StructReservoir
 from darts.reservoirs.struct_reservoir_with_lgr import StructReservoirWithLGR
 
 
-class Model(AdaptiveLGRMixin, CICDModel):
+class Model(AdaptiveLGRMixin, DFMPipeModel):
     def __init__(self, use_amr: bool = True):
         super().__init__()
 
@@ -52,20 +53,23 @@ class Model(AdaptiveLGRMixin, CICDModel):
         self.set_reservoir()
         self.reservoir.grav_acceleration_for_spe = 9.80665
         self.set_physics()
-        self.set_sim_params(
-            first_ts=1e-7,
-            mult_ts=2,
-            max_ts=1e-4,
-            runtime=0.01,
-            tol_newton=1e-3,
-            tol_linear=1e-4,
-            it_newton=12,
-            it_linear=60,
-            newton_type=sim_params.newton_local_chop,
-            coupled_well_res_norm_method=2,
-        )
+        self.ts_control.dt_first = 1e-7
+        self.ts_control.dt_min = 1e-15
+        self.ts_control.dt_mult = 2
+        self.ts_control.dt_max = 1e-4
+        self.ts_control.runtime = 0.01
 
         self.timer.node["initialization"].stop()
+
+    def set_solver(self):
+        if self.platform == "cpu":
+            self.linear_solver.spec = SuperLUSolverSpec()
+        super().set_solver()
+        self.nonlinear_solver.spec.tolerance = 1e-3
+        self.nonlinear_solver.spec.max_iterations = 12
+        self.nonlinear_solver.spec.coupled_well_res_norm_method = 2
+        self.linear_solver.spec.tolerance = 1e-4
+        self.linear_solver.spec.max_iterations = 60
 
     def _make_parent_reservoir(self):
         parent = StructReservoir(
@@ -155,7 +159,7 @@ class Model(AdaptiveLGRMixin, CICDModel):
             property_container.output_props['rho' + ph] = lambda jj=j: (
                 property_container.dens[jj]
             )
-            property_container.output_props['miu' + ph] = lambda jj=j: (
+            property_container.output_props['mu' + ph] = lambda jj=j: (
                 property_container.mu[jj]
             )
             for i, comp in enumerate(components):
@@ -163,19 +167,15 @@ class Model(AdaptiveLGRMixin, CICDModel):
                     lambda jj=j, ii=i: property_container.x_mass[jj, ii]
                 )
 
-        self.physics = Compositional(
+        composition_step = (1.0 - 3.0 * epsilon) / 199
+        self.physics = PhysicsBase(
             components,
             phases,
             self.timer,
-            state_spec=Compositional.StateSpecification.PT,
-            n_points=200,
-            min_p=1.0,
-            max_p=300.0,
-            min_z=0.0,
-            max_z=1.0,
+            state_spec=PhysicsBase.StateSpecification.PT,
+            axes_origin=[1.0, epsilon, epsilon, 293.15],
+            axes_step=[299.0 / 199, composition_step, composition_step, 280.0 / 199],
             epsilon_z=epsilon,
-            min_t=273.15 + 20.0,
-            max_t=273.15 + 300.0,
             extrapolation_flag=True,
         )
         self.physics.add_property_region(property_container)
@@ -232,6 +232,7 @@ class Model(AdaptiveLGRMixin, CICDModel):
             self.physics,
             self.reservoir,
             initial_conditions,
+            prop_eval_method="direct",
         )
 
         self.reservoir.add_well(
@@ -265,9 +266,13 @@ class Model(AdaptiveLGRMixin, CICDModel):
         )
 
         for well in self.reservoir.wells:
-            well.init_state = value_vector(
-                self.wells[well.name].initial_conditions.initial_conditions_vector
-            )
+            initial_state = self.wells[
+                well.name
+            ].initial_conditions.initial_conditions_vector.copy()
+            if well.name == "I1":
+                # Seed downward flow so the initial injector rate equation has a pressure derivative.
+                initial_state[0] = 1.001 * initial_state[self.physics.n_vars]
+            well.init_state = value_vector(initial_state)
 
     def set_well_controls(self):
         injection_composition = [0.90, 0.099]

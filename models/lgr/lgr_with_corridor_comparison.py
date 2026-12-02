@@ -168,11 +168,12 @@ def run_case(case_name: str, grid_kind: str, lgr_mode: str = "flow_based") -> di
         write_reservoir_vtk(case_name, model, ith_step=ith_step)
 
     well_time_data = model.output.store_well_time_data(
-        phase_molar_rates=True,
-        phase_mass_rates=False,
-        phase_volumetric_rates=False,
-        component_molar_rates=False,
-        component_mass_rates=False,
+        phase_molar_rate=True,
+        phase_mass_rate=False,
+        phase_volumetric_rate=False,
+        component_molar_rate=False,
+        component_mass_rate=False,
+        energy_rate=False,
         save_output_files=False,
     )
     return {

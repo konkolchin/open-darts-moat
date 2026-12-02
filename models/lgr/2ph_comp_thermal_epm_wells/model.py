@@ -1,12 +1,13 @@
-from darts.engines import sim_params, well_control_iface
+from darts.engines import well_control_iface
 
-from darts.models.cicd_model import CICDModel
+from darts.linear_solvers import SuperLUSolverSpec
+from darts.models.darts_model import DartsModel
+from darts.physics.base.physics import PhysicsBase
+from darts.physics.base.property_container import PropertyContainer
 from darts.physics.properties.basic import ConstFunc, PhaseRelPerm
 from darts.physics.properties.density import DensityBasic
 from darts.physics.properties.enthalpy import EnthalpyBasic
 from darts.physics.properties.flash import ConstantK
-from darts.physics.super.physics import Compositional
-from darts.physics.super.property_container import PropertyContainer
 from darts.reservoirs.adaptive_lgr import (
     AdaptiveLGRConfig,
     AdaptiveLGRMixin,
@@ -16,7 +17,7 @@ from darts.reservoirs.struct_reservoir import StructReservoir
 from darts.reservoirs.struct_reservoir_with_lgr import StructReservoirWithLGR
 
 
-class Model(AdaptiveLGRMixin, CICDModel):
+class Model(AdaptiveLGRMixin, DartsModel):
     def __init__(self, use_amr: bool = True):
         super().__init__()
 
@@ -42,19 +43,22 @@ class Model(AdaptiveLGRMixin, CICDModel):
 
         self.set_reservoir()
         self.set_physics()
-        self.set_sim_params(
-            first_ts=1e-4,
-            mult_ts=2,
-            max_ts=0.5,
-            runtime=50,
-            tol_newton=1e-3,
-            tol_linear=1e-4,
-            it_newton=12,
-            it_linear=60,
-            newton_type=sim_params.newton_local_chop,
-        )
+        self.ts_control.dt_first = 1e-4
+        self.ts_control.dt_min = 1e-15
+        self.ts_control.dt_mult = 2
+        self.ts_control.dt_max = 0.5
+        self.ts_control.runtime = 50
 
         self.timer.node["initialization"].stop()
+
+    def set_solver(self):
+        if self.platform == "cpu":
+            self.linear_solver.spec = SuperLUSolverSpec()
+        super().set_solver()
+        self.nonlinear_solver.spec.tolerance = 1e-3
+        self.nonlinear_solver.spec.max_iterations = 12
+        self.linear_solver.spec.tolerance = 1e-4
+        self.linear_solver.spec.max_iterations = 60
 
     def _make_parent_reservoir(self):
         return StructReservoir(
@@ -145,19 +149,15 @@ class Model(AdaptiveLGRMixin, CICDModel):
                     lambda jj=j, ii=i: property_container.x_mass[jj, ii]
                 )
 
-        self.physics = Compositional(
+        composition_step = (1.0 - 3.0 * epsilon) / 199
+        self.physics = PhysicsBase(
             components,
             phases,
             self.timer,
-            state_spec=Compositional.StateSpecification.PT,
-            n_points=200,
-            min_p=1.0,
-            max_p=300.0,
-            min_z=0.0,
-            max_z=1.0,
+            state_spec=PhysicsBase.StateSpecification.PT,
+            axes_origin=[1.0, epsilon, epsilon, 293.15],
+            axes_step=[299.0 / 199, composition_step, composition_step, 180.0 / 199],
             epsilon_z=epsilon,
-            min_t=273.15 + 20.0,
-            max_t=273.15 + 200.0,
             extrapolation_flag=True,
         )
         self.physics.add_property_region(property_container)

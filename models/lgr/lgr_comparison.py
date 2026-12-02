@@ -8,22 +8,24 @@ from pathlib import Path
 import matplotlib
 import numpy as np
 import pandas as pd
-from darts.engines import redirect_darts_output, sim_params, well_control_iface
+from darts.engines import redirect_darts_output, well_control_iface
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
+from darts.linear_solvers import SuperLUSolverSpec
 from darts.models.darts_model import DartsModel
+from darts.physics.base.physics import PhysicsBase
+from darts.physics.base.property_container import PropertyContainer
 from darts.physics.properties.basic import ConstFunc, PhaseRelPerm
 from darts.physics.properties.density import DensityBasic
 from darts.physics.properties.flash import ConstantK
-from darts.physics.super.physics import Compositional
-from darts.physics.super.property_container import PropertyContainer
 from darts.reservoirs.flow_based_tran_for_lgr import scale_by_raw_distribution
 from darts.reservoirs.struct_reservoir import StructReservoir
 from darts.reservoirs.struct_reservoir_with_lgr import LGRPatch, StructReservoirWithLGR
 
 ROOT = Path(__file__).resolve().parents[2]
+KAIRAN_UPSCALING_PATH = ROOT / "LGR_kairan" / "Egg model" / "tran_fc.py"
 OUTPUT_ROOT = ROOT / "models" / "lgr" / "lgr_comparison_output"
 
 PARENT_NX = 9
@@ -166,18 +168,21 @@ class FlowComparisonModel(DartsModel):
         self.timer.node["initialization"].start()
         self.set_reservoir()
         self.set_physics()
-        self.set_sim_params(
-            first_ts=1e-3,
-            mult_ts=2.0,
-            max_ts=0.5,
-            runtime=10.0,
-            tol_newton=1e-3,
-            tol_linear=1e-4,
-            it_newton=12,
-            it_linear=80,
-            newton_type=sim_params.newton_local_chop,
-        )
+        self.ts_control.dt_first = 1e-3
+        self.ts_control.dt_min = 1e-15
+        self.ts_control.dt_mult = 2
+        self.ts_control.dt_max = 0.5
+        self.ts_control.runtime = 10.0
         self.timer.node["initialization"].stop()
+
+    def set_solver(self):
+        if self.platform == "cpu":
+            self.linear_solver.spec = SuperLUSolverSpec()
+        super().set_solver()
+        self.nonlinear_solver.spec.tolerance = 1e-3
+        self.nonlinear_solver.spec.max_iterations = 12
+        self.linear_solver.spec.tolerance = 1e-4
+        self.linear_solver.spec.max_iterations = 80
 
     def set_reservoir(self):
         kx, ky, kz = coarse_permeability()
@@ -285,16 +290,14 @@ class FlowComparisonModel(DartsModel):
             "aqueous": PhaseRelPerm("oil"),
         }
 
-        self.physics = Compositional(
+        composition_step = (1.0 - 3.0 * epsilon) / 199
+        self.physics = PhysicsBase(
             components,
             phases,
             self.timer,
-            state_spec=Compositional.StateSpecification.P,
-            n_points=200,
-            min_p=1.0,
-            max_p=300.0,
-            min_z=0.0,
-            max_z=1.0,
+            state_spec=PhysicsBase.StateSpecification.P,
+            axes_origin=[1.0, epsilon, epsilon],
+            axes_step=[299.0 / 199, composition_step, composition_step],
             epsilon_z=epsilon,
             extrapolation_flag=True,
         )
@@ -391,8 +394,11 @@ def run_kairan_local_upscaling(
 
 
 def load_kairan_tran_fc():
-    path = ROOT / "LGR_kairan" / "Egg model" / "tran_fc.py"
-    spec = importlib.util.spec_from_file_location("kairan_tran_fc", path)
+    spec = importlib.util.spec_from_file_location(
+        "kairan_tran_fc", KAIRAN_UPSCALING_PATH
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load the LGR reference from {KAIRAN_UPSCALING_PATH}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -446,11 +452,12 @@ def run_case(case_name: str, grid_kind: str, lgr_mode: str = "flow_based") -> di
         write_reservoir_vtk(case_name, model, ith_step=ith_step)
 
     well_time_data = model.output.store_well_time_data(
-        phase_molar_rates=True,
-        phase_mass_rates=False,
-        phase_volumetric_rates=False,
-        component_molar_rates=False,
-        component_mass_rates=False,
+        phase_molar_rate=True,
+        phase_mass_rate=False,
+        phase_volumetric_rate=False,
+        component_molar_rate=False,
+        component_mass_rate=False,
+        energy_rate=False,
         save_output_files=False,
     )
     return {
@@ -494,6 +501,8 @@ def write_well_timeseries_comparison(cases: dict[str, dict]) -> None:
             "fine": fine_values,
         }
         for case_name in ("coarse", *CASE_NAMES):
+            if case_name not in cases:
+                continue
             case_well_df = cases[case_name]["well_time_data"]
             case_values = interpolate_column_to_time(case_well_df, column, fine_time)
             row_data[case_name] = case_values
@@ -552,6 +561,8 @@ def plot_well_timeseries_comparison(timeseries_df: pd.DataFrame) -> None:
                 & (timeseries_df["metric"] == metric)
             ]
             for case_name in PLOT_CASE_NAMES:
+                if case_name not in df.columns:
+                    continue
                 axis.plot(
                     df["time"],
                     df[case_name],
@@ -601,8 +612,9 @@ def main() -> None:
         "coarse": run_case("coarse", "coarse"),
         "lgr_normal": run_case("lgr_normal", "lgr_steady", lgr_mode="normal"),
         "lgr_steady": run_case("lgr_steady", "lgr_steady"),
-        "lgr_kairan": run_case("lgr_kairan", "lgr_kairan"),
     }
+    if KAIRAN_UPSCALING_PATH.is_file():
+        cases["lgr_kairan"] = run_case("lgr_kairan", "lgr_kairan")
     write_well_timeseries_comparison(cases)
     cleanup_non_plot_outputs()
 

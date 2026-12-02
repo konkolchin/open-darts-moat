@@ -25,9 +25,9 @@ if __name__ == "__main__":
 
     for ith_step, dt in enumerate(report_steps):
         if 0.03 < model.physics.engine.t < 0.05:
-            model.data_ts.dt_max = 0.05
+            model.ts_control.dt_max = 0.05
         elif 1 < model.physics.engine.t < 3:
-            model.data_ts.dt_max = 0.1
+            model.ts_control.dt_max = 0.1
 
         model.run(
             dt,
