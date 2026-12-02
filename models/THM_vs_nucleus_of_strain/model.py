@@ -189,14 +189,19 @@ class Model(THMCModel):
                 n_wells=mesh.n_blocks - mesh.n_res_blocks,
                 gap_sweeps=int(os.environ.get('CONTACT_GAP_SWEEPS', '1')),
             )
-            self.linear_solver.spec = GMRESSolverSpec(prec=fs_cpr, tolerance=1e-6, max_iterations=200,
+            # two orders below the Newton tolerance: looser linear solves change the slip history
+            self.linear_solver.spec = GMRESSolverSpec(prec=fs_cpr, tolerance=1e-5, max_iterations=200,
                                                       restart=50)
         super().set_solver()
         self.ts_control.dt_first = 0.01
         self.ts_control.dt_mult = 8
         self.ts_control.dt_max = 5
         spec = self.nonlinear_solver.spec
-        spec.tolerance = 1e-6
+        # the stick/slip limit cycle of the return mapping keeps the fault quantities (MCC, FSP)
+        # flickering at a level that tighter tolerances do not reduce; 1e-3 keeps pressure and
+        # temperature within ~1e-5 of a tightly converged run and the slip history within one
+        # report step. 1e-2 shifts slip onsets.
+        spec.tolerance = 1e-3
         spec.max_iterations = 60
         spec.on_linear_nonconvergence = "cut"
         self.nonlinear_solver = ContactNewtonSolver(spec)
