@@ -103,6 +103,13 @@ class ContactNewtonSolver(MechanicsNewtonSolver):
 
 
 class Model(THMCModel):
+    # Newton and GMRES tolerances of the runs with and without contact. They are the same so that
+    # contact and no-contact runs are converged alike; with contact, the fault quantities (MCC,
+    # FSP) flicker with the stick/slip limit cycle of the return mapping at a level that tighter
+    # tolerances do not reduce.
+    newton_tolerance = 1e-3
+    linear_tolerance = 1e-4
+
     def __init__(self, model_folder, idata=None,
                  decouple_geomech=False, generate_mesh=False, dummy='no',
                  solver_type='by_env_var', cache_discretization=None):
@@ -151,17 +158,15 @@ class Model(THMCModel):
         # CPU build; on the proprietary build _apply_solver applies
         # proprietary_linear_type (bos_fs_cpr) to params.linear_type. No model-level
         # params.linear_type needed (its open-source value was the engine default).
-        # Pre-!280 this model solved at tolerance_linear=1e-8 / max_i_linear=5000.
-        # The spec owns those parameters now, so it must carry the same values.
         # The spec is set here, before super().set_solver() below, so the platform
         # default is never materialized.
-        self.linear_solver.spec = GMRESSolverSpec(prec=fs_cpr, tolerance=1e-6, max_iterations=200, restart=50,
-                                  proprietary_linear_type=sim_params.cpu_gmres_fs_cpr)
+        self.linear_solver.spec = GMRESSolverSpec(prec=fs_cpr, tolerance=self.linear_tolerance, max_iterations=200,
+                                                  restart=50, proprietary_linear_type=sim_params.cpu_gmres_fs_cpr)
         super().set_solver()
         self.ts_control.dt_first = 0.01
         self.ts_control.dt_mult = 8
         self.ts_control.dt_max = 5
-        self.nonlinear_solver.spec.tolerance = 1e-6
+        self.nonlinear_solver.spec.tolerance = self.newton_tolerance
         self.params.tolerance_linear = self.linear_solver.spec.tolerance
         self.params.max_i_linear = self.linear_solver.spec.max_iterations
         self.nonlinear_solver.spec.max_iterations = 20
@@ -189,19 +194,14 @@ class Model(THMCModel):
                 n_wells=mesh.n_blocks - mesh.n_res_blocks,
                 gap_sweeps=int(os.environ.get('CONTACT_GAP_SWEEPS', '1')),
             )
-            # two orders below the Newton tolerance: looser linear solves change the slip history
-            self.linear_solver.spec = GMRESSolverSpec(prec=fs_cpr, tolerance=1e-5, max_iterations=200,
-                                                      restart=50)
+            self.linear_solver.spec = GMRESSolverSpec(prec=fs_cpr, tolerance=self.linear_tolerance,
+                                                      max_iterations=200, restart=50)
         super().set_solver()
         self.ts_control.dt_first = 0.01
         self.ts_control.dt_mult = 8
         self.ts_control.dt_max = 5
         spec = self.nonlinear_solver.spec
-        # the stick/slip limit cycle of the return mapping keeps the fault quantities (MCC, FSP)
-        # flickering at a level that tighter tolerances do not reduce; 1e-3 keeps pressure and
-        # temperature within ~1e-5 of a tightly converged run and the slip history within one
-        # report step. 1e-2 shifts slip onsets.
-        spec.tolerance = 1e-3
+        spec.tolerance = self.newton_tolerance
         spec.max_iterations = 60
         spec.on_linear_nonconvergence = "cut"
         self.nonlinear_solver = ContactNewtonSolver(spec)

@@ -734,6 +734,10 @@ def run_test(args: list = [], platform='cpu'):
         return 1, 0.0
     case = args[0]
     overwrite = os.getenv('UPLOAD_PKL') == '1'
+    # the references in ref/ are converged to Newton 1e-6 / linear 1e-6; the model default (1e-3 /
+    # 1e-4) leaves differences above the comparison tolerance (abs 1e-4) and a well tolerance of 0.1
+    # (Newton tolerance x the well multiplier), which shows in the near-zero rates of the first step
+    Model.newton_tolerance, Model.linear_tolerance = 1e-6, 1e-6
     t0 = time.time()
     try:
         run(
