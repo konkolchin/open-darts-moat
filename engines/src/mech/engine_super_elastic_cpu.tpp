@@ -631,7 +631,7 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
   index_t j, upwd_jac_idx[NP], nebr_jac_idx, upwd_idx[NP], diag_idx, conn_id = conn_start, st_id = 0, conn_st_id = 0,
 	  csr_idx_start, csr_idx_end;
   index_t l_ind, r_ind, l_ind1, r_ind1, l_ind2, r_ind2, r_ind3, r_ind4, r_ind5, r_ind6, r_ind7;
-  value_t *cur_bc, *cur_bc_prev, *ref_bc, *ref_buf, biot_mult, biot_cur, comp_mult, phi, phi_n, *buf, *buf_prev, *n;
+  value_t *cur_bc, *cur_bc_prev, *ref_bc, *ref_buf, biot_mult, biot_strain_acc, biot_cur, comp_mult, phi, phi_n, *buf, *buf_prev, *n;
   uint8_t d, v, c, p, density_cond;
   value_t gamma_p_diff, p_diff, phase_p_diff[NP], t_diff, gamma_t_diff, phi_i, phi_j, phi_avg, phi_0_avg;
   value_t CFL_in[NC], CFL_out[NC], darcy_component_fluxes[NE];
@@ -1218,6 +1218,9 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 
 	  phi = poro[i];
 	  phi_n = poro[i];
+	  // the volumetric-strain terms of the mass rows above add up to ACC * biot_mult, in the fault
+	  // cells too, whose biot_mult is cleared below for the porosity
+	  biot_strain_acc = biot_mult;
 	  if (i >= n_matrix)
 	  {
 		  biot_mult = comp_mult = 0.0;
@@ -1257,9 +1260,14 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t d
 		  {
 			  RHS[i * N_VARS + P_VAR + c] += V[i] * (phi * op_vals_arr[i * N_OPS + ACC_OP + c] - phi_n * op_vals_arr_n[i * N_OPS + ACC_OP + c]);
 			  Jac[diag_idx + (P_VAR + c) * N_VARS + P_VAR] += V[i] * comp_mult * op_vals_arr[i * N_OPS + ACC_OP + c];
+			  // phi holds the reference part of the porosity only; the strain part is ACC * biot_mult, so
+			  // the accumulation operator's derivatives (fluid compressibility, thermal expansion) are taken
+			  // with phi * V + biot_mult. Without biot_mult Newton diverges once the fluid is compressible
+			  // and the strain is comparable to the porosity.
 			  for (v = 0; v < N_STATE; v++)
 			  {
-				  Jac[diag_idx + (P_VAR + c) * N_VARS + P_VAR + v] += V[i] * phi * op_ders_arr[(i * N_OPS + ACC_OP + c) * N_STATE + v];
+				  Jac[diag_idx + (P_VAR + c) * N_VARS + P_VAR + v] += (V[i] * phi + biot_strain_acc) *
+					  op_ders_arr[(i * N_OPS + ACC_OP + c) * N_STATE + v];
 			  }
 			  //if (!geomechanics_mode[i] && THERMAL)
 			  //	Jac[diag_idx + (P_VAR + c) * N_VARS + T_VAR] -= V[i] * th_poro[i] * op_vals_arr[i * N_OPS + ACC_OP + c];
