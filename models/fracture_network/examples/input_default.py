@@ -1,4 +1,9 @@
+from types import SimpleNamespace
+
+import numpy as np
+
 from darts.input.input_data import InputData
+from darts.engines import well_control_iface
 
 def input_data_default():
     idata = InputData(type_hydr='thermal', type_mech='none', init_type='gradient')
@@ -47,9 +52,9 @@ def input_data_default():
     idata.geom['underburden_2_thickness'] = 0
     idata.geom['underburden_2_layers'] = 0
 
-    # well locations
-    idata.geom['inj_well_coords'] = [[50, 50, 25]]  # X, Y, Z (only one perforation)
-    idata.geom['prod_well_coords'] = [[950, 950, 25]]
+    # well locations (perforation range) are defined for each case since they depend on the geometry
+    #idata.geom['well_coords']['I1'] = [50, 50, 25, 25]  # X, Y, Z1, Z2
+    #idata.geom['well_coords']['P1'] = [950, 950, 25, 25]
 
     # The properties below do not affect mesh generation stage. So no need to re-generate the mesh if you change them.
 
@@ -79,20 +84,6 @@ def input_data_default():
 
     # Fluid properties are wired directly in Model.set_iapws_physics via compositional + IAPWS.
 
-    # well controls
-    class InputDataWellControls():  # an empty class - to group custom well control input data
-        def __init__(self):
-            pass
-    idata.well_data.controls = InputDataWellControls()
-    wctrl = idata.well_data.controls  #short name
-    wctrl.prod_rate = None  # m3/day. if None, well will work under BHP control
-    wctrl.inj_rate = None   # m3/day. if None, well will work under BHP control
-    wctrl.delta_temp = 10   # bars. inj_temp = initial_temp - delta_temp
-    wctrl.delta_p_inj  = 5  # bars. inj_bhp = initial_pressure + delta_p_inj
-    wctrl.delta_p_prod = 5  # bars. inj_prod = initial_pressure - delta_p_prod
-    wctrl.prod_bhp_constraint = 50 # bars
-    wctrl.inj_bhp_constraint = 450 # bars
-
     # principal stress, MPa.
     # Set to None if don't want to recompute fracture apertures by initial stresses
     idata.stress = dict()
@@ -119,7 +110,42 @@ def input_data_default():
     idata.obl.t_step = 2.377
     idata.obl.t_origin = 273.15
 
+    # Default (constant) well controls, applied by Model.add_default_well_controls() to the wells which have no
+    # controls defined in idata.well_data. To define controls changing in time, add them to idata.well_data
+    # with add_inj_*_control/add_prd_*_control and time=... (see case_1_well_rates.py)
+    idata.well_data.controls = SimpleNamespace()  # groups the custom well control input data; picklable
+    wctrl = idata.well_data.controls  #short name
+    wctrl.prod_rate = None  # kg/day. if None, well will work under BHP control
+    wctrl.inj_rate = None   # kg/day. if None, well will work under BHP control
+    wctrl.rate_type = well_control_iface.MASS_RATE
+    wctrl.phase_name = 'L'  # phase of the rate control
+    wctrl.prod_bhp = None   # bars. if None, prod_bhp = initial pressure at the top perforation - delta_p_prod
+    wctrl.inj_bhp = None    # bars. if None, inj_bhp = initial pressure at the top perforation + delta_p_inj
+    wctrl.inj_temp = None   # K. if None, inj_temp = initial temperature at the top perforation - delta_temp
+    wctrl.delta_temp = 10   # K
+    wctrl.delta_p_inj  = 5  # bars
+    wctrl.delta_p_prod = 5  # bars
+    wctrl.prod_bhp_constraint = 50  # bars, used with rate control
+    wctrl.inj_bhp_constraint = 450  # bars, used with rate control
+
+    # a module-level function, not a lambda, so that idata stays picklable
+    idata.well_data.well_is_inj = well_is_inj_by_name
+
+    # Report steps, [days]; a case can replace them, e.g. to report at each well control switch
+    dt = 60  # Size of the reporting step
+    n_time_steps = 12*5   # Number of reporting steps
+    idata.sim.time_steps = np.zeros(n_time_steps) + dt
+
     return idata
+
+def well_is_inj_by_name(wname):  # determine the well type by its name
+    return "I" in wname
+
+def get_inj_well_coords(idata): # returns a dictionary of injection well coordinates with a well name as a key
+    return {k: v for k, v in idata.geom['well_coords'].items() if idata.well_data.well_is_inj(k)}
+
+def get_prod_well_coords(idata): # returns a dictionary of production well coordinates with a well name as a key
+    return {k: v for k, v in idata.geom['well_coords'].items() if not idata.well_data.well_is_inj(k)}
 
 
 '''
@@ -137,3 +163,12 @@ def input_data_default():
         | 9995                    underburden2                                    }
         ----------      1     underburden2 bottom                                 }
 '''
+
+def add_wells_idata(idata: InputData):
+    """add the wells from idata.geom['well_coords'] to idata.well_data, skipping the ones already added"""
+    wdata = idata.well_data
+    for wname, coord in idata.geom['well_coords'].items():
+        if wname in wdata.wells:
+            continue
+        x, y, z = coord[:3]
+        wdata.add_well(name=wname, loc_type='xyz', loc_xyz=(x, y, z))  # perforations are computed from well_coords in Model.calc_well_loc

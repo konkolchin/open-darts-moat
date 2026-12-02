@@ -99,17 +99,19 @@ reconstruct_velocities(const unsigned int n_res_blocks, const bool enable_permpo
       continue;
     }
 
-    trans_mult = 1.;
-    if (enable_permporo)
-    {
-      // Take average interface porosity:
-      trans_mult = 2 * op_vals_arr[i * N_OPS + MULT_OP] * op_vals_arr[j * N_OPS + MULT_OP] / (op_vals_arr[i * N_OPS + MULT_OP] + op_vals_arr[j * N_OPS + MULT_OP]);
-    }
-
     p_diff = X[j * N_VARS + P_VAR] - X[i * N_VARS + P_VAR];
 
     for (uint8_t p = 0; p < NP; p++)
     {
+      // per-phase transmissibility multiplier: harmonic interface average of MULT_OP + p
+      trans_mult = 1.;
+      if (enable_permporo)
+      {
+        const value_t mult_i = op_vals_arr[i * N_OPS + MULT_OP + p];
+        const value_t mult_j = op_vals_arr[j * N_OPS + MULT_OP + p];
+        trans_mult = (mult_i + mult_j == 0) ? 0. : 2 * mult_i * mult_j / (mult_i + mult_j);
+      }
+
       value_t c_i, c_j, e_i, e_j;
       gravity_face_weights<GRAV_DENS>(op_vals_arr[i * N_OPS + SAT_OP + p], op_vals_arr[j * N_OPS + SAT_OP + p],
                                       op_vals_arr[i * N_OPS + GRAV_OP + p], op_vals_arr[j * N_OPS + GRAV_OP + p],
@@ -569,22 +571,6 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
     // initialize offdiagonal value for current connection
     jac_offd = 0;
 
-    value_t trans_mult = 1;
-    value_t trans_mult_der_i = 0;
-    value_t trans_mult_der_j = 0;
-    if (enable_permporo && (i < n_res_blocks && j < n_res_blocks))
-    {
-      // Calculate transmissibility multiplier:
-      mult_i = op_vals_arr[i * N_OPS + MULT_OP];
-      mult_j = op_vals_arr[j * N_OPS + MULT_OP];
-
-      // Take average interface porosity:
-      trans_mult = 2 * mult_i * mult_j / (mult_i + mult_j);
-      value_t mult_sum_sq = (mult_i + mult_j) * (mult_i + mult_j);
-      trans_mult_der_i = 2 * mult_j * mult_j / mult_sum_sq * op_ders_arr[(i * N_OPS + MULT_OP) * N_VARS + v];
-      trans_mult_der_j = 2 * mult_i * mult_i / mult_sum_sq * op_ders_arr[(j * N_OPS + MULT_OP) * N_VARS + v];
-    }
-
     p_diff = X[j * N_VARS + P_VAR] - X[i * N_VARS + P_VAR];
 
     // [2] fill offdiagonal part + contribute to diagonal, only fluid part is considered in energy equation
@@ -602,17 +588,37 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
         const value_t sign = first ? 1.0 : -1.0;
         const value_t flux_sum = sign * r[c];
         if (v == 0)
-          rhs += dt * trans_mult * flux_sum;
+          rhs += dt * flux_sum;
         const value_t der_i = r[NE + ((first ? 0 : NE) + c) * N_VARS + v];
         const value_t der_j = r[NE + ((first ? NE : 0) + c) * N_VARS + v];
-        jac_diag += dt * (trans_mult * sign * der_i + trans_mult_der_i * flux_sum);
-        jac_offd += dt * (trans_mult * sign * der_j + trans_mult_der_j * flux_sum);
+        jac_diag += dt * sign * der_i;
+        jac_offd += dt * sign * der_j;
       }
     }
     if (ppu_connection)
     { // PPU flux
     for (uint8_t p = 0; p < NP; p++)
     { // loop over number of phases for convective operator
+
+      // per-phase transmissibility multiplier: harmonic interface average of MULT_OP + p
+      value_t trans_mult = 1;
+      value_t trans_mult_der_i = 0;
+      value_t trans_mult_der_j = 0;
+      if (enable_permporo && (i < n_res_blocks && j < n_res_blocks))
+      {
+        mult_i = op_vals_arr[i * N_OPS + MULT_OP + p];
+        mult_j = op_vals_arr[j * N_OPS + MULT_OP + p];
+        // a phase blocked on both sides carries no flux; 0/0 would give NaN
+        if (mult_i + mult_j == 0)
+          trans_mult = 0;
+        else
+        {
+          trans_mult = 2 * mult_i * mult_j / (mult_i + mult_j);
+          value_t mult_sum_sq = (mult_i + mult_j) * (mult_i + mult_j);
+          trans_mult_der_i = 2 * mult_j * mult_j / mult_sum_sq * op_ders_arr[(i * N_OPS + MULT_OP + p) * N_VARS + v];
+          trans_mult_der_j = 2 * mult_i * mult_i / mult_sum_sq * op_ders_arr[(j * N_OPS + MULT_OP + p) * N_VARS + v];
+        }
+      }
 
       // calculate gravity term for phase p with the face density (c_i * rho_i + c_j * rho_j) / 2 of
       // sim_params::gravity_face_density (gravity_face_weights in ihu_flux.hpp)
@@ -950,19 +956,20 @@ adjoint_gradient_assembly_kernel(const unsigned int n_blocks, const unsigned int
       if (conn_index_to_one_way[conn_idx_base + m] < my_ow)
         temp_num++;
 
-    value_t trans_mult = 1;
-    if (enable_permporo && i < n_res_blocks && j < n_res_blocks)
-    {
-      value_t mult_i = op_vals_arr[i * N_OPS + MULT_OP];
-      value_t mult_j = op_vals_arr[j * N_OPS + MULT_OP];
-      trans_mult = 2 * mult_i * mult_j / (mult_i + mult_j);
-    }
-
     value_t p_diff = X[j * N_VARS + P_VAR] - X[i * N_VARS + P_VAR];
 
     // [2] convective dg/dT (upwinding on phase_p_diff sign; p outer, c inner)
     for (uint8_t p = 0; p < NP; p++)
     {
+      // per-phase transmissibility multiplier: harmonic interface average of MULT_OP + p
+      value_t trans_mult = 1;
+      if (enable_permporo && i < n_res_blocks && j < n_res_blocks)
+      {
+        value_t mult_i = op_vals_arr[i * N_OPS + MULT_OP + p];
+        value_t mult_j = op_vals_arr[j * N_OPS + MULT_OP + p];
+        trans_mult = (mult_i + mult_j == 0) ? 0 : 2 * mult_i * mult_j / (mult_i + mult_j);
+      }
+
       value_t avg_density = (op_vals_arr[i * N_OPS + GRAV_OP + p] + op_vals_arr[j * N_OPS + GRAV_OP + p]) / 2;
       value_t phase_p_diff = p_diff + avg_density * grav_coef[conn_idx] - op_vals_arr[j * N_OPS + PC_OP + p] + op_vals_arr[i * N_OPS + PC_OP + p];
 
@@ -1099,9 +1106,10 @@ int engine_super_gpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
   const bool use_ihu = flux_scheme == "ihu";
   if (flux_scheme != "ppu" && !use_ihu)
     throw std::invalid_argument("flux_scheme must be 'ppu' or 'ihu'");
-  if (use_ihu && (NP != 2 || mesh->has_dfm_well || opt_history_matching || !mesh->velocity_appr.empty()))
-    throw std::invalid_argument("IHU on the GPU supports two-phase flow without DFM wells, adjoints or velocity "
-                                "reconstruction");
+  if (use_ihu && (NP != 2 || mesh->has_dfm_well || opt_history_matching || !mesh->velocity_appr.empty()
+      || params->enable_permporo))
+    throw std::invalid_argument("IHU on the GPU supports two-phase flow without DFM wells, adjoints, velocity "
+                                "reconstruction or permeability multipliers");
   if (use_ihu && (!std::isfinite(ihu_smoothing) || ihu_smoothing < 0
       || !std::isfinite(ihu_reference_density) || ihu_reference_density <= 0))
     throw std::invalid_argument("IHU requires finite nonnegative smoothing and positive reference density");

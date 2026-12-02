@@ -24,6 +24,10 @@ class UnstructReservoirCustom(UnstructReservoirMech):
         self.init_reservoir_main(idata=idata)
         t1 = None
         if thermoporoelasticity:
+            # face reference = the temperature the face is held at (update_boundary_conditions);
+            # the adjacent-cell default would be off by gradient * half a cell on BND_Z- and BND_Z+
+            b0, b1 = self.discr_mesh.region_ranges[elem_loc.BOUNDARY]
+            self.init_boundary_reference_temperature(self.get_reservoir_temperature(self.depths[b0:b1]))
             t1 = np.mean(self.t_init)
         self.set_pzt_bounds(p=np.mean(self.p_init), z=self.z_init, t=t1)
         self.wells = []

@@ -141,6 +141,14 @@ engine_base_gpu::~engine_base_gpu()
   free_device_data(PV_d);
   free_device_data(mesh_tran_d);
   free_device_data(jac_wells_d);
+  free_device_data(jac_well_head_idxs_d);
+  // velocity reconstruction and dispersion buffers, allocated from Python (allocate_device_data)
+  free_device_data(molar_weights_d);
+  free_device_data(darcy_velocities_d);
+  free_device_data(mesh_velocity_appr_d);
+  free_device_data(mesh_velocity_offset_d);
+  free_device_data(mesh_op_num_d);
+  free_device_data(dispersivity_d);
   free_device_data(op_vals_arr_d);
   free_device_data(op_vals_arr_n_d);
   free_device_data(op_ders_arr_d);

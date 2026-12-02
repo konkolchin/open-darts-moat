@@ -123,6 +123,18 @@ void pybind_globals(py::module &m)
         "original local equation placed in local row r. The solver works on P A x = P b. "
         "Natural order for a model whose first equation is a non-flowing mineral balance: "
         "[n_vars-1, 0, .., n_vars-2]. Combines with schur_elim_count (pairs in the original numbering).")
+    .def_readwrite("cell_order", &sim_params::cell_order,
+        "Block-row (cell) order for the GPU linear solver (empty = natural): cell_order[k] is the original "
+        "block row placed at position k, length n_blocks. The chain works on P A P^T (rows and columns) and "
+        "scatters the solution back; see darts.linear_solvers.orderings.tile_red_black_permutation.")
+    .def_readwrite("ilu0_decouple_rows", &sim_params::ilu0_decouple_rows,
+        "GPU block ILU(0): block rows with more than this many blocks (and the matching columns) keep only "
+        "their diagonal block in the factorised structure (0 = off); removes the serial level of a well row "
+        "with many perforations.")
+    .def_readwrite("spmv_kernel", &sim_params::spmv_kernel,
+        "Device block SpMV of the GPU Jacobian (and of the matrices the solver wrappers derive from it): "
+        "'' or 'cusparse' = cusparseDbsrmv (default), 'custom' = the in-tree kernel (fp64, long-row kernel "
+        "for well rows, fused linear combination). An unknown name fails the engine init.")
     .def_readwrite("finalize_mpi", &sim_params::finalize_mpi)
     .def_readwrite("phase_existence_tolerance", &sim_params::phase_existence_tolerance)
     .def_readwrite("gravity_face_density", &sim_params::gravity_face_density,

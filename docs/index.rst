@@ -32,6 +32,7 @@ Welcome to open-DARTS documentation!
 
    for_developers/darts_gitlab_setup.md
    for_developers/ci_cd_gpu_images.md
+   for_developers/ci_cd_final_validation.md
    for_developers/parallel_operators.md
 
 .. toctree::
@@ -41,6 +42,7 @@ Welcome to open-DARTS documentation!
    technical_reference/glossary.md
    technical_reference/reservoir.md
    technical_reference/wells.md
+   technical_reference/well_controls.md
    technical_reference/geomechanics.md
    technical_reference/solvers.md
 

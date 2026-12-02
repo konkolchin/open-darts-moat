@@ -600,7 +600,7 @@ public:
 	bool is_fickian_energy_transport_on;
 
 	// statistics
-	value_t CFL_max; // maximum value of CFL for last Jacobian assebly
+	value_t CFL_max = 0; // maximum value of CFL for last Jacobian assembly
 
 	/// @brief linear iterations/residual of the last solve_linear_equation() call
 	/// (accumulated per timestep by the Python nonlinear solver)

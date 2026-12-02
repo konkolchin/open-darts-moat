@@ -149,3 +149,71 @@ class RockCompactionEvaluator:
 
     def evaluate(self, pressure):
         return 1.0 + self.compres * (pressure - self.Pref)
+
+
+class Tortuosity:
+    """
+    Tortuosity factor tau_j of a fluid phase, set per phase in
+    ``PropertyContainer.tortuosity_ev``: the super engines weight the molecular diffusion
+    of phase j with poro * phi_f * s_j * tau_j. The base class is tau_j = 1 (no
+    tortuosity). Isothermal physics only: in thermal physics the engines weight the heat
+    conduction of the phase with the same operator. The chemistry physics does not
+    support it.
+    """
+
+    def evaluate(self, sat, phi_f):
+        """
+        :param sat: saturation s_j of the phase
+        :type sat: float
+        :param phi_f: fluid fraction of the pore volume, 1 - sum of the solid fractions
+        :type phi_f: float
+        :returns: tortuosity factor tau_j
+        :rtype: float
+        """
+        return 1.0
+
+
+class TortuosityPowerLaw(Tortuosity):
+    """
+    tau_j = tau0 * (poro * phi_f)^(m - 1) * s_j^(n - 1), which gives the effective
+    diffusion coefficient tau0 * D * (poro * phi_f)^m * s_j^n: m = 4/3 and n = 10/3 for
+    Millington and Quirk (1961), the cementation and saturation exponents for Archie's
+    law.
+    """
+
+    def __init__(self, m=1.0, n=1.0, poro=1.0, tau0=1.0):
+        """
+        :param m: exponent of the fluid-filled porosity poro * phi_f
+        :type m: float
+        :param n: exponent of the phase saturation
+        :type n: float
+        :param poro: porosity of the rock, which the operators do not know; with 1,
+            tau_j depends on the porosity through phi_f only
+        :type poro: float
+        :param tau0: constant factor
+        :type tau0: float
+        """
+        self.m, self.n, self.poro, self.tau0 = m, n, poro, tau0
+
+    def evaluate(self, sat, phi_f):
+        phi = max(self.poro * phi_f, 0.0)
+        return self.tau0 * phi ** (self.m - 1.0) * max(sat, 0.0) ** (self.n - 1.0)
+
+
+class TortuosityRelPerm(Tortuosity):
+    """
+    tau_j = tau0 * k_rj(s_j) / s_j: the diffusion of the phase follows its relative
+    permeability and stops where the phase is immobile.
+    """
+
+    def __init__(self, rel_perm_ev, tau0=1.0):
+        """
+        :param rel_perm_ev: relative permeability of the phase, ``evaluate(sat)``
+        :type rel_perm_ev: object
+        :param tau0: constant factor
+        :type tau0: float
+        """
+        self.rel_perm_ev, self.tau0 = rel_perm_ev, tau0
+
+    def evaluate(self, sat, phi_f):
+        return self.tau0 * self.rel_perm_ev.evaluate(sat) / sat if sat > 0 else 0.0

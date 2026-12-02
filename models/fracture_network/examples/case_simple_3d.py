@@ -32,8 +32,8 @@ def input_data_case_3D_base():
     idata.initial.initial_temperature = idata.initial.temperature_at_ref_depth + idata.initial.temperature_gradient * (z_middle - idata.initial.reference_depth_for_temperature) / 1000.
 
     wctrl = idata.well_data.controls  #short name
-    wctrl.prod_rate = 10  # m3/day. if None, well will work under BHP control
-    wctrl.inj_rate = 10   # m3/day. if None, well will work under BHP control
+    wctrl.prod_rate = 10  # kg/day. if None, well will work under BHP control
+    wctrl.inj_rate = 10   # kg/day. if None, well will work under BHP control
 
     return idata
 

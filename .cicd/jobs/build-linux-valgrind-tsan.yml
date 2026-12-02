@@ -1,0 +1,80 @@
+include:
+  - local: '.cicd/jobs/build-linux-base.yml'
+
+build-linux-valgrind-tsan:
+    # One build for valgrind-check and tsan-check: Clang ThreadSanitizer for
+    # Archer (-T) in the Debug type of a valgrind build (-v). Valgrind cannot
+    # run the TSan runtime, so valgrind-check preloads a no-op stand-in for it,
+    # built here next to the wheel (helper_scripts/tsan_stub.c).
+    # final_validation: shown last in the pipeline graph. The job keeps the
+    # inherited .build-linux needs, so once allowed it starts as soon as the
+    # image is available.
+    stage: final_validation
+    interruptible: true
+    tags:
+        - linux
+    # The union of the rules of valgrind-check and tsan-check, which both need
+    # this job (shared parts in valgrind-check.yml).
+    rules:
+        - !reference [.final-validation-skip, rules]
+        # Deliberate overrides: run even while the MR is a draft.
+        - if: $RUN_FINAL_VALIDATION == "1"
+        # GitLab evaluates rules only when a pipeline is created, and marking an
+        # MR ready does not start a new one. So the job exists in every MR
+        # pipeline: in a draft one it is a blocking manual job, which keeps the
+        # pipeline "blocked" (never "success") until it is played.
+        - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $MR_NON_DRAFT != "1"
+          when: manual
+          allow_failure: false
+        - !reference [.final-validation-default, rules]
+    extends: .build-linux
+    variables:
+        PY_VER: "$DEFAULT_PY_VER"
+    script:
+        - echo ">>> Starting Clang ThreadSanitizer (Archer) build for the valgrind and TSan checks <<<"
+        # Clang and LLVM libomp, not the image's GCC/libgomp: only libomp has
+        # Archer, which lets TSan see OpenMP synchronization. From conda-forge
+        # into this job's env, so the image does not change.
+        # sysroot_linux-64 2.17: with 2.12 the build fails (libstdc++ <ctime>
+        # timespec_get, HYPRE's OpenMP detection).
+        - conda install -y -c conda-forge "clangxx=${TSAN_LLVM_VERSION}" "llvm-openmp=${TSAN_LLVM_VERSION}" "compiler-rt=${TSAN_LLVM_VERSION}" "sysroot_linux-64=2.17"
+        # The image pins GCC 13.3 through CC/CXX and a CMAKE_TOOLCHAIN_FILE
+        # (which CMake reads from the environment), and puts GCC's lib64 first
+        # on LD_LIBRARY_PATH (its libstdc++ would shadow the one the conda
+        # LLVM libs need). Drop all three for this job.
+        - unset CMAKE_TOOLCHAIN_FILE CC CXX
+        - export LD_LIBRARY_PATH="${CONDA_PREFIX}/lib"
+        - export CC="${CONDA_PREFIX}/bin/clang"
+        - export CXX="${CONDA_PREFIX}/bin/clang++"
+        - "${CXX} --version"
+        # -m: MT (OpenMP) build -- required for a data race to be reachable
+        # at all. -T: ThreadSanitizer build, every function
+        # instrumented. -v: valgrind build: Debug type with assertions,
+        # optimized with debug info and Valgrind-compatible SIMD flags,
+        # thirdparty in Debug too.
+        # No -a: the in-tree open-source solvers, so both checks instrument the
+        # solver stack that actually ships.
+        # -g: Clang for the main build and for HYPRE/SuperLU, so HYPRE's
+        # OpenMP also runs on libomp. -p: IPhreeqc, needed by the chemistry
+        # models of both checks (chemistry/carbonated_water).
+        - ./helper_scripts/build_darts_cmake.sh -c -w -m -j 1 -T -v -g "${CXX}" -p
+        # The no-op TSan runtime that valgrind-check preloads, compiled without
+        # -fsanitize=thread.
+        - $CC -O2 -fPIC -shared -o dist/libtsan_stub.so helper_scripts/tsan_stub.c
+        # The positive control of tsan-check: a deliberate data race, built with
+        # the same compiler and TSan flags, which tsan_check.py must see reported
+        # before it runs any model.
+        - ${CXX} -g -O1 -fopenmp -fPIC -shared -fsanitize=thread helper_scripts/tsan_canary.cpp -o dist/libtsan_canary.so
+        # The positive control of valgrind-check: a deliberate heap overrun,
+        # with debug info and without TSan, which valgrind_check.py must see
+        # reported with its source line before it runs any model.
+        - $CC -g -O0 -fPIC -shared -o dist/libvalgrind_canary.so helper_scripts/valgrind_canary.c
+    artifacts:
+      paths:
+        - './dist/*.whl'
+        - './dist/libtsan_stub.so'
+        - './dist/libtsan_canary.so'
+        - './dist/libvalgrind_canary.so'
+        - '*.log'
+      expire_in: 1 day
+      when: always

@@ -47,7 +47,7 @@ class _Layout:
         self.GRAV = kin + ne
         self.PC = self.GRAV + nph
         self.MULT = self.PC + nph
-        self.LAMBDA = self.MULT + 1
+        self.LAMBDA = self.MULT + nph
         self.SAT = self.LAMBDA + nph
         # saturation, enthalpy, temperature and pressure operators close the set
         self.N_OPS = self.SAT + 2 * nph + 2
@@ -178,6 +178,8 @@ class DarcyFluxMonitor:
         if self.scheme == "ihu":
             if self.nph != 2:
                 raise NotImplementedError("IHU is two-phase")
+            if self.permporo:
+                raise NotImplementedError("IHU takes no permeability multipliers")
             self.fi = np.flatnonzero(self.res_face & (op_num[self.m] == op_num[self.p]))
             self.ihu_gamma = float(engine.ihu_smoothing)
             self.ihu_rho_ref = float(engine.ihu_reference_density)
@@ -346,11 +348,13 @@ class DarcyFluxMonitor:
         LAM = ov[:, lay.LAMBDA : lay.LAMBDA + nph]
         S = ov[:, lay.SAT : lay.SAT + nph]
         FL = ov[:, lay.FLUX : lay.FLUX + ne * nph].reshape(-1, nph, ne)
-        mult = np.ones(self.m.size)
+        mult = np.ones((self.m.size, nph))
         if self.permporo:
             r = self.res_face
-            Mm, Mp = ov[self.m[r], lay.MULT], ov[self.p[r], lay.MULT]
-            mult[r] = 2 * Mm * Mp / (Mm + Mp)
+            Mm = ov[self.m[r], lay.MULT : lay.MULT + nph]
+            Mp = ov[self.p[r], lay.MULT : lay.MULT + nph]
+            s = Mm + Mp
+            mult[r] = np.where(s == 0, 0.0, 2 * Mm * Mp / np.where(s == 0, 1.0, s))
 
         # PPU faces; phase potential difference seen from block_m, in the engine's order of operations
         pf = self.pf
@@ -366,7 +370,7 @@ class DarcyFluxMonitor:
         lam = np.where(up, LAM[m], LAM[p])
         q = tran[:, None] * lam * dphi
         flu = np.where(up[..., None], FL[m], FL[p])
-        F = -(q * mult[pf][:, None])[..., None] * flu
+        F = -(q * mult[pf])[..., None] * flu
         ppu = dict(dphi=dphi, up=up, lam=lam, q=q, flu=flu, w=w)
         if self.spe is not None:
             # potential-energy flux of the energy equation (not scaled by the multiplier)
@@ -396,7 +400,7 @@ class DarcyFluxMonitor:
         faces["active"] = np.empty((nf, nph), bool)
         faces["F"][pf], faces["up"][pf], faces["active"][pf] = F, up, active
         fi = self.fi
-        faces["F"][fi] = ihu["F"] * mult[fi, None, None]
+        faces["F"][fi] = ihu["F"]
         faces["up"][fi] = ihu["pot"] > 0  # the PPU potential difference is -pot
         faces["active"][fi] = ihu["active"]
         faces.update(ihu=ihu, P=P)
@@ -404,9 +408,9 @@ class DarcyFluxMonitor:
 
     def _ihu(self, X, P):
         """WA-HU TV fluxes of engines/src/ihu_flux.hpp out of ``block_m`` on the IHU
-        faces (``F``: n, 2, n_eqs, without the permeability multiplier) from the
-        cell values ``P`` of the operators, the donors and terms that decide its
-        switches, and the intermediate values :meth:`_ihu_change` linearizes.
+        faces (``F``: n, 2, n_eqs) from the cell values ``P`` of the operators, the
+        donors and terms that decide its switches, and the intermediate values
+        :meth:`_ihu_change` linearizes.
         Expressions follow the kernel's order of operations."""
         f = self.fi
         m, p = self.m[f], self.p[f]
@@ -566,16 +570,21 @@ class DarcyFluxMonitor:
             pp["lam"] * ddphi + np.where(up, dLAM[m], dLAM[p]) * pp["dphi"]
         )
         dflu = np.where(up[..., None], dFL[m], dFL[p])
-        mult = prev["mult"][pf][:, None]
+        mult = prev["mult"][pf]
         dFp = -(mult * dq)[..., None] * pp["flu"] - (mult * pp["q"])[..., None] * dflu
         if self.permporo:
             r, dM, M = self.res_face, contract("dM"), prev["M"]
             Mm, Mp = M[self.m[r]], M[self.p[r]]
-            dmult = np.zeros(self.m.size)
-            dmult[r] = (
-                2 * (Mp**2 * dM[self.m[r]] + Mm**2 * dM[self.p[r]]) / (Mm + Mp) ** 2
+            s = Mm + Mp
+            dmult = np.zeros((self.m.size, self.nph))
+            dmult[r] = np.where(
+                s == 0,
+                0.0,
+                2
+                * (Mp**2 * dM[self.m[r]] + Mm**2 * dM[self.p[r]])
+                / np.where(s == 0, 1.0, s) ** 2,
             )
-            dFp -= (pp["q"] * dmult[pf][:, None])[..., None] * pp["flu"]
+            dFp -= (pp["q"] * dmult[pf])[..., None] * pp["flu"]
         if self.spe is not None:
             dGu = np.where(up, dG[m], dG[p])
             dFp[:, :, -1] -= (dq * pp["Gu"] + pp["q"] * dGu) * pp["su"]
@@ -588,9 +597,7 @@ class DarcyFluxMonitor:
         if self.spe is not None:
             dP["FL"] = dFL.copy()
             dP["FL"][:, :, -1] += dG * self.spe[:, None]
-        dF[fi] = prev["mult"][fi, None, None] * self._ihu_change(prev["ihu"], dX, dP)
-        if self.permporo:
-            dF[fi] += dmult[fi, None, None] * prev["ihu"]["F"]
+        dF[fi] = self._ihu_change(prev["ihu"], dX, dP)
         return dF
 
     def _normalizer(self, norm, pv_acc):
@@ -645,7 +652,10 @@ class DarcyFluxMonitor:
             "jac": None,
         }
         if self.permporo:
-            state.update(M=ov[:, lay.MULT].copy(), dM=od[:, lay.MULT].copy())
+            state.update(
+                M=ov[:, lay.MULT : lay.MULT + nph].copy(),
+                dM=od[:, lay.MULT : lay.MULT + nph].copy(),
+            )
         if self._jac is not None:
             state["jac"] = np.array(engine.jac_vals).reshape(-1, nv, nv)
 

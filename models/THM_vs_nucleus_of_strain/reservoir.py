@@ -16,6 +16,8 @@ import copy
 from scipy.interpolate import griddata as gd
 from functools import reduce
 
+from cases.base import initial_temperature
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # The expensive discretization steps (displacement gradients, interface and
@@ -33,6 +35,30 @@ def file_sha256(filename):
         for chunk in iter(lambda: f.read(1 << 24), b''):
             h.update(chunk)
     return h.hexdigest()
+
+
+def mesh_key_file(mesh_filename):
+    # .cache/ is git-ignored
+    return os.path.join(os.path.dirname(mesh_filename), '.cache', 'mesh_key.json')
+
+
+def mesh_up_to_date(mesh_files, key):
+    """True when mesh_files were generated from `key` and have not changed since."""
+    try:
+        with open(mesh_key_file(mesh_files[0])) as f:
+            stored = json.load(f)
+        return stored['key'] == key and all(
+            stored['files'][os.path.basename(fn)] == file_sha256(fn) for fn in mesh_files)
+    except (OSError, ValueError, KeyError):
+        return False
+
+
+def store_mesh_key(mesh_files, key):
+    key_file = mesh_key_file(mesh_files[0])
+    os.makedirs(os.path.dirname(key_file), exist_ok=True)
+    with open(key_file, 'w') as f:
+        json.dump({'key': key, 'files': {os.path.basename(fn): file_sha256(fn) for fn in mesh_files}},
+                  f, indent=1)
 
 
 def hash_update(h, obj):
@@ -81,6 +107,10 @@ class UnstructReservoirCustom(UnstructReservoirMech):
 
         self.field_reservoir(model_folder=model_folder, idata=idata, generate_mesh=generate_mesh)
         self.init_reservoir_main(idata=idata)
+        if thermoporoelasticity:
+            # face reference = initial temperature of the face; the adjacent-cell default would be
+            # off by gradient * half a cell on the top and bottom faces
+            self.init_boundary_reference_temperature(self.boundary_initial_temperature())
         t1 = None
         if thermoporoelasticity:
             t1 = np.mean(self.t_init)
@@ -92,7 +122,12 @@ class UnstructReservoirCustom(UnstructReservoirMech):
         return self.idata.initial.pressure_at_ref_depth + self.idata.initial.pressure_gradient * depths
 
     def get_reservoir_initial_temperature(self, depths):
-        return self.idata.initial.temperature_at_ref_depth + self.idata.initial.temperature_gradient * depths
+        return initial_temperature(self.idata, depths)
+
+    def boundary_initial_temperature(self):
+        """Initial temperature [K] at the depth of each boundary face, in boundary order."""
+        b0, b1 = self.discr_mesh.region_ranges[elem_loc.BOUNDARY]
+        return self.get_reservoir_initial_temperature(self.depths[b0:b1])
 
     def field_reservoir(self, idata: InputData, model_folder, generate_mesh=False):
 
@@ -143,11 +178,21 @@ class UnstructReservoirCustom(UnstructReservoirMech):
             print('self.rsv_xy', self.rsv_xy)
             #print('Zc', self.Zc)
 
-            from darts.tools.gen_msh import generate_box_3d
-            generate_box_3d(X=2000, Y=2000, Z=4000, NX=21, NY=21, NZ=21, tags=idata.mesh.tags,  # XYZ are ignored since Xc, Yc, Zc are passed
-                            is_transfinite=True, is_recombine=True, Xc=self.Xc, Yc=self.Yc, Zc=self.Zc,
-                            filename=self.mesh_filename,  # msh_ver=4.1
+            import gmsh
+            from darts.tools import gen_msh
+            box_args = dict(X=2000, Y=2000, Z=4000, NX=21, NY=21, NZ=21,  # XYZ are ignored since Xc, Yc, Zc are passed
+                            is_transfinite=True, is_recombine=True,  # msh_ver=4.1
                             write_vtk=True)  # the .vtu companion, for ParaView
+            # the box mesh on disk is kept when it was generated from the same input
+            key = {'generator_sha256': file_sha256(gen_msh.__file__), 'gmsh': gmsh.__version__, 'box_args': box_args,
+                   'Xc': self.Xc.tolist(), 'Yc': self.Yc.tolist(), 'Zc': self.Zc.tolist(),
+                   'tags': {str(k): int(v) for k, v in idata.mesh.tags.items()}}
+            if mesh_up_to_date([self.mesh_filename], key):
+                print('Mesh is up to date, not regenerated')
+            else:
+                gen_msh.generate_box_3d(**box_args, tags=idata.mesh.tags, Xc=self.Xc, Yc=self.Yc, Zc=self.Zc,
+                                        filename=self.mesh_filename)
+                store_mesh_key([self.mesh_filename], key)
             self.timer.node["initialization"].node["mesh_generation"].stop()
             print('Mesh generation finished')
 
@@ -380,40 +425,26 @@ class UnstructReservoirCustom(UnstructReservoirMech):
         self.boundary_conditions[idata.mesh.bnd_tags['BND_X+']] = {'flow': self.bc_type.NO_FLOW,  'mech': self.bc_type.ROLLER }
         self.boundary_conditions[idata.mesh.bnd_tags['BND_Y-']] = {'flow': self.bc_type.NO_FLOW,  'mech': self.bc_type.ROLLER }
         self.boundary_conditions[idata.mesh.bnd_tags['BND_Y+']] = {'flow': self.bc_type.NO_FLOW,  'mech': self.bc_type.ROLLER }
-        if True:  # free Z-
-            self.boundary_conditions[idata.mesh.bnd_tags['BND_Z-']] = {'flow': self.bc_type.NO_FLOW,  'mech': self.bc_type.FREE }
-            self.boundary_conditions[idata.mesh.bnd_tags['BND_Z+']] = {'flow': self.bc_type.NO_FLOW,  'mech': self.bc_type.STUCK(0.,0.)}
-        else:     # free Z+
-            self.boundary_conditions[idata.mesh.bnd_tags['BND_Z-']] = {'flow': self.bc_type.NO_FLOW,  'mech': self.bc_type.ROLLER }
-            self.boundary_conditions[idata.mesh.bnd_tags['BND_Z+']] = {'flow': self.bc_type.NO_FLOW,  'mech': self.bc_type.FREE}
+        # free top surface, roller bottom; which z face is the top follows the z axis of the mesh:
+        # gravity along +z (z is depth) puts the surface on BND_Z-, along -z (elevation) on BND_Z+
+        if self.gravity_direction_from_z_axis(idata.mesh.z_axis_direction) == 'z+':
+            top, bottom = 'BND_Z-', 'BND_Z+'
+        else:
+            top, bottom = 'BND_Z+', 'BND_Z-'
+        self.boundary_conditions[idata.mesh.bnd_tags[top]] = {'flow': self.bc_type.NO_FLOW,  'mech': self.bc_type.FREE }
+        self.boundary_conditions[idata.mesh.bnd_tags[bottom]] = {'flow': self.bc_type.NO_FLOW,  'mech': self.bc_type.ROLLER }
 
         if self.thermoporoelasticity:
+            # fixed temperature; the value of each face is set in update_boundary_conditions
             for key, bc in self.boundary_conditions.items():
                 bc['temp'] = self.bc_type.AQUIFER(0.0)
 
     def update_boundary_conditions(self):
-        return
-        for tag in self.domain_tags[elem_loc.BOUNDARY]:
-            ids = np.where(self.tags == tag)[0] - self.discr_mesh.region_ranges[elem_loc.BOUNDARY][0]
-            bc = self.boundary_conditions[tag]
-            # flow
-            self.bc_rhs[self.n_bc_vars * ids + self.p_bc_var] = bc['flow']['r']
-            # energy
-            if self.thermoporoelasticity:
-                # keep initial temperature at the boundary
-                self.bc_rhs[self.n_bc_vars * ids + self.t_bc_var] = \
-                    self.get_reservoir_initial_temperature(self.depths[ids + self.discr_mesh.region_ranges[elem_loc.BOUNDARY][0]])
-            # mechanics
-            for id in ids:
-                assert (self.adj_matrix_cols[self.id_sorted[id]] == id +
-                        self.discr_mesh.region_ranges[elem_loc.BOUNDARY][0])
-                conn = self.conns[self.id_boundary_conns[id]]
-                n = np.array(conn.n.values)
-                conn_c = np.array(conn.c.values)
-                c1 = np.array(self.centroids[conn.elem_id1].values)
-                if n.dot(conn_c - c1) < 0: n *= -1.0
-                self.bc_rhs[self.n_bc_vars * id + self.u_bc_var:self.n_bc_vars * id + self.u_bc_var + self.n_dim] = \
-                    bc['mech']['rn'] * n + bc['mech']['rt']
+        # hold each boundary face at its initial temperature; flow and mechanics keep the init_bc_rhs values
+        if self.thermoporoelasticity:
+            t_bnd = self.boundary_initial_temperature()
+            self.bc_rhs[self.t_bc_var::self.n_bc_vars] = t_bnd
+            self.bc_rhs_prev[self.t_bc_var::self.n_bc_vars] = t_bnd
 
     def init_heterogeneous_properties(self, idata: InputData):
         '''
@@ -551,9 +582,25 @@ class UnstructReservoirCustom(UnstructReservoirMech):
                     if 'E' not in cell_data: cell_data['E'] = []
                     if 'poisson' not in cell_data: cell_data['poisson'] = []
                     if 'poro' not in cell_data: cell_data['poro'] = []
-                    cell_data['perm'].append(np.zeros((len(cell_ids), 9), dtype=np.float64))
-                    cell_data['E'].append(np.zeros(len(cell_ids), dtype=np.float64))
-                    cell_data['poisson'].append(np.zeros(len(cell_ids), dtype=np.float64))
+                    # permeability, E and Poisson's ratio do not change during the run:
+                    # evaluated once per cell block, then reused at every report step
+                    const_props = self.__dict__.setdefault('_const_cell_props', {})
+                    if cell_block.type not in const_props:
+                        perm = np.zeros((len(cell_ids), 9), dtype=np.float64)
+                        E = np.zeros(len(cell_ids), dtype=np.float64)
+                        poisson = np.zeros(len(cell_ids), dtype=np.float64)
+                        for i, cell_id in enumerate(cell_ids):
+                            perm[i] = np.array(self.discr.perms[cell_id].values)
+                            stf = np.array(self.discr.stfs[cell_id].values)
+                            la = stf[1]
+                            mu = (stf[0] - la) / 2
+                            E[i] = mu * (3 * la + 2 * mu) / (la + mu)
+                            poisson[i] = la / (2 * (la + mu))
+                        const_props[cell_block.type] = (perm, E, poisson)
+                    perm, E, poisson = const_props[cell_block.type]
+                    cell_data['perm'].append(perm)
+                    cell_data['E'].append(E)
+                    cell_data['poisson'].append(poisson)
                     cell_data['poro'].append(np.array(self.mesh.poro, copy=False)[:self.n_matrix])
                     if 'viscosity' not in cell_data: cell_data['viscosity'] = []
                     if viscosity is not None:
@@ -565,15 +612,6 @@ class UnstructReservoirCustom(UnstructReservoirMech):
                         # fallback for the initial frame (written by THMCModel.reinit before the
                         # output property interpolator exists): constant fluid viscosity.
                         cell_data['viscosity'].append(np.full(len(cell_ids), self.idata.fluid.viscosity))
-                    for i, cell_id in enumerate(cell_ids):
-                        cell_data['perm'][-1][i] = np.array(self.discr.perms[cell_id].values)
-                        stf = np.array(self.discr.stfs[cell_id].values)
-                        la = stf[1]
-                        mu = (stf[0] - la) / 2
-                        E = mu * (3 * la + 2 * mu) / (la + mu)
-                        poisson = la / (2 * (la + mu))
-                        cell_data['E'][-1][i] = E
-                        cell_data['poisson'][-1][i] = poisson
 
                 # compute strain from stress and geomech props
                 # https://en.wikipedia.org/wiki/Hooke%27s_law, In matrix form, Hooke's law for isotropic materials can be written as

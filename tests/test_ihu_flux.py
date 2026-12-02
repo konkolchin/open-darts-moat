@@ -7,8 +7,8 @@ import pytest
 
 from darts import engines
 
-N_OPS, N_VARS = 35, 3
-FLUX, GRAV, PC, MOBILITY = 3, 22, 24, 27
+N_OPS, N_VARS = 36, 3
+FLUX, GRAV, PC, MOBILITY = 3, 22, 24, 28
 MW = np.array([16.0, 44.0, 150.0])
 
 

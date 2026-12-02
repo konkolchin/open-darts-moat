@@ -257,8 +257,8 @@ namespace dis
     // (each variable ap1 lacks has its own slot, so several of them never share one offset)
     constexpr std::array<int, sizeof...(VarNames2)> mapping2 = { OffsetIn<VarNames2>(MergedType{})... };
 
-    constexpr index_t nb1 = ap1.n_block;
-    constexpr index_t nb2 = ap2.n_block;
+    constexpr index_t nb1 = LinearApproximation<VarNames1...>::n_block;
+    constexpr index_t nb2 = LinearApproximation<VarNames2...>::n_block;
     constexpr index_t nb = res.n_block;
 
     constexpr auto var_sizes2 = std::array{ var_block_size<VarNames2>... };

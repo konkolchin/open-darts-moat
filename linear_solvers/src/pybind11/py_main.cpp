@@ -2,10 +2,15 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <pybind11/stl_bind.h>
+#include <deque>
 #include <memory>
+#include <stdexcept>
+#include <string>
+#include <utility>
 
 namespace py = pybind11;
 
+#include "linsolv_block_sizes.hpp"
 #include "linsolv_iface.hpp"
 #include "linsolv_iface_bos.hpp"
 #include "linsolv_mgr.hpp"
@@ -301,6 +306,26 @@ void bind_linsolv_iface_bos_specialization(py::module &m, const char* name)
         "Base BOS solver interface for block size N");
 }
 
+// Storage for the generated class names and docstrings of the per-N bindings,
+// alive as long as the module.
+static const char *persistent_text(std::string text)
+{
+    static std::deque<std::string> texts;
+    texts.push_back(std::move(text));
+    return texts.back().c_str();
+}
+
+// LinearSolverBOS_N, MGRSolver_N and the create_mgr_solver overloads for
+// N = I + 1, in that order (MGRSolver_N derives from LinearSolverBOS_N).
+template <int... I>
+void bind_block_size_specializations(py::module &m, std::integer_sequence<int, I...>)
+{
+    (bind_linsolv_iface_bos_specialization<I + 1>(m, persistent_text("LinearSolverBOS_" + std::to_string(I + 1))), ...);
+    (bind_linsolv_mgr_specialization<I + 1>(m, persistent_text("MGRSolver_" + std::to_string(I + 1))), ...);
+    (m.def("create_mgr_solver", &create_mgr_solver<I + 1>,
+         persistent_text("Create MGR solver with block size " + std::to_string(I + 1))), ...);
+}
+
 // Bind the unified linear-solver API: the configuration structs, the solver
 // handle, and the registry. This is the modern, enum-free API -- a solver is
 // selected by registered name (e.g. "mgr", "superlu") plus a config object.
@@ -503,6 +528,8 @@ void bind_unified_solver_api(py::module &m)
         .def_readwrite("n_wells", &fs_cpr_solver_config::n_wells)
         .def_readwrite("u_amg_max_iters", &fs_cpr_solver_config::u_amg_max_iters)
         .def_readwrite("p_amg_max_iters", &fs_cpr_solver_config::p_amg_max_iters)
+        .def_readwrite("u_amg_relax_type", &fs_cpr_solver_config::u_amg_relax_type)
+        .def_readwrite("p_amg_relax_type", &fs_cpr_solver_config::p_amg_relax_type)
         .def_readwrite("stage_growth_cap", &fs_cpr_solver_config::stage_growth_cap,
             "Max-norm amplification a single FS-CPR stage apply may show before "
             "the solve is failed (default 1e12; non-positive disables). Catches a "
@@ -581,70 +608,21 @@ PYBIND11_MODULE(linear_solvers, m)
     // bind_unified_solver_api()).
     bind_unified_solver_api(m);
 
-    // Bind linsolv_iface_bos specializations for block sizes 1-13
-    bind_linsolv_iface_bos_specialization<1>(m, "LinearSolverBOS_1");
-    bind_linsolv_iface_bos_specialization<2>(m, "LinearSolverBOS_2");
-    bind_linsolv_iface_bos_specialization<3>(m, "LinearSolverBOS_3");
-    bind_linsolv_iface_bos_specialization<4>(m, "LinearSolverBOS_4");
-    bind_linsolv_iface_bos_specialization<5>(m, "LinearSolverBOS_5");
-    bind_linsolv_iface_bos_specialization<6>(m, "LinearSolverBOS_6");
-    bind_linsolv_iface_bos_specialization<7>(m, "LinearSolverBOS_7");
-    bind_linsolv_iface_bos_specialization<8>(m, "LinearSolverBOS_8");
-    bind_linsolv_iface_bos_specialization<9>(m, "LinearSolverBOS_9");
-    bind_linsolv_iface_bos_specialization<10>(m, "LinearSolverBOS_10");
-    bind_linsolv_iface_bos_specialization<11>(m, "LinearSolverBOS_11");
-    bind_linsolv_iface_bos_specialization<12>(m, "LinearSolverBOS_12");
-    bind_linsolv_iface_bos_specialization<13>(m, "LinearSolverBOS_13");
-
-    // Bind MGR solver specializations for block sizes 1-13
-    bind_linsolv_mgr_specialization<1>(m, "MGRSolver_1");
-    bind_linsolv_mgr_specialization<2>(m, "MGRSolver_2");
-    bind_linsolv_mgr_specialization<3>(m, "MGRSolver_3");
-    bind_linsolv_mgr_specialization<4>(m, "MGRSolver_4");
-    bind_linsolv_mgr_specialization<5>(m, "MGRSolver_5");
-    bind_linsolv_mgr_specialization<6>(m, "MGRSolver_6");
-    bind_linsolv_mgr_specialization<7>(m, "MGRSolver_7");
-    bind_linsolv_mgr_specialization<8>(m, "MGRSolver_8");
-    bind_linsolv_mgr_specialization<9>(m, "MGRSolver_9");
-    bind_linsolv_mgr_specialization<10>(m, "MGRSolver_10");
-    bind_linsolv_mgr_specialization<11>(m, "MGRSolver_11");
-    bind_linsolv_mgr_specialization<12>(m, "MGRSolver_12");
-    bind_linsolv_mgr_specialization<13>(m, "MGRSolver_13");
-
-    // Factory functions
-    m.def("create_mgr_solver", &create_mgr_solver<1>, "Create MGR solver with block size 1");
-    m.def("create_mgr_solver", &create_mgr_solver<2>, "Create MGR solver with block size 2");
-    m.def("create_mgr_solver", &create_mgr_solver<3>, "Create MGR solver with block size 3");
-    m.def("create_mgr_solver", &create_mgr_solver<4>, "Create MGR solver with block size 4");
-    m.def("create_mgr_solver", &create_mgr_solver<5>, "Create MGR solver with block size 5");
-    m.def("create_mgr_solver", &create_mgr_solver<6>, "Create MGR solver with block size 6");
-    m.def("create_mgr_solver", &create_mgr_solver<7>, "Create MGR solver with block size 7");
-    m.def("create_mgr_solver", &create_mgr_solver<8>, "Create MGR solver with block size 8");
-    m.def("create_mgr_solver", &create_mgr_solver<9>, "Create MGR solver with block size 9");
-    m.def("create_mgr_solver", &create_mgr_solver<10>, "Create MGR solver with block size 10");
-    m.def("create_mgr_solver", &create_mgr_solver<11>, "Create MGR solver with block size 11");
-    m.def("create_mgr_solver", &create_mgr_solver<12>, "Create MGR solver with block size 12");
-    m.def("create_mgr_solver", &create_mgr_solver<13>, "Create MGR solver with block size 13");
+    // Per-N bindings for every block size the solvers are built for,
+    // N = 1..OD_LINSOLV_NMAX.
+    bind_block_size_specializations(m, std::make_integer_sequence<int, OD_LINSOLV_NMAX>{});
 
     // Convenience function that selects the right solver based on block size
     m.def("create_mgr_solver_for_block_size",
           [](int block_size) -> std::shared_ptr<linsolv_iface> {
-              if (block_size == 1) return create_mgr_solver<1>();
-              else if (block_size == 2) return create_mgr_solver<2>();
-              else if (block_size == 3) return create_mgr_solver<3>();
-              else if (block_size == 4) return create_mgr_solver<4>();
-              else if (block_size == 5) return create_mgr_solver<5>();
-              else if (block_size == 6) return create_mgr_solver<6>();
-              else if (block_size == 7) return create_mgr_solver<7>();
-              else if (block_size == 8) return create_mgr_solver<8>();
-              else if (block_size == 9) return create_mgr_solver<9>();
-              else if (block_size == 10) return create_mgr_solver<10>();
-              else if (block_size == 11) return create_mgr_solver<11>();
-              else if (block_size == 12) return create_mgr_solver<12>();
-              else if (block_size == 13) return create_mgr_solver<13>();
-              else throw std::runtime_error("Unsupported block size: " + std::to_string(block_size));
+              return dispatch_block_size<1>(block_size,
+                  []<int N>() -> std::shared_ptr<linsolv_iface> { return create_mgr_solver<N>(); },
+                  [&]() -> std::shared_ptr<linsolv_iface> {
+                      throw std::runtime_error("Unsupported block size: " + std::to_string(block_size));
+                  });
           },
-          "Create MGR solver for given block size (1-13)", py::arg("block_size"));
+          persistent_text("Create MGR solver for given block size (1-" + std::to_string(OD_LINSOLV_NMAX) + ")"),
+          py::arg("block_size"));
 
     // Populate the registry on module import so create_linear_solver() works.
     register_builtin_solvers();
