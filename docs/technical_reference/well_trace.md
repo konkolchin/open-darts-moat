@@ -45,8 +45,11 @@ columns, and per chord the gathered columns, the columns whose box the chord mee
 bisections select.
 
 **Exact phase: breakpoints and owners.** The candidates' faces are fanned into triangles. A quadrilateral face, which
-is in general not planar, becomes the fan of 4 triangles around the mean of its corners; the neighbour across the face
-builds the same 4 triangles, so the cell surfaces are watertight (figure 3a).
+is in general not planar, becomes the fan of 4 triangles around the mean of its corners v0, v1, v2, v3, summed by
+diagonals: `((v0 + v2) + (v1 + v3)) / 4`. A neighbour that shares the 4 corners goes round the face the other way,
+possibly from another corner; floating-point addition is commutative but not associative, so this grouping, unlike a
+sum in corner order, gives both cells the same bits. They build the same 4 triangles, and the cell surfaces are
+watertight (figure 3a).
 
 1. Breakpoints: the chord P → Q crosses a fan triangle (a, b, c) where Shewchuk's exact `orient3d(a, b, c, P)` and
    `orient3d(a, b, c, Q)` have opposite signs, or one is zero, and the three edge tests agree. A chord in the plane
