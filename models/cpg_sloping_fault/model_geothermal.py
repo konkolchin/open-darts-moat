@@ -10,6 +10,8 @@ from dartsflash.mixtures import DARTSFlash, CompData, EoS, IAPWS
 from darts.physics.properties.basic import ConstFunc, PhaseRelPerm, RockCompactionEvaluator
 from darts.physics.properties.viscosity import MaoDuan2009
 
+from sch_well_controls import schedule_name
+
 from darts.input.input_data import InputData
 from set_case import set_input_data
 from model_cpg import Model_CPG, fmt
@@ -239,6 +241,8 @@ class ModelGeothermal(Model_CPG):
                 wdata.add_prd_rate_control(time=(i+1)*y2d, name=wname, rate=0,    rate_type=well_control_iface.VOLUMETRIC_RATE, bhp_constraint=5, phase_name='L')
                 wdata.add_prd_rate_control(time=(i+2)*y2d, name=wname, rate=5500, rate_type=well_control_iface.VOLUMETRIC_RATE, bhp_constraint=5, phase_name='L')
                 wdata.add_prd_rate_control(time=(i+3)*y2d, name=wname, rate=0,    rate_type=well_control_iface.VOLUMETRIC_RATE, bhp_constraint=5, phase_name='L')
+        elif schedule_name(case) is not None:
+            pass  # the controls changing in time are read from the schedule file in set_input_data()
         else:
             assert False, 'Unknown wctrl_type' +  case
 

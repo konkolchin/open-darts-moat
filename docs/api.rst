@@ -186,6 +186,23 @@ Output
    :show-inheritance:
    :special-members: __init__
 
+Input data
+##########
+
+.. autoclass:: darts.input.input_data.WellData
+   :members:
+
+Well controls from data files
+#############################
+
+See :doc:`technical_reference/well_controls`.
+
+.. automodule:: darts.tools.well_rates
+   :members:
+
+.. automodule:: darts.tools.ecl_schedule
+   :members: read_well_controls
+
 Reservoirs
 ##########
 

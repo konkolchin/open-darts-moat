@@ -27,8 +27,8 @@ def input_data_case_2():
 
     # well controls
     wctrl = idata.well_data.controls
-    wctrl.rate_prod = None#10  # m3/day
-    wctrl.rate_inj = None#5  # m3/day
+    wctrl.prod_rate = None#10  # kg/day
+    wctrl.inj_rate = None#5  # kg/day
     wctrl.delta_temp = 10  # inj_temp = initial_temp - delta_temp
     wctrl.delta_p = 5  # inj_bhp = initial_pressure + delta_p
 

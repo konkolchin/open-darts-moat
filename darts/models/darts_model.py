@@ -663,6 +663,8 @@ class DartsModel:
 
         self.reset()
         self.physics.engine.t = time_res[0]
+        # the saved well data starts here, not at t = 0
+        self.output.t_start = time_res[0]
         if (
             ms_well.MS_Type.DFM not in self.well_controller.started
         ):  # left by init(restart=True)
@@ -1131,24 +1133,25 @@ class DartsModel:
         step, apply the idata well controls (well control switch can be defined in idata),
         and invoke the do_after_step hook.
 
+        Each well control time within the run has to be the start of a report step,
+        see :meth:`darts.input.input_data.WellData.check_control_times`.
+
         :return: 0 on success, 1 if :meth:`run` failed on some step
         :rtype: int
         """
-        # simulation time at the START of the current report step, [days]
+        scheduled = [
+            w.name for w in self.reservoir.wells if w.name in self.idata.well_data.wells
+        ]  # a well without a schedule keeps its control (set_well_controls_idata)
+        self.idata.well_data.check_control_times(self.idata.sim.time_steps, scheduled)
         time = 0.0
-        # idata.sim.time_steps holds report-step LENGTHS, not absolute times
         for ith_step, dt in enumerate(self.idata.sim.time_steps):
-            # apply the well controls scheduled for this point in time
             self.set_well_controls_idata(time=time)
 
-            # advance by one report step -- run() drives its own adaptive
-            # timestepping inside dt and returns non-zero if it could not finish
             ret = self.run(dt)
             if ret != 0:
                 print("run() failed for the step=", ith_step, "dt=", dt)
                 return 1
 
-            # per-report-step user hook (reporting, saving, ...)
             self.do_after_step()
             time += dt
         return 0

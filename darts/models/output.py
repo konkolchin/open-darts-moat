@@ -221,6 +221,9 @@ class Output:
         self.timer.node["exporting_property_array"] = timer_node()
 
         self.output_folder = output_folder
+        # time of the state the saved data starts from, [days]: 0, or the restart time (set by
+        # DartsModel.load_restart_data); the first saved time step starts there
+        self.t_start = 0.0
         self.sol_filename = sol_filename
         self.well_filename = well_filename
         self.sol_filepath = os.path.join(self.output_folder, self.sol_filename)
@@ -2809,6 +2812,8 @@ class Output:
         component_mass_rate: bool = True,
         energy_rate: bool = True,
         energy_rate_relative_to_ref_state: bool = False,
+        history_marker: str | None = None,
+        t_start: float | None = None,
     ):
         """
         Plot well time data.
@@ -2817,12 +2822,18 @@ class Output:
         always included in the plots. Additional well rate categories can
         be enabled or disabled using the corresponding boolean input arguments.
 
+        If the well time data contains the history columns (see :func:`darts.tools.well_rates.add_history_to_time_data`),
+        the history is plotted after the simulated data with a dashed line, see :meth:`history_column`.
+
+        Rates are drawn as steps from ``t_start`` (see :meth:`plot_steps`): a fully implicit step gives one rate over
+        the whole step. BHP and BHT are states at the step ends and are connected by straight lines.
+
         :param phase_molar_rate: Plot phase molar rates, default is True
         :type phase_molar_rate: bool
         :param phase_mass_rate: Plot phase mass rates, default is True
-        :type phase_mass_rate:bool
+        :type phase_mass_rate: bool
         :param phase_volumetric_rate: Plot phase volumetric rates, default is True
-        :type phase_volumetric_rate:bool
+        :type phase_volumetric_rate: bool
         :param component_molar_rate: Plot component molar rates, default is True
         :type component_molar_rate: bool
         :param component_mass_rate: Plot component mass rates, default is True
@@ -2832,7 +2843,15 @@ class Output:
         :param energy_rate_relative_to_ref_state: Plot energy rates relative to the
             reference state for thermal scenarios, default is False
         :type energy_rate_relative_to_ref_state: bool
+        :param history_marker: Matplotlib marker of the history curve, drawn hollow (e.g. ``"o"``: a ring around
+            the filled marker of the simulated curve where they match); ``None`` (default) - no markers
+        :type history_marker: str | None
+        :param t_start: start of the first saved time step, [days]: the rates are not drawn before it. ``None``
+            (default) - :attr:`t_start` of the output, 0 or the restart time after
+            :meth:`darts.models.darts_model.DartsModel.load_restart_data`
+        :type t_start: float | None
         """
+        t_start = self.t_start if t_start is None else t_start
         main_dir = os.path.join(self.output_folder, "figures/well_time_plots")
 
         # Reset_directory
@@ -2877,7 +2896,7 @@ class Output:
                             continue
                         arr = df[key]
                         plt.figure()
-                        plt.plot(time, arr, marker="o")
+                        self.plot_steps(time, arr, t_start=t_start, marker="o")
                         plt.xlabel("Time [day]")
                         plt.ylabel(ylabel)
                         plt.tight_layout()
@@ -2889,7 +2908,10 @@ class Output:
                     if key not in df.keys():
                         continue
                     plt.figure()
-                    plt.plot(time, df[key], marker="o")
+                    self.plot_steps(
+                        time, df[key], t_start=t_start, marker="o", label="calculated"
+                    )
+                    self.plot_history(df, key, well.name, history_marker, t_start)
                     plt.xlabel("Time [day]")
                     plt.ylabel(ylabel)
                     plt.tight_layout()
@@ -2904,7 +2926,8 @@ class Output:
             BHP = df[BHP_key]
 
             plt.figure()
-            plt.plot(time, BHP, marker="o")
+            plt.plot(time, BHP, marker="o", label="calculated")
+            self.plot_history(df, BHP_key, well.name, history_marker)
             plt.xlabel("Time [day]")
             plt.ylabel("Bottom-hole pressure [bar]")
             plt.tight_layout()
@@ -2915,7 +2938,8 @@ class Output:
             BHT = df[BHT_key]
 
             plt.figure()
-            plt.plot(time, BHT, marker="o")
+            plt.plot(time, BHT, marker="o", label="calculated")
+            self.plot_history(df, BHT_key, well.name, history_marker)
             plt.xlabel("Time [day]")
             plt.ylabel("Bottom-hole temperature [K]")
             plt.tight_layout()
@@ -2923,6 +2947,109 @@ class Output:
             plt.close()
 
         return df
+
+    def history_column(self, df: pd.DataFrame, key: str, well_name: str):
+        """
+        Find the history column of the well time data which corresponds to a simulated well column.
+        The history columns are 'hist_BHP' (bars), 'hist_BHT' (K), 'hist_rate' (water volumetric rate, m^3/day) and
+        'hist_mass_rate' (water mass rate, kg/day); a column with the well name suffix, e.g. 'hist_rate_INJ',
+        is used for this well instead of the shared one. The history of the rates is for the total (by_sum_perfs and
+        at_wh) rates of the phase 'L'; there is no history of the perforation, molar and component rates.
+
+        :param df: well time data
+        :type df: pd.DataFrame
+        :param key: name of the simulated column
+        :type key: str
+        :param well_name: name of the well
+        :type well_name: str
+        :return: name of the history column or None if there is no history for the key
+        :rtype: str | None
+        """
+        if key.endswith("_BHP"):
+            base = "hist_BHP"
+        elif key.endswith("_BHT"):
+            base = "hist_BHT"
+        elif key.endswith(("_at_wh", "_by_sum_perfs")) and "_rate_L_" in key:
+            if "_mass_rate_" in key:
+                base = "hist_mass_rate"
+            elif "_volumetric_rate_" in key:
+                base = "hist_rate"
+            else:
+                return None
+        else:
+            return None
+        for col in (f"{base}_{well_name}", base):
+            if col in df.columns:
+                return col
+        return None
+
+    def plot_history(
+        self,
+        df: pd.DataFrame,
+        key: str,
+        well_name: str,
+        marker: str | None = None,
+        t_start: float = 0.0,
+    ):
+        """
+        Add the history of a simulated well column to the current figure, if the well time data has it
+        (see :meth:`history_column`). The rates of the history are given the sign of the simulated column:
+        negative for a producer.
+
+        :param df: well time data
+        :type df: pd.DataFrame
+        :param key: name of the simulated column
+        :type key: str
+        :param well_name: name of the well
+        :type well_name: str
+        :param marker: matplotlib marker of the history curve, drawn hollow so that the filled marker of the
+            simulated curve stays visible under it; None - no markers
+        :type marker: str | None
+        :param t_start: start of the first time step, [days], see :meth:`plot_steps`
+        :type t_start: float
+        """
+        col = self.history_column(df, key, well_name)
+        if col is None:
+            return
+        history = df[col]
+        style = dict(
+            linestyle="--",
+            marker=marker,
+            markersize=5,
+            markerfacecolor="none",
+            alpha=0.75,
+            label="history",
+        )
+        if key.endswith(("_BHP", "_BHT")):
+            plt.plot(df["time"], history, **style)
+        else:  # a rate
+            history = np.abs(history) * (-1.0 if df[key].sum() < 0.0 else 1.0)
+            self.plot_steps(df["time"], history, t_start=t_start, **style)
+        plt.legend(frameon=False)
+
+    @staticmethod
+    def plot_steps(time, values, t_start: float = 0.0, **kwargs):
+        """
+        Plot a rate of the well time data as steps on the current figure: the value saved at a time step end
+        ``time[i]`` is held over the whole step ``(time[i-1], time[i]]``, which is the rate of a fully implicit step.
+        The first step starts at ``t_start``; the well data has no entry there, so the first value is repeated at
+        ``t_start`` and gets no marker.
+
+        :param time: ends of the time steps, [days]
+        :param values: rate at each time step end
+        :param t_start: start of the first time step, [days]; 0 for a run from the initial state, the restart
+            time for a run from a restart
+        :type t_start: float
+        :param kwargs: passed to ``plt.plot``
+        :return: list of the plotted lines
+        """
+        time = np.asarray(time, dtype=float)
+        values = np.asarray(values, dtype=float)
+        if time.size and time[0] > t_start:
+            time = np.concatenate(([t_start], time))
+            values = np.concatenate((values[:1], values))
+            kwargs.setdefault("markevery", slice(1, None))
+        return plt.plot(time, values, drawstyle="steps-pre", **kwargs)
 
     def create_perf_dirs(self, main_dir: str):
         """
