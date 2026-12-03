@@ -190,6 +190,7 @@ class StructReservoirWithLGR(ReservoirBase):
         self.ndims = self._infer_ndims()
         self.boundary_volumes = dict(parent.boundary_volumes)
         self.connected_well_segments = {}
+        self.vtk_filenames_and_times: dict[str, float] = {}
 
         self.cells: list[_Cell] = []
         self.parent_cell_map: dict[int, int] = {}
@@ -574,7 +575,6 @@ class StructReservoirWithLGR(ReservoirBase):
         os.makedirs(output_directory, exist_ok=True)
 
         self.vtk_initialized = True
-        self.vtk_filenames_and_times = {}
         self.vtk_points, self.vtk_cells = self._build_vtk_geometry()
 
         if export_grid_data:
