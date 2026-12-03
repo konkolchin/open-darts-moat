@@ -18,7 +18,6 @@ from darts.physics.base.property_container import PropertyContainer
 from darts.physics.properties.basic import ConstFunc, CapillaryPressure, PhaseRelPerm
 from darts.physics.properties.density import Garcia2001
 from darts.physics.properties.viscosity import Fenghour1998, Islam2012
-from darts.physics.properties.eos_properties import EoSDensity, EoSEnthalpy
 from dartsflash.libflash import NegativeFlash, FlashParams
 from dartsflash.libflash import CubicEoS, AQEoS
 from dartsflash.components import CompData
@@ -405,11 +404,6 @@ class Model(DartsModel):
                            )
         mixture.set_aq_eos(aq_eos_name="Aq", stability_tol=1e-20, max_iter=10, use_gmix=True)
 
-        mixture.init_flash(flash_type=DARTSFlash.FlashType.PTFlash, eos_order=["VL", "Aq"],
-                           t_min=270., t_max=500., t_init=300.,
-                           # pxflash_switch_ttol=1e-3, near_zero_px=1e-2,
-                           )
-
         dispersivity = 10.
         self.physics.dispersivity = {}
 
@@ -419,10 +413,14 @@ class Model(DartsModel):
             property_container = PropertyContainer(components_name=self.components, phases_name=phases, Mw=comp_data.Mw,
                                                    eps_z=self.zero / 10, temperature=temperature)
             self.physics.add_property_region(property_container, i)
-            self.physics.set_mixture(mixture, region=i)
+            self.physics.set_mixture(mixture, region=i, flash_type=DARTSFlash.FlashType.PTFlash,
+                                     eos_order=["VL", "Aq"],
+                                     t_min=270., t_max=500., t_init=300.,
+                                     # pxflash_switch_ttol=1e-3, near_zero_px=1e-2,
+                                     )
 
             property_container.flash_ev = self.physics.get_flash_ev(region=i)
-            property_container.density_ev = dict([('V', EoSDensity(eos=mixture.eos["VL"])),
+            property_container.density_ev = dict([('V', self.physics.get_density_ev_from_flash(phase_idx=0)),
                                                   ('Aq', Garcia2001(self.components)), ])
             property_container.viscosity_ev = dict([('V', Fenghour1998()),
                                                     ('Aq', Islam2012(self.components)), ])
@@ -823,6 +821,10 @@ class Model(DartsModel):
                     )
                 )
 
+            # before the stationary-point break, so the verdict after it judges this
+            # iterate's wells too
+            status.well_residual = self.physics.engine.calc_well_residual()
+
             max_residual[i] = status.newton_residual
             counter = 0
             for j in range(i):
@@ -832,12 +834,16 @@ class Model(DartsModel):
                     < self.nonlinear_solver.spec.stationary_point_tolerance
                 ):
                     counter += 1
-            if counter > 2:
+            # a stall ends the loop only while the reservoir residual is not converged;
+            # a converged one, zero included, leaves the iterations to the wells
+            if (
+                counter > 2
+                and status.newton_residual >= self.nonlinear_solver.spec.tolerance
+            ):
                 if verbose:
                     print("Stationary point detected!")
                 break
 
-            status.well_residual = self.physics.engine.calc_well_residual()
             residual_history.append(
                 (
                     status.newton_residual,  # matrix residual
@@ -875,15 +881,18 @@ class Model(DartsModel):
         # post_newtonloop (linear solver rc + residual re-check), now in Python.
         converged = not (
             status.linear_solver_rc != 0
+            or not np.isfinite(status.newton_residual)
+            or not np.isfinite(status.well_residual)
             or status.newton_residual >= self.nonlinear_solver.spec.tolerance
             or status.well_residual > 1e2 * self.nonlinear_solver.spec.tolerance
         )
         converged = self.physics.engine.post_newtonloop(dt, t, converged)
         solver.stats.update(converged, status)
 
-        self.ts_control.time.append(t)
-        solver.n_newton_iters.append(status.n_newton)
-        self.ts_control.time_step_size.append(dt)
+        if converged:
+            self.ts_control.time.append(t)
+            solver.n_newton_iters.append(status.n_newton)
+            self.ts_control.time_step_size.append(dt)
 
         self.timer.node["simulation"].stop()
 

@@ -202,7 +202,8 @@ int test_hypre_BoomerAMG_solver()
 
   std::cout << "\nError: " << error << " (relative: " << relative_error << ")" << std::endl;
 
-  if(relative_error >= tolerance*10)
+  // fails unless the relative error is within the tolerance, so a NaN error fails
+  if(!(relative_error < tolerance*10))
     error_output = 1;
 
   return error_output;

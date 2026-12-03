@@ -9,6 +9,7 @@ from darts.engines import (
     sim_params,
     timer_node,
 )
+from darts.linear_solvers import FSCPRSolverSpec, GMRESSolverSpec
 from darts.models.darts_model import DartsModel
 from darts.physics.base.property_container import PropertyContainer
 from darts.physics.mech.poroelasticity import Poroelasticity
@@ -20,23 +21,15 @@ from darts.reservoirs.unstruct_reservoir_mech import UnstructReservoirMech
 
 
 class THMCModel(DartsModel):
-    # Mechanics engines select their linear solver through params.linear_type /
-    # engine.ls_params (see set_solver below), not through a LinearSolverSpec.
+    # Without a spec of its own, a model gets GMRES + FS-CPR from set_solver(), or the
+    # direct solve of the engine factory (params.linear_type / engine.ls_params) when
+    # it has fault contacts or elastodynamics.
     linear_solver_from_engine_factory = True
+    # Set before init() by a model that switches elastodynamics on (a non-zero
+    # engine.momentum_inertia, which engine.init() resets to 0) during the run.
+    enable_dynamic_mode = False
 
     def __init__(self):
-        try:
-            from darts.engines import get_num_threads
-
-            nt = get_num_threads()
-        except:
-            nt = 1
-        if nt != 1:
-            print(
-                'Geomechanical model does not support OpenMP yet. Please run with OMP_NUM_THREADS=1 or use darts.engines.set_num_threads(1).'
-            )
-            exit()
-
         super().__init__()
         self.timer.node["initialization"].start()
         self.set_input_data()
@@ -84,13 +77,7 @@ class THMCModel(DartsModel):
         )
 
     def set_solver(self):
-        # Unified per-model solver hook (!280): called from the base reset(),
-        # before engine.init. Mechanics models drive the LINEAR solver through
-        # params.linear_type / engine.ls_params (a direct cpu_superlu by
-        # default), NOT through a self.linear_solver spec -- so they do NOT call
-        # super().set_solver() (which would select the flow CPR/AMG default) and
-        # leave self.linear_solver at the untouched platform default.
-        # The NONLINEAR solver is configured through its spec (!327).
+        # Called from the base reset(), before engine.init, on every reset().
         super().set_solver()
         spec = self.nonlinear_solver.spec
         spec.tolerance = 1e-6  # Tolerance of newton residual norm ||residual||<tol_newt
@@ -105,13 +92,56 @@ class THMCModel(DartsModel):
         self.nonlinear_solver = MechanicsNewtonSolver(spec)
         self.nonlinear_solver.bind(self)
 
-        # Per-engine default (decision 2026-06-12): in a BOS build
-        # (ENABLE_BOS_SOLVERS, no open-source registry) mechanics engines
-        # default to the proprietary fixed-stress CPR -- the flow-tuned
-        # CPU_GMRES_CPR_AMG factory default is not supported on mechanics
-        # engines. The open-source build keeps the direct SuperLU default
-        # (the in-tree 'fs_cpr' registry solver is opt-in via FSCPRSolverSpec).
-        mech_default = (
+        # Linear solver: GMRES + the in-tree fixed-stress CPR unless the model chose a
+        # spec. Contact mechanics and elastodynamics need a solver set up by the model
+        # (e.g. an AdaptiveSolverSpec that follows the dynamic stage), so without one
+        # they keep the solver of the engine factory configured below.
+        if (
+            self.linear_solver._solver_is_default()
+            and not self.has_contacts_or_dynamics()
+        ):
+            mesh = self.reservoir.mesh
+            engine = self.physics.engine
+            # engine_pm_cpu puts displacement first and has no composition variable;
+            # engine_super_elastic_cpu uses the FS-CPR default layout (None).
+            pm = self.discretizer_name == 'pm_discretizer'
+            self.linear_solver.spec = GMRESSolverSpec(
+                tolerance=1e-8,  # well above the FGMRES round-off floor of these systems
+                max_iterations=500,  # max Krylov iterations per solve
+                print_level=0,  # solver verbosity
+                # builds without the solver registry use their own FS-CPR
+                proprietary_linear_type=sim_params.cpu_gmres_fs_cpr,
+                restart=50,  # FGMRES restart (Krylov subspace dimension)
+                prec=FSCPRSolverSpec(
+                    tolerance=1e-5,  # unused: FS-CPR runs as a preconditioner
+                    max_iterations=50,  # unused: single application per solve
+                    print_level=0,  # preconditioner verbosity
+                    proprietary_linear_type=None,
+                    force_amg_asymmetric=True,  # nonsymmetric BoomerAMG settings
+                    # matrix and fracture cells form the reservoir block
+                    n_res=getattr(self.reservoir, 'n_matrix', mesh.n_res_blocks)
+                    + getattr(self.reservoir, 'n_fracs', 0),
+                    n_fracs=0,  # no gap-DOF rows
+                    n_wells=mesh.n_blocks - mesh.n_res_blocks,
+                    p_var=engine.P_VAR if pm else None,
+                    z_var=engine.Z_VAR if pm else None,
+                    u_var=engine.U_VAR if pm else None,
+                    nc=engine.get_n_vars() - 3 if pm else None,
+                    u_amg_max_iters=1,  # AMG V-cycles on the displacement stage
+                    p_amg_max_iters=1,  # AMG V-cycles on the flow stage
+                    p_stage_type=2,  # NE > 1: block-diagonal-decoupled systems AMG
+                    stage_growth_cap=1.0e12,  # divergence guard of a stage
+                    # l1-Jacobi: its convergence does not depend on the thread count
+                    u_amg_relax_type=18,
+                    p_amg_relax_type=None,  # flow-stage default smoother
+                ),
+            )
+        # Solver of the engine factory. In the open-source build it serves only the
+        # fallback path above: a direct SuperLU solve. A build without the solver
+        # registry builds no spec, and its engine factory takes the solver from
+        # params.linear_type (engine_super_elastic_cpu) or engine.ls_params
+        # (engine_pm_cpu), so both name the proprietary FS-CPR there.
+        engine_solver = (
             sim_params.cpu_superlu
             if self.linear_solver.open_source_solvers_available()
             else sim_params.cpu_gmres_fs_cpr
@@ -120,17 +150,24 @@ class THMCModel(DartsModel):
             self.params.tolerance_linear = (
                 1e-10  # Tolerance for linear solver ||Ax - b||<tol_linslv
             )
-            self.params.linear_type = mech_default
+            self.params.linear_type = engine_solver
             self.params.max_i_linear = 5000
         elif self.discretizer_name == 'pm_discretizer':
             # Idempotent: set_solver() runs on every reset(), but ls_params is
-            # appended once (subclasses then tune ls_params[-1]).
+            # appended once (subclasses then tune ls_params[-1]). engine_pm_cpu
+            # solves with an injected spec-built solver when there is one.
             if len(self.physics.engine.ls_params) == 0:
                 ls1 = linear_solver_params()
-                ls1.linear_type = mech_default
+                ls1.linear_type = engine_solver
                 ls1.tolerance_linear = 1.0e-12
                 ls1.max_i_linear = 500
                 self.physics.engine.ls_params.append(ls1)
+
+    def has_contacts_or_dynamics(self) -> bool:
+        """True for fault contacts or elastodynamics (``enable_dynamic_mode``)."""
+        return (
+            bool(getattr(self.reservoir, 'contacts', None)) or self.enable_dynamic_mode
+        )
 
     def set_input_data(self):
         self.idata.check()
@@ -440,6 +477,14 @@ class THMCModel(DartsModel):
         png_suffix='',
     ):
         fail = 0
+        if int(os.environ.get('OMP_NUM_THREADS', 1)) > 1:
+            # FS-CPR's flow-stage smoother depends on the thread count, so iteration counts and the
+            # solution differ from the single-thread reference by solver-tolerance noise.
+            # diff_max_tol is above eps_sol: a value near eps_sol that is flushed to zero in only one
+            # of the two solutions differs by eps_sol.
+            diff_max_tol = max(diff_max_tol, 2e-5)
+            diff_max_normalized_tol = max(diff_max_normalized_tol, 1e-2)
+            rel_diff_tol = max(rel_diff_tol, 100)
         # the difference lower than eps will not be accounted
         eps_sol = {'p': 1e-5, 'ux': 1e-5, 'uy': 1e-5, 'uz': 1e-5}
         get_eps = lambda var_name: (
@@ -462,9 +507,11 @@ class THMCModel(DartsModel):
             diff_abs = np.abs(diff)
             diff_max_abs = diff_abs.max()
             diff_abs_max_normalized = np.max(diff_abs) / sol_range
-            if (
-                diff_max_abs > diff_max_tol
-                and diff_abs_max_normalized > diff_max_normalized_tol
+            # fails unless within one of the two tolerances, so a NaN in either
+            # solution fails
+            if not (
+                diff_max_abs <= diff_max_tol
+                or diff_abs_max_normalized <= diff_max_normalized_tol
             ):
                 fail += 1
                 print(

@@ -32,13 +32,13 @@ namespace opendarts
 
     namespace
     {
-      // Block-CSR sparse mat-vec: r += A * v.
+      // Block-CSR sparse mat-vec: r += A * v, or r = A * v when overwrite.
       // The matrix is consumed through csr_matrix_base accessors so this
       // works for both csr_matrix<N> and the unified block_csr_matrix.
       template <uint8_t N>
       inline void block_csr_spmv_add(csr_matrix_base *A,
           const mat_float *v,
-          mat_float *r)
+          mat_float *r, bool overwrite = false)
       {
         const index_t *rows = A->get_rows_ptr();
         const index_t *cols = A->get_cols_ind();
@@ -56,6 +56,10 @@ namespace opendarts
         for (index_t i = 0; i < n_block_rows; ++i)
         {
           mat_float *ri = r + static_cast<std::size_t>(i) * Ni;
+          // the row is summed in registers, in the same order as into ri
+          mat_float y[Ni];
+          for (int e = 0; e < Ni; ++e)
+            y[e] = overwrite ? 0.0 : ri[e];
           for (index_t jb = rows[i]; jb < rows[i + 1]; ++jb)
           {
             const mat_float *blk = vals + static_cast<std::size_t>(jb) * b2;
@@ -65,10 +69,25 @@ namespace opendarts
               mat_float acc = 0;
               for (int w = 0; w < Ni; ++w)
                 acc += blk[e * Ni + w] * vj[w];
-              ri[e] += acc;
+              y[e] += acc;
             }
           }
+          for (int e = 0; e < Ni; ++e)
+            ri[e] = y[e];
         }
+      }
+
+      // dst = src (or 0 when src is null), in parallel: the static split matches
+      // the dot/axpy loops, so freshly allocated vectors are first-touched by the
+      // threads that stream them later.
+      inline void copy_or_zero(mat_float *dst, const mat_float *src, std::size_t n)
+      {
+        const std::ptrdiff_t nn = static_cast<std::ptrdiff_t>(n);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (std::ptrdiff_t i = 0; i < nn; ++i)
+          dst[i] = src ? src[i] : 0.0;
       }
 
       // Block-CSR transpose mat-vec: r += A^T * v.
@@ -327,7 +346,10 @@ namespace opendarts
       //              = n*(m+3) + (m+2)*(m+1) + 3m + 1.
       const std::size_t nw = n * (m + 3) + (m + 2) * (m + 1) + 3 * m + 1;
       if (wksp_.size() < nw)
-        wksp_.assign(nw, 0.0);
+      {
+        wksp_ = decltype(wksp_)(nw);
+        copy_or_zero(wksp_.data(), nullptr, nw);
+      }
 
       mat_float *w = wksp_.data();
       mat_float *p = w + n;
@@ -339,8 +361,8 @@ namespace opendarts
 
       // sol = 0; p_0 = rhs - A * sol = rhs. Copy directly instead of paying
       // a full SpMV against the just-zeroed guess (one SpMV per solve).
-      std::memset(sol, 0, n * sizeof(mat_float));
-      std::memcpy(p, rhs, n * sizeof(mat_float));
+      copy_or_zero(sol, nullptr, n);
+      copy_or_zero(p, rhs, n);
 
       const mat_float b_norm = std::sqrt(dot(rhs, rhs, n));
       mat_float r_norm = std::sqrt(dot(p, p, n));
@@ -395,16 +417,17 @@ namespace opendarts
           }
           else
           {
-            std::memcpy(r_buf, p + static_cast<std::size_t>(i - 1) * n,
-                n * sizeof(mat_float));
+            copy_or_zero(r_buf, p + static_cast<std::size_t>(i - 1) * n, n);
           }
 
-          // p_i = (A or A^T) * r_buf  (block CSR SpMV, zero-out then accumulate).
-          std::memset(cur_p_i, 0, n * sizeof(mat_float));
+          // p_i = (A or A^T) * r_buf
           if (transpose)
+          {
+            copy_or_zero(cur_p_i, nullptr, n);
             block_csr_spmv_t_add<N_BLOCK_SIZE>(A_, r_buf, cur_p_i);
+          }
           else
-            block_csr_spmv_add<N_BLOCK_SIZE>(A_, r_buf, cur_p_i);
+            block_csr_spmv_add<N_BLOCK_SIZE>(A_, r_buf, cur_p_i, /*overwrite=*/true);
 
           // Modified Gram-Schmidt: orthogonalise p_i against p_0..p_{i-1}.
           mat_float *cur_h = hh + static_cast<std::size_t>(i - 1) * (m + 1);

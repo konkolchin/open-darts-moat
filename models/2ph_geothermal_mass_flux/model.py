@@ -6,6 +6,7 @@ import numpy as np
 
 from darts.physics.base.physics import PhysicsBase
 from darts.physics.base.property_container import PropertyContainer
+from darts.physics.properties.flash import SinglePhase
 
 from darts.physics.properties.basic import ConstFunc, PhaseRelPerm
 from darts.physics.properties.density import DensityBasic
@@ -68,6 +69,7 @@ class Model(DartsModel):
         self.inj = value_vector([300])
 
         property_container = ModelProperties(phases_name=phases, components_name=components, eps_z=epsilon)
+        property_container.flash_ev = SinglePhase(nc=len(components))
 
         # Define property evaluators based on custom properties
         property_container.density_ev = dict([('wat', DensityBasic(compr=1e-5, dens0=1014)),

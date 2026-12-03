@@ -96,19 +96,20 @@ reconstruct_velocities(const unsigned int n_res_blocks, const bool enable_permpo
       continue;
     }
 
-    trans_mult = 1.;
-    if (enable_permporo)
-    {
-      // Take average interface porosity: each block's operator times its static factor
-      const value_t mult_i = mult_fac[i] * op_vals_arr[i * N_OPS + MULT_OP];
-      const value_t mult_j = mult_fac[j] * op_vals_arr[j * N_OPS + MULT_OP];
-      trans_mult = 2 * mult_i * mult_j / (mult_i + mult_j);
-    }
-
     p_diff = X[j * N_VARS + P_VAR] - X[i * N_VARS + P_VAR];
 
     for (uint8_t p = 0; p < NP; p++)
     {
+      // per-phase transmissibility multiplier: harmonic interface average of MULT_OP + p
+      trans_mult = 1.;
+      if (enable_permporo)
+      {
+        // each block's operator times its static factor
+        const value_t mult_i = mult_fac[i] * op_vals_arr[i * N_OPS + MULT_OP + p];
+        const value_t mult_j = mult_fac[j] * op_vals_arr[j * N_OPS + MULT_OP + p];
+        trans_mult = (mult_i + mult_j == 0) ? 0. : 2 * mult_i * mult_j / (mult_i + mult_j);
+      }
+
       avg_density = (op_vals_arr[i * N_OPS + GRAV_OP + p] + op_vals_arr[j * N_OPS + GRAV_OP + p]) * 0.5;
       phase_p_diff = p_diff + avg_density * grav_coef[conn_idx] - op_vals_arr[j * N_OPS + PC_OP + p] + op_vals_arr[i * N_OPS + PC_OP + p];
 
@@ -527,28 +528,33 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
     // initialize offdiagonal value for current connection
     jac_offd = 0;
 
-    value_t trans_mult = 1;
-    value_t trans_mult_der_i = 0;
-    value_t trans_mult_der_j = 0;
-    if (enable_permporo && (i < n_res_blocks && j < n_res_blocks))
-    {
-      // Calculate transmissibility multiplier: each block's operator times its static factor,
-      // so that the harmonic mean below is the one of the blocks' whole multipliers
-      mult_i = mult_fac[i] * op_vals_arr[i * N_OPS + MULT_OP];
-      mult_j = mult_fac[j] * op_vals_arr[j * N_OPS + MULT_OP];
-
-      // Take average interface porosity:
-      trans_mult = 2 * mult_i * mult_j / (mult_i + mult_j);
-      value_t mult_sum_sq = (mult_i + mult_j) * (mult_i + mult_j);
-      trans_mult_der_i = 2 * mult_j * mult_j / mult_sum_sq * mult_fac[i] * op_ders_arr[(i * N_OPS + MULT_OP) * N_VARS + v];
-      trans_mult_der_j = 2 * mult_i * mult_i / mult_sum_sq * mult_fac[j] * op_ders_arr[(j * N_OPS + MULT_OP) * N_VARS + v];
-    }
-
     p_diff = X[j * N_VARS + P_VAR] - X[i * N_VARS + P_VAR];
 
     // [2] fill offdiagonal part + contribute to diagonal, only fluid part is considered in energy equation
     for (uint8_t p = 0; p < NP; p++)
     { // loop over number of phases for convective operator
+
+      // per-phase transmissibility multiplier: harmonic interface average of MULT_OP + p
+      value_t trans_mult = 1;
+      value_t trans_mult_der_i = 0;
+      value_t trans_mult_der_j = 0;
+      if (enable_permporo && (i < n_res_blocks && j < n_res_blocks))
+      {
+        // each block's operator times its static factor, so that the harmonic mean below is the one of
+        // the blocks' whole multipliers
+        mult_i = mult_fac[i] * op_vals_arr[i * N_OPS + MULT_OP + p];
+        mult_j = mult_fac[j] * op_vals_arr[j * N_OPS + MULT_OP + p];
+        // a phase blocked on both sides carries no flux; 0/0 would give NaN
+        if (mult_i + mult_j == 0)
+          trans_mult = 0;
+        else
+        {
+          trans_mult = 2 * mult_i * mult_j / (mult_i + mult_j);
+          value_t mult_sum_sq = (mult_i + mult_j) * (mult_i + mult_j);
+          trans_mult_der_i = 2 * mult_j * mult_j / mult_sum_sq * mult_fac[i] * op_ders_arr[(i * N_OPS + MULT_OP + p) * N_VARS + v];
+          trans_mult_der_j = 2 * mult_i * mult_i / mult_sum_sq * mult_fac[j] * op_ders_arr[(j * N_OPS + MULT_OP + p) * N_VARS + v];
+        }
+      }
 
       // calculate gravity term for phase p
       value_t avg_density = (op_vals_arr[i * N_OPS + GRAV_OP + p] + op_vals_arr[j * N_OPS + GRAV_OP + p]) / 2;
@@ -589,6 +595,8 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
         }
         jac_diag -= (phase_volumetric_rate * trans_mult * op_ders_arr[(i * N_OPS + FLUX_OP + p * NE + c) * N_VARS + v] * dt +
                      phase_volumetric_rate * trans_mult_der_i * op_vals_arr[i * N_OPS + FLUX_OP + p * NE + c] * dt);
+        // the harmonic trans_mult depends on the downstream cell j as well
+        jac_offd -= phase_volumetric_rate * trans_mult_der_j * op_vals_arr[i * N_OPS + FLUX_OP + p * NE + c] * dt;
         jac_diag -= phase_vol_rate_der_i * trans_mult * op_vals_arr[i * N_OPS + FLUX_OP + p * NE + c] * dt;
         jac_offd -= phase_vol_rate_der_j * trans_mult * op_vals_arr[i * N_OPS + FLUX_OP + p * NE + c] * dt;
 
@@ -630,6 +638,8 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
         }
         jac_offd -= (phase_volumetric_rate * trans_mult * op_ders_arr[(j * N_OPS + FLUX_OP + p * NE + c) * N_VARS + v] * dt +
                      phase_volumetric_rate * trans_mult_der_j * op_vals_arr[j * N_OPS + FLUX_OP + p * NE + c] * dt);
+        // the harmonic trans_mult depends on the downstream cell i as well
+        jac_diag -= phase_volumetric_rate * trans_mult_der_i * op_vals_arr[j * N_OPS + FLUX_OP + p * NE + c] * dt;
         jac_diag -= phase_vol_rate_der_i * trans_mult * op_vals_arr[j * N_OPS + FLUX_OP + p * NE + c] * dt;
         jac_offd -= phase_vol_rate_der_j * trans_mult * op_vals_arr[j * N_OPS + FLUX_OP + p * NE + c] * dt;
 
@@ -851,19 +861,20 @@ adjoint_gradient_assembly_kernel(const unsigned int n_blocks, const unsigned int
       if (conn_index_to_one_way[conn_idx_base + m] < my_ow)
         temp_num++;
 
-    value_t trans_mult = 1;
-    if (enable_permporo && i < n_res_blocks && j < n_res_blocks)
-    {
-      value_t mult_i = mult_fac[i] * op_vals_arr[i * N_OPS + MULT_OP];
-      value_t mult_j = mult_fac[j] * op_vals_arr[j * N_OPS + MULT_OP];
-      trans_mult = 2 * mult_i * mult_j / (mult_i + mult_j);
-    }
-
     value_t p_diff = X[j * N_VARS + P_VAR] - X[i * N_VARS + P_VAR];
 
     // [2] convective dg/dT (upwinding on phase_p_diff sign; p outer, c inner)
     for (uint8_t p = 0; p < NP; p++)
     {
+      // per-phase transmissibility multiplier: harmonic interface average of MULT_OP + p
+      value_t trans_mult = 1;
+      if (enable_permporo && i < n_res_blocks && j < n_res_blocks)
+      {
+        value_t mult_i = mult_fac[i] * op_vals_arr[i * N_OPS + MULT_OP + p];
+        value_t mult_j = mult_fac[j] * op_vals_arr[j * N_OPS + MULT_OP + p];
+        trans_mult = (mult_i + mult_j == 0) ? 0 : 2 * mult_i * mult_j / (mult_i + mult_j);
+      }
+
       value_t avg_density = (op_vals_arr[i * N_OPS + GRAV_OP + p] + op_vals_arr[j * N_OPS + GRAV_OP + p]) / 2;
       value_t phase_p_diff = p_diff + avg_density * grav_coef[conn_idx] - op_vals_arr[j * N_OPS + PC_OP + p] + op_vals_arr[i * N_OPS + PC_OP + p];
 

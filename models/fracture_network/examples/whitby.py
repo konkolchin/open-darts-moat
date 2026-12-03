@@ -37,8 +37,8 @@ def input_data_case_whitby():
 
     # well controls
     wctrl = idata.well_data.controls
-    wctrl.prod_rate = None  # m3/day. if None, well will work under BHP control
-    wctrl.inj_rate = None   # m3/day. if None, well will work under BHP control
+    wctrl.prod_rate = None  # kg/day. if None, well will work under BHP control
+    wctrl.inj_rate = None   # kg/day. if None, well will work under BHP control
     wctrl.delta_temp = 40   # bars. inj_temp = initial_temp - delta_temp
     wctrl.delta_p_inj  = 50  # bars. inj_bhp = initial_pressure + delta_p_inj
     wctrl.delta_p_prod = 25  # bars. inj_prod = initial_pressure - delta_p_prod

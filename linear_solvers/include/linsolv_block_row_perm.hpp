@@ -43,9 +43,21 @@ namespace opendarts
         unpivoted block ILU) eliminates diagonal blocks WITHOUT pivoting, so it
         divides by that entry.
 
-        The wrapper owns a device copy of the block values (same sparsity) and
-        permutes the rows of every stored block at setup(); solve() permutes the
-        right-hand side. Cost: one O(nnz N^2) copy kernel per setup.
+        CELL (block) permutation. set_cell_order() adds a symmetric permutation of
+        the block rows AND columns: the inner chain then sees P_c P_e A P_c^T,
+        with P_c the cell permutation and P_e the per-block equation permutation
+        above. The block ordering decides the level chain of the triangular
+        solves of an ILU(0) stage: a tile red-black ordering of a structured grid
+        (darts.linear_solvers.orderings) shortens it from O(nx) to O(tile).
+        Unlike P_e, P_c changes the unknown order, so solve() permutes the
+        right-hand side (and the initial guess) INTO the inner ordering and
+        scatters the inner solution back.
+
+        The wrapper owns a copy of the matrix: the permuted structure (columns
+        sorted ascending within every row, diag_ind on the diagonal block, as
+        the engine assembles it) is built once at init(); setup() gathers the
+        block values through a block map that also applies the equation
+        permutation, O(nnz N^2) per setup.
 
         @tparam N_BLOCK_SIZE block size N.
     */
@@ -106,6 +118,18 @@ namespace opendarts
 
       void set_inner_owned(bool owned) { inner_owned = owned; }
 
+      /** Cell (block row and column) permutation; call BEFORE the first init():
+          the inner chain keeps device structure built from the permuted copy
+          across re-inits, so a call after init() throws std::logic_error. l2g[k]
+          is the ORIGINAL block row placed at position k of the inner system; it
+          must be a permutation of 0..n_rows-1 (checked at init()). Empty =
+          natural order (no block permutation). n_perm_rows and skip_rows of the
+          constructor stay in the ORIGINAL numbering. */
+      void set_cell_order(const std::vector<int> &l2g);
+
+      /// The permuted copy the inner chain works on (null before init()).
+      const opendarts::linear_solvers::csr_matrix<N_BLOCK_SIZE> *permuted_matrix() const { return permuted; }
+
       int init(opendarts::linear_solvers::csr_matrix<N_BLOCK_SIZE> *A_input, int max_iters, double tolerance) override
       {
         return this->init(static_cast<opendarts::linear_solvers::csr_matrix_base *>(A_input),
@@ -140,9 +164,21 @@ namespace opendarts
       opendarts::config::index_t n_rows = 0;
       opendarts::config::index_t n_nnz = 0;
 
-      std::vector<opendarts::config::mat_float> b_perm;   // host path
+      // cell permutation: l2g[k] = original block row at inner position k
+      // (empty = natural); g2l is its inverse
+      std::vector<opendarts::config::index_t> l2g;
+      std::vector<opendarts::config::index_t> g2l;
+      // per block of the permuted copy: source block of the original matrix,
+      // with the equation-permutation flag of its row in the top bit
+      std::vector<opendarts::config::index_t> block_src;
+
+      std::vector<opendarts::config::mat_float> b_perm;   // host path: inner RHS
+      std::vector<opendarts::config::mat_float> x_perm;   // host path: inner solution (cell order only)
       uint8_t *perm_d = nullptr;
+      opendarts::config::index_t *l2g_d = nullptr;
+      opendarts::config::index_t *block_src_d = nullptr;
       opendarts::config::mat_float *b_perm_d = nullptr;
+      opendarts::config::mat_float *x_perm_d = nullptr;
     };
 
   } // namespace linear_solvers

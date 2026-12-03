@@ -69,10 +69,10 @@ class Poroelasticity(PhysicsBase):
 
         if self.discretizer_name == 'mech_discretizer':
             # Number of operators = NE /*acc*/ + NE * NP /*flux*/ + NP * /*density*/ + NP /*UPSAT*/ + NE * NP /*gradient*/ + NE /*kinetic*/
-            # + 2 * NP /*gravpc*/ + 1 /*poro*/ + NP /*LAMBDA*/ + NP /*SAT*/ + NP /*enthalpy*/
+            # + 2 * NP /*gravpc*/ + NP /*permeability multiplier*/ + NP /*LAMBDA*/ + NP /*SAT*/ + NP /*enthalpy*/
             # + 2 /*temperature and pressure*/ + 1 /*rock density*/
-            # n_ops = NE * (2 * nph + 2) + 7 * nph + 4
-            self.n_ops = self.n_vars * (2 * self.nph + 2) + 7 * self.nph + 4
+            # n_ops = NE * (2 * nph + 2) + 8 * nph + 3
+            self.n_ops = self.n_vars * (2 * self.nph + 2) + 8 * self.nph + 3
         else:  # if self.discretizer_name == 'pm_discretizer':
             self.n_ops = 2 * self.n_vars
             assert not self.thermal
@@ -147,6 +147,8 @@ class Poroelasticity(PhysicsBase):
         :class:`WellOperators` for the well segments, :class:`WellCtrlOperators` for well controls
         and a :class:`PropertyOperator` for the evaluation of properties.
         """
+        self.check_property_containers()
+
         if self.discretizer_name == "pm_discretizer":
             for region, prop_container in self.property_containers.items():
                 self.reservoir_operators[region] = SinglePhaseGeomechanicsOperators(

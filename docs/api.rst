@@ -169,7 +169,7 @@ Models
    :show-inheritance:
    :special-members: __init__
 
-.. autoclass:: darts.models.dfm_model.DFMWellModel
+.. autoclass:: darts.models.dfm_pipe_model.DFMPipeModel
    :members:
    :undoc-members:
    :show-inheritance:
@@ -182,6 +182,23 @@ Output
    :undoc-members:
    :show-inheritance:
    :special-members: __init__
+
+Input data
+##########
+
+.. autoclass:: darts.input.input_data.WellData
+   :members:
+
+Well controls from data files
+#############################
+
+See :doc:`technical_reference/well_controls`.
+
+.. automodule:: darts.tools.well_rates
+   :members:
+
+.. automodule:: darts.tools.ecl_schedule
+   :members: read_well_controls
 
 Reservoirs
 ##########

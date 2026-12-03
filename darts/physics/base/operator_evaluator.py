@@ -1,10 +1,19 @@
+from __future__ import annotations
+
 import warnings
 from itertools import product
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from darts.interpolators import operator_set_evaluator_iface, value_vector
 from darts.physics.base.property_container import PropertyContainer
+from darts.physics.properties.basic import Tortuosity
+
+if TYPE_CHECKING:
+    # Only for static analysis/type hints: darts.physics.base.physics imports this
+    # module, so importing it here for real would be circular.
+    from darts.physics.base.physics import PhysicsBase
 
 
 def _sum_rows(a):
@@ -637,6 +646,7 @@ class PropertyOperators(OperatorsBase):
         props: dict = None,
         extrapolation_flag: bool = True,
         dz: float = None,
+        state_spec: PhysicsBase.StateSpecification = None,
     ):
         """
         This is the constructor for PropertyOperator.
@@ -649,6 +659,14 @@ class PropertyOperators(OperatorsBase):
         :param dz: Composition OBL cell size(s) used to step onto neighbouring grid nodes
                     during boundary extrapolation. Scalar (uniform spacing) or a per-axis
                     vector of length nc-1 (non-uniform cell size across composition axes).
+        :param state_spec: Explicit flash_ev dict key forwarded to every
+                            ``property_container.evaluate()``/``evaluate_thermal()``
+                            call made by this operator set. Default None lets the
+                            container resolve its own ``self.state_spec``; Initialize
+                            passes ``PhysicsBase.StateSpecification.PT`` here to force
+                            the PT-flash entry for its dedicated instance without
+                            mutating the container's state.
+        :type state_spec: PhysicsBase.StateSpecification, optional
         """
         super().__init__(property_container, thermal, extrapolation_flag, dz)
 
@@ -656,6 +674,7 @@ class PropertyOperators(OperatorsBase):
         self.props_name = [key for key in self.props.keys()]
         self.props_idx = {prop: j for j, prop in enumerate(self.props_name)}
         self.n_ops = len(self.props_name)
+        self.state_spec = state_spec
 
     def evaluate(self, state: value_vector, values: value_vector):
         """
@@ -673,7 +692,10 @@ class PropertyOperators(OperatorsBase):
 
         state_np = state.to_numpy()
         values_np = values.to_numpy()
-        _ = self.property.evaluate(state_np)
+
+        state_spec_arg = () if self.state_spec is None else (self.state_spec,)
+        _ = self.property.evaluate(state_np, *state_spec_arg)
+
         if self.thermal:
             _ = self.property.evaluate_thermal(state_np)
 
@@ -710,6 +732,10 @@ class OperatorsSuper(OperatorsBase):
         self.nc_fl = property_container.nc_fl
         self.ns = property_container.ns
         self.np_fl = property_container.np_fl
+        # the engines weight the heat conduction of a phase with its diffusion weight UPSAT
+        assert not thermal or all(
+            type(ev) is Tortuosity for ev in property_container.tortuosity_ev.values()
+        ), "tortuosity_ev is supported for isothermal physics only"
 
         # Operator order
         self.ACC_OP = 0  # accumulation operator - ne
@@ -720,8 +746,8 @@ class OperatorsSuper(OperatorsBase):
         self.KIN_OP = self.GRAD_OP + self.ne * self.nph  # kinetic operator - ne
         self.GRAV_OP = self.KIN_OP + self.ne  # gravity operator - nph
         self.PC_OP = self.GRAV_OP + self.nph  # capillary operator - nph
-        self.MULT_OP = self.PC_OP + self.nph  # permeability multiplier operator - 1
-        self.LAMBDA_OP = self.MULT_OP + 1  # mobility operator - nph
+        self.MULT_OP = self.PC_OP + self.nph  # permeability multiplier operator - nph
+        self.LAMBDA_OP = self.MULT_OP + self.nph  # mobility operator - nph
         self.SAT_OP = self.LAMBDA_OP + self.nph  # saturation operator - nph
         self.ENTH_OP = self.SAT_OP + self.nph  # enthalpy operator - nph
         self.TEMP_OP = self.ENTH_OP + self.nph  # temperature operator - 1
@@ -761,7 +787,7 @@ class OperatorsSuper(OperatorsBase):
         print("DELTA (reaction)", values[self.KIN_OP : self.GRAV_OP])
         print("GRAVITY", values[self.GRAV_OP : self.PC_OP])
         print("CAPILLARITY", values[self.PC_OP : self.MULT_OP])
-        print("PERM_MULT", values[self.MULT_OP])
+        print("PERM_MULT", values[self.MULT_OP : self.LAMBDA_OP])
         print("LAMBDA", values[self.LAMBDA_OP : self.SAT_OP])
         print("SAT", values[self.SAT_OP : self.ENTH_OP])
         print("ENTHALPY", values[self.ENTH_OP : self.ENTH_OP + self.nph])
@@ -832,9 +858,15 @@ class ReservoirOperators(OperatorsSuper):
         ]
 
         """ Gamma operator for diffusion (for heat conduction and molecular diffusion) """
-        # fluid diffusive flux sat: c_r [1/bar] phi_f s_j (1/bar)
+        # fluid diffusive flux sat: c_r [1/bar] phi_f s_j tau_j (1/bar)
+        tau = [
+            self.property.tortuosity_ev[self.property.phases_name[j]].evaluate(
+                self.property.sat[j], self.phi_f
+            )
+            for j in self.property.ph
+        ]
         values_np[self.UPSAT_OP + self.property.ph] = (
-            self.compr * self.phi_f * self.property.sat[self.property.ph]
+            self.compr * self.phi_f * self.property.sat[self.property.ph] * tau
         )
         # solid diffusive flux sat: c_r [1/bar] z_s* (1/bar)
         values_np[self.UPSAT_OP + self.np_fl : self.UPSAT_OP + self.np_fl + self.ns] = (
@@ -863,8 +895,11 @@ class ReservoirOperators(OperatorsSuper):
         values_np[self.PC_OP : self.PC_OP + self.property.np_fl] = self.property.pc
 
         """ Permeability multiplier k/kmax """
-        # E5_> permeability multiplier due to permporo relationship
-        values_np[self.MULT_OP] = self.property.permporo_mult_ev.evaluate(self.phi_f)
+        # E5_> permeability multiplier due to permporo relationship, one per fluid phase: the evaluator returns
+        # a single value for all fluid phases or one value per fluid phase; solid phases carry no flux and keep 0
+        values_np[self.MULT_OP : self.MULT_OP + self.np_fl] = (
+            self.property.permporo_mult_ev.evaluate(self.phi_f)
+        )
 
         """ Lambda operator (phase mobility) """
         # phase mobility: k_rj [-] / mu_j [cP ∝ bar.day] (1/(bar.day))
@@ -933,8 +968,9 @@ class ReservoirOperators(OperatorsSuper):
                     on[:, None], x_j * b.dens_m[:, j : j + 1], 0.0
                 )
                 v[:, self.DENS_OP + j] = np.where(on, b.dens_m[:, j], 0.0)
+                tau = self._batch_tortuosity(j, on, b.sat[:, j], phi_f)
                 v[:, self.UPSAT_OP + j] = np.where(
-                    on, (compr * phi_f) * b.sat[:, j], 0.0
+                    on, (compr * phi_f) * b.sat[:, j] * tau, 0.0
                 )
                 if on.any():
                     D = self.property.diffusion_ev[
@@ -952,9 +988,30 @@ class ReservoirOperators(OperatorsSuper):
             )
         v[:, self.KIN_OP : self.KIN_OP + self.nc] = b.mass_source
         v[:, self.PC_OP : self.PC_OP + np_fl] = b.pc
-        v[:, self.MULT_OP] = self._batch_permporo_mult(phi_f)
+        v[:, self.MULT_OP : self.MULT_OP + np_fl] = self._batch_permporo_mult(phi_f)
         v[:, self.PRES_OP] = st[:, 0]
         return self._write_batch(values, rows, b, v)
+
+    def _batch_tortuosity(self, j, on, sat, phi_f):
+        """
+        ``tortuosity_ev`` of phase j at the points that hold the phase, by the scalar calls of :meth:`evaluate`.
+
+        :param j: phase index
+        :type j: int
+        :param on: mask of the points that hold the phase
+        :type on: np.ndarray
+        :param sat: saturations of the phase at the points
+        :type sat: np.ndarray
+        :param phi_f: fluid volume fractions of the points
+        :type phi_f: np.ndarray
+        :returns: tortuosity factors of the points, 1 where the phase is absent
+        :rtype: np.ndarray
+        """
+        ev = self.property.tortuosity_ev[self.property.phases_name[j]]
+        tau = np.ones(on.size)
+        if type(ev) is not Tortuosity:
+            tau[on] = [ev.evaluate(sat[i], phi_f[i]) for i in np.flatnonzero(on)]
+        return tau
 
     def _batch_permporo_mult(self, phi_f):
         """
@@ -962,12 +1019,16 @@ class ReservoirOperators(OperatorsSuper):
 
         :param phi_f: fluid volume fractions of the points
         :type phi_f: np.ndarray
-        :returns: permeability multipliers of the points
+        :returns: permeability multipliers of the points, one column for all fluid phases or one per fluid phase
         :rtype: np.ndarray
         """
         unique, inverse = np.unique(phi_f, return_inverse=True)
-        mult = [self.property.permporo_mult_ev.evaluate(u) for u in unique]
-        return np.asarray(mult, dtype=float).reshape(unique.size)[inverse.reshape(-1)]
+        mult = [
+            np.atleast_1d(self.property.permporo_mult_ev.evaluate(u)) for u in unique
+        ]
+        return np.asarray(mult, dtype=float).reshape(unique.size, -1)[
+            inverse.reshape(-1)
+        ]
 
     def evaluate_thermal(self, state, values):
         """
@@ -993,15 +1054,12 @@ class ReservoirOperators(OperatorsSuper):
                 * self.property.enthalpy[self.property.ph]
             )
         )  # fluid enthalpy (kJ/m3)
-        # solid enthalpy: phi_s[-] s_j [-] rho_mj [kmol/m3] H_j [kJ/kmol] (kJ/m3)
-        values[self.ACC_OP + self.nc] += (
-            self.compr
-            * self.phi_s
-            * np.sum(
-                self.property.sat[self.np_fl : self.np_fl + self.ns]
-                * self.property.dens_m[self.np_fl : self.np_fl + self.ns]
-                * self.property.enthalpy[self.np_fl : self.np_fl + self.ns]
-            )
+        # solid enthalpy: s_j [-] rho_mj [kmol/m3] H_j [kJ/kmol] (kJ/m3); the solid s_j = z_j
+        # is a fraction of the whole pore volume, as in the solid mass accumulation
+        values[self.ACC_OP + self.nc] += self.compr * np.sum(
+            self.property.sat[self.np_fl : self.np_fl + self.ns]
+            * self.property.dens_m[self.np_fl : self.np_fl + self.ns]
+            * self.property.enthalpy[self.np_fl : self.np_fl + self.ns]
         )
         # Enthalpy to internal energy conversion
         values[self.ACC_OP + self.nc] -= self.compr * 100 * pressure
@@ -1018,6 +1076,11 @@ class ReservoirOperators(OperatorsSuper):
         values[self.GRAD_OP + self.property.ph * self.ne + self.nc] = (
             self.property.temperature * self.property.cond[self.property.ph]
         )
+        if self.ns:  # energy entries GRAD_OP + j * ne + nc of the solid phases j
+            start = self.GRAD_OP + self.np_fl * self.ne + self.nc
+            values[start : self.GRAD_OP + self.nph * self.ne : self.ne] = (
+                self.property.temperature * self.property.cond[self.np_fl :]
+            )
 
         """ Delta operator for reaction """
         # energy source: Q [kJ/m3/day] (kJ/m3/day)
@@ -1115,7 +1178,7 @@ class WellOperators(OperatorsSuper):
 
         """ Permeability multiplier k/kmax """
         # E5_> permeability multiplier due to permporo relationship
-        values_np[self.MULT_OP] = 1.0
+        values_np[self.MULT_OP : self.MULT_OP + self.np_fl] = 1.0
 
         """ Lambda operator (phase mobility) """
         # phase mobility: k_rj [-] / mu_j [cP ∝ bar.day] (1/(bar.day))
@@ -1184,7 +1247,7 @@ class WellOperators(OperatorsSuper):
                 v[:, self.LAMBDA_OP + j] = np.where(on, b.kr[:, j] / b.mu[:, j], 0.0)
                 v[:, self.SAT_OP + j] = np.where(on, b.sat[:, j], 0.0)
         v[:, self.KIN_OP : self.KIN_OP + self.nc] = b.mass_source
-        v[:, self.MULT_OP] = 1.0
+        v[:, self.MULT_OP : self.MULT_OP + self.np_fl] = 1.0
         v[:, self.PRES_OP] = st[:, 0]
         return self._write_batch(values, rows, b, v)
 
@@ -1208,8 +1271,9 @@ class WellOperators(OperatorsSuper):
             * self.property.dens_m[self.property.ph]
             * self.property.enthalpy[self.property.ph]
         )  # fluid enthalpy (kJ/m3)
-        # solid enthalpy: s_j [-] rho_mj [kmol/m3] H_j [kJ/kmol] (kJ/m3)
-        values[self.ACC_OP + self.nc] += self.phi_s * np.sum(
+        # solid enthalpy: s_j [-] rho_mj [kmol/m3] H_j [kJ/kmol] (kJ/m3); the solid s_j = z_j
+        # is a fraction of the whole pore volume, as in the solid mass accumulation
+        values[self.ACC_OP + self.nc] += np.sum(
             self.property.sat[self.np_fl : self.np_fl + self.ns]
             * self.property.dens_m[self.np_fl : self.np_fl + self.ns]
             * self.property.enthalpy[self.np_fl : self.np_fl + self.ns]
@@ -1230,6 +1294,11 @@ class WellOperators(OperatorsSuper):
         values[self.GRAD_OP + self.property.ph * self.ne + self.nc] = (
             self.property.temperature * self.property.cond[self.property.ph]
         )
+        if self.ns:  # energy entries GRAD_OP + j * ne + nc of the solid phases j
+            start = self.GRAD_OP + self.np_fl * self.ne + self.nc
+            values[start : self.GRAD_OP + self.nph * self.ne : self.ne] = (
+                self.property.temperature * self.property.cond[self.np_fl :]
+            )
 
         """ Delta operator for reaction """
         # energy source: V [m3] dt [day] c_r phi^T Q [kJ/m3.days] (kJ/m3)

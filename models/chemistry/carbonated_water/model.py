@@ -215,6 +215,11 @@ class Model(DartsModel):
         self.ts_control.dt_min = 1e-15
         self.ts_control.dt_max = 1e-3
         self.ts_control.runtime = 1000
+        # The mineral volume fractions (state variables 1..n_solid) limit the timestep. The
+        # permeability multiplier is a high power of the porosity: when it grows several-fold within
+        # one step at the dissolution front, the Newton update reverses the small pressure
+        # differences between the dissolved cells behind the front and the iteration fails.
+        self.ts_control.eta[1:1 + self.n_solid] = 0.02
 
         # GPU -> AMGX-CPR; CPU -> FGMRES + CPR/AMG
         tolerance = 1e-6
@@ -870,27 +875,10 @@ class Model(DartsModel):
                 self.timer.node["simulation"].stop()
             except Exception:
                 pass
-            # post_newtonloop (which does X = Xn on non-convergence and, on a GPU, uploads
-            # it) is skipped on the exception path, so restore the last converged iterate
-            # explicitly; the smaller-dt retry then starts clean and stays clear of the
-            # unreachable corner.
-            try:
-                X = np.array(self.physics.engine.X, copy=False)
-                Xn = np.array(self.physics.engine.Xn, copy=False)
-                X[:] = Xn
-                if getattr(self, 'platform', 'cpu') == 'gpu':  # the GPU engine iterates on its device copy
-                    from darts.engines import copy_data_to_device
-
-                    copy_data_to_device(self.physics.engine.X, self.physics.engine.get_X_d())
-            except Exception:
-                pass
-            # Mirror the base method's per-step history bookkeeping for the failed step.
-            try:
-                self.ts_control.time.append(t)
-                self.nonlinear_solver.n_newton_iters.append(self.nonlinear_solver.status.n_newton)
-                self.ts_control.time_step_size.append(dt)
-            except Exception:
-                pass
+            # The exception leaves the base run_timestep before engine.post_newtonloop. Call it
+            # as for any failed step: the engine returns to the last converged state, on GPU
+            # including the device copy of X that the next assembly reads.
+            self.physics.engine.post_newtonloop(dt, t, 0)
             return 0  # converged = False -> run() else-branch cuts dt
 
     def apply_rhs_flux(self, dt: float, t: float):
@@ -976,13 +964,14 @@ class Model(DartsModel):
         t = self.physics.engine.t
         stop_time = t + days
 
-        # same logic as in engine.run
         if fabs(t) < 1e-15 or not hasattr(self, 'prev_dt'):
             dt = ts_control.dt_first
         elif restart_dt > 0.:
             dt = restart_dt
         else:
-            dt = min(self.prev_dt*ts_control.dt_mult, days, ts_control.dt_max)
+            # prev_dt is the last timestep proposal that did not have to be shortened to end at a
+            # report time; ts_control.eta has already limited its growth.
+            dt = min(self.prev_dt, days, ts_control.dt_max)
 
         self.prev_dt = dt
 

@@ -1,6 +1,6 @@
 import numpy as np
 
-from darts.models.dfm_model import DFMWellModel
+from darts.models.dfm_pipe_model import DFMPipeModel
 from darts.engines import ms_well, value_vector, well_control_iface
 from darts.nonlinear_solvers import NewtonSolver, ChopSpec
 
@@ -25,7 +25,7 @@ from darts.pipes.linear_dfm_well_ipr import (
 )
 
 
-class Model(DFMWellModel):
+class Model(DFMPipeModel):
     def __init__(self):
         # Call base class constructor
         super().__init__()
@@ -113,9 +113,7 @@ class Model(DFMWellModel):
         mixture = Mixture(comp_data)
         mixture.set_vl_eos(vl_eos_name="PR", root_order=[EoS.MAX, EoS.MIN])
         pr = mixture.eos["PR"]
-        mixture.init_flash(flash_type=DARTSFlash.FlashType.PHFlash if ph else DARTSFlash.FlashType.PTFlash)
-
-        self.physics.set_mixture(mixture)
+        self.physics.set_mixture(mixture, flash_type=DARTSFlash.FlashType.PHFlash if ph else DARTSFlash.FlashType.PTFlash)
 
         """ Define phase properties """
         property_container.flash_ev = self.physics.get_flash_ev()

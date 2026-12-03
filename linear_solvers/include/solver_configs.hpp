@@ -290,8 +290,9 @@ namespace opendarts
      *
      *  The sub-preconditioners (HYPRE BoomerAMG for both U and PPSS stages)
      *  are created internally by the factory using these knobs; nested
-     *  preconditioner spec injection is not yet supported. Block sizes 4..8
-     *  are supported (ND = 3 hard-coded; NE = N_BLOCK_SIZE - 3 in 1..5).
+     *  preconditioner spec injection is not yet supported. Block sizes 4..
+     *  OD_LINSOLV_NMAX are supported (ND = 3 hard-coded; NE = N_BLOCK_SIZE - 3
+     *  flow equations).
      *  ``n_fracs > 0`` is NOT YET SUPPORTED (FS_UPG path pending).
      *
      *  Variable-layout overrides (``p_var`` / ``z_var`` / ``u_var`` / ``nc``):
@@ -313,6 +314,13 @@ namespace opendarts
       opendarts::config::index_t n_wells = 0;
       int u_amg_max_iters = 1;                   // U-block BoomerAMG V-cycle budget (1 = single sweep)
       int p_amg_max_iters = 1;                   // PPSS BoomerAMG V-cycle budget
+      // BoomerAMG smoother (HYPRE relax type) of the down and up cycles of the U and flow stages;
+      // -1 keeps the stage's own: 6 (hybrid symmetric Gauss-Seidel), 3 in the nested CPR of
+      // p_stage_type 1 (its CPRSolverSpec.amg_relax_type). Both are Gauss-Seidel inside each
+      // OpenMP thread's block of rows and Jacobi between the blocks, so their convergence
+      // depends on the thread count; that of 18 (l1-Jacobi) does not.
+      int u_amg_relax_type = -1;
+      int p_amg_relax_type = -1;
 
       // Flow (PPSS) stage when NE = N_VARS - 3 > 1, i.e. thermo- or
       // multiphase poromechanics. NE == 1 (poroelastic) is a genuinely scalar

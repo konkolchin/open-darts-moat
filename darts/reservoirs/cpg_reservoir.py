@@ -386,7 +386,7 @@ class CPG_Reservoir(ReservoirBase):
                     well_index = 0.0
             elif segment_direction == 'x_axis':
                 assert well_diameter < dz and well_diameter < dy, (
-                    f'well diameter {well_diameter} should be less than the cell size dx={dz} dy={dy}, cell({i + 1},{j + 1},{k + 1})'
+                    f'well diameter {well_diameter} should be less than the cell size dy={dy} dz={dz}, cell({i + 1},{j + 1},{k + 1})'
                 )
                 peaceman_rad = (
                     0.28
@@ -396,7 +396,7 @@ class CPG_Reservoir(ReservoirBase):
                 well_index = (
                     2
                     * np.pi
-                    * dz
+                    * dx
                     * np.sqrt(kz * ky)
                     / (np.log(peaceman_rad / well_radius) + skin)
                 )
@@ -408,7 +408,7 @@ class CPG_Reservoir(ReservoirBase):
                     well_index = 0.0
             elif segment_direction == 'y_axis':
                 assert well_diameter < dx and well_diameter < dz, (
-                    f'well diameter {well_diameter} should be less than the cell size dx={dx} dy={dz}, cell({i + 1},{j + 1},{k + 1})'
+                    f'well diameter {well_diameter} should be less than the cell size dx={dx} dz={dz}, cell({i + 1},{j + 1},{k + 1})'
                 )
                 peaceman_rad = (
                     0.28
@@ -418,7 +418,7 @@ class CPG_Reservoir(ReservoirBase):
                 well_index = (
                     2
                     * np.pi
-                    * dz
+                    * dy
                     * np.sqrt(kx * kz)
                     / (np.log(peaceman_rad / well_radius) + skin)
                 )

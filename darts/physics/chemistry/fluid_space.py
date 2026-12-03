@@ -18,7 +18,7 @@ exploits that split:
 * :class:`FluidSpaceOperators` -- the engine-facing operator set: gathers ``y``
   for the requested blocks, calls the provider, copies the mineral-independent
   operators with their interpolant gradients and composes the accumulation, the
-  kinetic source and the permeability multiplier -- the only mineral-dependent
+  kinetic source and the permeability multipliers -- the only mineral-dependent
   operators -- with their exact gradients.
 
 The kinetic fields (``ElementBasedReactiveFlow(kinetic_fields=...)``):
@@ -443,7 +443,7 @@ class FluidSpaceOperators(operator_set_gradient_evaluator_cpu):
         :param x: ``x(k)`` -> state entry ``k``
         :param f: ``f(j)`` -> field ``j`` of the provider (gradient on ``y_axes``)
         :returns: ``{slot: expression}`` for the accumulation, the kinetic source of
-            the reacting elements and the permeability multiplier
+            the reacting elements and the permeability multipliers of the phases
         """
         ops, prop = self.ops, self.prop
         nc, ns = prop.nc, prop.n_solid
@@ -495,9 +495,11 @@ class FluidSpaceOperators(operator_set_gradient_evaluator_cpu):
                 slot = ops.KIN_OP + int(i)
                 term = rate * float(self.stoich[m, i])
                 out[slot] = term if slot not in out else out[slot] + term
-        out[ops.MULT_OP] = prop.permporo_mult_ev.evaluate(
-            (1.0 - S) * v_f * rho_t
-        )  # k/k_max(porosity multiplier)
+        # k/k_max (porosity multiplier); the law gives one value (a dual number, see
+        # _probe_laws), the multiplier of every fluid phase
+        mult = prop.permporo_mult_ev.evaluate((1.0 - S) * v_f * rho_t)
+        for j in range(ops.nph):
+            out[ops.MULT_OP + j] = mult
         return out
 
     def compose(self, X):

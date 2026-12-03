@@ -36,6 +36,9 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)  # useful for code tools like clangd or ID
 # Turn off valgrind support by default
 option(ENABLE_VALGRIND "Enable Valgrind instrumentation (Debug build with symbols)" OFF)
 
+# Turn off ThreadSanitizer support by default
+option(ENABLE_TSAN "Enable ThreadSanitizer instrumentation (-fsanitize=thread)" OFF)
+
 # Set build type
 if(NOT CMAKE_BUILD_TYPE)
     if(ENABLE_VALGRIND)
@@ -53,6 +56,16 @@ if(ENABLE_VALGRIND)
     # -march=x86-64-v2 targets SSE4.2 level (compatible with Valgrind)
     set(CMAKE_CXX_FLAGS_DEBUG          "${CMAKE_CXX_FLAGS_DEBUG} -g -O2 -march=x86-64-v2 -mno-avx512f")
     set(CMAKE_C_FLAGS_DEBUG            "${CMAKE_C_FLAGS_DEBUG}   -g -O2 -march=x86-64-v2 -mno-avx512f")
+endif()
+
+if(ENABLE_TSAN)
+    message(STATUS ">>> ThreadSanitizer build: adding -fsanitize=thread")
+    # for every build type; frame pointers give TSan's unwinder readable stacks
+    add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-fsanitize=thread;-fno-omit-frame-pointer>")
+    add_link_options(-fsanitize=thread)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        message(WARNING "ENABLE_TSAN: the data-race check needs Clang and LLVM libomp; plain TSan reports OpenMP barriers as races")
+    endif()
 endif()
 
 # Load cmake modules -----------------------------------------------------------
@@ -236,11 +249,13 @@ elseif (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 
   # Linker flags
   # Reasons:
-  #   -Wl,-no_compact: used because in Clang compilers we get linker warning of
-  #                    being unable to create compact unwinding. This is relevant
-  #                    for efficient exceptions, but this comes from SuperLU, so
-  #                    we deactivate compact unwinding warnings.
-  set(opendarts_cxx_linker_flags "-Wl,-no_compact_unwind")
+  #   -Wl,-no_compact_unwind: silences Apple ld64's warning that it cannot create
+  #                    compact unwinding for SuperLU. An ld64-only flag: GNU ld
+  #                    and lld (Clang on Linux) reject it.
+  set(opendarts_cxx_linker_flags "")
+  if(APPLE)
+    list(APPEND opendarts_cxx_linker_flags "-Wl,-no_compact_unwind")
+  endif()
 
   if(${OPENDARTS_CONFIG} STREQUAL "MT" OR GPU_CONFIG)
     # Same MT-or-GPU OpenMP policy as the GNU block above.
@@ -386,8 +401,27 @@ add_compile_definitions(MAX_NC=${OPENDARTS_MAX_DIMS})
 # proprietary darts-linear-solvers archive doesn't carry. Fixing this at NC=3
 # keeps mech blocks within the existing fs_cpr<4..12> instantiation set (thermal
 # super-elastic at NC=3 → N_VARS=7) while still letting flow engines run at the
-# full OPENDARTS_MAX_DIMS.
-add_compile_definitions(MAX_NC_MECH=3)
+# full OPENDARTS_MAX_DIMS. linear_solvers sizes its block-size range from it too.
+set(OPENDARTS_MAX_NC_MECH 3)
+add_compile_definitions(MAX_NC_MECH=${OPENDARTS_MAX_NC_MECH})
+# OD_LINSOLV_NMAX, the block-size ceiling of the per-N linear solvers: the largest
+# block size an engine is compiled for, so no solver is built for a size nothing
+# uses. The flow engines reach N_VARS = MAX_NC + 1 (thermal, MAX_NC =
+# OPENDARTS_MAX_DIMS); the poromechanics engines cap their components at
+# OPENDARTS_MAX_NC_MECH and reach N_VARS = NC + ND + 1 (ND = 3), the larger of the
+# two only when OPENDARTS_MAX_DIMS < 6. linear_solvers generates its template
+# instantiations up to it and passes it on as a compile definition; the solver
+# test helpers are instantiated up to it as well.
+math(EXPR OD_LINSOLV_NMAX "${OPENDARTS_MAX_DIMS} + 1")
+set(_od_mech_nc ${OPENDARTS_MAX_NC_MECH})
+if(OPENDARTS_MAX_DIMS LESS _od_mech_nc)
+  set(_od_mech_nc ${OPENDARTS_MAX_DIMS})
+endif()
+math(EXPR _od_mech_max_n "${_od_mech_nc} + 4")
+if(OD_LINSOLV_NMAX LESS _od_mech_max_n)
+  set(OD_LINSOLV_NMAX ${_od_mech_max_n})
+endif()
+message(STATUS "  Linear solver block sizes: up to ${OD_LINSOLV_NMAX} (OD_LINSOLV_NMAX)")
 # ------------------------------------------------------------------------------
 
 

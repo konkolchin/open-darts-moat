@@ -2,6 +2,7 @@ import numpy as np
 
 from darts.engines import index_vector, value_vector
 from darts.physics.base.operator_evaluator import PropertyOperators
+from darts.physics.base.physics import PhysicsBase
 
 
 class Initialize:
@@ -12,6 +13,7 @@ class Initialize:
         is_barycentric: bool = False,
         aq_idx: int = None,
         h2o_idx: int = None,
+        gravity: float = 9.81e-5,
     ):
         """
         Constructor for Initialize class. It solves the equilibrated vertical distribution in the PT-domain
@@ -21,8 +23,13 @@ class Initialize:
         :param is_barycentric: Bool for barycentric interpolation, default is False
         :param aq_idx: Index of Aq phase
         :param h2o_idx: Index of H2O-component
+        :param gravity: gravity constant [bar/m per kg/m3]: the hydrostatic pressure step is
+            gravity * density * depth step. Pass the gravity of the reservoir (conn_mesh default
+            9.80665e-5) for an initial state in discrete hydrostatic balance; the default 9.81e-5
+            keeps the tables of existing models unchanged
         """
         self.physics = physics
+        self.gravity = gravity
         self.nv = physics.n_vars
         self.thermal = physics.thermal
         self.nc = self.nv - self.thermal
@@ -105,16 +112,18 @@ class Initialize:
         self.primary_specs = {}
         self.secondary_specs = {}
 
-        # PH/PS initialization is PT-parametrized, so request PT evaluation.
-        self.evaluate_PT_bool = physics.state_spec > physics.StateSpecification.PT
-
-        # Create PropertyOperators and interpolators
+        # Create PropertyOperators and interpolators, solving in the PT-domain
         self.etor = PropertyOperators(
             pc,
             self.thermal,
             self.props,
             extrapolation_flag=self.physics.extrapolation_flag,
             dz=self.physics.dz,
+            state_spec=(
+                PhysicsBase.StateSpecification.P
+                if physics.state_spec == PhysicsBase.StateSpecification.P
+                else PhysicsBase.StateSpecification.PT
+            ),
         )
         # PT-parametrization for the initialization itor: it evaluates properties from a
         # PT state, so it rides the physics' thermal-var grid -- the main grid for P/PT,
@@ -146,10 +155,6 @@ class Initialize:
         :returns: property_array
         :rtype: np.ndarray
         """
-        # Use direct PT evaluation on the PX-flash for PH/PS formulations.
-        pc = self.physics.property_containers[region_idx]
-        pc.evaluate_PT_bool = self.evaluate_PT_bool
-
         # Interpolate values and derivatives in property_itor
         state_idxs = index_vector([0])
         values = value_vector(np.zeros(self.n_ops))
@@ -158,9 +163,6 @@ class Initialize:
         self.itor.evaluate_with_derivatives(
             value_vector(Xi), state_idxs, values, derivs
         )
-
-        # Restore native PH/PS evaluation for the simulation operators.
-        pc.evaluate_PT_bool = False
 
         return values, derivs
 
@@ -345,8 +347,8 @@ class Initialize:
             known_idx = cell_idx - 1 if downward else cell_idx + 1
 
             values0, _ = self.evaluate(X[known_idx])
-            gh0 = 9.81 * self.depths[known_idx] * 1e-5
-            gh1 = 9.81 * self.depths[cell_idx] * 1e-5
+            gh0 = self.gravity * self.depths[known_idx]
+            gh1 = self.gravity * self.depths[cell_idx]
 
             # Solve nonlinear unknowns
             # Initialize using same composition, recalculate pressure and evaluate temperature gradient
@@ -515,8 +517,8 @@ class Initialize:
             known_idx = cell_idx - 1 if downward else cell_idx + 1
 
             values0, _ = self.evaluate(X[known_idx])
-            gh0 = 9.81 * self.depths[known_idx] * 1e-5
-            gh1 = 9.81 * self.depths[cell_idx] * 1e-5
+            gh0 = self.gravity * self.depths[known_idx]
+            gh1 = self.gravity * self.depths[cell_idx]
 
             # Solve nonlinear unknowns
             # Initialize using same composition, recalculate pressure and evaluate temperature gradient

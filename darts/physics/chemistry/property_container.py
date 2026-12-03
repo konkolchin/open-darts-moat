@@ -1,8 +1,18 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import numpy as np
 
 from darts.physics.base.property_container import (
     PropertyContainer as BasePropertyContainer,
 )
+
+if TYPE_CHECKING:
+    # Only for static analysis/type hints: darts.physics.base.physics imports (via
+    # operator_evaluator.py) this module's base class, so importing it here for
+    # real would be circular.
+    from darts.physics.base.physics import PhysicsBase
 
 
 class PropertyContainer(BasePropertyContainer):
@@ -95,7 +105,7 @@ class PropertyContainer(BasePropertyContainer):
         self.rock_density_ev = {}
         self.rock_compr_ev = {}
 
-    def check_properties(self):
+    def check_properties(self, state_spec: PhysicsBase.StateSpecification = None):
         pass
 
     @staticmethod
@@ -135,12 +145,13 @@ class PropertyContainer(BasePropertyContainer):
 
         return role_to_idx
 
-    def evaluate(self, state):
+    def evaluate(self, state, state_spec=None):
         """
         Class methods which evaluates the state operators for the element based physics
 
         :param state: state variables [pres, comp_0, ..., comp_N-1, temperature (optional)]
         :type state: value_vector
+        :param state_spec: Unused argument, added to conform to PropertyOperators API
 
         :return: updated value for operators, stored in values
         """

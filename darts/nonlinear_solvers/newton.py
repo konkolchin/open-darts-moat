@@ -16,6 +16,7 @@ from darts.nonlinear_solvers.base import (
     NonlinearSolver,
     NonlinearSolverSpec,
     OBLBoundsSpec,
+    PhaseStopSpec,
     RecoverableEvaluationError,
     relative_update_size,
     write_to_log,
@@ -44,6 +45,8 @@ class NewtonSpec(NonlinearSolverSpec):
 
     :ivar chop: chopping strategy of the nonlinear update (:class:`ChopSpec`).
     :ivar obl_bounds: restraining of the Newton trajectory (:class:`OBLBoundsSpec`).
+    :ivar phase_stop: stop of the update of a block at a phase boundary
+        (:class:`PhaseStopSpec`; off by default).
 
     **Divergence guard** (all off by default). A Newton iteration that has left
     the basin of attraction keeps producing iterates; each one costs a full
@@ -98,6 +101,7 @@ class NewtonSpec(NonlinearSolverSpec):
     max_hypercube_jump: float | Sequence[float] | None = field(
         default=None, kw_only=True
     )
+    phase_stop: PhaseStopSpec = field(default_factory=PhaseStopSpec, kw_only=True)
 
     def validate(self):
         """Validate the base convergence fields and re-validate the sub-specs so
@@ -107,6 +111,7 @@ class NewtonSpec(NonlinearSolverSpec):
         # sub-spec __post_init__ bodies are pure validators (raise-or-pass)
         self.chop.__post_init__()
         self.obl_bounds.__post_init__()
+        self.phase_stop.__post_init__()
         for name in ("max_residual", "max_residual_growth"):
             value = getattr(self, name)
             if value is not None and not value > 0:  # also rejects NaN
@@ -204,13 +209,23 @@ class NewtonSolver(NonlinearSolver):
                 f"NewtonSolver expects a NewtonSpec, got {type(spec).__name__}"
             )
         super().__init__(spec, model=model)
+        # state variables the phase stop scales (resolved by build_corrections), its
+        # per-block counts of the stops committed in the current timestep attempt, and
+        # the blocks it stopped in this update with their stopped dX (for
+        # recheck_phase_stop)
+        self.phase_stop_variables = None
+        self._phase_stop_counts = None
+        self._phase_stopped = None
 
     def build_corrections(self) -> list:
         """Newton dX-correction pipeline prescribed by the spec, mirroring the
         legacy C++ ``apply_newton_update`` composite: composition correction,
         chop (per :class:`ChopSpec`), OBL-axes clamp (per :class:`OBLBoundsSpec`)
         and thermal-variable correction (self-guarded by the state
-        specification).
+        specification). With a :class:`PhaseStopSpec` boundary, the phase stop
+        comes first (with the global chop of a fluid without solids it follows the
+        chop instead) and :meth:`recheck_phase_stop` is the last composition step,
+        after the OBL-axes clamp.
 
         OBL-axes behaviour by ``obl_bounds.mode``:
 
@@ -226,10 +241,42 @@ class NewtonSolver(NonlinearSolver):
           whatever op_axis bounds the engine already holds)."""
         engine, spec = self.engine, self.spec
         steps = [engine.correct_composition]
+        stop, stop_after_chop = spec.phase_stop, False
+        if stop.boundary is not None:
+            physics, n_solid = self.model.physics, int(getattr(engine, "n_solid", 0))
+            fluid = range(1 + n_solid, physics.nc)
+            v = list(fluid if stop.variables is None else stop.variables)
+            if not v or max(v) >= physics.n_vars:
+                raise ValueError(
+                    f"PhaseStopSpec.variables {v} must be state-variable indices below "
+                    f"n_vars = {physics.n_vars}"
+                )
+            if set(fluid) & set(v) and not set(fluid) <= set(v):
+                raise ValueError(
+                    f"PhaseStopSpec.variables {v} must hold all or none of the fluid "
+                    f"compositions {list(fluid)}, which the composition correction "
+                    "projects as one group"
+                )
+            state = getattr(getattr(physics, "state_spec", None), "name", None)
+            if state in ("PH", "PS") and physics.n_vars - 1 in v:
+                raise ValueError(
+                    "PhaseStopSpec.variables must not hold the thermal variable of a "
+                    f"{state} state, which the thermal correction rewrites after the stop"
+                )
+            self.phase_stop_variables = v
+            # the global chop without solids scales all of dX by one factor, which
+            # would compound a stop made before it: the stop judges the chopped update
+            stop_after_chop = spec.chop.mode == "global" and not n_solid
+            if not stop_after_chop:
+                # first, on the raw Newton direction; the local chop, a scaling of the
+                # same variables, then takes the smaller of the two factors
+                steps.insert(0, self.correct_phase_stop)
         if spec.chop.mode == "global":
             steps.append(engine.correct_chop_global)
         elif spec.chop.mode == "local":
             steps.append(engine.correct_chop_local)
+        if stop_after_chop:
+            steps.append(self.correct_phase_stop)
         obl = spec.obl_bounds
         if obl.mode == "obl_axes" and (
             obl.axis_min is not None or obl.axis_max is not None
@@ -257,6 +304,10 @@ class NewtonSolver(NonlinearSolver):
             # 'obl_axes' without explicit bounds: reuse the engine's op_axis box
             steps.append(engine.correct_obl_axes)
         # obl.mode is None -> append nothing (disabled; never touches engine state)
+        if stop.boundary is not None:
+            # after every correction that can move a stopped block; the thermal
+            # correction evaluates the operators of the final compositions
+            steps.append(self.recheck_phase_stop)
         steps.append(engine.correct_thermal)
         return steps
 
@@ -282,6 +333,8 @@ class NewtonSolver(NonlinearSolver):
         max_newt = spec.max_iterations
         max_residual = np.zeros(max_newt + 1)
         self.status.reset()
+        # PhaseStopSpec.max_stops_per_cell counts the stops of each attempt
+        self._phase_stop_counts = None
         status = self.status
         model._linear_solver_rc_last = 0
         spec.sync_to_engine(engine)
@@ -290,17 +343,17 @@ class NewtonSolver(NonlinearSolver):
 
         residual_history = self.status.residual_history
         for i in range(max_newt + 1):
+            self.invalidate_op_vals()  # the assembly below evaluates new operators
             # A RecoverableEvaluationError raised by a property/flash evaluator (OBL
             # supporting-point generation) fails this attempt like the divergence guard.
             try:
-                # Update well phase velocities and derivatives if DFM wells are used
-                if model.has_dfm_well:
-                    model.update_dfm_well_vels_and_ders(dt, t, i)
-
-                # assemble Jacobian and residual of reservoir and well blocks; an operator
+                # Assemble Jacobian and residual of reservoir and well blocks; an operator
                 # set that fails returns a negative code (the Jacobian is stale): abandon
                 # the timestep instead of iterating on it
-                rc = engine.assemble_linear_system(dt)
+                if model.has_dfm_well:
+                    rc = model.assemble_dfm_linear_system(dt, t, i)
+                else:
+                    rc = engine.assemble_linear_system(dt)
                 if rc is not None and rc < 0:
                     self._abort_diverged(f"operator evaluation failed (rc={rc})")
                     break
@@ -322,8 +375,11 @@ class NewtonSolver(NonlinearSolver):
 
                 copy_data_to_device(engine.RHS, engine.get_RHS_d())
 
-            # reservoir residual (overridable via compute_reservoir_residual)
+            # reservoir and well residuals (overridable via compute_reservoir_residual
+            # and compute_well_residual); both before the stationary-point break, so
+            # the verdict after it judges this iterate's wells too
             status.newton_residual = self.compute_reservoir_residual()
+            status.well_residual = self.compute_well_residual()
 
             max_residual[i] = status.newton_residual
             counter = 0
@@ -334,7 +390,12 @@ class NewtonSolver(NonlinearSolver):
                     < spec.stationary_point_tolerance
                 ):
                     counter += 1
-            if counter > 2:
+            # a stall ends the loop only while the reservoir residual is not converged;
+            # a converged one, zero included, leaves the iterations to the wells
+            if (
+                counter > spec.stationary_point_repeats
+                and status.newton_residual >= spec.tolerance
+            ):
                 if verbose:
                     print("Stationary point detected!")
                 if spec.roundoff_accept_factor is not None:
@@ -348,8 +409,6 @@ class NewtonSolver(NonlinearSolver):
                     status.roundoff_stall = status.update_size <= ROUNDOFF_UPDATE
                 break
 
-            # well residual (overridable via compute_well_residual)
-            status.well_residual = self.compute_well_residual()
             residual_history.append(
                 (
                     status.newton_residual,  # matrix residual
@@ -423,12 +482,84 @@ class NewtonSolver(NonlinearSolver):
                 status.well_residual,
             )
 
-        model.ts_control.time.append(t)
-        self.n_newton_iters.append(status.n_newton)
-        model.ts_control.time_step_size.append(dt)
+        if converged:
+            model.ts_control.time.append(t)
+            self.n_newton_iters.append(status.n_newton)
+            model.ts_control.time_step_size.append(dt)
 
         self.timer.node["simulation"].stop()
         return converged
+
+    def correct_phase_stop(self):
+        """Scale the update of every reservoir block that would cross a phase boundary
+        onto it (:class:`PhaseStopSpec`); :meth:`recheck_phase_stop` commits the stops.
+        Works on the host ``X`` and ``dX``, from which the GPU engine applies the update
+        too."""
+        stop = self.spec.phase_stop
+        dX, alpha, _ = self._phase_stop_alpha()
+        if stop.max_stops_per_cell is not None:
+            if self._phase_stop_counts is None:
+                self._phase_stop_counts = np.zeros(alpha.size, dtype=np.int64)
+            alpha[self._phase_stop_counts >= stop.max_stops_per_cell] = 1.0
+        cells = np.flatnonzero(alpha < 1.0)
+        self._phase_stopped = None
+        if cells.size:
+            stopped = np.ix_(cells, self.phase_stop_variables)
+            dX[stopped] *= alpha[cells, None]
+            self._phase_stopped = cells, dX[stopped].copy()
+
+    def recheck_phase_stop(self):
+        """The last composition correction: stop again, on the final update, the
+        stopped blocks that a later correction carried across their boundary (the
+        projection of a path that left the composition simplex, the OBL-axes clamp, a
+        chop of part of the scaled variables), and commit the stops. A factor below 1
+        moves a landing towards the iterate, which keeps it inside the composition
+        simplex and the OBL box (both convex and holding the iterate). A block that a
+        later correction left short of its boundary by more than 1e-6 of the way (a chop
+        to a smaller step) was limited by that correction, not by the stop: it is not
+        counted and keeps its ``max_stops_per_cell`` allowance."""
+        if self._phase_stopped is None:
+            return
+        (cells, stopped), self._phase_stopped = self._phase_stopped, None
+        v = self.phase_stop_variables
+        dX = self._phase_stop_dX()
+        moved = np.any(dX[np.ix_(cells, v)] != stopped, axis=1)
+        if moved.any():
+            _, alpha, reach = self._phase_stop_alpha()
+            dX[np.ix_(cells[moved], v)] *= alpha[cells[moved], None]
+            cells = cells[~moved | reach[cells]]
+        if cells.size:
+            if self._phase_stop_counts is not None:
+                self._phase_stop_counts[cells] += 1
+            self.status.n_phase_stops += int(cells.size)
+            write_to_log(f"Phase stop applied in {cells.size} block(s)\n")
+
+    def _phase_stop_dX(self):
+        """``[n_res_blocks, n_vars]`` view of the update that apply_update reads."""
+        nb, nv = self.model.reservoir.mesh.n_res_blocks, self.model.physics.n_vars
+        return np.asarray(self.engine.dX)[: nb * nv].reshape(nb, nv)
+
+    def _phase_stop_alpha(self):
+        """The reservoir dX view and, per block, the smallest fraction to a boundary
+        that its update crosses (1 where it crosses none) and whether the update
+        reaches a boundary to 1e-6 of the way, for the update the engine applies,
+        ``X - newton_update_coefficient * dX``."""
+        nb, nv = self.model.reservoir.mesh.n_res_blocks, self.model.physics.n_vars
+        X = np.asarray(self.engine.X)[: nb * nv].reshape(nb, nv)
+        dX, ops = self._phase_stop_dX(), self.iterate_op_vals()
+        bounds = self.spec.phase_stop.boundary
+        bounds = [bounds] if callable(bounds) else bounds
+        alpha, reach = np.ones(nb), np.zeros(nb, dtype=bool)
+        c = float(getattr(self.engine, "newton_update_coefficient", 1.0))
+        for g0, dg in [boundary(self, X, dX, ops) for boundary in bounds]:
+            g0 = np.asarray(g0, dtype=float).reshape(nb, -1)
+            dg = np.asarray(dg, dtype=float).reshape(nb, -1)
+            for a, d in zip(g0.T, c * dg.T, strict=True):
+                cross = (a > 0) & (d > a)  # NaN compares False: exempt
+                ratio = np.where(cross, a / np.where(cross, d, 1.0), 1.0)
+                np.minimum(alpha, ratio, out=alpha)
+                reach |= (a > 0) & (d >= (1.0 - 1e-6) * a)
+        return dX, alpha, reach
 
     # -------- divergence guard (NewtonSpec.max_residual & co.)
 

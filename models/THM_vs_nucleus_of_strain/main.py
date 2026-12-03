@@ -1,8 +1,7 @@
 from model import Model
-from reservoir import file_sha256
+from reservoir import file_sha256, mesh_up_to_date, store_mesh_key
 from darts.tools.memory import print_allocated_memory
 from darts.tools.vtk_io import compare_vtk_with_ref, save_vtk_ref
-import json
 import numpy as np
 import os
 import shutil
@@ -48,30 +47,6 @@ def supports_mesh_generation(case):
     # a committed tetrahedral mesh with no generator in the repo (generate_box_3d
     # produces hexahedra), so they keep loading the committed file.
     return is_struct_like_case(case) or is_unstructured_generated_case(case)
-
-
-def mesh_key_file(mesh_filename):
-    # .cache/ is git-ignored
-    return os.path.join(os.path.dirname(mesh_filename), '.cache', 'mesh_key.json')
-
-
-def mesh_up_to_date(mesh_files, key):
-    """True when mesh_files were generated from `key` and have not changed since."""
-    try:
-        with open(mesh_key_file(mesh_files[0])) as f:
-            stored = json.load(f)
-        return stored['key'] == key and all(
-            stored['files'][os.path.basename(fn)] == file_sha256(fn) for fn in mesh_files)
-    except (OSError, ValueError, KeyError):
-        return False
-
-
-def store_mesh_key(mesh_files, key):
-    key_file = mesh_key_file(mesh_files[0])
-    os.makedirs(os.path.dirname(key_file), exist_ok=True)
-    with open(key_file, 'w') as f:
-        json.dump({'key': key, 'files': {os.path.basename(fn): file_sha256(fn) for fn in mesh_files}},
-                  f, indent=1)
 
 
 def generate_unstructured_mesh(case, idata=None, bulk_mesh_size=None, force=False):
@@ -363,7 +338,7 @@ def run_python(m, days=0, restart_dt=0, init_step = False,
             if init_step:
                 # The equilibrium step is static (find_equilibrium): a smaller dt leaves the
                 # mechanical system and the state unchanged, so a retry repeats the same failed
-                # solve and cutting dt would loop forever.
+                # solve.
                 n_init_cuts += 1
                 if n_init_cuts >= max_init_cuts:
                     raise RuntimeError(
@@ -373,6 +348,9 @@ def run_python(m, days=0, restart_dt=0, init_step = False,
             new_time -= dt
             dt /= mult_dt
             print("Cut timestep to %.5e" % dt)
+            if dt <= m.ts_control.dt_min:
+                raise RuntimeError('Stop simulation. Reason: reached min. timestep '
+                                   + str(m.ts_control.dt_min) + ' dt=' + str(dt))
 
     # update current engine time
     m.e.t = runtime
@@ -466,13 +444,6 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
     '''
 
     t_wall_start = time.time()
-
-    try:
-        # if compiled with OpenMP, set to run with 1 thread, as mech tests are not working in the multithread version yet
-        from darts.engines import set_num_threads
-        set_num_threads(1)
-    except:
-        pass
 
     idata = set_input_data(model_folder)
     print_idata(idata)
@@ -728,12 +699,24 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
 
 # Properties compared with the reference. Displacements and effective-stress
 # change carry the mechanical response; pressure/temperature carry the flow part
-# it is coupled to. The remaining vtk arrays are either constant model input
-# (perm, E, poisson, poro) or algebraic combinations of the compared ones
-# (tot_stress, eff_stress, strain), so they are left out to keep the reference
-# files small.
-REF_PROPS = ['pressure', 'temperature', 'ux', 'uy', 'uz', 'delta_eff_stress']
+# it is coupled to. Displacements and stress change are measured from the initial
+# equilibrium, so they cannot see that equilibrium itself; tot_stress contains it,
+# which makes it the only compared field sensitive to the stress-free reference
+# (mesh.ref_temperature, mesh.bc_ref). The remaining vtk arrays are either
+# constant model input (perm, E, poisson, poro) or follow from the compared ones
+# (eff_stress, strain), so they are left out to keep the reference files small.
+REF_PROPS = ['pressure', 'temperature', 'ux', 'uy', 'uz', 'delta_eff_stress', 'tot_stress']
 REF_TIMESTEP = 1  # reported timestep to compare (the last one in the test configuration)
+
+
+def ref_abs_tolerance():
+    # FS-CPR's flow-stage smoother depends on the thread count, so a multithreaded run differs from
+    # the single-thread reference by solver-tolerance noise (about 1e-6 in pressure and effective stress).
+    # Single thread: one reference serves all platforms and holds Windows output; Linux differs by rounding
+    # and needs about 2e-7 in delta_eff_stress, whose values near zero get no help from the relative
+    # tolerance. Other builds may need more (a GPU build needed 4e-6), so check a failure of that size
+    # against this before treating it as a regression.
+    return 1e-4 if int(os.environ.get('OMP_NUM_THREADS', 1)) > 1 else 1e-6
 
 
 
@@ -774,10 +757,10 @@ def run_test(args: list = [], platform='cpu'):
         # but a difference from the old one still fails the test
         differs = 0
         if os.path.exists(vtk_ref_fname):
-            differs = compare_vtk_with_ref(vtk_cur_fname, vtk_ref_fname, props=REF_PROPS, abs_tolerance=1e-7)
+            differs = compare_vtk_with_ref(vtk_cur_fname, vtk_ref_fname, props=REF_PROPS, abs_tolerance=ref_abs_tolerance())
         save_vtk_ref(vtk_cur_fname, vtk_ref_fname, props=REF_PROPS)
         return differs, 0.0
-    return compare_vtk_with_ref(vtk_cur_fname, vtk_ref_fname, props=REF_PROPS, abs_tolerance=1e-7), time.time() - t0
+    return compare_vtk_with_ref(vtk_cur_fname, vtk_ref_fname, props=REF_PROPS, abs_tolerance=ref_abs_tolerance()), time.time() - t0
 
 
 # The cases the CI suite runs for this model, copied from run_test_suite2.run_testing
@@ -828,13 +811,6 @@ def run_ref_checks(cases=REF_CHECK_CASES):
 
 
 if __name__ == '__main__':
-    try:
-        # if compiled with OpenMP, set to run with 1 thread, as mech tests are not working in the multithread version yet
-        from darts.engines import set_num_threads
-        set_num_threads(1)
-    except:
-        pass
-
     # if True, ignore the case list below and instead run the CI reference check of this
     # model (run_ref_checks): the suite's cases with its own short settings, each compared
     # with ref/. Set UPLOAD_PKL=1 to regenerate the references instead of comparing them.

@@ -244,7 +244,7 @@ def test_only_selected_slots_depend_on_solids():
     expected = (
         set(range(ops.ACC_OP, ops.ACC_OP + prop.nc))
         | {ops.KIN_OP + int(i) for i in reacting}
-        | {ops.MULT_OP}
+        | set(range(ops.MULT_OP, ops.MULT_OP + ops.nph))
     )
     assert dependent == expected
 

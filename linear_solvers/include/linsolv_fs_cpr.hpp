@@ -192,11 +192,13 @@ namespace opendarts
     private:
       // Constants
       static constexpr std::uint8_t ND = 3;
+      static_assert(N_BLOCK_SIZE > ND, "linsolv_fs_cpr: a block holds ND displacements and at least one flow equation");
+      // Flow / composition equations per block row.
+      static constexpr std::uint8_t NE_ = N_BLOCK_SIZE - ND;
       const std::uint8_t P_VAR_;
       const std::uint8_t Z_VAR_;
       const std::uint8_t U_VAR_;
       const std::uint8_t NC_;
-      const std::uint8_t NE_; // = N_BLOCK_SIZE - ND
 
       // Partition (set via set_block_sizes BEFORE init()).
       index_t n_res_ = 0;
@@ -232,14 +234,10 @@ namespace opendarts
       // Extracted scalar subsystem matrices. The proprietary code uses
       // raw pointers; use unique_ptr here for RAII.
       std::unique_ptr<opendarts::linear_solvers::csr_matrix<1>> U_;
-      // P matrix: branches on NE. Only the matching one is allocated.
-      // Explicit NE dispatch via static branches; documented as a
-      // deliberate design decision in lieu of a templated helper.
-      std::unique_ptr<opendarts::linear_solvers::csr_matrix<1>> P_scalar_;   // NE == 1
-      std::unique_ptr<opendarts::linear_solvers::csr_matrix<2>> P_block_2_;  // NE == 2
-      std::unique_ptr<opendarts::linear_solvers::csr_matrix<3>> P_block_3_;  // NE == 3
-      std::unique_ptr<opendarts::linear_solvers::csr_matrix<4>> P_block_4_;  // NE == 4
-      std::unique_ptr<opendarts::linear_solvers::csr_matrix<5>> P_block_5_;  // NE == 5
+      // P matrix: the scalar PP matrix when NE_ == 1, the block-NE_ PPSS
+      // matrix otherwise. Only the matching one is allocated.
+      std::unique_ptr<opendarts::linear_solvers::csr_matrix<1>> P_scalar_;   // NE_ == 1
+      std::unique_ptr<opendarts::linear_solvers::csr_matrix<NE_>> P_block_;  // NE_ > 1
       // NE > 1: scalar (nb=1) expansion of the PPSS block subsystem. The
       // default pressure sub-preconditioner (hypre_amg_adapter<1>, see
       // solver_factories) is a block-size-1 solver and cannot consume the

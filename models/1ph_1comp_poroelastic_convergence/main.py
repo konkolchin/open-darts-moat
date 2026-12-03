@@ -12,13 +12,6 @@ rcParams["font.serif"] = ["Liberation Serif"]
 plt.rc('xtick',labelsize=14)
 plt.rc('ytick',labelsize=14)
 
-try:
-    # if compiled with OpenMP, set to run with 1 thread, as mech tests are not working in the multithread version yet
-    from darts.engines import set_num_threads
-    set_num_threads(1)
-except:
-    pass
-
 def run_python(m, days=0, restart_dt=0, log_3d_body_path=0, init_step = False):
     if days:
         runtime = days
@@ -81,6 +74,9 @@ def run_python(m, days=0, restart_dt=0, log_3d_body_path=0, init_step = False):
             new_time -= dt
             dt /= mult_dt
             print("Cut timestep to %.5e" % dt)
+            if dt <= m.ts_control.dt_min:
+                raise RuntimeError('Stop simulation. Reason: reached min. timestep '
+                                   + str(m.ts_control.dt_min) + ' dt=' + str(dt))
     # update current engine time
     m.e.t = runtime
 
@@ -208,6 +204,10 @@ def run_convergence_study(n_res, discretizer, mode, heat_cond_mult=1., mesh='rec
 
     if test_mode:
         test_passed = 1
+        # every deviation must be finite, at every resolution: the orders below use
+        # only the two finest
+        assert np.isfinite(np.concatenate([devs_u, devs_p, devs_s, devs_seff, devs_v,
+                                           np.asarray(devs_t, dtype=float)])).all()
         assert(u_order > 1.0)
         if u_order < 1.0:
             test_passed = 0

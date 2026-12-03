@@ -227,7 +227,9 @@ def dual_composition(ev, X):
             slot = ops.KIN_OP + int(i)
             term = rate * float(ev.stoich[m, i])
             out[slot] = term if slot not in out else out[slot] + term
-    out[ops.MULT_OP] = prop.permporo_mult_ev.evaluate((1.0 - S) * v_f * rho_t)
+    mult = prop.permporo_mult_ev.evaluate((1.0 - S) * v_f * rho_t)
+    for j in range(ops.nph):
+        out[ops.MULT_OP + j] = mult
     for slot, d in out.items():
         values[:, slot] = d.val
         ders[:, slot, :] = d.der
@@ -295,7 +297,7 @@ def test_program_layout_of_the_three_mineral_composition():
     composed = (
         list(range(ops.ACC_OP, ops.ACC_OP + prop.nc))
         + [ops.KIN_OP + i for i in reacting]
-        + [ops.MULT_OP]
+        + list(range(ops.MULT_OP, ops.MULT_OP + ops.nph))
     )
     assert prog.stored_slots == sorted(composed)
     assert (prog.passthrough[:, 0] == prog.passthrough[:, 1]).all()
@@ -311,10 +313,11 @@ def test_program_layout_of_the_three_mineral_composition():
     selects = prog.code[prog.code[:, 0] == Op.SELECT]
     assert len(selects) == 2 and (selects[:, 1] != selects[:, 4]).all()
     assert prog.n_regs < prog.n_instructions - len(stores)  # registers are reused
-    assert prog.slots_using({Op.POWC, Op.EXP, Op.LOG}) == [ops.MULT_OP]
+    mult_slots = list(range(ops.MULT_OP, ops.MULT_OP + ops.nph))
+    assert prog.slots_using({Op.POWC, Op.EXP, Op.LOG}) == mult_slots
     listing = prog.disassemble().splitlines()
     assert len(listing) == 1 + prog.n_instructions + 1
-    assert f'  store op[{ops.MULT_OP}] <- r' in prog.disassemble()
+    assert all(f'  store op[{s}] <- r' in prog.disassemble() for s in mult_slots)
 
 
 # ---------------------------------------------------------------------- tracer
@@ -509,7 +512,12 @@ def test_to_native_passes_flattened_lists(monkeypatch):
     assert y_axes == [0, 4, 5, 6, 7]
     assert all(type(v) is int for v in code + passthrough + y_axes)
     assert all(type(v) is float for v in imm)
-    assert (n_regs, n_vars, n_ops, n_fields) == (prog.n_regs, 8, 65, ev.n_ops_provider)
+    assert (n_regs, n_vars, n_ops, n_fields) == (
+        prog.n_regs,
+        8,
+        ops.n_ops,
+        ev.n_ops_provider,
+    )
     assert all(type(v) is int for v in (n_regs, n_vars, n_ops, n_fields))
 
 

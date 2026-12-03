@@ -3,6 +3,7 @@ import hashlib
 import numpy as np
 
 from darts.physics.base.operator_evaluator import OperatorsSuper
+from darts.physics.properties.basic import Tortuosity
 
 
 class ReservoirOperators(OperatorsSuper):
@@ -48,6 +49,10 @@ class ReservoirOperators(OperatorsSuper):
         :param dz: Composition interval along OBL composition axes to obtain consistent points for extrapolation
                     (must be equal along all composition axes in current setup)
         """
+        # the diffusion weight c_r s_j of these operators has no tortuosity factor
+        assert all(
+            type(ev) is Tortuosity for ev in property_container.tortuosity_ev.values()
+        ), "tortuosity_ev is not supported by the chemistry physics"
         # set some properties to -1 to use OperatorsSuper constructor
         # TODO: refactor in future
         property_container.nc_fl = -1
@@ -174,8 +179,10 @@ class ReservoirOperators(OperatorsSuper):
 
         """ Permeability multiplier k/kmax """
         # E5_> permeability multiplier due to permporo relationship
-        values_np[self.MULT_OP] = self.property.permporo_mult_ev.evaluate(
-            1 - self.property.sat_overall[self.property.nph]
+        values_np[self.MULT_OP : self.MULT_OP + self.nph] = (
+            self.property.permporo_mult_ev.evaluate(
+                1 - self.property.sat_overall[self.property.nph]
+            )
         )
 
         """ Lambda operator for velocity calculations """
