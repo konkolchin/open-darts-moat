@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib.util
 import os
 import shutil
 from pathlib import Path
@@ -20,12 +19,10 @@ from darts.physics.base.property_container import PropertyContainer
 from darts.physics.properties.basic import ConstFunc, PhaseRelPerm
 from darts.physics.properties.density import DensityBasic
 from darts.physics.properties.flash import ConstantK
-from darts.reservoirs.flow_based_tran_for_lgr import scale_by_raw_distribution
 from darts.reservoirs.struct_reservoir import StructReservoir
 from darts.reservoirs.struct_reservoir_with_lgr import LGRPatch, StructReservoirWithLGR
 
 ROOT = Path(__file__).resolve().parents[2]
-KAIRAN_UPSCALING_PATH = ROOT / "LGR_kairan" / "Egg model" / "tran_fc.py"
 OUTPUT_ROOT = ROOT / "models" / "lgr" / "lgr_comparison_output"
 
 PARENT_NX = 9
@@ -41,13 +38,7 @@ LGR_SPECS = {
     "inj_lgr": (3, 3),
     "prod_lgr": (7, 3),
 }
-SIDE_NAMES = {
-    (0, -1): "left",
-    (0, 1): "right",
-    (1, -1): "up",
-    (1, 1): "down",
-}
-CASE_NAMES = ("lgr_normal", "lgr_steady", "lgr_kairan")
+CASE_NAMES = ("lgr_normal", "lgr_steady")
 PLOT_CASE_NAMES = ("fine", "coarse", *CASE_NAMES)
 WELL_NAMES = ("I1", "P1")
 RATE_PHASES = ("gas", "aqueous")
@@ -91,71 +82,6 @@ def coarse_permeability() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 def fine_grid_property(parent_property: np.ndarray) -> np.ndarray:
     rx, ry, _ = REFINE
     return np.repeat(np.repeat(parent_property, rx, axis=0), ry, axis=1)
-
-
-class KairanTransientLGRReservoir(StructReservoirWithLGR):
-    """Comparison-only reservoir using Kairan's transient apparent side trans."""
-
-    def __init__(self, *args, output_root: Path, **kwargs):
-        self.kairan_output_root = Path(output_root)
-        self.kairan_side_trans_cache: dict[str, dict[str, float]] = {}
-        super().__init__(*args, **kwargs)
-
-    def _apply_flow_based_coarse_fine_transmissibility(
-        self,
-        coarse_fine_connections,
-        tran,
-        tran_thermal,
-    ) -> None:
-        if not coarse_fine_connections:
-            return
-
-        patch_by_name = {patch.name: patch for patch in self.lgrs}
-        grouped = {}
-        for conn in coarse_fine_connections:
-            grouped.setdefault((conn.patch_name, conn.axis, conn.side), []).append(conn)
-
-        diagnostics = []
-        for (patch_name, axis, side), group in sorted(grouped.items()):
-            side_name = SIDE_NAMES.get((axis, side))
-            if side_name is None:
-                continue
-
-            patch = patch_by_name[patch_name]
-            side_trans = self._kairan_side_transmissibilities(patch)
-            raw_tran = np.asarray([conn.raw_tran for conn in group], dtype=float)
-            target_total = side_trans[side_name] * len(group)
-            scaled_tran = scale_by_raw_distribution(raw_tran, target_total)
-            hydraulic_scale = target_total / float(np.sum(raw_tran))
-
-            for conn, tm in zip(group, scaled_tran, strict=True):
-                tran[conn.index] = float(tm)
-                tran_thermal[conn.index] = float(
-                    conn.raw_tran_thermal * hydraulic_scale
-                )
-
-            diagnostics.append(
-                {
-                    "patch": patch_name,
-                    "axis": axis,
-                    "side": side,
-                    "n_connections": len(group),
-                    "raw_tran_total": float(np.sum(raw_tran)),
-                    "scaled_tran_total": float(np.sum(scaled_tran)),
-                    "kairan_avg_link_trans": float(side_trans[side_name]),
-                }
-            )
-
-        self.lgr_coarse_fine_transmissibility_diagnostics = diagnostics
-
-    def _kairan_side_transmissibilities(self, patch: LGRPatch) -> dict[str, float]:
-        if patch.name not in self.kairan_side_trans_cache:
-            self.kairan_side_trans_cache[patch.name] = run_kairan_local_upscaling(
-                patch,
-                self._lgr_parent_arrays,
-                self.kairan_output_root,
-            )
-        return self.kairan_side_trans_cache[patch.name]
 
 
 class FlowComparisonModel(DartsModel):
@@ -227,20 +153,11 @@ class FlowComparisonModel(DartsModel):
             LGRPatch(name, (i, i), (j, j), (1, 1), REFINE)
             for name, (i, j) in LGR_SPECS.items()
         ]
-        reservoir_cls = (
-            KairanTransientLGRReservoir
-            if self.grid_kind == "lgr_kairan"
-            else StructReservoirWithLGR
-        )
-        kwargs = {}
-        if reservoir_cls is KairanTransientLGRReservoir:
-            kwargs["output_root"] = OUTPUT_ROOT / "kairan_upscaling"
-        self.reservoir = reservoir_cls(
+        self.reservoir = StructReservoirWithLGR(
             self.timer,
             parent,
             lgrs,
             lgr_coarse_fine_tran_mode=self.lgr_mode,
-            **kwargs,
         )
 
     def set_wells(self):
@@ -345,91 +262,6 @@ def structured_well_cell(grid_kind: str, patch_name: str) -> tuple[int, int, int
     return fine_i, fine_j, 1
 
 
-def run_kairan_local_upscaling(
-    patch: LGRPatch,
-    parent_arrays: dict[str, np.ndarray],
-    output_root: Path,
-) -> dict[str, float]:
-    tran_fc = load_kairan_tran_fc()
-    kx_patch, ky_patch, kz_patch = extract_parent_patch(parent_arrays, patch)
-    output_dir = output_root / patch.name
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    model = tran_fc.FlowUpscalingModel(
-        kx_patch,
-        ky_patch,
-        kz_patch,
-        refine=REFINE[:2],
-        dx_parent=DX_PARENT,
-        dy_parent=DY_PARENT,
-        dz_parent=DZ_PARENT,
-        start_z=DEPTH,
-        poro=0.3,
-    )
-    analyzer = tran_fc.PatchEffectiveTransAnalyzer(
-        model=model,
-        nx=model.nx,
-        ny=model.ny,
-        nz=model.nz,
-        patch_size=REFINE[0],
-        patch_center_1b=model.patch_center_1b,
-        n_nb_cols=REFINE[0],
-    )
-    redirect_darts_output(os.devnull)
-    model.init(platform="cpu")
-    model.set_output(output_folder=str(output_dir))
-    for _ in range(20):
-        model.run(
-            365.0,
-            save_well_data=False,
-            save_well_data_after_run=False,
-            save_reservoir_data=False,
-            verbose=False,
-        )
-
-    summary = analyzer.all_faces(k0=0, mobility_mode="interface_avg")["summary_df"]
-    return {
-        str(row["side"]): float(row["T_eff_avglink"]) for _, row in summary.iterrows()
-    }
-
-
-def load_kairan_tran_fc():
-    spec = importlib.util.spec_from_file_location(
-        "kairan_tran_fc", KAIRAN_UPSCALING_PATH
-    )
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Cannot load the LGR reference from {KAIRAN_UPSCALING_PATH}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def extract_parent_patch(
-    parent_arrays: dict[str, np.ndarray],
-    patch: LGRPatch,
-    patch_size: int = 5,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    half = patch_size // 2
-    i_center = patch.i_range[0] - 1
-    j_center = patch.j_range[0] - 1
-    i_min = i_center - half
-    i_max = i_center + half
-    j_min = j_center - half
-    j_max = j_center + half
-    if i_min < 0 or i_max >= PARENT_NX or j_min < 0 or j_max >= PARENT_NY:
-        raise ValueError(f"Patch {patch.name!r} is too close to the model boundary.")
-
-    def extract(name: str) -> np.ndarray:
-        values = np.asarray(parent_arrays[name], dtype=float)
-        out = np.empty((patch_size, patch_size), dtype=float)
-        for jj, parent_j in enumerate(range(j_min, j_max + 1)):
-            for ii, parent_i in enumerate(range(i_min, i_max + 1)):
-                out[ii, jj] = values[parent_i + parent_j * PARENT_NX]
-        return out
-
-    return extract("permx"), extract("permy"), extract("permz")
-
-
 def run_case(case_name: str, grid_kind: str, lgr_mode: str = "flow_based") -> dict:
     output_dir = OUTPUT_ROOT / case_name
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -501,8 +333,6 @@ def write_well_timeseries_comparison(cases: dict[str, dict]) -> None:
             "fine": fine_values,
         }
         for case_name in ("coarse", *CASE_NAMES):
-            if case_name not in cases:
-                continue
             case_well_df = cases[case_name]["well_time_data"]
             case_values = interpolate_column_to_time(case_well_df, column, fine_time)
             row_data[case_name] = case_values
@@ -531,21 +361,18 @@ def plot_well_timeseries_comparison(timeseries_df: pd.DataFrame) -> None:
         "coarse": "coarse grid",
         "lgr_normal": "LGR normal",
         "lgr_steady": "LGR steady flow-based",
-        "lgr_kairan": "LGR Kairan transient",
     }
     colors = {
         "fine": "black",
         "coarse": "tab:orange",
         "lgr_normal": "tab:blue",
         "lgr_steady": "tab:green",
-        "lgr_kairan": "tab:red",
     }
     linestyles = {
         "fine": "-",
         "coarse": (0, (3, 1, 1, 1)),
         "lgr_normal": "--",
         "lgr_steady": "-.",
-        "lgr_kairan": ":",
     }
 
     for well_name in WELL_NAMES:
@@ -561,8 +388,6 @@ def plot_well_timeseries_comparison(timeseries_df: pd.DataFrame) -> None:
                 & (timeseries_df["metric"] == metric)
             ]
             for case_name in PLOT_CASE_NAMES:
-                if case_name not in df.columns:
-                    continue
                 axis.plot(
                     df["time"],
                     df[case_name],
@@ -613,8 +438,6 @@ def main() -> None:
         "lgr_normal": run_case("lgr_normal", "lgr_steady", lgr_mode="normal"),
         "lgr_steady": run_case("lgr_steady", "lgr_steady"),
     }
-    if KAIRAN_UPSCALING_PATH.is_file():
-        cases["lgr_kairan"] = run_case("lgr_kairan", "lgr_kairan")
     write_well_timeseries_comparison(cases)
     cleanup_non_plot_outputs()
 
