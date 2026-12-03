@@ -45,12 +45,9 @@ def diffusive_model_copy(tmp_path):
 
 
 def test_ramped_diffusion_jacobian_matches_finite_differences(tmp_path):
-    from darts.engines import redirect_darts_output
-
     with diffusive_model_copy(tmp_path):
         from model import Model
 
-        redirect_darts_output(str(tmp_path / "darts.log"))
         m = Model()
         m.init(platform="cpu")
         m.set_output(output_folder=str(tmp_path / "output"))
