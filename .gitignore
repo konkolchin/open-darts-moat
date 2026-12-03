@@ -78,3 +78,7 @@ results_*/**
 .cicd/build-linux/.context/
 .wheelbuild-env/
 .wheelbuild-pkgs/
+
+# Local working notes and slide sources
+/notes/
+/slides/
