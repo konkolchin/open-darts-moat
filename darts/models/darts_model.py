@@ -785,25 +785,48 @@ class DartsModel:
 
     def set_well_control(self, name: str, **control):
         """
-        Control a well, EPM or DFM, by a status, a rate target and pressure limits,
-        which :attr:`well_controller` switches on converged states
-        (:class:`~darts.models.well_controls.WellController`), with the engine
-        constraint of the well off. Calls before or in :meth:`init` take effect in it:
-        before the engine initializes the well blocks for EPM wells and for DFM wells whose
-        control needs no state (not shut, no BHP limit), for the other DFM wells at its end
-        (after :meth:`init` with ``restart=True``, in :meth:`load_restart_data`), as do the
-        DFM controls set in between. Later calls take effect at once. A well that switched from its rate target onto a limit stays there
-        under a new rate target and limits of the same well type. It is the one interface
-        for EPM and DFM wells: every EPM well needs a control, while a DFM well may have
-        none, its wellhead a pipe CV without a control equation (source terms go through
-        :meth:`set_rhs_flux`, in cells with or without wells).
+        Control a well, EPM or DFM, by a status, a pressure target, or a rate target
+        with optional pressure constraint(s).
 
-        :param name: Name of a well
-        :param control: Fields of
-            :class:`~darts.models.well_controls.WellControlSpec`, e.g.
-            ``rate=1000.0, bhp=150.0`` (a producer on its rate with a BHP limit),
-            ``bhp=150.0`` (on its BHP), ``rate=1000.0, thp=15.0, bhp=35.0`` (a DFM
-            producer with a THP limit too), ``status='stop'`` or ``status='shut'``
+        Every EPM well needs a control. A DFM well can run without one. Its
+        wellhead then behaves like any other pipe segment. Use :meth:`set_rhs_flux`
+        to add a source or sink to a cell or pipe segment.
+
+        For a well with a rate target and pressure limits, :attr:`well_controller`
+        uses the converged solution of a timestep attempt to decide whether to
+        switch between rate and pressure control. The solver retries the timestep
+        after a switch. If ``NonlinearSolverSpec.switch_on_failure`` is enabled,
+        a rate-controlled well can also switch to a violated pressure limit after
+        a failed attempt. Applying a control disables the engine's own constraint
+        for that well.
+
+        If a well has switched from rate control to a pressure limit, it stays on
+        pressure control when you give it a new open control with a rate target and
+        pressure limits for the same operating direction (production or injection).
+
+        You can call this method before :meth:`init` or from :meth:`set_well_controls`.
+        The model applies EPM controls before the engine initializes their well
+        blocks. At the same point, it applies controls for open or stopped DFM wells
+        whose control has no ``bhp`` setting. The remaining DFM controls take effect
+        at the end of :meth:`init`. If you restart with ``init(restart=True)``,
+        :meth:`load_restart_data` applies pending DFM controls, including any you
+        set between those calls. Once the well type starts, new controls take
+        effect immediately.
+
+        :param name: Well name.
+        :param control: Keyword arguments accepted by
+            :class:`~darts.models.well_controls.WellControlSpec`.
+
+            - ``bhp=150.0`` sets a bottom-hole pressure (BHP) target of 150 bar.
+            - ``rate=1000.0, bhp=150.0`` sets a producer's rate target and a
+              minimum BHP of 150 bar.
+            - ``rate=1000.0, thp=15.0, bhp=35.0`` sets a DFM producer's rate
+              target and lower limits on tubing-head pressure (THP) and BHP.
+            - ``status='stop'`` sets the wellhead rate to zero and leaves the
+              perforations open, so fluid can still flow between perforations.
+            - ``status='shut'`` closes the perforations. It sets an EPM well's
+              wellhead rate to zero. For a DFM well it sets the pipe velocities
+              to zero and holds the wellhead at its current pressure.
         """
         self.well_controller.set(name, WellControlSpec(**control))
 

@@ -226,7 +226,9 @@ def closed_loop(module, host):
             fluid = {"phases_names": ["L"], "phases_compositions": [[1.0]]}
             fluid["pipe_intervals"] = [[pipe.TVD_faces.min(), pipe.TVD_faces.max()]]
             head = (10.0, LOOP_T(pipe.TVD_segments[0]), 0.025, 0)
-            ic = LinearAmbientTemperature(name, pipe, self.physics, *head, fluid)
+            ic = LinearAmbientTemperature(
+                name, pipe, self.physics, *head, "segment_idx", fluid
+            )
             args = (name, pipe, self.physics, self.reservoir, ic)
             self.wells = {name: Pipe(*args, drift_flux_model="tang_2019")}
 

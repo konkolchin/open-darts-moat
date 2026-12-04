@@ -213,7 +213,7 @@ def add_pipe(model, traj, completions=None, rules=None):
     fluid = {"phases_names": ["L"], "phases_compositions": [[1.0]]}
     fluid["pipe_intervals"] = [[tvd[0], tvd[-1]]]  # TVDs are absolute
     head = (1.0 + 0.0961 * pipe.TVD_segments[0], 330.0, 0.0, 0)  # PipeWater's cells'
-    ic = LinearAmbientTemperature("D", pipe, model.physics, *head, fluid)
+    ic = LinearAmbientTemperature("D", pipe, model.physics, *head, "segment_idx", fluid)
     dfm = dict(drift_flux_model="tang_2019")
     model.wells = {"D": Pipe("D", pipe, model.physics, model.reservoir, ic, **dfm)}
     return g

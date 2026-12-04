@@ -207,14 +207,18 @@ class Model(DFMPipeModel):
         pipe_head_pressure = 7.81438  # bar
         pipe_head_temperature = 15 + 273.15  # Kelvin
         temp_grad = 0.03  # deg C/meter
-        pipe_head_segment_index = 0  # index starts from zero
+        pipe_head_position = 0  # index starts from zero
+        pipe_head_position_type = "segment_idx"
 
         initial_conditions_dict = {'phases_names': ['G'], 'phases_compositions': [[1.]],
                                    'pipe_intervals': [[0, well_1_geometry.pipe_length]]}  # 0 is the beginning of the pipe and pipe_intervals are TVD
 
         well_1_initial_conditions = LinearAmbientTemperature(well_1_name, well_1_geometry, self.physics,
                                                              pipe_head_pressure, pipe_head_temperature, temp_grad,
-                                                             pipe_head_segment_index, initial_conditions_dict, verbose)
+                                                             pipe_head_position=pipe_head_position,
+                                                             pipe_head_position_type=pipe_head_position_type,
+                                                             initial_conditions_dict=initial_conditions_dict,
+                                                             verbose=verbose)
 
         #%% Add source/sink terms
         inj_segment_idx = 0

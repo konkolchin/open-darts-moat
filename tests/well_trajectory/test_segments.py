@@ -666,17 +666,21 @@ def test_u_shaped_model_build(monkeypatch):
 
 
 def test_u_shaped_initial_profiles(monkeypatch):
-    """The U-shaped model's ambient profiles start at the surface, so they do not depend on the number of segments:
-    with 60 and 120 segments, the well and the completion grid start at 298.15 K + 0.025 K/m · TVD and, at TVD
-    1000 m, at the same pressures (1e-6 bar)."""
-    module, p = u_shaped_module(monkeypatch), []
-    for n in (60, 120):
-        model = module.Model(n)
-        model.reservoir.init_reservoir()
-        model.set_wells()
-        tvd = model.well_geometry.TVD_segments
-        well = model.wells[model.well_name].initial_conditions
-        for ic in (well, model.completion_initial_conditions):
-            assert_close(ic.temp_init_segments, 298.15 + 0.025 * tvd, 1e-12)
-            p.append(ic.p_init_segments[np.argmax(tvd)])
-    assert_close(p[:2], p[2:], 1e-6)
+    """
+    The well and radial grid anchor their profiles at the first segment centroid.
+    """
+    model = u_shaped_module(monkeypatch).Model()
+    model.reservoir.init_reservoir()
+    model.set_wells()
+    tvd = model.well_geometry.TVD_segments
+    well = model.wells[model.well_name].initial_conditions
+    for initial_conditions, head_pressure in zip(
+        (well, model.completion_initial_conditions), (10.0, 200.0), strict=True
+    ):
+        assert initial_conditions.reference_depth == tvd[0]
+        assert_close(
+            initial_conditions.temp_init_segments,
+            298.15 + 0.025 * (tvd - tvd[0]),
+            1e-12,
+        )
+        assert initial_conditions.p_init_segments[0] == head_pressure

@@ -1,7 +1,7 @@
 # #.#.# [Future]
 - DFM wells ([!350](https://gitlab.com/open-darts/open-darts/-/merge_requests/350)):
   - Add a closed-loop U-shaped geothermal water example to the test suite in models/dfm_well/1ph_1comp_u_shaped_well, built with `darts.wells` on a `TrajectoryRadialReservoir` ([!393](https://gitlab.com/open-darts/open-darts/-/merge_requests/393)).
-  - Support U-shaped and other non-monotonic-depth trajectories: `PETREL_PipeGeometry` derives depths and connection inclinations from the survey. Hydrostatic initialization handles both legs consistently, with temperature referenced to the selected pipe-head segment.
+  - Support U-shaped and other non-monotonic-depth trajectories: `PETREL_PipeGeometry` derives depths and connection inclinations from the survey. Hydrostatic initialization handles both legs consistently and accepts a fixed reference TVD for pressure and temperature ([!393](https://gitlab.com/open-darts/open-darts/-/merge_requests/393)).
   - Add `TrajectoryRadialReservoir`, a radial grid swept along a three-dimensional well trajectory, with true vertical depths for simulation, trajectory-axis annulus centers in HDF5 output, and swept VTK visualization. DFM wells can run without reservoir perforations, including closed-loop configurations.
   - Add `well_segments_idx` to numerical and semi-analytical lateral heat exchange. Numerical heat exchange creates all selected connections, including perforated segments; exclude controlled wellheads and unwanted or duplicate perforation heat paths explicitly. Semi-analytical exchange automatically excludes a controlled wellhead.
 - Wells along arbitrary trajectories ([!393](https://gitlab.com/open-darts/open-darts/-/merge_requests/393)):

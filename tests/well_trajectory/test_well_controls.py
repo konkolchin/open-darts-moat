@@ -525,7 +525,9 @@ class Legacy(Controlled):
         fluid = {"phases_names": ["L"], "phases_compositions": [[1.0]]}
         fluid["pipe_intervals"] = [[z[0], z[-1]]]
         head = (1.0 + 0.0961 * pipe.TVD_segments[0], 330.0, 0.0, 0)  # as the cells
-        ic = LinearAmbientTemperature("D", pipe, self.physics, *head, fluid)
+        ic = LinearAmbientTemperature(
+            "D", pipe, self.physics, *head, "segment_idx", fluid
+        )
         dfm = dict(drift_flux_model="tang_2019")
         self.wells = {"D": Pipe("D", pipe, self.physics, res, ic, **dfm)}
 

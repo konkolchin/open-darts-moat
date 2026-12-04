@@ -1,3 +1,6 @@
+from numbers import Integral, Real
+from typing import Literal
+
 import numpy as np
 from scipy.integrate import solve_ivp
 
@@ -5,6 +8,45 @@ from darts.pipes.define_pipe_geometry import PipeGeometry
 from darts.pipes.units import *
 
 g = 9.80665 * meter() / second() ** 2  # Gravitational acceleration
+
+
+def _pipe_head_position_to_tvd(
+    pipe_geom: PipeGeometry,
+    pipe_head_position: int | float,
+    pipe_head_position_type: Literal["segment_idx", "depth"],
+) -> float:
+    if isinstance(pipe_head_position, bool):
+        raise TypeError("pipe_head_position must be a segment index or a depth")
+    if pipe_head_position_type == "segment_idx":
+        if not isinstance(pipe_head_position, Integral):
+            raise TypeError("pipe_head_position must be an integer segment index")
+        last_index = pipe_geom.num_segments - 1
+        if pipe_head_position not in (0, last_index):
+            raise ValueError(f"pipe_head_position must be 0 or {last_index}")
+        return float(pipe_geom.TVD_segments[pipe_head_position])
+    if pipe_head_position_type != "depth":
+        raise ValueError(
+            f"Unknown pipe_head_position_type: {pipe_head_position_type!r}"
+        )
+    if not isinstance(pipe_head_position, Real):
+        raise TypeError("pipe_head_position must be a numeric depth")
+    reference_depth = float(pipe_head_position)
+    if not np.isfinite(reference_depth):
+        raise ValueError("pipe_head_position must be a finite depth")
+    return reference_depth
+
+
+def _initial_fluid_at_depth(initial_conditions_dict: dict, depth: float):
+    intervals = initial_conditions_dict["pipe_intervals"]
+    for i in range(len(intervals) - 1, -1, -1):
+        if intervals[i][0] <= depth <= intervals[i][1]:
+            return (
+                initial_conditions_dict["phases_names"][i],
+                initial_conditions_dict["phases_compositions"][i],
+            )
+    raise ValueError(
+        f"No initial fluid interval covers true vertical depth {depth:g} m"
+    )
 
 
 def _integrate_hydrostatic_pressure(
@@ -77,8 +119,9 @@ class SingleAmbientTemperature:
         physics,
         ambient_temperature: float,
         pipe_head_pressure: float,
-        pipe_head_segment_index: int,
-        initial_conditions_dict: dict,
+        pipe_head_position: int | float = 0.0,
+        pipe_head_position_type: Literal["segment_idx", "depth"] = "depth",
+        initial_conditions_dict: dict | None = None,
         verbose: bool = False,
     ):
         """
@@ -89,10 +132,12 @@ class SingleAmbientTemperature:
         :param physics: physics object is used for density calculations, etc.
         :param ambient_temperature: The temperature of the fluid surrounding the pipe
         :type ambient_temperature: float
-        :param pipe_head_pressure: Pressure at one of the heads of the pipe the index of which is specified in pip_head_segment_index [bar]
-        :type pipe_head_pressure: float
-        :param pipe_head_segment_index: The index of the segment of the pipe at which the pipe head pressure is specified. The index starts from 0.
-        :type pipe_head_segment_index: int
+        :param pipe_head_pressure: Pressure at the reference depth [bar].
+        :param pipe_head_position: Reference TVD [m] or integer index of the first or last
+            segment. The default is TVD 0. The fluid intervals must cover the depth range
+            between the reference and the pipe.
+        :param pipe_head_position_type: Interpret pipe_head_position as a TVD ('depth')
+            or use the centroid of the indexed segment ('segment_idx').
         :param initial_conditions_dict: Initial fluid conditions in the pipe including the names of the phases present
         in the pipe, the composition of the phases [mole fractions], and the true vertical depth (TVD) intervals of the
         pipe in which those phases are present [meter].
@@ -104,18 +149,17 @@ class SingleAmbientTemperature:
         assert pipe_name == pipe_geom.pipe_name, (
             "Pipe names for PipeGeometry and SingleAmbientTemperature are not identical!"
         )
+        if initial_conditions_dict is None:
+            raise TypeError("initial_conditions_dict is required")
         self.pipe_name = pipe_name
         self.pipe_geom = pipe_geom
         self.physics = physics
         self.ambient_temperature = ambient_temperature
         self.pipe_head_pressure = pipe_head_pressure
-        assert pipe_head_segment_index in (
-            0,
-            self.pipe_geom.num_segments - 1,
-        ), (
-            f"The specified pipe_head_segment_index is neither 0 nor {self.pipe_geom.num_segments - 1}"
+        self.pipe_head_position = pipe_head_position
+        self.reference_depth = _pipe_head_position_to_tvd(
+            pipe_geom, pipe_head_position, pipe_head_position_type
         )
-        self.pipe_head_segment_index = pipe_head_segment_index
 
         self.check_initial_fluid_conditions(initial_conditions_dict)
         self.initial_conditions_dict = initial_conditions_dict
@@ -165,26 +209,18 @@ class SingleAmbientTemperature:
         pc = self.physics.property_containers[0]
 
         def dpdz(TVD, p):
-            for i, interval in enumerate(
-                self.initial_conditions_dict["pipe_intervals"]
-            ):
-                if interval[0] <= TVD <= interval[1]:
-                    phase_name = self.initial_conditions_dict["phases_names"][i]
-                    initial_phase_composition = self.initial_conditions_dict[
-                        "phases_compositions"
-                    ][i]
-
+            phase_name, composition = _initial_fluid_at_depth(
+                self.initial_conditions_dict, TVD
+            )
             density = pc.density_ev[phase_name].evaluate(
-                p[0], temp, initial_phase_composition[: pc.nc_fl]
+                p[0], self.ambient_temperature, composition[: pc.nc_fl]
             )
 
             return g * density * 1e-5  # Convert Pascal to bar
 
-        temp = self.ambient_temperature
-        reference_depth = self.pipe_geom.TVD_segments[self.pipe_head_segment_index]
         p_seg_interfaces = _integrate_hydrostatic_pressure(
             dpdz,
-            reference_depth,
+            self.reference_depth,
             self.pipe_head_pressure,
             self.pipe_geom.TVD_seg_interfaces,
         )
@@ -246,8 +282,9 @@ class LinearAmbientTemperature:
         pipe_head_pressure: float,
         pipe_head_temperature: float,
         temp_grad: float,
-        pipe_head_segment_index: int,
-        initial_conditions_dict: dict,
+        pipe_head_position: int | float = 0.0,
+        pipe_head_position_type: Literal["segment_idx", "depth"] = "depth",
+        initial_conditions_dict: dict | None = None,
         verbose: bool = False,
     ):
         """
@@ -256,14 +293,15 @@ class LinearAmbientTemperature:
         :param pipe_geom: Pipe geometry object
         :type pipe_geom: PipeGeometry
         :param physics: physics object is used for density calculations
-        :param pipe_head_pressure: Pressure at one of the heads of the pipe the index of which is specified in pipe_head_segment_index [bar]
-        :type pipe_head_pressure: float
-        :param pipe_head_temperature: Temperature at one of the heads of the pipe the index of which is specified in pipe_head_segment_index [Kelvin]
-        :type pipe_head_temperature: float
+        :param pipe_head_pressure: Pressure at the reference depth [bar].
+        :param pipe_head_temperature: Temperature at the same reference depth [K].
         :param temp_grad: Temperature gradient [Kelvin/meter]
         :type temp_grad: float
-        :param pipe_head_segment_index: The index of the segment of the pipe at which the pipe head pressure is specified. The index starts from 0.
-        :type pipe_head_segment_index: int
+        :param pipe_head_position: Reference TVD [m] or integer index of the first or last
+            segment. The default is TVD 0. The fluid intervals must cover the depth range
+            between the reference and the pipe.
+        :param pipe_head_position_type: Interpret pipe_head_position as a TVD ('depth')
+            or use the centroid of the indexed segment ('segment_idx').
         :param initial_conditions_dict: Initial fluid conditions in the pipe including the names of the phases present
         in the pipe, the composition of the phases [mole fractions], and the true vertical depth (TVD) intervals of the
         pipe in which those phases are present [meter].
@@ -275,19 +313,18 @@ class LinearAmbientTemperature:
         assert pipe_name == pipe_geom.pipe_name, (
             "Pipe names for PipeGeometry and LinearAmbientTemperature are not identical!"
         )
+        if initial_conditions_dict is None:
+            raise TypeError("initial_conditions_dict is required")
         self.pipe_name = pipe_name
         self.pipe_geom = pipe_geom
         self.physics = physics
         self.pipe_head_pressure = pipe_head_pressure
         self.pipe_head_temperature = pipe_head_temperature
         self.temp_grad = temp_grad
-        assert pipe_head_segment_index in (
-            0,
-            self.pipe_geom.num_segments - 1,
-        ), (
-            f"The specified pipe_head_segment_index is neither 0 nor {self.pipe_geom.num_segments - 1}"
+        self.pipe_head_position = pipe_head_position
+        self.reference_depth = _pipe_head_position_to_tvd(
+            pipe_geom, pipe_head_position, pipe_head_position_type
         )
-        self.pipe_head_segment_index = pipe_head_segment_index
 
         self.check_initial_fluid_conditions(initial_conditions_dict)
         self.initial_conditions_dict = initial_conditions_dict
@@ -330,18 +367,13 @@ class LinearAmbientTemperature:
         )
 
     def get_initial_temperature_profile(self):
-        print(
-            "Pipe head temperature is assumed to be the lowest temperature for the initial temperature calculation. "
-            "If it's the opposite, change the sign of the temperature gradient."
-        )
-        reference_depth = self.pipe_geom.TVD_segments[self.pipe_head_segment_index]
         self.temp_init_segments = np.array(
             self.pipe_head_temperature
-            + self.temp_grad * (self.pipe_geom.TVD_segments - reference_depth)
+            + self.temp_grad * (self.pipe_geom.TVD_segments - self.reference_depth)
         )
         self.temp_init_interfaces = np.array(
             self.pipe_head_temperature
-            + self.temp_grad * (self.pipe_geom.TVD_interfaces - reference_depth)
+            + self.temp_grad * (self.pipe_geom.TVD_interfaces - self.reference_depth)
         )  # Temperatures at interfaces are calculated even though they're not used in any part of the code.
 
         temp_init_seg_interfaces = np.zeros(
@@ -355,30 +387,21 @@ class LinearAmbientTemperature:
         pc = self.physics.property_containers[0]
 
         def dpdz(TVD, p):
-            for i, interval in enumerate(
-                self.initial_conditions_dict["pipe_intervals"]
-            ):
-                if interval[0] <= TVD <= interval[1]:
-                    temp = temp_func(TVD)
-                    phase_name = self.initial_conditions_dict["phases_names"][i]
-                    initial_phase_composition = self.initial_conditions_dict[
-                        "phases_compositions"
-                    ][i]
-
+            phase_name, composition = _initial_fluid_at_depth(
+                self.initial_conditions_dict, TVD
+            )
+            temp = self.pipe_head_temperature + self.temp_grad * (
+                TVD - self.reference_depth
+            )
             density = pc.density_ev[phase_name].evaluate(
-                p[0], temp, initial_phase_composition[: pc.nc_fl]
+                p[0], temp, composition[: pc.nc_fl]
             )
 
             return g * density * 1e-5  # Convert Pas to bar
 
-        reference_depth = self.pipe_geom.TVD_segments[self.pipe_head_segment_index]
-
-        def temp_func(tvd):
-            return self.pipe_head_temperature + self.temp_grad * (tvd - reference_depth)
-
         p_seg_interfaces = _integrate_hydrostatic_pressure(
             dpdz,
-            reference_depth,
+            self.reference_depth,
             self.pipe_head_pressure,
             self.pipe_geom.TVD_seg_interfaces,
         )
