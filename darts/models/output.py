@@ -2079,8 +2079,12 @@ class Output:
         """
         output_file_name = f"solution_well_{well_name}_ts{ith_step:d}.vtp"
         output_file_path = os.path.join(output_directory, output_file_name)
+        properties_with_units = {
+            name + self.variable_units.get(name, ""): values
+            for name, values in output_properties.items()
+        }
         write_lines_vtp(
-            output_file_path, nodes_xyz, output_properties=output_properties
+            output_file_path, nodes_xyz, output_properties=properties_with_units
         )
 
     def store_well_time_data(

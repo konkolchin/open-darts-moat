@@ -425,7 +425,7 @@ def read_vtp(path):
         np.array(re.search(key + '.*?">(.*?)<', text, re.S)[1].split(), float)
         for key in ('Components="3"', "connectivity", "offsets")
     )
-    data = re.findall(r'Float64" Name="(\w+)" format="ascii">(.*?)<', text, re.S)
+    data = re.findall(r'Float64" Name="([^"]+)" format="ascii">(.*?)<', text, re.S)
     data = {name: np.array(v.split(), float) for name, v in data}
     return xyz.reshape(-1, 3), np.split(conn.astype(int), ends[:-1].astype(int)), data
 
@@ -579,18 +579,32 @@ def test_well_output_to_vtp(tmp_path):
         out.reservoir = ns(wells=wells, mesh=ns(n_res_blocks=10), trajectory_wells=reg)
         out.wells = {n: ns(geometry=ns(xyz_nodes=xyz)) for n in pipes}
         p = np.arange(10.0, max(heads.values()) + 3)[None]  # each block's index
-        out.well_output_properties = lambda **_: (0.0, {"p": p})
+        out.variable_units = {"pressure": "[bar]", "temperature": "[K]"}
+        out.well_output_properties = lambda **_: (
+            0.0,
+            {"pressure": p, "temperature": p + 300, "custom": p + 1},
+        )
         out.well_output_to_vtp(ith_step=0)
 
     write({"D": 10}, ["D"])
-    write_lines_vtp(str(tmp_path / "ref.vtp"), xyz * [1, 1, -1], {"p": [10.0, 11, 12]})
+    write_lines_vtp(
+        str(tmp_path / "ref.vtp"),
+        xyz * [1, 1, -1],
+        {
+            "pressure[bar]": [10.0, 11, 12],
+            "temperature[K]": [310.0, 311, 312],
+            "custom": [11.0, 12, 13],
+        },
+    )
     text = (tmp_path / "vtp_files/solution_well_D_ts0.vtp").read_text()
     assert text == (tmp_path / "ref.vtp").read_text()
     write({"E": 10, "D": 12, "F": 15}, ["D", "F"], F=ns(vtk_z=1.0))
     for name, z, p in (("D", -1, [12, 13, 14]), ("F", 1, [15, 16, 17])):
         points, _, d = read_vtp(tmp_path / f"vtp_files/solution_well_{name}_ts0.vtp")
         eq(points[:, 2], z * xyz[:, 2])
-        eq(d["p"], p)
+        eq(d["pressure[bar]"], p)
+        eq(d["temperature[K]"], np.asarray(p) + 300)
+        eq(d["custom"], np.asarray(p) + 1)
 
 
 def test_epm_legacy_equivalence(tmp_path):
