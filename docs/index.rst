@@ -43,6 +43,7 @@ Welcome to open-DARTS documentation!
    technical_reference/glossary.md
    technical_reference/reservoir.md
    technical_reference/wells.md
+   technical_reference/well_controls.md
    technical_reference/geomechanics.md
    technical_reference/discretization.md
    technical_reference/solvers.md

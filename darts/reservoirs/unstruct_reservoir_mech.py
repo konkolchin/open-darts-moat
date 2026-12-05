@@ -540,6 +540,7 @@ class UnstructReservoirMech:
             self.p_ref[:] = self.p_init
             if self.thermoporoelasticity:
                 self.t_ref[:] = self.t_init
+                self.init_boundary_reference_temperature()
                 if np.isscalar(idata.rock.th_expn_poro):
                     self.th_expn_poro_arr[:] = idata.rock.th_expn_poro
                 else:
@@ -586,6 +587,35 @@ class UnstructReservoirMech:
                 self.pz_bounds[self.t_var :: self.n_state] = t
         elif self.discretizer_name == 'pm_discretizer':
             self.pz_bounds[:] = p
+
+    def init_boundary_reference_temperature(self, t_ref_bnd=None):
+        '''
+        Set mesh.bc_ref, the reference of the thermal boundary values (mech_discretizer only).
+
+        The engine loads the skeleton with T - T_ref in the cells and bc - bc_ref on the boundary.
+        The reference of a value a * T + b * q is a * T_ref with zero flux, so a Dirichlet face held
+        at its reference adds no thermal traction and a Neumann face (a = 0) keeps a zero reference.
+
+        Call it before m.init(): the engine copies mesh.ref_temperature into its reference state
+        once, in init(), while it reads mesh.bc_ref at every assembly.
+
+        :param t_ref_bnd: [K] reference temperature of each boundary face, in boundary order;
+            None: that of the cell next to the face, which is exact only where the face has the
+            reference temperature of its cell (uniform T_ref, or lateral faces under a vertical
+            gradient); give the face values otherwise
+        '''
+        if not hasattr(self, 'id_boundary_conns') or not hasattr(self, 'cpp_bc'):
+            return  # boundary conditions not set up
+        a = np.array(self.cpp_bc.thermal.a)
+        if t_ref_bnd is None:
+            cells = np.array(
+                [self.conns[c].elem_id1 for c in self.id_boundary_conns], dtype=np.intp
+            )
+            # a fresh view: adding wells reallocates mesh.ref_temperature, so a view cached
+            # earlier (self.t_ref) may point at freed memory
+            t_ref = np.array(self.mesh.ref_temperature, copy=False)
+            t_ref_bnd = t_ref[cells]
+        self.bc_ref[self.t_bc_var :: self.n_bc_vars] = a * np.asarray(t_ref_bnd)
 
     def set_bounds(self, p_z_t):
         '''

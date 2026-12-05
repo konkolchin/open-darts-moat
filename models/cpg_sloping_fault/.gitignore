@@ -1,0 +1,6 @@
+# well control decks, written by generate_sch_rates.py on the first run of a schedule case
+meshes/40x40x10/wsch_daily.*
+meshes/40x40x10/wsch_monthly.*
+meshes/40x40x10/whist.*
+meshes/40x40x10/wsch_bhp.*
+meshes/40x40x10/.tmp_sch_*/

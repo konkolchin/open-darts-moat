@@ -2,6 +2,7 @@
 #include <pybind11/pybind11.h>
 #include "py_globals.h"
 #include <pybind11/stl.h>
+#include <pybind11/numpy.h>
 
 namespace py = pybind11;
 #include "engine_super_cpu.hpp"
@@ -27,6 +28,9 @@ struct engine_super_exposer
     long_name += "CPU simulator engine for " + std::to_string(NC) + " components and " + std::to_string(NP) + " phases with diffusion and kinetic reaction";
     py::class_<engine_super_cpu<NC, NP, THERMAL>, engine_base>(m, short_name.c_str(), long_name.c_str())   \
         .def(py::init<>()) \
+        .def_readwrite("flux_scheme", &engine_super_cpu<NC, NP, THERMAL>::flux_scheme) \
+        .def_readwrite("ihu_smoothing", &engine_super_cpu<NC, NP, THERMAL>::ihu_smoothing) \
+        .def_readwrite("ihu_reference_density", &engine_super_cpu<NC, NP, THERMAL>::ihu_reference_density) \
         .def("init", (int (engine_super_cpu<NC, NP, THERMAL>::*)(conn_mesh*, std::vector<ms_well*> &, std::vector<operator_set_gradient_evaluator_iface*> &, operator_set_gradient_evaluator_iface*, sim_params*, timer_node*)) & engine_super_cpu<NC, NP, THERMAL>::init, "Initialize simulator by mesh, tables and wells", py::keep_alive<1, 6>()) \
         .def_readonly("weno_geometry_fallback_count", &engine_super_cpu<NC, NP, THERMAL>::weno_geometry_fallback_count) \
         .def_readonly("weno_bound_fallback_count", &engine_super_cpu<NC, NP, THERMAL>::weno_bound_fallback_count);
@@ -36,6 +40,28 @@ struct engine_super_exposer
 
 void pybind_engine_super_cpu(py::module &m)
 {
+  m.def("_evaluate_ihu_face", [](py::array_t<value_t, py::array::c_style | py::array::forcecast> oi,
+                               py::array_t<value_t, py::array::c_style | py::array::forcecast> oj,
+                               py::array_t<value_t, py::array::c_style | py::array::forcecast> di,
+                               py::array_t<value_t, py::array::c_style | py::array::forcecast> dj,
+                               value_t pi, value_t pj, value_t tran, value_t gravity,
+                               value_t gamma, value_t reference_density, bool enable_permporo) {
+      using E = engine_super_cpu<3, 2, false>;
+      if (oi.size() != E::N_OPS || oj.size() != E::N_OPS
+          || di.size() != E::N_OPS * E::N_VARS || dj.size() != E::N_OPS * E::N_VARS)
+          throw std::invalid_argument("Expected three-component, two-phase super-engine operators and derivatives");
+      value_t flux[2][3], deri[3][3], derj[3][3], phase_flux[2];
+      ihu_face_flux<E, sim_params::GRAV_DENSITY_MEAN>(oi.data(), oj.data(), di.data(), dj.data(), pi, pj, tran,
+                                                       gravity, 0.0, 0.0, gamma, reference_density, enable_permporo,
+                                                       flux, deri, derj, phase_flux);
+      py::array_t<value_t> f({2, 3}), a({3, 3}), b({3, 3});
+      py::array_t<value_t> q(std::vector<py::ssize_t>{2}, std::vector<py::ssize_t>{sizeof(value_t)});
+      std::memcpy(f.mutable_data(), flux, sizeof(flux));
+      std::memcpy(a.mutable_data(), deri, sizeof(deri));
+      std::memcpy(b.mutable_data(), derj, sizeof(derj));
+      std::copy(phase_flux, phase_flux + 2, q.mutable_data());
+      return py::make_tuple(f, a, b, q);
+  });
   recursive_exposer_nc_np_t<engine_super_exposer, py::module, 1, MAX_NC, 1, false> re;
   re.expose(m);
 

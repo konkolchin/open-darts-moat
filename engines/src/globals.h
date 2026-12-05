@@ -118,6 +118,13 @@ public:
     PRECOND_PATTERN_CONNECTIONS_EXACT // ... on the collapse when it changes nothing, on the Jacobian otherwise
   };
 
+  // face density of a phase in the gravity term of engine_super_cpu/gpu
+  enum gravity_face_density_t
+  {
+    GRAV_DENSITY_MEAN = 0,  // mean of the two cells
+    GRAV_DENSITY_SATURATION // saturation-weighted mean (Bosma et al., CMAME 2022, Eq. 14)
+  };
+
   sim_params()
   {
     // set default params
@@ -154,6 +161,8 @@ public:
     weno_face_bound = 2.0;
     weno_condition_limit = 1.e8;
     weno_max_candidates = 16;
+    gravity_face_density = GRAV_DENSITY_MEAN;
+    phase_existence_ramp = 0;
   }
 
   index_t max_i_linear;     // maximum number of linear iterations
@@ -249,7 +258,36 @@ public:
   value_t weno_face_bound;              // largest face value as a multiple of the cell value, 0: unbounded
   value_t weno_condition_limit;         // setup-time condition-number ceiling
   index_t weno_max_candidates;          // setup-time candidates retained per cell
+  gravity_face_density_t gravity_face_density; // face density of a phase in the gravity term of engine_super_cpu/gpu
+  // 0: diffusion of a phase through a connection stops where UPSAT_i * UPSAT_j falls to phase_existence_tolerance;
+  // > 0: it fades out smoothly below phase_existence_ramp * phase_existence_tolerance (phase_existence_weight)
+  value_t phase_existence_ramp;
 };
+
+#ifdef __CUDACC__
+#define OPENDARTS_HOST_DEVICE __host__ __device__
+#else
+#define OPENDARTS_HOST_DEVICE
+#endif
+
+// Weight of the diffusion of a phase through a connection, w(P) with P = UPSAT_i * UPSAT_j, and dw/dP. ramp <= 0: the
+// step at the tolerance (w = 1 for P > tol, else 0); ramp > 0: the C1 smoothstep x^2 (3 - 2x), x = P / (ramp tol),
+// clamped to [0, 1]. The step makes the residual jump where a drying cell crosses the tolerance, so that a Newton
+// iterate on either side can have no solution on its own side.
+OPENDARTS_HOST_DEVICE inline value_t phase_existence_weight(value_t P, value_t tol, value_t ramp, value_t &dw_dP)
+{
+  dw_dP = 0;
+  if (!(ramp > 0))
+    return P > tol ? 1 : 0;
+  const value_t width = ramp * tol;
+  if (!(P > 0))
+    return 0;
+  if (P >= width)
+    return 1;
+  const value_t x = P / width;
+  dw_dP = 6 * x * (1 - x) / width;
+  return x * x * (3 - 2 * x);
+}
 
 class linear_solver_params
 {

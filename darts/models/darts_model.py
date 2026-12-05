@@ -678,6 +678,8 @@ class DartsModel:
 
         self.reset()
         self.physics.engine.t = time_res[0]
+        # the saved well data starts here, not at t = 0
+        self.output.t_start = time_res[0]
 
         # Push the restored history columns into engine.Xhistory. reset() has already allocated
         # the buffer, so set_engine_history_array only needs to overwrite its contents.
@@ -1103,24 +1105,24 @@ class DartsModel:
         step, apply the idata well controls (well control switch can be defined in idata),
         and invoke the do_after_step hook.
 
+        Each well control time within the run has to be the start of a report step,
+        see :meth:`darts.input.input_data.WellData.check_control_times`.
+
         :return: 0 on success, 1 if :meth:`run` failed on some step
         :rtype: int
         """
-        # simulation time at the START of the current report step, [days]
+        self.idata.well_data.check_control_times(
+            self.idata.sim.time_steps, [w.name for w in self.reservoir.wells]
+        )
         time = 0.0
-        # idata.sim.time_steps holds report-step LENGTHS, not absolute times
         for ith_step, dt in enumerate(self.idata.sim.time_steps):
-            # apply the well controls scheduled for this point in time
             self.set_well_controls_idata(time=time)
 
-            # advance by one report step -- run() drives its own adaptive
-            # timestepping inside dt and returns non-zero if it could not finish
             ret = self.run(dt)
             if ret != 0:
                 print("run() failed for the step=", ith_step, "dt=", dt)
                 return 1
 
-            # per-report-step user hook (reporting, saving, ...)
             self.do_after_step()
             time += dt
         return 0
@@ -1251,6 +1253,8 @@ class DartsModel:
 
     def set_well_controls_idata(self, time: float = 0.0, verbose: int | None = None):
         """
+        Apply the well controls from idata.well_data which are due at ``time``.
+
         :param time: simulation time, [days]
         :param verbose: Verbosity level (``int``; ``bool`` accepted). Defaults to
             ``None``, meaning inherit :attr:`self.verbose`.
@@ -1277,10 +1281,9 @@ class DartsModel:
                     break
             if wctrl is None:  # no control is defined for the current timestep
                 continue
-            if wctrl.type == "inj":  # INJ well
+            if wctrl.type == "inj":
                 inj_temp = wctrl.inj_bht if self.physics.thermal else None
-                if wctrl.mode == "rate":  # rate control
-                    # Control
+                if wctrl.mode == "rate":
                     self.physics.set_well_controls(
                         wctrl=w.control,
                         control_type=wctrl.rate_type,
@@ -1290,7 +1293,6 @@ class DartsModel:
                         inj_composition=wctrl.inj_composition,
                         inj_temp=inj_temp,
                     )
-                    # Constraint
                     if wctrl.bhp_constraint is not None:
                         self.physics.set_well_controls(
                             wctrl=w.constraint,
@@ -1300,7 +1302,7 @@ class DartsModel:
                             inj_composition=wctrl.inj_composition,
                             inj_temp=inj_temp,
                         )
-                elif wctrl.mode == "bhp":  # BHP control
+                elif wctrl.mode == "bhp":
                     self.physics.set_well_controls(
                         wctrl=w.control,
                         control_type=well_control_iface.BHP,
@@ -1312,9 +1314,8 @@ class DartsModel:
                 else:
                     print("Unknown well ctrl.mode", wctrl.mode)
                     exit(1)
-            elif wctrl.type == "prod":  # PROD well
-                if wctrl.mode == "rate":  # rate control
-                    # Control
+            elif wctrl.type == "prod":
+                if wctrl.mode == "rate":
                     self.physics.set_well_controls(
                         wctrl=w.control,
                         control_type=wctrl.rate_type,
@@ -1322,7 +1323,6 @@ class DartsModel:
                         target=-np.abs(wctrl.rate),
                         phase_name=wctrl.phase_name,
                     )
-                    # Constraint
                     if wctrl.bhp_constraint is not None:
                         self.physics.set_well_controls(
                             wctrl=w.constraint,
@@ -1330,7 +1330,7 @@ class DartsModel:
                             is_inj=False,
                             target=wctrl.bhp_constraint,
                         )
-                elif wctrl.mode == "bhp":  # BHP control
+                elif wctrl.mode == "bhp":
                     self.physics.set_well_controls(
                         wctrl=w.control,
                         control_type=well_control_iface.BHP,
@@ -1357,7 +1357,6 @@ class DartsModel:
                     "]",
                 )
 
-        # check
         for w in self.reservoir.wells:
             assert w.control.get_well_control_type() != well_control_iface.NONE, (
                 "well control is not initialized for the well " + w.name

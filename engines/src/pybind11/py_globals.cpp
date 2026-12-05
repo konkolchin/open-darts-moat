@@ -148,6 +148,14 @@ void pybind_globals(py::module &m)
     .def_readwrite("weno_face_bound", &sim_params::weno_face_bound)
     .def_readwrite("weno_condition_limit", &sim_params::weno_condition_limit)
     .def_readwrite("weno_max_candidates", &sim_params::weno_max_candidates)
+    .def_readwrite("gravity_face_density", &sim_params::gravity_face_density,
+        "Face density of a phase in the gravity term of engine_super_cpu/gpu: grav_density_mean (default) - mean of "
+        "the two cells; grav_density_saturation - saturation-weighted mean (Bosma et al., CMAME 2022, Eq. 14)")
+    .def_readwrite("phase_existence_ramp", &sim_params::phase_existence_ramp,
+        "0 (default): molecular diffusion and conduction of a phase through a connection stop where "
+        "UPSAT_i * UPSAT_j falls to phase_existence_tolerance; > 0: they fade out with a C1 smoothstep below "
+        "phase_existence_ramp * phase_existence_tolerance, which removes the residual jump at the tolerance. Super "
+        "CPU and GPU engines (TPFA), not with MPFA or adjoints")
     .def_readwrite("linear_print_level", &sim_params::linear_print_level);
 
 
@@ -194,6 +202,12 @@ void pybind_globals(py::module &m)
     .value("L1", sim_params::nonlinear_norm_t::L1)
     .value("L2", sim_params::nonlinear_norm_t::L2)
     .value("LINF", sim_params::nonlinear_norm_t::LINF)
+    .export_values();
+
+  py::enum_<sim_params::gravity_face_density_t>(sim_params, "gravity_face_density_t",
+                                                "Face densities of a phase in the gravity term of the super engines")
+    .value("grav_density_mean", sim_params::gravity_face_density_t::GRAV_DENSITY_MEAN)
+    .value("grav_density_saturation", sim_params::gravity_face_density_t::GRAV_DENSITY_SATURATION)
     .export_values();
 
   // HYPRE MGR strategy constants exposed on sim_params for Python-side solver setup.

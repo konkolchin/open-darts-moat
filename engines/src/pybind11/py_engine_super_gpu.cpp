@@ -32,6 +32,9 @@ struct engine_super_gpu_exposer
       .def("jacobian_snapshot", [](engine_super_gpu<NC, NP, THERMAL> &self) { return gpu_jacobian_snapshot(self); },
            "Copies of the Jacobian structure (rows, cols, diag) and of its assembled device values, for tests")
       .def("upload_X", &engine_super_gpu<NC, NP, THERMAL>::upload_X, "Copy the host unknowns X to the device")
+      .def_readwrite("flux_scheme", &engine_super_gpu<NC, NP, THERMAL>::flux_scheme) \
+      .def_readwrite("ihu_smoothing", &engine_super_gpu<NC, NP, THERMAL>::ihu_smoothing) \
+      .def_readwrite("ihu_reference_density", &engine_super_gpu<NC, NP, THERMAL>::ihu_reference_density) \
       .def("init", (int (engine_super_gpu<NC, NP, THERMAL>::*)(conn_mesh*, std::vector<ms_well*> &, std::vector<operator_set_gradient_evaluator_iface*> &, operator_set_gradient_evaluator_iface*, sim_params*, timer_node*)) & engine_super_gpu<NC, NP, THERMAL>::init, "Initialize simulator by mesh, tables and wells", py::keep_alive<1, 6>()) \
       .def("get_molar_weights_d", [](const engine_super_gpu<NC, NP, THERMAL>& self) -> py::capsule {
             return py::capsule(&(self.molar_weights_d), "double_ptr_ptr");

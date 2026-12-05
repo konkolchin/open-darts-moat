@@ -112,6 +112,12 @@ public:
   uint8_t get_n_comps() const override { return NC; };
   uint8_t get_z_var_idx() const override { return Z_VAR; };
 
+  // IHU (ihu_flux.hpp) affects connections between reservoir cells of one property region; connections between
+  // regions and well connections retain PPU.
+  std::string flux_scheme = "ppu";
+  value_t ihu_smoothing = 2.0;
+  value_t ihu_reference_density = 1000.0; // kg/m3; fixed normalization, not a gravity density
+
   // A gradient (chi) operator has been seen in a mass row / in the energy row of some reservoir block: the
   // diffusion / conduction block of the assembly is only skipped for rows that never had one (exact zeros).
   // Sticky: once seen, the row keeps the full assembly path and is not scanned again.
@@ -140,6 +146,8 @@ public:
            sim_params *params_, timer_node *timer_);
 
   int assemble_jacobian_array(value_t dt, std::vector<value_t> &X, csr_matrix_base *jacobian, std::vector<value_t> &RHS);
+  template <uint8_t GRAV_DENS, bool IHU> // sim_params::gravity_face_density, flux_scheme == "ihu"
+  int assemble_jacobian_array(value_t dt, std::vector<value_t> &X, csr_matrix_base *jacobian, std::vector<value_t> &RHS);
 
   bool reconstruct_weno_scalar(index_t target_cell, uint8_t phase, uint8_t field,
                                const value_t *candidate_face_coefficient,
@@ -160,6 +168,16 @@ public:
   void apply_thermal_var_correction(std::vector<value_t>& X, std::vector<value_t>& dX) override;
 
   void enable_flux_output();
+
+private:
+  // IHU faces (ihu_faces) and their fluxes and derivatives, evaluated once per face in an assembly
+  struct ihu_face_t
+  {
+    value_t flux[2][NE], der_i[NE][N_VARS], der_j[NE][N_VARS], volume_flux[2];
+  };
+  std::vector<index_t> ihu_conn_face, ihu_face_conn;
+  std::vector<ihu_face_t> ihu_face_results;
+  bool ihu_faces_ready = false;
 };
 
 #include "engine_super_cpu.tpp"
