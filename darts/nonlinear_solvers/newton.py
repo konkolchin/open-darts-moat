@@ -342,6 +342,9 @@ class NewtonSolver(NonlinearSolver):
         residual_history = self.status.residual_history
         for i in range(max_newt + 1):
             self.invalidate_op_vals()  # the assembly below evaluates new operators
+            # the THP targets of DFM wells on a BHP limit follow this iterate
+            if model.has_dfm_well and i < spec.well_target_iterations:
+                model.follow_well_targets()
             # A RecoverableEvaluationError raised by a property/flash evaluator (OBL
             # supporting-point generation) fails this attempt like the divergence guard.
             try:

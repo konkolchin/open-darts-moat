@@ -626,6 +626,20 @@ def test_control_switch_repeats_are_bounded(make_newton, repeats):
     assert "(well control switched)" in solver._failure_message(0.5)
 
 
+def test_well_targets_follow_the_first_iterates(make_newton):
+    # with DFM wells the hook sets the well targets before the assembly of each of the
+    # first well_target_iterations iterations of a timestep, and only then
+    spec = NewtonSpec(max_iterations=5, well_target_iterations=2)
+    solver, model, engine, log = make_newton(spec=spec, res_seq=[1.0, 0.5, 0.1, 1e-9])
+    asm = engine.assemble_linear_system
+    model.has_dfm_well = True
+    model.assemble_dfm_linear_system = lambda dt, t, i: asm(dt)
+    model.follow_well_targets = lambda: log.append("follow")
+    assert solver.run_timestep(0.5, 2.0) is True
+    order = [e for e in log if e in ("follow", "assemble")]
+    assert order == ["follow", "assemble"] * 2 + ["assemble"] * 2
+
+
 # ------------------------------------------------------------ F9 NaN/Inf + serialization
 @pytest.mark.parametrize("bad", [np.inf, np.nan])
 def test_nonfinite_residual_rejected(make_newton, bad):
@@ -658,6 +672,8 @@ def test_spec_validation_errors():
         NewtonSpec(coupled_well_res_norm_method=3)
     with pytest.raises(ValueError):
         NewtonSpec(max_control_repeats=-1)
+    with pytest.raises(ValueError):
+        NewtonSpec(well_target_iterations=-1)
     with pytest.raises(TypeError):
         NewtonSpec(norm="L2")  # must be a Norm, not a str
     with pytest.raises(ValueError):

@@ -258,6 +258,11 @@ class NonlinearSolverSpec:
         a well on its rate onto a limit that the iterate violates (a rate the well
         cannot deliver, whose drawdown makes the Newton loop diverge), which is
         then repeated as after a switch on a converged state.
+    :ivar well_target_iterations: Newton iterations of a timestep, from its first,
+        before whose assembly a DFM well on a limit with a BHP limit takes the THP
+        target of its limits with the column of the iterate
+        (``WellController.follow``; NUPCOL of Eclipse); later iterations keep the
+        last target. 0: the target of the last converged state.
     """
 
     tolerance: float = 1e-3
@@ -275,6 +280,7 @@ class NonlinearSolverSpec:
     on_linear_nonconvergence: str = field(default="cut", kw_only=True)
     max_control_repeats: int = field(default=2, kw_only=True)
     switch_on_failure: bool = field(default=False, kw_only=True)
+    well_target_iterations: int = field(default=3, kw_only=True)
     stationary_point_repeats: int = field(default=2, kw_only=True)
 
     def __post_init__(self):
@@ -318,6 +324,10 @@ class NonlinearSolverSpec:
         if self.max_control_repeats < 0:
             raise ValueError(
                 f"max_control_repeats must be >= 0, got {self.max_control_repeats}"
+            )
+        if self.well_target_iterations < 0:
+            raise ValueError(
+                f"well_target_iterations must be >= 0, got {self.well_target_iterations}"
             )
 
     def make_solver(self, model) -> "NonlinearSolver":

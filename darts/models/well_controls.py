@@ -18,8 +18,9 @@ Both well types take their control at the block of segment 0, which is
   no tubing, so no THP;
 - the wellhead of a DFM well (``ms_well.MS_Type.DFM``): its pressure is the THP, the
   BHP is that at a segment (CV) down the pipe, which a THP target holds with the column
-  of the last converged state, and its rate crosses the interface between segments 0
-  and 1 (the DFM rate operators and the phase velocities of the pipe).
+  of the Newton iterate (:meth:`WellController.follow`), and its rate crosses the
+  interface between segments 0 and 1 (the DFM rate operators and the phase velocities
+  of the pipe).
 """
 
 from dataclasses import dataclass
@@ -112,14 +113,19 @@ class WellController:
       it, at the most restrictive target of its violated limits for the pressure of its
       control: an EPM well at its BHP limit; a DFM well at its THP limit and, for its
       BHP limit, at the THP plus the BHP limit minus the BHP (the column's pressure
-      difference of this state, so the BHP limit holds with a lag of one converged
-      state);
+      difference of this state);
     - a well on a limit whose rate exceeds its target (by more than its rate_tol) goes
       back onto its rate;
     - a well switches at most once per timestep start t, so a repeated or cut timestep
       keeps its new control;
     - a well that stays on a limit takes the target of all its limits at this state
       for the next timestep, without a repeat.
+
+    Before the assembly of each of the first
+    ``NonlinearSolverSpec.well_target_iterations`` Newton iterations of a timestep, a
+    DFM well on a limit with a BHP limit takes the target of all its limits with the
+    column of the iterate (:meth:`follow`): its BHP misses the limit at the converged
+    state by the change of the column after those iterations.
 
     The limits of a producer are minima and its rate is its production, those of an
     injector maxima and its injection. Stopped and shut wells do not switch. The
@@ -279,6 +285,19 @@ class WellController:
                 write_to_log(f"Well {name} switched to {new} {target:g} at T = {t:g}\n")
         self.switched |= dict.fromkeys(switched, t)
         return bool(switched)
+
+    def follow(self):
+        """
+        Before the assembly of one of the first Newton iterations of a timestep: a DFM
+        well on a limit with a BHP limit takes the target of all its limits at the
+        current iterate, its BHP limit with the column of the iterate (NUPCOL of
+        Eclipse).
+        """
+        for name, c in self.applied.items():
+            if c.bhp is None or self.mode.get(name) != "limit":
+                continue
+            if self._well(name).ms_type == DFM:  # an EPM well's BHP is its control
+                self._set(name, "limit", self._limit_target(name, True))
 
     def pressure(self, name: str, segment: int = 0) -> float:
         """

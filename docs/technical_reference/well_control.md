@@ -29,7 +29,7 @@ m.set_well_control("P6", status="shut")  # perforations closed (Eclipse SHUT)
 - On every converged state of a timestep, a well on its rate that violates limits (by more than its `pressure_tol`,
   default 0) goes onto the most restrictive of their targets for the pressure of its control: an EPM well onto a BHP
   control at its BHP limit, a DFM well onto a THP control at its THP limit or, for its BHP limit, the THP plus the BHP
-  limit minus the BHP of that state, so that a DFM well's BHP limit holds one converged state later. A well on a limit
+  limit minus the BHP of that state (the column of its pipe). A well on a limit
   whose rate exceeds its target (by more than its `rate_tol` of it, default 0) goes back onto its rate; a well that
   stays on a limit takes the target of this state for the next timestep. A new control with a rate target and limits
   of the same well type (producer or injector) keeps a well that switched onto a limit there; any other new control
@@ -39,6 +39,11 @@ m.set_well_control("P6", status="shut")  # perforations closed (Eclipse SHUT)
   `NonlinearSolverSpec.switch_on_failure`, the last iterate of a failed attempt also takes a well on its rate onto a
   limit that it violates (a rate the well cannot deliver, whose drawdown makes Newton diverge), and the attempt is
   repeated likewise. Limits are minima of a producer and maxima of an injector.
+- A DFM well needs no VFP table for its BHP limit: its pipe gives the column between THP and BHP. Before the assembly
+  of each of the first `NonlinearSolverSpec.well_target_iterations` (3) Newton iterations of a timestep, a DFM well on
+  a limit with a BHP limit takes the target of its limits with the column of the iterate, and later iterations keep
+  the last one (NUPCOL of Eclipse): the converged BHP misses the limit by the change of the column after those
+  iterations. With `well_target_iterations=0`, a DFM well's BHP limit holds one converged state later.
 - A shut well's records get WI 0 (`set_connection_factors()`): an EPM well flows nothing, a DFM pipe rests with zero
   phase velocities. Opened, it gets back its WIs, and a DFM pipe starts at rest. `m.well_controller` holds the `mode`
   ('shut', 'stop', 'rate' or 'limit') of each well and gives `pressure(name, segment)` and `rate(name)`.

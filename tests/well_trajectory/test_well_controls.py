@@ -1,12 +1,12 @@
 """
 Controls and limits of wells (DartsModel.set_well_control): the switching rules, the default BHP segment and the
 rate of WellController on fake models of DFM and EPM wells; DFM producers and injectors of the PipeWater box of
-test_physics in steps of 10 s: a THP limit, the switch back onto the rate, the rate as the engine's, the lagged BHP
-limit, a stopped and a shut and reopened well, also one of add_well and add_perforation; EPM producers and injectors
-of add_well and add_perforation in the water box of test_physics.Model in steps of 86.4 s: a BHP limit and back, the
-rate as the engine's, a shut, reopened and stopped well, and the engine constraint off. The PipeWater box's static
-wellhead pressure is about 97.3 bar; a producer of 5000 kmol/day draws it to about 96.9 bar, an injector of 5000
-kmol/day raises it to about 97.7 bar.
+test_physics in steps of 10 s: a THP limit, the switch back onto the rate, the rate as the engine's, the BHP limit
+through the THP, a stopped and a shut and reopened well, also one of add_well and add_perforation; EPM producers and
+injectors of add_well and add_perforation in the water box of test_physics.Model in steps of 86.4 s: a BHP limit and
+back, the rate as the engine's, a shut, reopened and stopped well, and the engine constraint off. The PipeWater box's
+static wellhead pressure is about 97.3 bar; a producer of 5000 kmol/day draws it to about 96.9 bar, an injector of
+5000 kmol/day raises it to about 97.7 bar.
 """
 
 from types import SimpleNamespace
@@ -252,6 +252,25 @@ def test_controller_failed_attempt(epm):
     assert epm.switch(1.0) and epm.log[-1] == (RATE, 100.0, False)  # converged
 
 
+def test_controller_follow(ctl, epm):
+    """Before an assembly, a DFM well on its BHP limit takes the THP target of the column of the iterate; a well on
+    its rate and an EPM well, whose BHP is its control, keep their targets."""
+    x = ctl.model.physics.engine.X
+    x[[4, 8]] = 40.0, 190.0
+    ctl.set("P", WellControlSpec(rate=100.0, bhp=200.0))
+    n = len(ctl.log)
+    ctl.follow()
+    assert len(ctl.log) == n  # on its rate
+    ctl.set("P", WellControlSpec(bhp=200.0))
+    assert ctl.log[-1] == (BHP, 50.0, False)
+    x[[4, 8]] = 50.0, 199.0  # the iterate: 1 bar short of the limit
+    ctl.follow()
+    assert ctl.log[-1] == (BHP, 51.0, False)
+    epm.set("P", WellControlSpec(bhp=200.0))
+    epm.follow()
+    assert epm.log == [(BHP, 200.0, False)]
+
+
 def test_controller_starts_by_type(epm):
     """The control of a well waits for the start of its type: DartsModel.init starts the EPM wells before the engine
     initializes their blocks and the DFM wells at its end; after that, a control takes effect at once."""
@@ -349,11 +368,12 @@ def test_controller_errors(ctl):
 
 
 class Controlled(StaticPipe):
-    """StaticPipe in steps of 10 s with the solver of PipeWater, its well 'D' under set_well_control(**control)
-    from init(restart=restart); initialized, with output to folder and the engine's fluxes."""
+    """StaticPipe in steps of 10 s with the solver of PipeWater and the spec fields of solver, its well 'D' under
+    set_well_control(**control) from init(restart=restart); initialized, with output to folder and the engine's
+    fluxes."""
 
-    def __init__(self, folder, restart=False, **control):
-        self.control = control
+    def __init__(self, folder, restart=False, solver=None, **control):
+        self.control, self.solver = control, solver or {}
         super().__init__()
         self.ts_control.dt_first = self.ts_control.dt_max = DT
         self.init(restart=restart)
@@ -363,6 +383,8 @@ class Controlled(StaticPipe):
 
     def set_solver(self):
         PipeWater.set_solver(self)
+        for field, value in self.solver.items():
+            setattr(self.nonlinear_solver.spec, field, value)
 
     def set_well_controls(self):
         self.set_well_control("D", **self.control)
@@ -447,17 +469,28 @@ def test_rate_is_engine_control_quantity(tmp_path, inj):
 
 
 def test_bhp_limit_lag(tmp_path):
-    """A BHP limit at the default BHP segment, CV 1 (the shallowest record), takes the producer of 5000 kmol/day onto
-    a THP that holds it with the column of the converged state that violated it, and from then on, for each next
-    step, the THP plus the limit minus the BHP of the last converged state (1e-8 bar), which keeps the BHP within
-    1e-3 bar of the limit."""
-    m = Controlled(tmp_path, rate=5000.0, bhp=97.9)
+    """With well_target_iterations 0, a BHP limit at the default BHP segment, CV 1 (the shallowest record), takes the
+    producer of 5000 kmol/day onto a THP that holds it with the column of the converged state that violated it, and
+    from then on, for each next step, the THP plus the limit minus the BHP of the last converged state (1e-8 bar),
+    which keeps the BHP within 1e-3 bar of the limit."""
+    m = Controlled(
+        tmp_path, solver=dict(well_target_iterations=0), rate=5000.0, bhp=97.9
+    )
     p, *_ = m.steps(5)
     c, stats = m.well_controller, m.nonlinear_solver.stats
     assert (c.datum["D"], c.mode["D"], stats.n_control_switches) == (1, "limit", 1)
     target = p[:-1, 0] + 97.9 - p[:-1, 1]  # the THP for the next step
     np.testing.assert_allclose(p[2:, 0], target[1:], rtol=0, atol=1e-8)
     np.testing.assert_allclose(p[:, 1], 97.9, rtol=0, atol=1e-3)
+
+
+def test_bhp_limit_follows_iterate(tmp_path):
+    """The THP target of the producer of test_bhp_limit_lag follows the column of the Newton iterate in the first
+    three iterations of each step (the default), which holds its BHP within 1e-5 bar of the limit."""
+    m = Controlled(tmp_path, rate=5000.0, bhp=97.9)
+    p, *_ = m.steps(5)
+    assert m.well_controller.mode["D"] == "limit"
+    np.testing.assert_allclose(p[:, 1], 97.9, rtol=0, atol=1e-5)
 
 
 def test_stop(tmp_path):

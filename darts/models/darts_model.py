@@ -1143,6 +1143,15 @@ class DartsModel:
         """
         return self.well_controller.switch(t, failed)
 
+    def follow_well_targets(self):
+        """
+        Hook of the Newton solver of a model with DFM wells before the assembly of each
+        of the first ``NonlinearSolverSpec.well_target_iterations`` iterations of a
+        timestep: the THP target of a DFM well on a BHP limit follows the iterate
+        (:meth:`WellController.follow <darts.models.well_controls.WellController.follow>`).
+        """
+        self.well_controller.follow()
+
     def do_after_step(self):
         """
         Hook for per-report-step actions (e.g. reporting, saving); can be

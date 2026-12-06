@@ -203,6 +203,9 @@ class FakeModel:
     def switch_well_controls(self, t):
         return False
 
+    def follow_well_targets(self):
+        pass
+
 
 @pytest.fixture
 def make_newton():
