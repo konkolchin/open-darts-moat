@@ -2,11 +2,11 @@
 GPU assembly of WENO2 and of the multi-point flux: at the same state, the GPU engines (engine_super_gpu,
 engine_super_mp_gpu) assemble the residual and the Jacobian of the CPU engines (same structure, values to
 round-off) and count the same WENO2 fallbacks, for TPFA and MPFA with SPU and WENO2 on the layered quarter
-five-spot of models/2ph_do_thermal_mpfa (thermal two-phase dead oil, hexahedra and wedges) with gravity. The
-WENO2 parameters and the transport scheme are read at every assembly: SPU on a WENO2 model is the SPU system
-on the WENO2 graph, also where two connections join the same cells. A run with the preconditioner on the
-connection graph and the Newton loop started on SPU ends in the state of the plain WENO2 run. Skipped
-without a GPU build or a GPU.
+five-spot of models/2ph_do_thermal_mpfa (thermal two-phase dead oil, hexahedra and wedges) with gravity, with
+and without a capillary pressure. The WENO2 parameters and the transport scheme are read at every assembly: SPU
+on a WENO2 model is the SPU system on the WENO2 graph, also where two connections join the same cells. A run
+with the preconditioner on the connection graph and the Newton loop started on SPU ends in the state of the
+plain WENO2 run. Skipped without a GPU build or a GPU.
 
 Run:  python -m pytest tests/test_gpu_weno_mpfa.py -q
 """
@@ -54,6 +54,13 @@ def quarter_five_spot(monkeypatch):
         sys.modules.pop(name, None)
 
 
+class _WaterCapillaryPressure:
+    """pc = 3 (1.2 - S_w)^2 [bar] on the water phase, whose pressure is p - pc."""
+
+    def evaluate(self, sat):
+        return np.array([3.0 * (1.2 - sat[0]) ** 2, 0.0])
+
+
 def _assemble(model, dt):
     """RHS, Jacobian structure and values, and the WENO2 fallback counts of one assembly."""
     engine = model.physics.engine
@@ -92,11 +99,12 @@ def _assert_same_system(cpu, gpu, n_vars, rtol=1e-10):
     )
 
 
+@pytest.mark.parametrize("capillary", [False, True])
 @pytest.mark.parametrize("scheme", ["spu", "weno2"])
 @pytest.mark.parametrize("flux", ["tpfa", "mpfa"])
 @pytest.mark.parametrize("mesh", ["hex", "wedge"])
 def test_gpu_assembly_matches_cpu(
-    quarter_five_spot, mesh, flux, scheme, tmp_path, monkeypatch
+    quarter_five_spot, mesh, flux, scheme, capillary, tmp_path, monkeypatch
 ):
     monkeypatch.chdir(tmp_path)
     mesh_file = quarter_five_spot.generate_mesh(mesh, 6, str(tmp_path), layers=True)
@@ -120,6 +128,9 @@ def test_gpu_assembly_matches_cpu(
             : depth.size, :2
         ]
         depth[:] = 1000.0 + 0.4 * xy[:, 0] + 0.25 * xy[:, 1]
+        if capillary:
+            for container in model.physics.property_containers.values():
+                container.capillary_pressure_ev = _WaterCapillaryPressure()
         model.init(platform=platform)
         models[platform] = model
     n_vars = models["cpu"].physics.engine.get_n_vars()
