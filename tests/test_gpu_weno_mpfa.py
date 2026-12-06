@@ -4,8 +4,9 @@ engine_super_mp_gpu) assemble the residual and the Jacobian of the CPU engines (
 round-off) and count the same WENO2 fallbacks, for TPFA and MPFA with SPU and WENO2 on the layered quarter
 five-spot of models/2ph_do_thermal_mpfa (thermal two-phase dead oil, hexahedra and wedges) with gravity. The
 WENO2 parameters and the transport scheme are read at every assembly: SPU on a WENO2 model is the SPU system
-on the WENO2 graph. A run with the preconditioner on the connection graph and the Newton loop started on SPU
-ends in the state of the plain WENO2 run. Skipped without a GPU build or a GPU.
+on the WENO2 graph, also where two connections join the same cells. A run with the preconditioner on the
+connection graph and the Newton loop started on SPU ends in the state of the plain WENO2 run. Skipped
+without a GPU build or a GPU.
 
 Run:  python -m pytest tests/test_gpu_weno_mpfa.py -q
 """
@@ -178,6 +179,16 @@ def test_gpu_spu_assembly_on_the_weno2_graph(
 ):
     monkeypatch.chdir(tmp_path)
     mesh_file = quarter_five_spot.generate_mesh("hex", 6, str(tmp_path), layers=True)
+    # every third TPFA connection twice: the WENO2 graph gives both one block
+    if flux == "tpfa":
+        discretizer = sys.modules["reservoir"].Discretizer
+        one_way = discretizer.get_one_way_tpfa_transmissibilities
+
+        def doubled(self):
+            ids = np.asarray(one_way(self))
+            return np.r_[ids, ids[::3]]
+
+        monkeypatch.setattr(discretizer, "get_one_way_tpfa_transmissibilities", doubled)
     models = {}
     for platform in ("cpu", "gpu"):
         model = quarter_five_spot.QuarterFiveSpot(
@@ -185,10 +196,14 @@ def test_gpu_spu_assembly_on_the_weno2_graph(
         )
         model.init(platform=platform)
         models[platform] = model
+    mesh = models["cpu"].reservoir.mesh
+    pairs = np.c_[np.array(mesh.block_m), np.array(mesh.block_p)]
+    assert flux == "mpfa" or len(np.unique(pairs, axis=0)) < len(pairs)
     n_vars = models["cpu"].physics.engine.get_n_vars()
-    _rough_state(models, n_vars, models["cpu"].reservoir.mesh.n_res_blocks)
+    _rough_state(models, n_vars, mesh.n_res_blocks)
     dt = 5.0
     weno = {name: _assemble(model, dt) for name, model in models.items()}
+    _assert_same_system(weno["cpu"], weno["gpu"], n_vars)
     for model in models.values():
         model.params.transport_scheme = darts.engines.sim_params.spu
     spu = {name: _assemble(model, dt) for name, model in models.items()}

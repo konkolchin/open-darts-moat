@@ -366,6 +366,8 @@ assemble_dispersion(const unsigned int n_res_blocks, value_t *X, value_t *RHS, v
  * @param[out] cfl_max_bits Largest CFL number of the assembly, as the bits of a non-negative double.
  * @param[in] ihu_conn_face Face of every connection in ihu_face_values, -1 for PPU (read with IHU only).
  * @param[in] ihu_face_values Flux sums, derivatives and phase component fluxes of the IHU faces (ihu_face_kernel).
+ * @param[in] accumulate Jac is cleared (the WENO2 Jacobian graph, where the connections of a block pair share a
+ *            block): add the values instead of storing them. The WENO instantiation always adds.
  */
 /**
  * @brief Sets flags[0] (flags[1]) when any reservoir block has a non-zero gradient (chi) operator or chi derivative
@@ -473,7 +475,7 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
                                const int *grad_active, const index_t *conn_row_offset, const index_t *block_p,
                                const index_t *conn_slot, const weno_device_view weno,
                                unsigned long long *cfl_max_bits, const index_t *ihu_conn_face,
-                               const value_t *ihu_face_values)
+                               const value_t *ihu_face_values, const bool accumulate)
 {
   // Each matrix block row is processed by N_VARS * N_VARS threads
   // Memory access is coalesced for most data, while communications minimized
@@ -949,8 +951,8 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
       jac_offd -= op_ders_arr[(j * N_OPS + TEMP_OP) * N_VARS + v] * (gamma_t_i + gamma_t_j) / 2;
       jac_diag += op_ders_arr[(i * N_OPS + TEMP_OP) * N_VARS + v] * (gamma_t_i + gamma_t_j) / 2;
     }
-    // write down offdiag value; with WENO2 the block may already hold reconstruction derivatives
-    if (WENO)
+    // write down offdiag value; a cleared block may already hold reconstruction derivatives or another connection's
+    if (WENO || accumulate)
       Jac[conn_slot[conn_idx] * N_VARS_SQ + block_pos] += jac_offd;
     else
       Jac[conn_slot[conn_idx] * N_VARS_SQ + block_pos] = jac_offd;
@@ -958,7 +960,7 @@ assemble_jacobian_array_kernel(const unsigned int n_blocks, const unsigned int n
   // index of diagonal block entry for block i
   index_t diag_idx = N_VARS_SQ * diag_ind[i];
   // write down diag value and RHS
-  if (WENO)
+  if (WENO || accumulate)
     Jac[diag_idx + block_pos] += jac_diag;
   else
     Jac[diag_idx + block_pos] = jac_diag;
@@ -1199,7 +1201,8 @@ int engine_super_gpu<NC, NP, THERMAL>::init(conn_mesh *mesh_, std::vector<ms_wel
 
   // physical connections of every row and the neighbour's block in the row: the maps of conn_mesh that the CPU
   // engine walks. Without WENO2 every connection, also a second one of a block pair, owns its block, which the plain
-  // stores of the kernel need; the WENO2 structure merges such pairs, and that path accumulates into a cleared matrix
+  // stores of the kernel need; the WENO2 structure merges such pairs, so the kernel accumulates into a cleared matrix
+  // there with either scheme
   {
     std::vector<index_t> &row_offset = mesh->physical_row_offset;
     std::vector<index_t> &slot = mesh->connection_jacobian_slot;
@@ -1295,7 +1298,7 @@ int engine_super_gpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
   // WENO2: the transported fields of every cell and their limited gradients; the kernels accumulate into a
   // cleared matrix because the reconstruction derivatives of a face reach blocks of other connections. The
   // scheme is read at every assembly: SPU on the WENO2 Jacobian graph leaves the blocks outside its stencil
-  // cleared.
+  // cleared and adds up the connections of a merged block pair.
   const bool weno_active = params->transport_scheme == sim_params::WENO2;
   if (weno_active)
   {
@@ -1348,7 +1351,8 @@ int engine_super_gpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::
                                                      mesh_tran_d, mesh_tranD_d, mesh_hcap_d, mesh_rcond_d, mesh_poro_d,
                                                      PV_d, RV_d, mesh_grav_coef_d, mesh_kin_factor_d, mesh_cell_spe_d,
                                                      grad_active_d, conn_row_offset_d, mesh_block_p_d, conn_slot_d,
-                                                     weno.view, cfl_max_bits_d, ihu_conn_face_d, ihu_face_values_d);
+                                                     weno.view, cfl_max_bits_d, ihu_conn_face_d, ihu_face_values_d,
+                                                     mesh->weno_enabled);
 
   if (!mesh->velocity_appr.empty()) // reconstruction of phase velocities
   {
