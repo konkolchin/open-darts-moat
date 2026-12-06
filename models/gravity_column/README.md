@@ -8,9 +8,9 @@ gravity operator `GRAV_OP` of a phase that is absent from a cell:
 
 - `absent_density='zero'`: the open-DARTS default. `ReservoirOperators` fills `GRAV_OP` only for the phases
   present, so an absent phase has density 0 and a gas/water face sees the average ρ_g/2 instead of ρ_g.
-- `absent_density='incipient'`: the operators of `AbsentPhaseDensity` (`darts/physics/base/absent_phase_density.py`)
-  give the absent phase the density it would have if it formed in the cell, from a two-phase flash at the cell
-  pressure (unique for a binary mixture).
+- `absent_density='incipient'`: `discretization.terms.absent_phase_density = AbsentPhaseDensity((0.5,))` gives the
+  absent phase the density it would have if it formed in the cell, from a two-phase flash at the cell pressure (unique
+  for a binary mixture); the operators are in `darts/physics/base/absent_phase_density.py`.
 
 ## Analytics
 
@@ -48,13 +48,15 @@ where it dissolves; where both schemes enter they agree within 2 %. Neutral buoy
 static to machine precision, the zero scheme lifts 487 / 244 / 122 kg (Δz = 20 / 10 / 5 m). The zero density of an
 absent phase is therefore an inconsistent discretization of the gravity term; the incipient density reproduces the
 analytics to within the half-cell error. With impurities the incipient composition needs a rule; `AbsentPhaseDensity`
-offers the injected-stream and the binary reference tie-lines and the negative flash.
+offers the injected-stream and the binary reference tie-lines and the negative flash (`rule='injected'`, `'binary'`,
+`'nfp'`).
 
 ## Files
 
-- `model.py`: `Model` (column, physics, analytic initial state, `cell_properties()`) and `ColumnPhysics`, which
-  installs `AbsentPhaseDensity`. `main.py`: the two tests, the verdict and the figures.
-- `approximations.py`: both tests for PPU and IHU with the phase-present, incipient and saturation-weighted density.
+- `model.py`: `Model` (column, physics, analytic initial state, `cell_properties()`; `absent_density` and `face` set
+  `discretization.terms.absent_phase_density`). `main.py`: the two tests, the verdict and the figures.
+- `approximations.py`: both tests for `upwinding = PPU()` and `IHU()` with the phase-present, incipient and
+  saturation-weighted density (`terms.gravity_face_density`).
 - `animate_profiles.py`: animations of the column profiles in time for these six approximations.
 - Not in the CI model list (`models/run_test_suite2.py`), no reference pickle; `results/` is untracked.
 

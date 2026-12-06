@@ -211,6 +211,7 @@ class DartsModel:
             getattr(self, '_init_kwargs', {}),
             attribute=attribute,
             region=region,
+            physics_key=binding.physics_key(self),
         )
 
     def init(

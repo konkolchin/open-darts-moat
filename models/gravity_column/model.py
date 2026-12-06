@@ -8,15 +8,15 @@ closed form (README.md).
 
 ``absent_density`` selects the gravity operator of a phase that is absent from a cell: ``'zero'`` (the open-DARTS
 default: the operator holds 0) or ``'incipient'`` (the density of the phase that would form in that cell,
-``darts.physics.base.absent_phase_density.AbsentPhaseDensity``). With ``face='present'`` the saturation operator
-holds 1 for a present and 0 for an absent phase, the weights of the phase-present average.
+``discretization.terms.absent_phase_density = AbsentPhaseDensity(...)``). With ``face='present'`` the saturation
+operator holds 1 for a present and 0 for an absent phase, the weights of the phase-present average.
 """
 import numpy as np
 from darts.engines import value_vector
 
+from darts.discretization import AbsentPhaseDensity
 from darts.models.darts_model import DartsModel
 from darts.nonlinear_solvers import NewtonSolver
-from darts.physics.base.absent_phase_density import AbsentPhaseDensity
 from darts.physics.base.physics import PhysicsBase
 from darts.physics.base.property_container import PropertyContainer
 from darts.physics.properties.basic import CapillaryPressure, ConstFunc, PhaseRelPerm
@@ -38,24 +38,6 @@ Z_STEP = 5e-4                  # OBL step of the composition axis (the capillary
 SG_NEUTRAL = 0.6               # gas saturation of the layer in the neutral-buoyancy case
 
 
-class ColumnPhysics(PhysicsBase):
-    """PhysicsBase with the incipient density of an absent phase (``AbsentPhaseDensity``) on request."""
-
-    def __init__(self, *args, absent_density='zero', face=None, **kwargs):
-        if absent_density not in ('zero', 'incipient'):
-            raise ValueError(f"absent_density {absent_density!r}: 'zero' or 'incipient'")
-        if face is not None and absent_density == 'zero':
-            raise ValueError(f"face {face!r} needs absent_density='incipient'")
-        # any overall gas fraction inside the two-phase window gives the one tie-line of the binary at the cell p
-        self.absent_phase_density = AbsentPhaseDensity((0.5,), face=face) if absent_density == 'incipient' else None
-        super().__init__(*args, **kwargs)
-
-    def set_operators(self):
-        super().set_operators()                          # one ReservoirOperators per region, wells, rates
-        if self.absent_phase_density is not None:
-            self.absent_phase_density.install(self)
-
-
 class Model(DartsModel):
     """Closed column of 1 x 1 x (n_gas + n_top) cells, cell 0 at the bottom, no wells.
 
@@ -75,7 +57,14 @@ class Model(DartsModel):
         self.n_gas, self.n_top, self.dz = n_gas, n_top, dz
         self.rho = {'gas': rho_gas, 'water': rho_water}
         self.p_entry = {'sand': p_entry_sand, 'seal': p_entry_seal}
+        if absent_density not in ('zero', 'incipient'):
+            raise ValueError(f"absent_density {absent_density!r}: 'zero' or 'incipient'")
+        if face is not None and absent_density == 'zero':
+            raise ValueError(f"face {face!r} needs absent_density='incipient'")
         self.absent_density, self.face = absent_density, face
+        if absent_density == 'incipient':
+            # any overall gas fraction inside the two-phase window gives the one tie-line of the binary at the cell p
+            self.discretization.terms.absent_phase_density = AbsentPhaseDensity((0.5,), face=face)
         self.discr_type = 'tpfa'
         self.timer.node["initialization"].start()        # the DartsModel idiom
         self.set_reservoir()
@@ -123,10 +112,9 @@ class Model(DartsModel):
             self.containers[region] = pc
         # OBL grid: pressure step 1 bar from 1 bar, composition step Z_STEP from `zero`; isothermal unknowns
         # [p, z_gas] per cell; no extrapolation outside the box
-        self.physics = ColumnPhysics(COMPONENTS, PHASES, self.timer, axes_step=[1.0, Z_STEP], axes_origin=[1.0, zero],
-                                     epsilon_z=zero, extrapolation_flag=False,
-                                     state_spec=PhysicsBase.StateSpecification.P, absent_density=self.absent_density,
-                                     face=self.face)
+        self.physics = PhysicsBase(COMPONENTS, PHASES, self.timer, axes_step=[1.0, Z_STEP], axes_origin=[1.0, zero],
+                                   epsilon_z=zero, extrapolation_flag=False,
+                                   state_spec=PhysicsBase.StateSpecification.P)
         for region, pc in self.containers.items():
             self.physics.add_property_region(pc, region)
 

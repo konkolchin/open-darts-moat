@@ -30,9 +30,15 @@ model.discretization : DiscretizationSpec
 ├─ transport: SPU() | WENO2(...) | None          [spu]
 │    WENO2.epsilon [1e-12], power [2], bound_fallback [True], face_bound [2.0; 0 = no bound]
 │    WENO2.condition_limit [1e8; inf = no limit], max_candidates [16; at most 64]
+├─ upwinding: PPU() | IHU(...) | None            [ppu]    donor cells of the phase mobilities
+│    IHU.smoothing [2.0; 0 = mean of the two cells], reference_density [1000.0 kg/m3]
 ├─ terms: TermsSpec
-│    permporo [False], phase_existence_tolerance [1e-6]
+│    permporo [False], phase_existence_tolerance [1e-6], phase_existence_ramp [0.0 = step]
 │    fickian_energy_transport [True], potential_energy_gravity [0.0 = off]
+│    gravity_face_density ['mean'] | 'saturation'
+│    absent_phase_density: AbsentPhaseDensity(incipient_z, ...) | None     [None = density 0]
+│       rule ['injected'] | 'binary' | 'nfp', face [None] | 'present' | 'signed'
+│       tie_line_flash (rules 'binary' and 'nfp'), gas ['V'], brine ['Aq']
 ├─ mechanics: MechDiscretizer(...) | PMDiscretizer(...) | None      THMCModel only
 │    both: neumann_boundaries_grad_reconstruction [True]
 │    MechDiscretizer: gradients_extended_stencil [False]  (poroelasticity only)
@@ -43,17 +49,27 @@ model.discretization : DiscretizationSpec
      flow: BackwardEuler()
 ```
 
-The registries `FLUX`, `TRANSPORT`, `MECHANICS` and `FLOW_TIME` map names to classes, for
-models that take a string argument: `self.discretization.transport = TRANSPORT[name]()`.
-Field meanings and native values are in the class docstrings. A misspelt attribute, a wrong
-type or an out-of-range value raises `TypeError` or `ValueError` naming the field.
+The registries `FLUX`, `TRANSPORT`, `UPWINDING`, `MECHANICS` and `FLOW_TIME` map names to
+classes, for models that take a string argument: `self.discretization.transport =
+TRANSPORT[name]()`. Field meanings and native values are in the class docstrings. A misspelt
+attribute, a wrong type or an out-of-range value raises `TypeError` or `ValueError` naming
+the field.
+
+Three choices concern buoyant two-phase flow. `IHU()` takes the viscous,
+gravity and capillary parts of a two-phase flux from their own donor cells (Bosma et al.
+2022). `gravity_face_density = 'saturation'` weights the face density of a phase with the
+saturations of the two cells. `absent_phase_density` gives a phase absent from a state the
+density of the phase that would form there, instead of 0. For a binary that density is the
+one tie-line at the cell pressure; with more components the `rule` picks the tie-line
+(`AbsentPhaseDensity` docstring).
 
 ## When settings take effect
 
 | Field | Consumed | Set it |
 |---|---|---|
 | `flux`, `transport` and the WENO2 `condition_limit`, `max_candidates`, `terms.potential_energy_gravity` | once, in `init()` (engine class, WENO2 geometry, `init_wells()`) | before `init()` |
-| WENO2 `epsilon`, `power`, `bound_fallback`, `face_bound`; `terms.permporo`, `phase_existence_tolerance`, `fickian_energy_transport` | at every assembly | any time; an edit applies from the next `run()` or `update_discretization()` |
+| `terms.absent_phase_density` | by `physics.set_operators()`, in `init()` and in every parallel-evaluation worker, which rebuilds the model from its constructor arguments | in the constructor; before `init()` without `parallel_evaluation` |
+| WENO2 `epsilon`, `power`, `bound_fallback`, `face_bound`; `upwinding` and its parameters; `terms.permporo`, `phase_existence_tolerance`, `phase_existence_ramp`, `fickian_energy_transport`, `gravity_face_density` | at every assembly | any time; an edit applies from the next `run()` or `update_discretization()` |
 | `mechanics` and its options | when the reservoir computes its stencils, in the constructor | in a `THMCModel` subclass before `super().__init__()`; `self.discretizer_name = 'pm_discretizer'` is the short form |
 | `contact.solver` | `THMCModel.reinit()`, after the equilibrium stage | before `reinit()` |
 
@@ -78,11 +94,15 @@ expensive setup, listing every problem at once; defaults pass on every engine.
 | --- | --- | --- | --- | --- | --- | --- |
 | `flux` | yes | yes | yes | yes |  |  |
 | `transport=weno2` | yes | yes | yes | yes |  |  |
+| `upwinding=ihu` | yes | yes |  |  |  |  |
 | `terms.permporo` | yes | yes |  |  |  |  |
 | `terms.phase_existence_tolerance` | yes | yes | yes | yes |  |  |
+| `terms.phase_existence_ramp` | yes | yes |  |  |  |  |
 | `terms.fickian_energy_transport=True` | yes | yes |  |  |  |  |
 | `terms.fickian_energy_transport=False` | yes |  | yes | yes | yes |  |
 | `terms.potential_energy_gravity` | yes | yes |  |  |  |  |
+| `terms.gravity_face_density=saturation` | yes | yes |  |  |  |  |
+| `terms.absent_phase_density` | yes | yes | yes | yes |  |  |
 | `kinetics and sources (KIN_OP)` | yes | yes |  |  |  |  |
 | `molecular diffusion` | yes | yes | yes | yes |  |  |
 | `velocity reconstruction and dispersion` | yes | yes |  |  |  |  |
@@ -95,7 +115,13 @@ family, `THMCModel` checks that the physics, the reservoir and the spec name the
 mechanics discretizer and that the options reached the discretizer before its stencils
 were computed, and `reinit()` checks the contact solver against what the contacts hold
 (`flux_from_previous_iteration` needs the `PENALIZED` normal condition, no rate-and-state
-friction and no radiation damping).
+friction and no radiation damping). Combinations are checked too. `IHU()` needs two phases
+and does not take DFM wells, adjoints, WENO2 transport, or velocity reconstruction on the
+GPU. `gravity_face_density = 'saturation'` and `phase_existence_ramp` do not take adjoints.
+An `AbsentPhaseDensity.face` needs `gravity_face_density = 'saturation'` and takes no DFM
+wells or potential energy of a thermal model, which read the saturations it replaces. A
+worker whose rebuilt model lacks the absent-phase density of the main process makes the
+parallel evaluation fall back to serial, with a warning.
 
 ## Legacy spellings
 
@@ -107,6 +133,9 @@ friction and no radiation damping).
 | `self.discretizer_name = ...` | `discretization.mechanics = PMDiscretizer(...)`; the name is an alias |
 | `set_scheme_pm_discretizer('stabilized')` | `PMDiscretizer(scheme='apply_eigen_splitting_new', min_alpha_stabilization=0.5)` |
 | `reservoir.grav_acceleration_for_spe = g` | `discretization.terms.potential_energy_gravity = g` |
+| `params.gravity_face_density = sim_params.grav_density_saturation`, `params.phase_existence_ramp` | `discretization.terms.gravity_face_density = 'saturation'`, `.phase_existence_ramp` |
+| `engine.flux_scheme = 'ihu'`, `engine.ihu_smoothing`, `engine.ihu_reference_density` | `discretization.upwinding = IHU(smoothing=..., reference_density=...)` |
+| `AbsentPhaseDensity(...).install(physics)` in a `set_operators()` override | `discretization.terms.absent_phase_density = AbsentPhaseDensity(...)` in the constructor, no override |
 
 Direct writes to `sim_params` still work and emit a `DeprecationWarning` at the user's
 line; `sim_params` is being phased out. A direct write that disagrees with an explicit spec

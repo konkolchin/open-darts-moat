@@ -9,7 +9,7 @@ residual left after the update the switches cause:
   phase flux, activations and deactivations of the upstream mobility,
   appearance and disappearance of the phase in reservoir cells, and faces whose
   phase flux reversed at least twice within the timestep attempt (flip-flops);
-  with hybrid upwinding (``engine.flux_scheme == 'ihu'``) a reversal on an IHU
+  with hybrid upwinding (``model.discretization.upwinding = IHU()``) a reversal on an IHU
   face is a change of side of the donor of its viscous, gravity or capillary
   part, or a sign change of the phase flux;
 - the Taylor remainder of the face fluxes and of the accumulation along the
@@ -90,9 +90,9 @@ class DarcyFluxMonitor:
     Faces are the connections of the mesh, each taken once (``block_m <
     block_p``), reservoir faces and well connections alike; the flux of a face
     is the Darcy flux of the engine out of ``block_m``: PPU, or with
-    ``engine.flux_scheme == 'ihu'`` the WA-HU flux of engines/src/ihu_flux.hpp on
+    ``upwinding = IHU()`` the WA-HU flux of engines/src/ihu_flux.hpp on
     reservoir faces inside one property region (``fi``), with the face density
-    of ``sim_params.gravity_face_density``. Operator values come from the engine
+    of ``terms.gravity_face_density``. Operator values come from the engine
     on CPU and from the model's interpolators on GPU (the same device kernel as
     the engine's assembly).
 
@@ -135,6 +135,10 @@ class DarcyFluxMonitor:
             raise NotImplementedError(f"unknown engine.flux_scheme {self.scheme!r}")
         from darts.engines import sim_params
 
+        if engine.params.transport_scheme != sim_params.spu:
+            raise NotImplementedError(
+                "DarcyFluxMonitor rebuilds single-point upstream fluxes, not WENO2"
+            )
         self.saturation_weights = (
             engine.params.gravity_face_density == sim_params.grav_density_saturation
         )

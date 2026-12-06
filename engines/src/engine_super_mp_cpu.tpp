@@ -668,6 +668,8 @@ int engine_super_mp_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, st
 {
 	if (params->phase_existence_ramp > 0)
 		throw std::invalid_argument("sim_params.phase_existence_ramp is implemented for the TPFA super engines only");
+	if (params->gravity_face_density != sim_params::GRAV_DENSITY_MEAN)
+		throw std::invalid_argument("sim_params.gravity_face_density is implemented for the TPFA super engines only");
 	index_t n_blocks = mesh->n_blocks;
 	index_t n_matrix = mesh->n_matrix;
 	index_t n_res_blocks = mesh->n_res_blocks;

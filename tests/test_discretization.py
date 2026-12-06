@@ -13,12 +13,15 @@ import pytest
 E = pytest.importorskip("darts.engines")
 
 from darts.discretization import (  # noqa: E402
+    IHU,
     MPFA,
     NATIVE,
+    PPU,
     SPU,
     SUPPORT,
     TPFA,
     WENO2,
+    AbsentPhaseDensity,
     BackwardEuler,
     ContactSpec,
     DiscretizationSpec,
@@ -89,6 +92,15 @@ def test_native_values_match_fresh_objects():
         E.engine_super_cpu2_2().is_fickian_energy_transport_on
         is NATIVE['terms.fickian_energy_transport']
     )
+    for engine_class in (
+        E.engine_super_cpu2_2,
+        getattr(E, 'engine_super_gpu2_2', None),
+    ):
+        if engine_class is not None:  # GPU builds only
+            fresh = engine_class()
+            for attr, path, _, from_cpp in B.UPWIND:
+                assert from_cpp(getattr(fresh, attr)) == NATIVE[path], attr
+    assert PhysicsBase.absent_phase_density is NATIVE['terms.absent_phase_density']
     assert (
         inspect.signature(PhysicsBase.init_physics).parameters['discr_type'].default
         == NATIVE['flux']
@@ -124,6 +136,14 @@ def test_native_values_match_fresh_objects():
         lambda: TermsSpec(potential_energy_gravity=math.inf),
         lambda: TermsSpec(fickian_energy_transport=0),
         lambda: TermsSpec(permporo='yes'),
+        lambda: TermsSpec(phase_existence_ramp=-1.0),
+        lambda: TermsSpec(gravity_face_density='harmonic'),
+        lambda: IHU(smoothing=-1.0),
+        lambda: IHU(reference_density=0.0),
+        lambda: AbsentPhaseDensity((0.5,), rule='co2'),
+        lambda: AbsentPhaseDensity((0.5,), face='mean'),
+        lambda: AbsentPhaseDensity((0.5,), rule='nfp'),  # needs a tie_line_flash
+        lambda: AbsentPhaseDensity((0.5,), face='signed', tie_line_flash=object()),
         lambda: PMDiscretizer(scheme='stabilized'),
         lambda: PMDiscretizer(min_alpha_stabilization=-1.0),
         lambda: MechDiscretizer(gradients_extended_stencil=1),
@@ -264,9 +284,13 @@ FAMILY_ENGINE = {
 REQUEST = {
     'flux': lambda m: setattr(m.discretization, 'flux', TPFA()),
     'transport=weno2': lambda m: setattr(m.discretization, 'transport', WENO2()),
+    'upwinding=ihu': lambda m: setattr(m.discretization, 'upwinding', IHU()),
     'terms.permporo': lambda m: setattr(m.discretization.terms, 'permporo', True),
     'terms.phase_existence_tolerance': lambda m: setattr(
         m.discretization.terms, 'phase_existence_tolerance', 1e-6
+    ),
+    'terms.phase_existence_ramp': lambda m: setattr(
+        m.discretization.terms, 'phase_existence_ramp', 2.0
     ),
     'terms.fickian_energy_transport=True': lambda m: setattr(
         m.discretization.terms, 'fickian_energy_transport', True
@@ -276,6 +300,12 @@ REQUEST = {
     ),
     'terms.potential_energy_gravity': lambda m: setattr(
         m.discretization.terms, 'potential_energy_gravity', 9.8
+    ),
+    'terms.gravity_face_density=saturation': lambda m: setattr(
+        m.discretization.terms, 'gravity_face_density', 'saturation'
+    ),
+    'terms.absent_phase_density': lambda m: setattr(
+        m.discretization.terms, 'absent_phase_density', AbsentPhaseDensity((0.5,))
     ),
     'kinetics and sources (KIN_OP)': lambda m: setattr(
         m.physics, 'property_containers', {0: NS(energy_source_ev={'q': 1})}
@@ -297,11 +327,15 @@ REQUEST = {
 GOLDEN = {
     'flux': 'YYYYNNN',
     'transport=weno2': 'YYYYNNN',
+    'upwinding=ihu': 'YYNNNNN',
     'terms.permporo': 'YYNNNNN',
     'terms.phase_existence_tolerance': 'YYYYNNN',
+    'terms.phase_existence_ramp': 'YYNNNNN',
     'terms.fickian_energy_transport=True': 'YYNNNNN',
     'terms.fickian_energy_transport=False': 'YNYYYNN',
     'terms.potential_energy_gravity': 'YYNNNNN',
+    'terms.gravity_face_density=saturation': 'YYNNNNN',
+    'terms.absent_phase_density': 'YYYYNNN',
     'kinetics and sources (KIN_OP)': 'YYNNNNN',
     'molecular diffusion': 'YYYYNNN',
     'velocity reconstruction and dispersion': 'YYNNNNN',
@@ -704,3 +738,187 @@ def test_effective_is_the_cache_key_of_what_runs():
     from darts.discretization import effective
 
     assert effective(m).to_dict()['transport']['name'] == 'weno2'
+
+
+# ------------------------------------------------ upwinding, face rules, absent-phase density
+def tpfa_engine():
+    return engine(
+        'engine_super_cpu2_2',
+        flux_scheme='ppu',
+        ihu_smoothing=2.0,
+        ihu_reference_density=1000.0,
+        opt_history_matching=False,
+    )
+
+
+def test_upwinding_face_density_and_ramp_bind():
+    m = model()
+    m.physics.engine = tpfa_engine()
+    d = m.discretization
+    d.upwinding, d.terms.gravity_face_density = IHU(smoothing=1.0), 'saturation'
+    d.terms.phase_existence_ramp = 2.0
+    init(m)
+    e = m.physics.engine
+    assert (e.flux_scheme, e.ihu_smoothing, e.ihu_reference_density) == (
+        'ihu',
+        1.0,
+        1000.0,
+    )
+    assert m.params.gravity_face_density == E.sim_params.grav_density_saturation
+    assert m.params.phase_existence_ramp == 2.0
+    assert dict(B.describe(m))['upwinding.reference_density'] == '1000.0 (default)'
+    d.upwinding, d.terms.gravity_face_density = (
+        PPU(),
+        'mean',
+    )  # live: from the next run()
+    B.sync(m)
+    assert (
+        e.flux_scheme == 'ppu'
+        and m.params.gravity_face_density == E.sim_params.grav_density_mean
+    )
+    e.flux_scheme = 'ihu'  # a direct write meets the explicit spec
+    with pytest.raises(ValueError, match='set it in one place'):
+        B.sync(m)
+    m = model()
+    m.physics.engine = tpfa_engine()
+    m.physics.engine.flux_scheme = 'ihu'  # kept, and its parameters bound
+    m.params.gravity_face_density = E.sim_params.grav_density_saturation
+    with pytest.warns(DeprecationWarning, match='sim_params.gravity_face_density'):
+        init(m)
+    assert B.effective(m).upwinding == IHU(smoothing=2.0, reference_density=1000.0)
+    assert B.effective(m).terms.gravity_face_density == 'saturation'
+
+
+@pytest.mark.parametrize(
+    'setup, message',
+    [
+        (lambda m: setattr(m.discretization, 'transport', WENO2()), 'IHU replaces'),
+        (lambda m: setattr(m.physics, 'nph', 3), 'two phases only'),
+        (lambda m: setattr(m, 'has_dfm_well', True), 'no DFM wells'),
+        (
+            lambda m: setattr(m.physics.engine, 'opt_history_matching', True),
+            'no adjoints',
+        ),
+        (
+            lambda m: m.reservoir.mesh.velocity_appr.append(0),
+            'no velocity reconstruction',
+        ),
+    ],
+)
+def test_ihu_cross_rules(setup, message):
+    m = model('engine_super_gpu2_2')
+    m.discretization.upwinding = IHU()
+    assert B.check(m, B.effective(m)) == []
+    setup(m)
+    err = B.check(m, B.effective(m))
+    assert any(message in e for e in err), err
+
+
+def test_face_rules_cross_rules():
+    m = model()
+    t = m.discretization.terms
+    t.absent_phase_density = AbsentPhaseDensity((0.5,), face='present')
+    err = B.check(m, B.effective(m))
+    assert len(err) == 1 and "writes the weights" in err[0]
+    t.gravity_face_density = 'saturation'
+    assert B.check(m, B.effective(m)) == []
+    m.has_dfm_well = True  # DFM wells and the potential energy read SAT_OP
+    assert any('replaces the saturations' in e for e in B.check(m, B.effective(m)))
+    m.has_dfm_well, m.physics.thermal, t.potential_energy_gravity = False, True, 9.81
+    assert any('replaces the saturations' in e for e in B.check(m, B.effective(m)))
+    m.physics.thermal, t.potential_energy_gravity = False, None
+    m.physics.engine.opt_history_matching = True
+    t.phase_existence_ramp = 2.0
+    err = B.check(m, B.effective(m))
+    assert len(err) == 2 and all('no adjoints' in e for e in err)
+
+
+def physics_model(density=None):
+    """A model whose fake physics holds the absent-phase density and the operators
+    PhysicsBase.set_operators() leaves."""
+    m = model()
+    m.physics.absent_phase_density = None
+    ops = NS(absent_phase_density=None)
+    m.physics.reservoir_operators, m.physics.well_operators = {0: ops}, ops
+    m.discretization.terms.absent_phase_density = density
+    return m
+
+
+def test_absent_phase_density_reaches_the_physics_before_set_operators():
+    density = AbsentPhaseDensity((0.5,), face='present')
+    m = physics_model(density)
+    m.discretization.terms.gravity_face_density = 'saturation'
+    B.resolve(m, None, 'cpu')  # S1: before init_physics() calls set_operators()
+    # a copy: the physics does not follow edits of the spec
+    assert m.physics.absent_phase_density == density
+    assert m.physics.absent_phase_density is not density
+    with pytest.raises(UnsupportedApproximationError, match='does not end with'):
+        B.setup(m)  # set_operators() did not install it
+    m.physics.well_operators = m.physics.reservoir_operators[0] = NS(
+        absent_phase_density=density
+    )
+    B.setup(m)
+    B.sync(m, at_init=True)
+    for change in (
+        lambda: setattr(density, 'incipient_z', (0.4,)),  # in place
+        lambda: setattr(
+            m.discretization.terms, 'absent_phase_density', AbsentPhaseDensity((0.3,))
+        ),
+    ):
+        change()
+        with pytest.raises(ValueError, match=r'which physics.set_operators\(\) used'):
+            B.sync(m)
+    density = AbsentPhaseDensity((0.5,), face='present')
+    # a model that skips DartsModel.init(): set_operators() ran without the density
+    m = physics_model(density)
+    m.discretization.terms.gravity_face_density = 'saturation'
+    with pytest.raises(ValueError, match='ran without it'):
+        B.sync(m, at_init=True)
+    m = physics_model(density)
+    m.physics.absent_phase_density = AbsentPhaseDensity((0.4,))  # set directly
+    with pytest.raises(ValueError, match='set it in one place'):
+        B.resolve(m, None, 'cpu')
+    assert B.physics_key(physics_model()) is None
+    m = physics_model(density)
+    B.bind_physics(m)
+    assert B.physics_key(m) == repr(density.to_dict())
+
+
+class _Physics:
+    absent_phase_density = None
+
+    def set_operators(self):
+        self.reservoir_operators = {0: 'operators'}
+
+
+class _Rebuilt:
+    """A model that ModelEvaluatorFactory rebuilds, with the spec set in its constructor or not."""
+
+    def __init__(self, in_constructor):
+        self.discretization, self._discretization_bound = DiscretizationSpec(), {}
+        self.physics = _Physics()
+        if in_constructor:
+            self.discretization.terms.absent_phase_density = AbsentPhaseDensity((0.5,))
+
+
+def test_worker_rebuilds_the_spec_or_raises():
+    from darts.physics.base import parallel_evaluator as P
+
+    main = _Rebuilt(True)
+    B.bind_physics(main)
+    key = B.physics_key(main)
+    built = P.ModelEvaluatorFactory(_Rebuilt, (True,), {}, region=0, physics_key=key)
+    assert built() == 'operators' and P.ModelEvaluatorFactory._model_cache
+    # the cached model of the same constructor arguments, for a main process of other physics
+    other = repr(AbsentPhaseDensity((0.4,)).to_dict())
+    with pytest.raises(ValueError, match='in the constructor'):
+        P.ModelEvaluatorFactory(_Rebuilt, (True,), {}, region=0, physics_key=other)()
+    P.ModelEvaluatorFactory.clear_model_cache()
+    late = P.ModelEvaluatorFactory(_Rebuilt, (False,), {}, region=0, physics_key=key)
+    with pytest.raises(ValueError, match='in the constructor'):
+        late()
+    assert isinstance(P._build(late), ValueError)  # a worker raises at its first batch
+    P._worker_evaluators = {'k': P._build(late)}
+    with pytest.raises(RuntimeError, match='could not build its evaluator'):
+        P._worker_evaluate_chunk_multi('k', None, 1, 1)
+    P.ModelEvaluatorFactory.clear_model_cache()

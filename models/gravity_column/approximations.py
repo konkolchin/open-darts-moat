@@ -15,7 +15,8 @@ import time
 from pathlib import Path
 
 import numpy as np
-from darts.engines import redirect_darts_output, sim_params
+from darts.discretization import UPWINDING
+from darts.engines import redirect_darts_output
 from main import ENTRY_KG, H_STAR, SG_TOL, thresholds
 from model import Model
 
@@ -28,10 +29,9 @@ def build(scheme, density, out, *args, **kwargs):
     """A fresh, initialised Model(*args, **kwargs) with the given approximation; the operators hold the incipient
     density of an absent phase for all three densities."""
     m = Model(*args, absent_density='incipient', face='present' if density == 'present' else None, **kwargs)
-    m.params.gravity_face_density = (sim_params.grav_density_saturation if density in ('present', 'saturation')
-                                     else sim_params.grav_density_mean)
+    m.discretization.upwinding = UPWINDING[scheme]()
+    m.discretization.terms.gravity_face_density = 'saturation' if density in ('present', 'saturation') else 'mean'
     m.init(discr_type='tpfa', platform='cpu', verbose=False)
-    m.physics.engine.flux_scheme = scheme
     m.set_output(output_folder=str(out / 'tmp'), save_initial=False, verbose=False)
     m.output.verbose = False
     return m

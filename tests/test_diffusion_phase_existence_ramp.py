@@ -1,4 +1,4 @@
-"""sim_params.phase_existence_ramp: the diffusion of a phase fades out continuously below
+"""discretization.terms.phase_existence_ramp: the diffusion of a phase fades out continuously below
 ramp * phase_existence_tolerance instead of stopping at the tolerance, and the super CPU engine's Jacobian of the
 weighted term matches central finite differences of its residual.
 
@@ -57,7 +57,9 @@ def test_ramped_diffusion_jacobian_matches_finite_differences(tmp_path):
         assert m.params.phase_existence_ramp == 0  # off by default
 
         def assemble(ramp):
-            m.params.phase_existence_ramp = ramp
+            m.discretization.terms.phase_existence_ramp = ramp
+            m.update_discretization()  # a live field, as at the start of run()
+            assert m.params.phase_existence_ramp == ramp
             e.assemble_linear_system(dt)
             return np.array(e.RHS, copy=True)[: nb * nv], np.array(
                 e.jac_vals, copy=True

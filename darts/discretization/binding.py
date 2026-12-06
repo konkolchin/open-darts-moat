@@ -19,7 +19,7 @@ import warnings
 
 import numpy as np
 
-from darts.discretization.specs import FLUX, NATIVE, TRANSPORT
+from darts.discretization.specs import FLUX, NATIVE, TRANSPORT, UPWINDING
 from darts.discretization.specs import UnsupportedApproximationError as Unsupported
 
 #: engine class-name prefix -> family; an engine matching none is 'other', which
@@ -33,11 +33,24 @@ FAMILIES = (
     ('engine_pm', 'pm'),
 )
 FLOW = ('tpfa_cpu', 'tpfa_gpu', 'mpfa_cpu', 'mpfa_gpu')
-CHOICES = {'flux': FLUX, 'transport': TRANSPORT}
+CHOICES = {'flux': FLUX, 'transport': TRANSPORT, 'upwinding': UPWINDING}
 G_PAIR = ('grav_acceleration_for_spe', 'terms.potential_energy_gravity', float, float)
 FICK = ('is_fickian_energy_transport_on', 'terms.fickian_energy_transport', bool, bool)
+#: engine_super_cpu and _gpu; the IHU parameters only under IHU
+UPWIND = [
+    ('flux_scheme', 'upwinding', str, str),
+    ('ihu_smoothing', 'upwinding.smoothing', float, float),
+    ('ihu_reference_density', 'upwinding.reference_density', float, float),
+]
+ABSENT = (
+    'absent_phase_density',
+    'terms.absent_phase_density',
+    copy.deepcopy,  # the physics holds a copy: an in-place edit of the spec is a change
+    lambda v: v,
+)
 FLOW_SITE = 'init() (prepare_weno, init_wells)'
 FLOW_HINT = '; init_wells() used the stored value (the model skips DartsModel.init())'
+ABSENT_HINT = '; set_operators() ran without it (the model skips DartsModel.init())'
 MECH_HINT = (
     "; the reservoir computed its stencils without it. A reservoir that builds its "
     "own discretizer receives model.discretization, calls binding.apply_mechanics("
@@ -123,10 +136,12 @@ def _bind(bound, spec, target, pairs, write=True, hint=''):
 
 
 def _freeze(bound, paths, site):
-    """The consumer at ``site`` used these fields: from now on a change raises."""
+    """The consumer at ``site`` used these fields: from now on a change raises. The value is
+    copied, so an in-place edit of a mutable one (AbsentPhaseDensity) is a change too."""
+    frozen = bound.setdefault('frozen', {})
     for p in paths:
-        if p in bound.get('eff', {}):
-            bound.setdefault('frozen', {}).setdefault(p, (bound['eff'][p][0], site))
+        if p in bound.get('eff', {}) and p not in frozen:
+            frozen[p] = (copy.deepcopy(bound['eff'][p][0]), site)
 
 
 def _params_pairs(weno: bool):
@@ -136,10 +151,20 @@ def _params_pairs(weno: bool):
     def scheme(v):
         return getattr(sim_params, v)
 
+    def density(v):
+        return getattr(sim_params, 'grav_density_' + v)
+
     setup = [('transport_scheme', 'transport', scheme, lambda c: c.name)]
     live = [
         ('enable_permporo', 'terms.permporo', bool, bool),
         ('phase_existence_tolerance', 'terms.phase_existence_tolerance', float, float),
+        ('phase_existence_ramp', 'terms.phase_existence_ramp', float, float),
+        (
+            'gravity_face_density',
+            'terms.gravity_face_density',
+            density,
+            lambda c: c.name.removeprefix('grav_density_'),
+        ),
     ]
     if weno:
         setup += [
@@ -156,8 +181,9 @@ def _params_pairs(weno: bool):
 
 
 def _bind_flow(model, write_setup):
-    """sim_params, the potential-energy g of the reservoir and the engine's Fickian
-    flag. A setup field is bound once: at S2, or at the first S3 on other paths."""
+    """sim_params, the potential-energy g of the reservoir, the engine's Fickian flag
+    and upwinding, and the physics' absent-phase density (written at S1, checked here). A
+    setup field is bound once: at S2, or at the first S3 on other paths."""
     bound, spec = model._discretization_bound, model.discretization
     weno = (_get(spec, 'transport') or model.params.transport_scheme.name) == 'weno2'
     setup, live = _params_pairs(weno)
@@ -168,6 +194,12 @@ def _bind_flow(model, write_setup):
     engine = getattr(model.physics, 'engine', None)
     if engine is not None:
         err += _bind(bound, spec, engine, [FICK])
+        if hasattr(engine, UPWIND[0][0]):
+            ihu = (_get(spec, 'upwinding') or engine.flux_scheme) == 'ihu'
+            err += _bind(bound, spec, engine, UPWIND if ihu else UPWIND[:1])
+    if hasattr(model.physics, ABSENT[0]):  # set_operators() has run
+        err += _bind(bound, spec, model.physics, [ABSENT], False, ABSENT_HINT)
+        _freeze(bound, [ABSENT[1]], 'physics.set_operators()')
     paths = [p for _, p, _, _ in setup] + ['terms.potential_energy_gravity']
     _freeze(bound, paths, FLOW_SITE)
     return err
@@ -236,7 +268,26 @@ def resolve(model, discr_type, platform) -> str:
     src = 'spec' if spec.flux else 'init(discr_type=)' if discr_type else 'default'
     bound['eff'] = {'flux': (name, src)}
     _freeze(bound, ['flux'], 'physics.init_physics()')
+    bind_physics(model)
     return name
+
+
+def bind_physics(model):
+    """S1, and ModelEvaluatorFactory before physics.set_operators() in a worker: the
+    absent-phase density of the spec on the physics, whose set_operators() installs it."""
+    if not hasattr(model.physics, ABSENT[0]):  # check() reports a request
+        return
+    bound = model._discretization_bound
+    err = _bind(bound, model.discretization, model.physics, [ABSENT])
+    _freeze(bound, [ABSENT[1]], 'physics.set_operators()')
+    _raise(model, type(model.physics).__name__, err)
+
+
+def physics_key(model):
+    """Plain data of the absent-phase density on the physics: ModelEvaluatorFactory checks
+    that a worker rebuilds the model of the main process."""
+    value = getattr(model.physics, ABSENT[0], None)
+    return None if value is None else repr(value.to_dict())
 
 
 def setup(model):
@@ -247,7 +298,16 @@ def setup(model):
     err = _bind_flow(model, write_setup=True)
     eff = _validated(model, err)
     _warn_legacy(model)
-    _raise(model, type(model.physics.engine).__name__, err, check(model, eff))
+    unsup, density = check(model, eff), eff.terms.absent_phase_density
+    physics = model.physics
+    ops = [*getattr(physics, 'reservoir_operators', {}).values()]
+    ops.append(getattr(physics, 'well_operators', None))
+    if density is not None and any(getattr(o, ABSENT[0], None) != density for o in ops):
+        unsup.append(
+            f"terms.absent_phase_density: {type(physics).__name__}.set_operators() "
+            "does not end with the operators PhysicsBase.set_operators() installs"
+        )
+    _raise(model, type(model.physics.engine).__name__, err, unsup)
     if eff.terms.potential_energy_gravity and not model.physics.thermal:
         warnings.warn(
             "discretization.terms.potential_energy_gravity has no effect "
@@ -416,8 +476,10 @@ def bind_contacts(model):
 SUPPORT = {
     'flux': FLOW,
     'transport=weno2': FLOW,
+    'upwinding=ihu': ('tpfa_cpu', 'tpfa_gpu'),
     'terms.permporo': ('tpfa_cpu', 'tpfa_gpu'),
     'terms.phase_existence_tolerance': FLOW,
+    'terms.phase_existence_ramp': ('tpfa_cpu', 'tpfa_gpu'),
     'terms.fickian_energy_transport=True': ('tpfa_cpu', 'tpfa_gpu'),  # thermal only
     'terms.fickian_energy_transport=False': (
         'tpfa_cpu',
@@ -426,6 +488,8 @@ SUPPORT = {
         'elastic',
     ),
     'terms.potential_energy_gravity': ('tpfa_cpu', 'tpfa_gpu'),  # thermal only
+    'terms.gravity_face_density=saturation': ('tpfa_cpu', 'tpfa_gpu'),
+    'terms.absent_phase_density': FLOW,
     'kinetics and sources (KIN_OP)': ('tpfa_cpu', 'tpfa_gpu'),
     'molecular diffusion': FLOW,
     'velocity reconstruction and dispersion': ('tpfa_cpu', 'tpfa_gpu'),
@@ -456,10 +520,14 @@ def _requested(model, eff):
     return {
         'flux': given('flux'),
         'transport=weno2': getattr(eff.transport, 'NAME', None) == 'weno2',
+        'upwinding=ihu': getattr(eff.upwinding, 'NAME', None) == 'ihu',
         'terms.permporo': bool(t.permporo),
         'terms.phase_existence_tolerance': given('terms.phase_existence_tolerance'),
+        'terms.phase_existence_ramp': bool(t.phase_existence_ramp),
         fickian: thermal and given('terms.fickian_energy_transport'),
         'terms.potential_energy_gravity': thermal and bool(t.potential_energy_gravity),
+        'terms.gravity_face_density=saturation': t.gravity_face_density == 'saturation',
+        'terms.absent_phase_density': t.absent_phase_density is not None,
         'kinetics and sources (KIN_OP)': any(
             getattr(pc, 'kinetic_rate_ev', None)
             or getattr(pc, 'energy_source_ev', None)
@@ -496,7 +564,54 @@ def check(model, eff):
         )
     if spec.contact.solver is not None and not getattr(res, 'contacts', None):
         err.append("discretization.contact.solver: the reservoir has no fault contacts")
-    return err
+    return err + _cross_rules(model, eff, fam)
+
+
+def _cross_rules(model, eff, fam):
+    """Combinations that the engines refuse at the first assembly, or that do nothing."""
+    t, physics, engine = eff.terms, model.physics, model.physics.engine
+    ihu = getattr(eff.upwinding, 'NAME', None) == 'ihu'
+    adjoint = bool(getattr(engine, 'opt_history_matching', False))
+    mesh = getattr(model.reservoir, 'mesh', None)
+    velocities = mesh is not None and len(mesh.velocity_appr) > 0
+    face = getattr(t.absent_phase_density, 'face', None)
+    pe = getattr(physics, 'thermal', False) and bool(t.potential_energy_gravity)
+    rules = (
+        (ihu and getattr(physics, 'nph', 2) != 2, 'upwinding = IHU(): two phases only'),
+        (
+            ihu and getattr(model, 'has_dfm_well', False),
+            'upwinding = IHU(): no DFM wells',
+        ),
+        (ihu and adjoint, 'upwinding = IHU(): no adjoints'),
+        (
+            ihu and getattr(eff.transport, 'NAME', None) == 'weno2',
+            'upwinding = IHU() with transport = WENO2(): IHU replaces the flux of the '
+            'faces inside a property region, so WENO2 would act on the others only',
+        ),
+        (
+            ihu and fam == 'tpfa_gpu' and velocities,
+            'upwinding = IHU(): no velocity reconstruction on the GPU',
+        ),
+        (
+            adjoint and t.gravity_face_density == 'saturation',
+            "terms.gravity_face_density = 'saturation': no adjoints",
+        ),
+        (
+            adjoint and bool(t.phase_existence_ramp),
+            'terms.phase_existence_ramp: no adjoints',
+        ),
+        (
+            face is not None and t.gravity_face_density != 'saturation',
+            f"terms.absent_phase_density.face = {face!r} writes the weights of "
+            "terms.gravity_face_density = 'saturation'",
+        ),
+        (
+            face is not None and (getattr(model, 'has_dfm_well', False) or pe),
+            f"terms.absent_phase_density.face = {face!r} replaces the saturations in "
+            "SAT_OP, which DFM wells and terms.potential_energy_gravity read",
+        ),
+    )
+    return [msg for bad, msg in rules if bad]
 
 
 def _flat(d, path=''):

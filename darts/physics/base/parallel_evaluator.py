@@ -218,7 +218,17 @@ def _worker_init_multi(factories: dict, silence_workers: bool = True):
         _silence_worker_process()
     else:
         _route_worker_to_log()
-    _worker_evaluators = {key: factory() for key, factory in factories.items()}
+    _worker_evaluators = {key: _build(factory) for key, factory in factories.items()}
+
+
+def _build(factory):
+    """The evaluator of ``factory``, or the exception it raised: an initializer that raises
+    makes the pool start new workers without end, while an exception at a batch reaches the
+    parent, which then evaluates serially."""
+    try:
+        return factory()
+    except Exception as e:
+        return e
 
 
 def _worker_evaluate_chunk_multi(key, coords_flat, n_dims, n_ops):
@@ -245,6 +255,8 @@ def _worker_evaluate_chunk_multi(key, coords_flat, n_dims, n_ops):
     """
     global _worker_evaluators
     evaluator = _worker_evaluators[key]
+    if isinstance(evaluator, Exception):
+        raise RuntimeError(f"the worker could not build its evaluator: {evaluator}")
     n_pts = len(coords_flat) // n_dims
     results = np.empty(n_pts * n_ops, dtype=np.float64)
 
@@ -293,6 +305,8 @@ class ModelEvaluatorFactory:
     :param region: Optional per-region key. ``None`` for singular attributes
         (e.g. ``well_ctrl_operators``); an integer region index for per-region
         dicts (e.g. ``reservoir_operators[0]``).
+    :param physics_key: ``binding.physics_key()`` of the model in the main process;
+        a rebuilt model must give the same, or the factory raises (``...``: no check).
     """
 
     def __init__(
@@ -302,12 +316,14 @@ class ModelEvaluatorFactory:
         init_kwargs,
         attribute: str = 'reservoir_operators',
         region=None,
+        physics_key=...,
     ):
         self.model_cls = model_cls
         self.init_args = tuple(init_args)
         self.init_kwargs = dict(init_kwargs)
         self.attribute = attribute
         self.region = region
+        self.physics_key = physics_key
 
     # Per-process cache of reconstructed models: a worker (or the main process)
     # asking for several wrap targets of the SAME model must not pay the full
@@ -363,14 +379,29 @@ class ModelEvaluatorFactory:
 
         :return: ``model.physics.<attribute>`` (indexed by ``region`` when set).
         """
+        from darts.discretization import binding
+
         key = self._model_key()
         model = None if key is None else ModelEvaluatorFactory._model_cache.get(key)
-        if model is None:
+        fresh = model is None
+        if fresh:
             # Reconstruct the model: runs the model's own set_reservoir/set_physics.
             # init() is intentionally NOT called -- no engine, no nested worker pool.
             model = self.model_cls(*self.init_args, **self.init_kwargs)
             # reservoir_operators are normally populated by init_physics(); build just
-            # the operator objects here from the property containers set in set_physics.
+            # the operator objects here from the property containers set in set_physics,
+            # with the model.discretization choices that set_operators() reads.
+            if hasattr(model, 'discretization'):
+                binding.bind_physics(model)
+        # a cached model too: a factory of other main-process physics may share its key
+        rebuilt = binding.physics_key(model)
+        if self.physics_key is not ... and rebuilt != self.physics_key:
+            raise ValueError(
+                f"{self.model_cls.__name__} rebuilt from its constructor arguments has the "
+                f"absent-phase density {rebuilt}, the model {self.physics_key}: set "
+                "discretization.terms.absent_phase_density in the constructor"
+            )
+        if fresh:
             model.physics.set_operators()
             if key is not None:
                 ModelEvaluatorFactory._model_cache[key] = model

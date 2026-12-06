@@ -94,8 +94,11 @@ model class and the constructor arguments the model was created with (captured i
 `DartsModel.__new__`). When a worker process calls it, it:
 
 1. reconstructs the model — running the model's own `set_reservoir`/`set_physics`;
-2. calls `physics.set_operators()` to build the operator objects;
-3. returns `physics.reservoir_operators[region]`.
+2. writes the `model.discretization` fields that `set_operators()` reads into the physics
+   (`binding.bind_physics`) and checks that the absent-phase density there is the one of
+   the main process, so `terms.absent_phase_density` is set in the constructor;
+3. calls `physics.set_operators()` to build the operator objects;
+4. returns `physics.reservoir_operators[region]`.
 
 This **reuses the model's own `set_physics`/`PropertyContainer` construction**, so
 there is no duplication of the property/flash/kinetics stack and the mechanism works

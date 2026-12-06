@@ -414,6 +414,10 @@ template <uint8_t NC, uint8_t NP, bool THERMAL>
 int engine_super_mp_gpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::vector<value_t> &X,
                                                                   csr_matrix_base *jacobian, std::vector<value_t> &RHS)
 {
+  if (params->phase_existence_ramp > 0)
+    throw std::invalid_argument("sim_params.phase_existence_ramp is implemented for the TPFA super engines only");
+  if (params->gravity_face_density != sim_params::GRAV_DENSITY_MEAN)
+    throw std::invalid_argument("sim_params.gravity_face_density is implemented for the TPFA super engines only");
   timer->node["jacobian assembly"].node["kernel"].start_gpu();
 
   // the boundary values and the sources can change between assemblies

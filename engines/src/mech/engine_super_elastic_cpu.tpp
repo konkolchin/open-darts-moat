@@ -530,6 +530,8 @@ int engine_super_elastic_cpu<NC, NP, THERMAL>::init_jacobian_structure_pme(csr_m
 template <uint8_t NC, uint8_t NP, bool THERMAL>
 int engine_super_elastic_cpu<NC, NP, THERMAL>::assemble_jacobian_array(value_t dt, std::vector<value_t> &X, csr_matrix_base *jacobian, std::vector<value_t> &RHS)
 {
+  if (params->phase_existence_ramp > 0 || params->gravity_face_density != sim_params::GRAV_DENSITY_MEAN)
+    throw std::invalid_argument("sim_params.phase_existence_ramp and gravity_face_density are implemented for the TPFA super engines only");
   // sizes
   index_t n_blocks = mesh->n_blocks;
   index_t n_matrix = mesh->n_matrix;

@@ -1,21 +1,22 @@
 """
-Density of an absent phase in the gravity term, and saturation weights of the gravity face density.
+Operators with the density of an absent phase in the gravity term, and the saturation weights of the gravity face
+density: the implementation of :class:`darts.discretization.AbsentPhaseDensity`.
 
 :class:`ReservoirOperators` hold 0 in ``GRAV_OP`` of a phase absent from a state, so the gravity term of a face
-between a cell with and a cell without the phase averages the density with 0. The operators of
-:class:`AbsentPhaseDensity` write into ``GRAV_OP`` of every absent phase the density of the phase that would form
-there, the incipient phase: that of the tie-line through a two-phase composition at the pressure and temperature of
-the state. The rules 'binary' and 'nfp' choose another tie-line for an absent gas, and the face options write the
-saturation operator ``SAT_OP`` of the reservoir operators: 'present' 1 or 0 for a present or absent fluid phase,
-'signed' the signed saturation of the negative flash for the absent phase of a single-phase state.
+between a cell with and a cell without the phase averages the density with 0. The operators here write into
+``GRAV_OP`` of every absent phase the density of the phase that would form there, the incipient phase: that of the
+tie-line through a two-phase composition at the pressure and temperature of the state. The rules 'binary' and 'nfp'
+choose another tie-line for an absent gas, and the face options write the saturation operator ``SAT_OP`` of the
+reservoir operators: 'present' 1 or 0 for a present or absent fluid phase, 'signed' the signed saturation of the
+negative flash for the absent phase of a single-phase state.
 
-``model.params.gravity_face_density`` chooses how the engine averages ``GRAV_OP`` over a face:
-``sim_params.grav_density_mean`` takes the mean of the two cells (the incipient density),
-``sim_params.grav_density_saturation`` weights them with max(``SAT_OP``, 0) + 1e-10 (the saturation-weighted
-density) and is required by the faces 'present' and 'signed'.
+A model chooses them with ``model.discretization.terms.absent_phase_density = AbsentPhaseDensity(...)`` in its
+constructor, and the face density with ``terms.gravity_face_density``: 'mean' of the two cells (the incipient
+density) or 'saturation', which weights them with max(``SAT_OP``, 0) + 1e-10 (the saturation-weighted density) and
+is required by the faces 'present' and 'signed'. :meth:`PhysicsBase.set_operators` calls :func:`install`.
 
-``SAT_OP`` also enters the potential energy of thermal models with ``reservoir.grav_acceleration_for_spe != 0``,
-DFM well connections, pipes and mechanics: use the faces only in models without them. The well operators keep their
+``SAT_OP`` also enters the potential energy of thermal models (``terms.potential_energy_gravity``) and DFM well
+connections, which refuse the faces, and mechanics, which takes no absent-phase density. The well operators keep their
 saturations, so a perforation face weights the face value of the reservoir cell against the saturation of the well
 cell. With more than two components the faces need ``extrapolation_flag=False``, since extrapolation would fit
 ``SAT_OP`` beyond the composition simplex.
@@ -29,106 +30,40 @@ from darts.physics.base.operator_evaluator import ReservoirOperators, WellOperat
 from darts.physics.base.physics import PhysicsBase
 
 
-class AbsentPhaseDensity:
+def install(physics, config, wells=True):
     """
-    Density of an absent phase and the face option of the reservoir operators; :meth:`install` puts them in place.
-
-    Rules for the density of an absent gas in a state with brine only (an absent brine, and every absent phase in
-    the well operators, always take the 'injected' tie-line):
-
-    - 'injected': the tie-line of the property-container flash of the composition ``incipient_z`` at the pressure
-      and temperature of the state; a phase that this flash does not give, or whose density is not finite, keeps 0.
-      For a binary every two-phase composition gives this one tie-line. With impurities, :meth:`injected_z` builds
-      half water and half the dry injected gas.
-    - 'binary': the gas of the tie-line of the carrier-water binary, the other components absent
-      (:meth:`TieLineFlash.carrier_line`); where it does not converge, that of 'injected'.
-    - 'nfp': the gas of the negative flash through the composition of the state, where it converges at nu < 0
-      (:meth:`TieLineFlash.split`); elsewhere that of 'injected'.
-
-    :param incipient_z: the nc - 1 state compositions (last component eliminated) of the 'injected' flash
-    :param rule: 'injected', 'binary' or 'nfp'
-    :param face: None, 'present' or 'signed' (rule 'nfp' only): see the module docstring
-    :param tie_line_flash: :class:`darts.physics.properties.tie_line_flash.TieLineFlash` of the property
-        containers' components, for the rules 'binary' and 'nfp'
-    :param gas: name of the gas phase, for the rules 'binary' and 'nfp'
-    :param brine: name of the brine phase, for the rules 'binary' and 'nfp'
+    Replace the :class:`ReservoirOperators` of every region of ``physics`` and, with ``wells``, its
+    :class:`WellOperators` by those with the density of an absent phase of ``config``
+    (:class:`darts.discretization.AbsentPhaseDensity`). :meth:`PhysicsBase.set_operators` calls it at its end.
     """
-
-    def __init__(
-        self,
-        incipient_z,
-        rule='injected',
-        face=None,
-        tie_line_flash=None,
-        gas='V',
-        brine='Aq',
-    ):
-        if rule not in ('injected', 'binary', 'nfp'):
-            raise ValueError(f"rule {rule!r}: 'injected', 'binary' or 'nfp'")
-        if face not in (None, 'present', 'signed'):
-            raise ValueError(f"face {face!r}: None, 'present' or 'signed'")
-        if face == 'signed' and rule != 'nfp':
-            raise ValueError("face 'signed' requires rule 'nfp'")
-        if rule != 'injected' and tie_line_flash is None:
-            raise ValueError(f'rule {rule!r} requires a tie_line_flash')
-        self.incipient_z = tuple(incipient_z)
-        self.rule, self.face, self.tie_line_flash = rule, face, tie_line_flash
-        self.gas, self.brine = gas, brine
-
-    @staticmethod
-    def injected_z(components, dry_gas, water='H2O'):
-        """
-        ``incipient_z`` of half water and half dry injected gas.
-
-        :param components: component names in the order of the physics
-        :param dry_gas: {component: mole fraction} of the dry injected gas
-        :returns: the first nc - 1 entries of z*, z*_water = 0.5 and z*_c = 0.5 dry_gas[c]
-        """
-        if water not in components or not set(dry_gas) <= set(components):
-            raise ValueError(
-                f'dry_gas {list(dry_gas)}, water {water!r}: not in {list(components)}'
-            )
-        return tuple(
-            0.5 if c == water else 0.5 * dry_gas.get(c, 0.0) for c in components[:-1]
+    if physics.cache:
+        raise ValueError(
+            'AbsentPhaseDensity needs PhysicsBase(cache=False): the OBL point cache does not key on the rule'
         )
 
-    def install(self, physics, wells=True):
-        """
-        Replace the :class:`ReservoirOperators` of every region of ``physics`` and, with ``wells``, its
-        :class:`WellOperators`.
+    def replace(ops, base, cls):
+        if type(ops) is not base:
+            raise TypeError(
+                f'AbsentPhaseDensity replaces {base.__name__}, not {type(ops).__name__}'
+            )
+        return cls(
+            ops.property,
+            physics.thermal,
+            extrapolation_flag=physics.extrapolation_flag,
+            dz=physics.dz,
+            absent_phase_density=config,
+        )
 
-        Call it in a ``set_operators`` override after the base ``set_operators``, with this object made in the
-        constructor path of the model (e.g. ``set_physics``): the parallel evaluators rebuild the model from its
-        constructor arguments and call ``set_operators`` in every worker.
-        """
-        if physics.cache:
-            raise ValueError(
-                'AbsentPhaseDensity needs PhysicsBase(cache=False): the OBL point cache does not key on the rule'
-            )
-
-        def replace(ops, base, cls):
-            if type(ops) is not base:
-                raise TypeError(
-                    f'install() replaces {base.__name__}, not {type(ops).__name__}'
-                )
-            return cls(
-                ops.property,
-                physics.thermal,
-                extrapolation_flag=physics.extrapolation_flag,
-                dz=physics.dz,
-                absent_phase_density=self,
-            )
-
-        for region in physics.regions:
-            physics.reservoir_operators[region] = replace(
-                physics.reservoir_operators[region],
-                ReservoirOperators,
-                AbsentPhaseDensityOperators,
-            )
-        if wells:
-            physics.well_operators = replace(
-                physics.well_operators, WellOperators, AbsentPhaseDensityWellOperators
-            )
+    for region in physics.regions:
+        physics.reservoir_operators[region] = replace(
+            physics.reservoir_operators[region],
+            ReservoirOperators,
+            AbsentPhaseDensityOperators,
+        )
+    if wells:
+        physics.well_operators = replace(
+            physics.well_operators, WellOperators, AbsentPhaseDensityWellOperators
+        )
 
 
 class _AbsentPhaseDensity:

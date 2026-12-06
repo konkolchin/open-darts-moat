@@ -25,7 +25,8 @@ import csv
 from pathlib import Path
 
 import numpy as np
-from darts.engines import redirect_darts_output, sim_params
+from darts.discretization import UPWINDING, AbsentPhaseDensity
+from darts.engines import redirect_darts_output
 from model import (
     COMPONENTS,
     D_RHO,
@@ -45,7 +46,6 @@ from model import (
     Model,
 )
 
-from darts.physics.base.absent_phase_density import AbsentPhaseDensity
 from darts.physics.base.physics import PhysicsBase
 from darts.physics.base.property_container import PropertyContainer
 from darts.physics.properties.basic import CapillaryPressure, ConstFunc, PhaseRelPerm
@@ -77,20 +77,6 @@ def saturation(z):
     return (1.0 - gas) / RHO_M[1] / ((1.0 - gas) / RHO_M[1] + gas / RHO_M[0])
 
 
-class IncipientDensityPhysics(PhysicsBase):
-    """PhysicsBase whose operators hold the density of the incipient phase where a phase is absent: that of the phase
-    in a two-phase state at the cell pressure, which is unique for a binary mixture (``AbsentPhaseDensity``). With
-    ``face='present'`` the saturation operator holds 1 for a present and 0 for an absent phase."""
-
-    def __init__(self, *args, face=None, **kwargs):
-        self.absent_phase_density = AbsentPhaseDensity((0.5,), face=face)
-        super().__init__(*args, **kwargs)
-
-    def set_operators(self):
-        super().set_operators()
-        self.absent_phase_density.install(self)
-
-
 class GasCapModel(Model):
     """model.Model with a gas zone above the brine layer.
 
@@ -105,6 +91,13 @@ class GasCapModel(Model):
 
     def __init__(self, h_c=10.0, h_gas=60.0, scheme='ppu', density='incipient', **kwargs):
         self.h_gas, self.scheme, self.density = h_gas, scheme, density
+        # the operators hold the density of the incipient phase where a phase is absent: that of the phase in a
+        # two-phase state at the cell pressure, unique for a binary mixture; with face='present' the saturation
+        # operator holds 1 for a present and 0 for an absent phase
+        terms = self.discretization.terms
+        terms.absent_phase_density = AbsentPhaseDensity((0.5,), face='present' if density == 'present' else None)
+        terms.gravity_face_density = 'saturation' if density in ('present', 'saturation') else 'mean'
+        self.discretization.upwinding = UPWINDING[scheme]()
         if (1.0 + h_gas / h_c) ** -LABDA < SW_FLOOR:
             raise ValueError(f'h_c = {h_c:g} is too small for a gas zone of {h_gas:g} L: the brine saturation of the '
                              'equilibrium at its top is below the floor of the capillary pressure')
@@ -134,17 +127,9 @@ class GasCapModel(Model):
         pc.diffusion_ev = {'gas': ConstFunc(np.zeros(len(COMPONENTS))),
                            'wat': ConstFunc(np.full(len(COMPONENTS), DIFFUSION))}
         self.container = pc
-        self.physics = IncipientDensityPhysics(COMPONENTS, PHASES, self.timer, axes_step=[1.0, Z_STEP],
-                                               axes_origin=[0.0, zero], epsilon_z=zero, extrapolation_flag=False,
-                                               state_spec=PhysicsBase.StateSpecification.P,
-                                               face='present' if self.density == 'present' else None)
+        self.physics = PhysicsBase(COMPONENTS, PHASES, self.timer, axes_step=[1.0, Z_STEP], axes_origin=[0.0, zero],
+                                   epsilon_z=zero, extrapolation_flag=False, state_spec=PhysicsBase.StateSpecification.P)
         self.physics.add_property_region(pc, 0)
-
-    def init(self, *args, **kwargs):
-        self.params.gravity_face_density = (sim_params.grav_density_saturation if self.density in ('present', 'saturation')
-                                            else sim_params.grav_density_mean)
-        super().init(*args, **kwargs)
-        self.physics.engine.flux_scheme = self.scheme
 
     def set_initial_conditions(self):
         """Gas zone: capillary-gravity equilibrium above the contact, p_c = p_e + (rho_w - rho_g) g h at the height

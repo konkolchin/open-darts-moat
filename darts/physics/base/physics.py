@@ -60,12 +60,17 @@ class PhysicsBase:
     :type thermal_var_operator: ThermalVarOperator
     :ivar regions: List of property regions
     :type regions: list
+    :ivar absent_phase_density: density of an absent phase that :meth:`set_operators` installs, the
+        :class:`darts.discretization.AbsentPhaseDensity` of ``model.discretization.terms``; None: 0
     """
 
     engine: engine_base
     well_operators: operator_set_evaluator_iface
     well_ctrl_operators: WellCtrlOperators
     thermal_var_operator: ThermalVarOperator
+    absent_phase_density = (
+        None  # written by darts.discretization.binding.bind_physics()
+    )
 
     # The OBL supporting-point cache *file format* (the mmap-arena codec) lives in
     # darts.tools.obl_cache.OblCacheCodec — a stateless codec this class composes once and
@@ -469,7 +474,9 @@ class PhysicsBase:
         """
         Build :class:`ReservoirOperators` for each region, :class:`WellOperators` for the well cells,
         :class:`WellCtrlOperators` for well controls, :class:`ThermalVarOperator` for the thermal
-        state variable, and :class:`PropertyOperators` for property evaluation.
+        state variable, and :class:`PropertyOperators` for property evaluation; with
+        :attr:`absent_phase_density`, the reservoir and well operators of
+        :mod:`darts.physics.base.absent_phase_density` instead.
 
         """
         self.check_property_containers()
@@ -509,6 +516,10 @@ class PhysicsBase:
             extrapolation_flag=self.extrapolation_flag,
             dz=self.dz,
         )
+        if self.absent_phase_density is not None:
+            from darts.physics.base.absent_phase_density import install
+
+            install(self, self.absent_phase_density)
 
     def set_engine(
         self, discr_type: str = 'tpfa', platform: str = 'cpu'

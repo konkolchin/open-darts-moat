@@ -10,11 +10,12 @@ from dartsflash.components import CompData
 from dartsflash.libflash import EoS
 from dartsflash.mixtures import Mixture
 
+from darts.discretization import AbsentPhaseDensity
 from darts.engines import timer_node, value_vector
 from darts.physics.base.absent_phase_density import (
-    AbsentPhaseDensity,
     AbsentPhaseDensityOperators,
     AbsentPhaseDensityWellOperators,
+    install,
 )
 from darts.physics.base.operator_evaluator import ReservoirOperators, WellOperators
 from darts.physics.base.physics import PhysicsBase
@@ -373,14 +374,35 @@ def test_install(container):
     for region in (0, 1):
         physics.add_property_region(container, region)
     physics.set_operators()
-    config = AbsentPhaseDensity(INJECTED_Z)
-    config.install(physics)
+    assert type(physics.reservoir_operators[1]) is ReservoirOperators
+    config = physics.absent_phase_density = AbsentPhaseDensity(INJECTED_Z)
+    physics.set_operators()  # as binding.bind_physics() leaves it for init_physics()
     for ops in (*physics.reservoir_operators.values(), physics.well_operators):
         assert ops.absent_phase_density is config
     assert type(physics.reservoir_operators[1]) is AbsentPhaseDensityOperators
     assert type(physics.well_operators) is AbsentPhaseDensityWellOperators
     with pytest.raises(TypeError):  # it replaces the base operator sets only
-        config.install(physics)
+        install(physics, config)
     physics.cache = True  # the OBL point cache would mix the tables of different rules
     with pytest.raises(ValueError):
-        config.install(physics)
+        physics.set_operators()
+
+
+def test_spec_copies_and_dict(binary):
+    config = AbsentPhaseDensity(
+        [0.5], rule='binary', tie_line_flash=binary, face='present'
+    )
+    assert config.incipient_z == (0.5,)
+    twin = copy.deepcopy(config)  # darts-flash objects neither copy nor pickle: shared
+    assert twin == config and twin.tie_line_flash is binary
+    assert config.to_dict() == dict(
+        incipient_z=(0.5,),
+        rule='binary',
+        face='present',
+        tie_line_flash="TieLineFlash('CO2', 'H2O')",
+        gas='V',
+        brine='Aq',
+    )
+    for bad in ((1.5,), ('a',), 0.5):
+        with pytest.raises(ValueError, match='incipient_z'):
+            AbsentPhaseDensity(bad)

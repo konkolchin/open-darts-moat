@@ -15,6 +15,7 @@ import pytest
 
 pytest.importorskip("darts.engines")
 
+from darts.discretization import UPWINDING, WENO2  # noqa: E402
 from darts.monitors import DarcyFluxMonitor  # noqa: E402
 
 COLUMN = Path(__file__).resolve().parents[1] / "models" / "gravity_column" / "model.py"
@@ -36,21 +37,21 @@ class PhaseMultipliers:
         return self.values
 
 
-def make_column(tmp_path, density=None, scheme="ppu", mult=None):
+def make_column(tmp_path, density=None, scheme="ppu", mult=None, transport=None):
     """140 m gas column (above the seal capacity, so gas enters the seal) under 40 m
-    of seal; ``mult``: per-phase permeability multipliers (``enable_permporo``)."""
+    of seal; ``mult``: per-phase permeability multipliers (``terms.permporo``)."""
     spec = importlib.util.spec_from_file_location("gravity_column_model", COLUMN)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     model = module.Model(14, 4, dz=10.0)
-    if density is not None:
-        model.params.gravity_face_density = density
+    d = model.discretization
+    d.upwinding, d.transport = UPWINDING[scheme](), transport
+    d.terms.gravity_face_density = density
     if mult is not None:
-        model.params.enable_permporo = True
+        d.terms.permporo = True
         for container in model.physics.property_containers.values():
             container.permporo_mult_ev = PhaseMultipliers(mult)
     model.init(discr_type="tpfa", platform="cpu", verbose=False)
-    model.physics.engine.flux_scheme = scheme
     model.set_output(
         output_folder=str(tmp_path / "output"), save_initial=False, verbose=False
     )
@@ -133,12 +134,8 @@ def test_probe_restores_the_state_and_detach_the_solver(column):
 )
 @pytest.mark.parametrize("scheme", ["ppu", "ihu"])
 def test_flux_schemes_and_face_densities(tmp_path, monkeypatch, scheme, density, mult):
-    from darts.engines import sim_params
-
     monkeypatch.chdir(tmp_path)
-    column = make_column(
-        tmp_path, getattr(sim_params, f"grav_density_{density}"), scheme, mult
-    )
+    column = make_column(tmp_path, density, scheme, mult)
     engine, mesh = column.physics.engine, column.reservoir.mesh
     engine.enable_flux_output()
     monitor = DarcyFluxMonitor(column)
@@ -162,3 +159,10 @@ def test_flux_schemes_and_face_densities(tmp_path, monkeypatch, scheme, density,
     total = iterations[[f"E_total_{eq}" for eq in monitor.equations]].to_numpy()
     other = iterations[[f"E_other_{eq}" for eq in monitor.equations]].to_numpy()
     assert np.nanmax(np.abs(other)) < 1e-7 * np.nanmax(total)
+
+
+def test_weno2_is_refused(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    column = make_column(tmp_path, transport=WENO2())
+    with pytest.raises(NotImplementedError, match="WENO2"):
+        DarcyFluxMonitor(column)
