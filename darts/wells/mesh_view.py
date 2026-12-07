@@ -1,18 +1,21 @@
 """
-Views of open-DARTS reservoirs for wells along arbitrary trajectories, per mesh family.
+Connect each open-DARTS reservoir type to the well tracer of :mod:`darts.wells`.
 
-A view owns the exact tracer's cell source of its reservoir
-(darts.discretizer.WellCellSource, whose index is built by the first trace and freed
-with the view), maps trajectories into the source's frame and returns the pieces of
-every branch in engine terms, and per-cell engine depths, frames, sizes, permeability
-tensors and thermal properties.
+A mesh view builds the C++ well tracer, :class:`darts.discretizer.WellCellSource`, from
+the cells of a reservoir, traces wells through them and returns the cell data for well
+indices and node depths. :func:`mesh_view` returns the view of a reservoir and caches it
+on the reservoir until :func:`release`. The library has one view per mesh family:
 
-Families: S StructReservoir, SR StructRadialReservoir, TR TrajectoryRadialReservoir,
-C CPG_Reservoir, U UnstructReservoir and model-local TPFA reservoirs with a Python
-UnstructDiscretizer, M UnstructReservoirMech (mech_discretizer) and model-local MPFA
-reservoirs with a gmsh Mesh. Trajectories are in the grid frame with z = TVD (positive
-down) in the engine depth frame (darts.wells.trajectory); every point and frame a view
-returns is in that frame.
+- ``StructReservoir`` (S), ``StructRadialReservoir`` (SR),
+  ``TrajectoryRadialReservoir`` (TR) and ``CPG_Reservoir`` (C).
+- ``UnstructReservoir`` and model-local TPFA reservoirs with a Python
+  ``UnstructDiscretizer`` (U).
+- ``UnstructReservoirMech`` with ``mech_discretizer`` and model-local MPFA reservoirs
+  with a gmsh ``Mesh`` (M).
+
+Trajectories are in the grid frame, with z the true vertical depth (TVD) [m], positive
+down and measured from the same zero as the engine's cell depths. All points and frames
+that a view returns are in this frame.
 """
 
 import itertools
@@ -26,8 +29,8 @@ import numpy as np
 from darts.discretizer import WellCellSource, elem_loc
 from darts.wells.trajectory import Trajectory
 
-# Row flags: the tracer's, and INACTIVE, which only Python sets: a piece in a cell
-# without an engine cell
+# Row flags of the tracer. INACTIVE, which only Python sets, marks a piece in a cell
+# without an engine cell.
 GAP, OUTSIDE, OVERLAP, BOUNDARY, DEGENERATE = (
     getattr(WellCellSource, f)
     for f in ("GAP", "OUTSIDE", "OVERLAP", "BOUNDARY", "DEGENERATE")
@@ -52,17 +55,22 @@ _PERMUTATIONS = np.array(list(itertools.permutations(range(3))))
 @runtime_checkable
 class MeshView(Protocol):
     """
-    What darts.wells reads from a reservoir. The library views implement it per mesh
-    family; mesh_view(reservoir, view=...) takes any object that does.
+    Interface that :mod:`darts.wells` uses to trace wells through a reservoir mesh.
 
-    family: 'S', 'SR', 'TR', 'C', 'U', 'M' (library views) or a name of the user's.
-    node_depth: default node depth rule of the wells, 'path' or 'cell'.
-    Views of meshes with fractures (U, M) also have fractures(ids), which returns per
-    fracture local, depth, aperture [m], R, D and k as cells() does. Views of families
-    other than S, C, SR and TR may have z_sign, the z per metre of TVD in the VTK output
-    of their reservoir, for WellGeometry.vtk_z (default 1). default_trajectory() gives
-    the path of a well built with trajectory=None on TR views without explicit depths;
-    the other library views raise.
+    The library views implement it; :func:`mesh_view` also accepts any other object that
+    does. :mod:`darts.wells` uses these optional members where a view has them:
+
+    - ``fractures(ids)``: ``local``, ``depth``, ``aperture`` [m], ``R``, ``D`` and ``k``
+      of each fracture, as :meth:`cells` returns them for cells (U and M views).
+    - ``z_sign``: the factor that turns TVD into the z of the reservoir's VTK output,
+      stored as ``WellGeometry.vtk_z``; 1 if absent, unused for S, C, SR and TR.
+    - ``default_trajectory()``: the trajectory for ``trajectory=None``. Of the library
+      views, only TR without explicit depths has one; others raise ``ValueError``.
+
+    :ivar family: ``'S'``, ``'SR'``, ``'TR'``, ``'C'``, ``'U'`` or ``'M'`` for the
+        library views, which get family-specific rules, or a name of your own.
+    :ivar node_depth: Default rule for EPM node depths: ``'path'`` (the TVD of the
+        trajectory) or ``'cell'`` (the engine depth of the cell).
     """
 
     family: str
@@ -70,56 +78,87 @@ class MeshView(Protocol):
 
     def trace(self, trajectories, node_depth: str | None = None):
         """
-        Trace wells in one call (the library views: one index for all their branches).
+        Trace well trajectories through the cells of the mesh.
 
-        :param trajectories: A Trajectory, or a sequence of them (one per well).
-        :param node_depth: 'path', 'cell' or None (the view's default): the node depth
-            rule of the wells, which on S also selects the trace frame.
-        :return: Per trajectory (one dict for a Trajectory) the intervals table, numpy
-            arrays with one row per piece of a chord in one cell or in no cell, ordered
-            by branch and MD: branch, chord (i4); cell (i8, source id: S, SR, TR, C
-            i + nx (j + ny k), U matrix ordinal, M element id; -1 none); local (i8,
-            engine cell; -1 none or inactive); md0, md1 (chord-fraction MD); p0, p1
-            (points (n, 3)); flag (u1: GAP, OUTSIDE, OVERLAP, BOUNDARY, DEGENERATE,
-            INACTIVE); visit (i4, from 0 per well; consecutive pieces of a branch in one
-            cell share it). Fracture pieces, empty arrays on meshes without fractures
-            (U, M: the parts of chords inside fracture prisms): f_branch, f_chord,
-            f_cell (U fracture ordinal, M element id), f_local, f_md0, f_md1, f_p0,
-            f_p1. deg_row, deg_cell: the cells whose closure holds each DEGENERATE row.
-            stats: the tracer's counters of the whole call, except n_boundary, n_overlap
-            and n_degenerate, the well's rows with that flag; depth_shift (the trace
-            frame's z shift) and depth_residual (S: the largest ``|residual|`` over the
-            well's cells; else 0).
+        :param trajectories: A :class:`~darts.wells.Trajectory`, or a sequence of them,
+            one per well; the library views trace them in one call of the tracer.
+        :param node_depth: Rule for EPM node depths, ``'path'`` or ``'cell'``; ``None``
+            uses :attr:`node_depth`. On S grids ``'cell'`` warns instead of raising for
+            a depth residual above half the cell thickness, and does not shift the
+            trajectory if all layers have one depth.
+        :return: For one ``Trajectory`` its intervals table, else a list of tables in
+            the same order. A table is a dict of numpy arrays with one row per piece of
+            a chord (the line between two consecutive stations) in one cell or in no
+            cell, ordered by branch and MD:
+
+            - ``branch``, ``chord`` (int32): the branch and the chord in the branch.
+            - ``cell`` (int64): the source cell id, -1 for none: i + nx (j + ny k) on S,
+              C, SR and TR grids, the matrix cell index in the loader's order on U
+              meshes, and the element id on M meshes.
+            - ``local`` (int64): the engine cell index, -1 for none or an inactive cell.
+            - ``md0``, ``md1``, ``p0``, ``p1``: MDs and points of the piece ends [m],
+              linear along the chord.
+            - ``flag`` (uint8): bit flags. ``GAP``: no cell, between pieces in cells.
+              ``OUTSIDE``: no cell, before or after all pieces in cells. ``OVERLAP``:
+              several cells contain the piece; the lowest active id owns it, else the
+              lowest id. ``BOUNDARY``: on cell faces. ``DEGENERATE``: no owner can be
+              decided (``cell`` is -1). ``INACTIVE``: the cell has no engine cell.
+            - ``visit`` (int32): the visit number, from 0 in each well; consecutive
+              pieces of a branch in one cell share a visit.
+            - ``f_branch``, ``f_chord``, ``f_cell``, ``f_local``, ``f_md0``, ``f_md1``,
+              ``f_p0``, ``f_p1``: the same for chord parts in fractures thickened to
+              their aperture; ``f_cell`` and ``f_local`` are the fracture's engine id.
+            - ``deg_row``, ``deg_cell``: pairs of a ``DEGENERATE`` row and a cell whose
+              boundary contains it.
+            - ``stats``: the tracer's counters for the call, except that ``n_boundary``,
+              ``n_overlap`` and ``n_degenerate`` count the well's rows with that flag.
+              On S grids, ``depth_shift`` is subtracted from z before tracing and
+              ``depth_residual`` is the largest absolute residual of the well's active
+              cells [m]; else both are 0.
         """
 
     def cells(self, ids, perm_axes: str = "model", frame: str | None = None) -> dict:
         """
-        Per-cell data for well indices and node depths.
+        Return the per-cell data for well indices and node depths.
 
-        :param ids: Source cell ids (the intervals' cell, >= 0).
-        :param perm_axes: 'model': the tensor the discretizer simulates, in the cell
-            frame (S, C diag(k_I, k_J, k_K), the factors by which K scales the TPFA
-            half transmissibilities of the I, J, K faces over K = 1; U, M the full
-            R K Rᵀ); 'cell': the diagonal of K (PERMX, PERMY, PERMZ) along the frame
-            axes, the ECLIPSE convention.
-        :param frame: U, M: 'moments' (None) or 'hex_ecl' (hexahedra only); S, C:
-            'hex_ecl'.
-        :return: dict of local; depth (engine depth [m], NaN where inactive); residual
-            (S depth residual [m], else 0); lam ((1 - poro) rock_cond of the engine
-            cell); hcap; S, C, U, M: R (n, 3, 3) with rows e1, e2, e3 of the cell
-            frame, D (n, 3) sizes [m], k (n, 3, 3) [mD] and n_collapsed, the number of
-            cells without a frame (identity R) or of zero volume; SR, TR: k_r, the
-            radial permeability [mD], and r_c, the radius of the ring-0 centre [m].
+        :param ids: Source cell ids (>= 0), as in the ``cell`` column of :meth:`trace`.
+        :param perm_axes: ``'model'``: the tensor that the discretizer simulates. On S
+            and C grids, diag(k_I, k_J, k_K): the factors by which K scales the
+            two-point flux approximation (TPFA) half transmissibilities of the I, J and
+            K faces, relative to K = 1. On U and M meshes, R K Rᵀ. ``'cell'``: the
+            diagonal of K (PERMX, PERMY, PERMZ) along the frame axes, as ECLIPSE does.
+        :param frame: Cell frame. S and C: ``'hex_ecl'`` (also for ``None``), the
+            symmetric ECLIPSE frame of a hexahedron. U and M: ``'moments'`` (also for
+            ``None``), the principal axes of the second moments, or ``'hex_ecl'`` for
+            hexahedra. SR and TR have no frame and accept only ``None``.
+        :return: Dict of arrays with one entry per cell:
+
+            - ``local``, ``depth``: engine index and depth [m], -1 and NaN if inactive.
+            - ``residual``: on S grids, the engine depth minus the geometric centre
+              depth, minus the median of this over the active cells [m]; else 0.
+            - ``lam``: the rock thermal conductivity times (1 - porosity)
+              [kJ/(m·day·K)]; ``hcap``: the volumetric heat capacity [kJ/(m³·K)].
+            - S, C, U and M: ``R`` (n, 3, 3), rows e1, e2, e3 of the cell frame; ``D``
+              (n, 3), the sizes along them [m]; ``k`` (n, 3, 3), the permeability in
+              this frame [mD]; ``n_collapsed``, the number of cells with no frame
+              (identity ``R``) or no volume.
+            - SR and TR: ``k_r``, the radial permeability [mD], and ``r_c``, the radius
+              of the centre of the ring-0 cells [m].
         """
 
     def node_tvd(self, cells, tvd, node_depth: str | None = None) -> np.ndarray:
         """
-        Depths of EPM nodes in the engine depth frame: 'cell' the engine depth of the
-        cell, 'path' the path TVD, on S plus the cell's depth residual, so that the head
-        of a node-cell link is their geometric offset. DFM nodes stay at the path TVD.
+        Return the depths of EPM well nodes in the engine's depth frame.
 
-        :param cells: Source cells holding the nodes.
-        :param tvd: Path TVD of the nodes [m].
+        With ``'cell'`` a node takes the engine depth of its cell. With ``'path'`` it
+        takes the TVD of its point on the trajectory, plus on S grids the depth residual
+        of its cell, so that node and cell differ by their geometric vertical distance.
+        On M meshes the depths are the signed mesh z, -TVD if the z axis points up.
+
+        :param cells: Source cell ids of the cells that hold the nodes.
+        :param tvd: TVD of the nodes' points on the trajectory [m].
+        :param node_depth: ``'path'``, ``'cell'``, or ``None`` for :attr:`node_depth`.
+        :return: Depth of each node [m].
         """
 
 
@@ -127,15 +166,22 @@ def mesh_view(
     reservoir, view: MeshView | None = None, z_down: bool | None = None
 ) -> MeshView:
     """
-    The view of a reservoir, cached on it until release(reservoir).
+    Return the mesh view of a reservoir, cached on the reservoir until :func:`release`.
 
-    :param reservoir: An initialized reservoir (after init_reservoir()).
-    :param view: A MeshView of the user's, cached and returned in place of the
-        library's: the way to trace meshes that the library views reject.
-    :param z_down: M meshes only: True if the mesh z axis points down (z = TVD), False
-        if up. Needed when gravity is off; otherwise the sign of discr.grav_vec[2]
-        decides, and a given z_down must agree with it. A given z_down rebuilds the
-        cached view.
+    :param reservoir: Initialized reservoir (after ``init_reservoir()``).
+    :param view: View of your own that implements :class:`MeshView`, which replaces the
+        cached view. ``None`` returns the cached view, or builds the library view.
+    :param z_down: M meshes only: ``True`` if the mesh z axis points down (z = TVD),
+        ``False`` if up (z = -TVD). Required when gravity is off; otherwise the sign of
+        ``discr.grav_vec[2]`` gives the direction, and ``z_down`` must agree with it. A
+        given ``z_down`` rebuilds the cached view. It is ignored when ``view`` is given.
+    :return: The view of the reservoir.
+    :raises TypeError: If ``view`` does not implement :class:`MeshView`, or no library
+        view matches the type of the reservoir.
+    :raises ValueError: If the library view does not support the reservoir or its grid,
+        or ``z_down`` is given for a mesh other than M, missing for an M mesh without
+        gravity, or contradicts gravity.
+    :raises NotImplementedError: For an M reservoir without ``mech_discretizer``.
     """
     if view is not None:
         if not isinstance(view, MeshView):
@@ -147,14 +193,16 @@ def mesh_view(
 
 
 def release(reservoir) -> None:
-    """Drop the cached view of a reservoir, which frees its tracer index."""
+    """Drop the cached view of a reservoir, so that its tracer index can be freed."""
     vars(reservoir).pop(_CACHE, None)
 
 
 def _make_view(res, z_down):
-    """isinstance on the library classes, most derived first, then duck typing on the
-    model-local MPFA and TPFA reservoirs. Nothing is imported: res cannot be an instance
-    of a class whose module is not imported, for which isinstance(res, ()) is False."""
+    """
+    Build the library view of ``res``, giving ``z_down`` to an M view. Match the library
+    classes most derived first, skipping those of modules not imported, then model-local
+    MPFA (M) and TPFA (U) reservoirs by their attributes.
+    """
     library = (
         ("trajectory_radial_reservoir", "TrajectoryRadialReservoir", _TRView),
         ("struct_radial_reservoir", "StructRadialReservoir", _SRView),
@@ -185,8 +233,11 @@ def _make_view(res, z_down):
 
 
 class _View(MeshView):
-    """Trace driver and per-cell data of the library views (MeshView documents the
-    contracts of the methods it declares)."""
+    """
+    Base class of the library views (see :class:`MeshView` for their methods). A
+    subclass sets the cell source ``src`` and ``g2l``, which maps source cell ids to
+    engine cell ids (-1 for none), and implements ``_geometry()``.
+    """
 
     family, node_depth = "", "path"
 
@@ -194,7 +245,7 @@ class _View(MeshView):
         self.reservoir = reservoir
 
     def default_trajectory(self) -> Trajectory:
-        """Path of a well built with trajectory=None, which only TR views can have."""
+        """Raise ``ValueError``: only TR views have a default trajectory."""
         msg = "the well needs a trajectory: only TR views can have a default one"
         raise ValueError(f"{self.family} view: {msg}")
 
@@ -242,12 +293,12 @@ class _View(MeshView):
         return mode
 
     def _local(self, cell):
-        """Engine ids of source cells (self.g2l), -1 for none."""
+        """Return the engine ids of the source cells ``cell``, -1 for none."""
         cell = np.asarray(cell, dtype=np.int64)
         return np.where(cell >= 0, self.g2l[np.maximum(cell, 0)], -1).astype(np.int64)
 
     def _engine(self, name, local):
-        """Engine array reservoir.mesh.<name> at engine ids, NaN for -1."""
+        """Return ``reservoir.mesh.<name>`` at the engine ids ``local``, NaN for -1."""
         a = np.asarray(getattr(self.reservoir.mesh, name))
         return np.where(local >= 0, a[np.maximum(local, 0)], np.nan)
 
@@ -258,7 +309,7 @@ class _View(MeshView):
         return np.zeros(np.shape(ids))
 
     def _frame(self, xyz, node_depth):
-        """Trajectory points in the frame of the cell source."""
+        """Return the trajectory points ``xyz`` in the frame of the cell source."""
         return xyz
 
     def _raw(self, branches, ptr, xyz):
@@ -268,16 +319,20 @@ class _View(MeshView):
         table["stats"].update(depth_shift=0.0, depth_residual=0.0)
 
     def _tables(self, raw, ptr, md, xyz, wptr):
-        """Intervals tables per well (global branches wptr[w] .. wptr[w + 1] - 1) from
-        the raw trace of all branches."""
+        """
+        Split ``raw``, the trace of all branches, into one intervals table per well.
+        Branch b has the stations ``ptr[b]`` to ``ptr[b + 1] - 1`` of ``md`` and
+        ``xyz``, and well w the branches ``wptr[w]`` to ``wptr[w + 1] - 1``. Raise
+        ``RuntimeError`` if the pieces do not cover the MD range of every branch.
+        """
         b, k, cell, t0, t1 = (raw[a] for a in ("branch", "chord", "cell", "t0", "t1"))
         i = ptr[b] + k
         md0, md1 = _lerp(md, i, t0), _lerp(md, i, t1)
         same = b[1:] == b[:-1]
         ends = np.flatnonzero(~same)  # the last row of every branch but the last
         first, last = np.r_[0, ends + 1], np.r_[ends, -1]
-        # every branch is covered from its first to its last MD without gaps: pieces
-        # are exact chord fractions, so equal ends meet exactly
+        # The pieces must cover each branch from its first to its last MD without gaps.
+        # Pieces are exact chord fractions, so adjacent pieces meet exactly.
         if not (
             np.array_equal(b[first], np.arange(ptr.size - 1))
             and np.array_equal(md0[first], md[ptr[:-1]])
@@ -293,12 +348,13 @@ class _View(MeshView):
         rows.update(flag=raw["flag"] | inactive, visit=visit)
         fb, fk, ft0, ft1 = (raw[a] for a in ("s_branch", "s_chord", "s_t0", "s_t1"))
         fi = ptr[fb] + fk
-        # fracture ids are engine ids (U: fracture j, M: element id)
+        # Fracture ids are engine ids (fracture index on U meshes, element id on M).
         fracs = dict(f_branch=fb, f_chord=fk, f_cell=raw["s_id"], f_local=raw["s_id"])
         fracs.update(f_md0=_lerp(md, fi, ft0), f_md1=_lerp(md, fi, ft1))
         fracs.update(f_p0=_lerp(xyz, fi, ft0), f_p1=_lerp(xyz, fi, ft1))
         degs = dict(deg_row=raw["deg_row"], deg_cell=raw["deg_cell"])
-        r0 = np.searchsorted(b, wptr)  # rows, fracture pieces, DEGENERATE rows per well
+        # Where each well starts among the rows, fracture pieces and DEGENERATE rows
+        r0 = np.searchsorted(b, wptr)
         parts = [(rows, r0), (fracs, np.searchsorted(fb, wptr))]
         parts.append((degs, np.searchsorted(raw["deg_row"], r0)))
         tables = []
@@ -315,25 +371,25 @@ class _View(MeshView):
 
 class _HexView(_View):
     """
-    Hexahedral grids (S, C): hex_ecl frames (the symmetric ECLIPSE frame and OPM
-    getCellDims sizes) with frame-diagonal tensors. The 'model' entry of a cell
-    direction (I, J, K) is the factor by which K scales the CPG TPFA half
-    transmissibilities A dᵀKn/|d|² of its two faces (discretizer.cpp) over K = 1:
-    Σ_a W_a K_a / Σ_a W_a with the direction's TPFA weights W (WellCellSource.frames),
-    as the cell centre, the corner mean, gives both faces d = ±m/2. It is exact where
-    the faces are planar and unfaulted; on S it is kx, ky, kz.
+    Base class of the views of hexahedral grids (S and C). For ``perm_axes='model'``,
+    the entry of cell direction d (I, J or K) is Σ_a W_da K_a / Σ_a W_da, with the TPFA
+    weights W of ``WellCellSource.frames``: the factor by which K scales the half
+    transmissibilities ``A dᵀKn/|d|²`` of the two d faces in ``discretizer.cpp``, where
+    d = ±m/2 runs from the cell centre (the corner mean) to the face centre and m joins
+    the corner means of the two faces. This is exact for planar faces without faults; on
+    S grids the entries equal kx, ky and kz.
     """
 
     def _geometry(self, ids, perm_axes, frame):
         if frame not in (None, "hex_ecl"):
             raise ValueError(f"{self.family} frames are 'hex_ecl', not {frame!r}")
         f, k = self.src.frames(ids, "hex_ecl"), self._k3(ids)
-        if perm_axes == "model":  # K_d where W_d, about twice the volume, sums to 0
+        if perm_axes == "model":  # K_d where the W_d sum, about twice the volume, is 0
             w, s = f["W"], f["W"].sum(axis=2, keepdims=True)
             u = np.divide(w, s, out=np.zeros_like(w) + np.eye(3), where=s != 0)
             t = (u * k[:, None]).sum(axis=2)
-            # strong skew and anisotropy can make t negative, where the TPFA has no
-            # positive transmissibility; a negative or NaN K stays for projection_cf
+            # Strong skew and anisotropy can make t negative, where the TPFA has no
+            # positive transmissibility: use 0. projection_cf rejects negative or NaN K.
             k = np.where((k >= 0).all(axis=1, keepdims=True), np.maximum(t, 0.0), k)
         k = k[:, :, None] * np.eye(3)
         return {"R": f["R"], "D": f["D"], "k": k, "n_collapsed": f["n_collapsed"]}
@@ -341,16 +397,17 @@ class _HexView(_View):
 
 class _SView(_HexView):
     """
-    StructReservoir: a tensor box grid in its geometric frame (x, y from 0; z from
-    start_z, then cumsum(dz)), traced with trajectories shifted by c, the median offset
-    of the engine depths (mesh.depth) from the geometric cell centres zc, so that
-    consistent decks are traced in their engine depth frame. The residual r = depth -
-    zc - c of a cell is added to the depth of EPM nodes in it; a well raises where it
-    crosses a cell with |r| > dz/2 (node_depth='cell' warns: its nodes take the cell
-    depths). The sign of the median depth step between vertically adjacent active
-    cells orients the deck (a few inconsistent cells do not): negative (k counting
-    upward) raises; zero (one depth over the layers, e.g. CoaxWell) gives no engine
-    depth frame, so node_depth='cell' warns and traces at c = 0 (the start_z frame).
+    View of a ``StructReservoir`` (family S). The tracer sees axis-aligned boxes in the
+    grid's geometric frame: x and y start at 0, dx depends on i only and dy on j only,
+    and the layer faces of each column lie at ``start_z`` plus the cumulative sum of dz.
+    Trajectories are shifted by c, the median over the active cells of the engine depth
+    (``mesh.depth``) minus the geometric centre depth zc; the shift is exact if the two
+    differ by a constant. The residual r = depth - zc - c of a cell is added to the
+    depth of its EPM nodes. Tracing a well across a cell with ``|r| > dz/2`` raises
+    ``ValueError``, or warns with ``node_depth='cell'``. A negative median depth step
+    between vertically adjacent active cells (k counting upward) makes tracing raise
+    ``ValueError``. A zero step (one depth for all layers) gives no depth frame;
+    ``node_depth='cell'`` then warns and traces without a shift.
     """
 
     family = "S"
@@ -366,7 +423,7 @@ class _SView(_HexView):
                 raise ValueError(f"S grid: {name} must depend on {i} only" + ADVICE)
         self.g2l = np.asarray(d.global_to_local, dtype=np.int64)
         l2g, n = np.asarray(d.local_to_global), res.mesh.n_res_blocks
-        if n != l2g.size:  # e.g. LGR variants
+        if n != l2g.size:  # e.g. local grid refinement (LGR) variants
             raise ValueError(f"S grid: {n} engine cells, {l2g.size} active" + ADVICE)
         z0 = np.asarray(res.global_data["start_z"], dtype=float)
         z0 = z0.reshape(nx, ny, order="F") if z0.size == nx * ny else z0
@@ -439,9 +496,9 @@ class _SView(_HexView):
 
 class _CView(_HexView):
     """
-    CPG_Reservoir: the corner-point cells (COORD, ZCORN; every cell, active or not) as
-    the fan surfaces of opmcpg's geometry, used as given: map-frame trajectories take
-    the grid's MAPAXES through Trajectory.transformed(mapaxes=...).
+    View of a ``CPG_Reservoir`` (family C): every cell, active or not, from COORD and
+    ZCORN, with the corners and triangle-fan faces of opmcpg. MAPAXES is not applied;
+    convert map-frame trajectories with ``Trajectory.transformed(mapaxes=...)``.
     """
 
     family = "C"
@@ -463,9 +520,9 @@ class _CView(_HexView):
 
 class _PolyView(_View):
     """
-    Polyhedral meshes (U, M), traced in the mesh frame (z = z_sign TVD): frames from the
-    cells' second moments (hex_ecl on request) with the full tensor R K Rᵀ, and fracture
-    data. Subclasses give the tensors (_K) and fracture polygons in the mesh frame.
+    Base class of the U and M views. It traces in the mesh frame (z = ``z_sign``·TVD)
+    and returns frames and tensors in the trajectory frame. Subclasses give the
+    permeability ``_K()`` and fracture polygons ``_fracture_rows()`` in the mesh frame.
     """
 
     def _frame(self, xyz, node_depth):
@@ -486,13 +543,15 @@ class _PolyView(_View):
 
     def fractures(self, ids):
         """
-        Per-fracture data for fracture well indices.
+        Return the per-fracture data for the well indices of fracture pieces.
 
-        :param ids: Fracture ids (the intervals' f_cell).
-        :return: dict of local, depth (engine depth), aperture [m], R (n, 3, 3) with
-            rows e1, e2 in the plane (largest extent first) and the normal e3, D (n, 3):
-            the in-plane sizes sqrt(12 λ) of the area moments and the aperture, and k
-            (n, 3, 3) [mD] in that frame.
+        :param ids: Fracture ids, as in the ``f_cell`` column of :meth:`trace`.
+        :return: Dict of arrays with one entry per fracture: ``local`` (the engine
+            index, equal to the id), ``depth`` [m], ``aperture`` [m], and ``R``, ``D``
+            and ``k`` as :meth:`cells` returns them. ``R`` has e1 and e2 in the fracture
+            plane, e1 along the larger extent, and the normal e3. ``D`` holds sqrt(12 λ)
+            along e1 and e2, for the eigenvalues λ of the second moments of area, and
+            the aperture along e3.
         """
         ids = np.asarray(ids, dtype=np.int64)
         P, a, K = self._fracture_rows(ids)
@@ -504,11 +563,12 @@ class _PolyView(_View):
 
 class _UView(_PolyView):
     """
-    UnstructReservoir and model-local TPFA reservoirs: matrix cells in the loader's
-    order (the matrix rows of every geometry in discretizer.geom_order) as polyhedral
-    rows, fracture polygons in the loader's fracture order as surfaces. Engine ids put
-    fractures first: matrix cell i is frac_cells_tot + i, fracture j is j. The mesh z
-    axis points down (all z >= 0) or up (all z <= 0), so the engine depth |z| is TVD.
+    View of an ``UnstructReservoir`` or a model-local TPFA reservoir (family U). The
+    source holds the matrix cells in the loader's order (by element type, in the order
+    of ``discretizer.geom_order``) and the fracture polygons as surfaces. The engine
+    numbers fractures first: matrix cell i has the engine id ``frac_cells_tot + i`` and
+    fracture j the id j. The engine depth is ``|z|`` of the cell centre, which is the
+    TVD only if all node z are >= 0 or all are <= 0; the view requires this.
     """
 
     family = "U"
@@ -534,7 +594,7 @@ class _UView(_PolyView):
         self.g2l = self.n_frac + np.arange(n)
         self.src = WellCellSource.cells(self.points, self.offsets, self.cell_nodes)
         k = [getattr(disc, f"perm_{a}_cell", None) for a in "xyz"]
-        if k[0] is None:  # a cache hit: the loader stored no permeability
+        if k[0] is None:  # a cached mesh, for which the loader sets no permeability
             k = [getattr(res, "perm" + a) for a in "xyz"]
         self.perm = np.stack([np.broadcast_to(np.asarray(a, float), n) for a in k], 1)
         fracs = disc.frac_cell_info_dict.values()  # in the loader's fracture order
@@ -547,8 +607,11 @@ class _UView(_PolyView):
         return self.perm[ids][:, :, None] * np.eye(3)
 
     def _fracture_rows(self, ids):
-        """Polygon vertices (n, 4, 3; a triangle repeats its last vertex), apertures and
-        the parallel-plate permeability a²/12 of fractures, in the mesh frame."""
+        """
+        Return the vertices (n, 4, 3), apertures and permeability tensors of the
+        fractures ``ids`` in the mesh frame; a triangle repeats its last vertex. The
+        permeability is the parallel-plate a²/12 in mD (times 1e15), as in the loader.
+        """
         start, n = self.f_offsets[ids], np.diff(self.f_offsets)[ids]
         corner = start[:, None] + np.minimum(np.arange(4), n[:, None] - 1)
         P, a = self.points[self.f_nodes[corner]], self.aperture[ids]
@@ -557,12 +620,12 @@ class _UView(_PolyView):
 
 class _MView(_PolyView):
     """
-    UnstructReservoirMech (mech_discretizer) and model-local MPFA reservoirs: the MATRIX
-    region of the gmsh Mesh by reference (cell c = element c) and its FRACTURE region as
-    surfaces; engine id = element id. The mesh z axis points down (z = TVD) or up (z =
-    -TVD), from the sign of discr.grav_vec[2] or z_down. Engine depth: the signed
-    centroid z from discr_mesh.centroids, which init_wells writes into mesh.depth after
-    set_wells (UnstructReservoirMech for the matrix cells only).
+    View of an ``UnstructReservoirMech`` with ``mech_discretizer``, or of a model-local
+    MPFA reservoir (family M). The source references the MATRIX elements of the gmsh
+    ``Mesh`` (source cell c is element c) and holds the FRACTURE elements as surfaces;
+    engine ids are element ids. The engine depth is the signed centroid z, read from
+    ``discr_mesh.centroids`` because ``mesh.depth`` gets it from ``init_wells()`` only
+    after the wells are set, and in ``UnstructReservoirMech`` only for the matrix cells.
     """
 
     family, node_depth = "M", "cell"
@@ -589,14 +652,18 @@ class _MView(_PolyView):
 
     @cached_property
     def _zc(self):
-        """Signed centroid z of the elements, read once: the Mesh's centroids, elems and
-        nodes reach Python as lists copied on every access."""
+        """
+        Return the signed centroid z of all elements, read once: the binding copies the
+        Mesh's ``centroids``, ``elems`` and ``nodes`` into new lists on every access.
+        """
         return np.array([c.values[2] for c in self.mesh.centroids])
 
     @cached_property
     def _corners(self):
-        """Vertices (n, 4, 3) of the FRACTURE elements from f0 on, in the mesh frame (a
-        triangle repeats its last vertex)."""
+        """
+        Return the vertices (n, 4, 3) of all FRACTURE elements from ``f0`` on, in the
+        mesh frame, computed once; a triangle repeats its last vertex.
+        """
         en, elems = np.asarray(self.mesh.elem_nodes), self.mesh.elems[self.f0 : self.f1]
         start = np.array([e.pts_offset for e in elems], dtype=np.int64)
         n = np.array([e.n_pts for e in elems], dtype=np.int64)
@@ -615,9 +682,11 @@ class _MView(_PolyView):
         return np.array([perms[int(c)].values for c in ids]).reshape(-1, 3, 3)
 
     def _fracture_rows(self, ids):
-        """Element vertices (n, 4, 3), apertures (Mesh.init_apertures) and tensors
-        (discr.perms where it holds the element, else the parallel plate a²/12) of
-        fractures, in the mesh frame."""
+        """
+        Return the vertices, apertures and permeability tensors of the fractures ``ids``
+        in the mesh frame, with apertures from ``Mesh.init_apertures`` and tensors from
+        ``discr.perms``, or the parallel-plate 1e15·a²/12 in mD for ids past its end.
+        """
         P = self._corners[ids - self.f0]
         ap = np.asarray(self.mesh.init_apertures, dtype=float)
         a = np.full(ids.size, ap[0]) if ap.size == 1 else ap[ids - self.f0]
@@ -629,11 +698,11 @@ class _MView(_PolyView):
 
 class _RadialView(_View):
     """
-    SR and TR: one ring-0 cell per layer or segment holds the well, which has no
-    laterals. A branch is cut at the MDs of _axis; a piece lies in layer or segment n if
-    its midpoint along x (SR TVD, TR MD) is in [faces[n], faces[n + 1]), else in none
-    (cell -1). Per-cell data are the radial permeability and the ring-0 centre radius of
-    the radial well index.
+    Base class of the views of radial grids (SR and TR). The well has no laterals and
+    runs along the grid axis through the innermost (ring-0) cell of each layer (SR) or
+    segment (TR). ``_axis()`` gives the MDs that cut a branch into pieces; a piece lies
+    in layer or segment n if the axial coordinate of its midpoint (TVD on SR, MD on TR)
+    is in [faces[n], faces[n + 1]), else in no cell.
     """
 
     def __init__(self, res):
@@ -644,7 +713,7 @@ class _RadialView(_View):
     def _raw(self, branches, ptr, xyz):
         parts = []
         for i, b in enumerate(branches):
-            if b.parent != -1:  # one axis
+            if b.parent != -1:  # a lateral; radial grids have one axis only
                 raise ValueError(f"{self.family}: no laterals ({b.name!r})" + ADVICE)
             cuts, faces, x = self._axis(b)
             k, t0, t1 = _md_pieces(b.md, cuts)
@@ -667,9 +736,9 @@ class _RadialView(_View):
 
 class _SRView(_RadialView):
     """
-    StructRadialReservoir: rings around a vertical axis. A well is a vertical main bore
-    (x and y constant within 1e-6 m) cut at the ring-0 layer faces (engine depth -
-    dz/2, and + dz/2 below the last layer).
+    View of a ``StructRadialReservoir`` (family SR): rings around a vertical axis. A
+    well must be a vertical main bore, with x and y constant within 1e-6 m. It is cut at
+    the layer faces, the ring-0 engine depths ± dz/2, which must increase with k.
     """
 
     family = "SR"
@@ -678,7 +747,7 @@ class _SRView(_RadialView):
         super().__init__(res)
         depth = self._engine_depth(self._local(self.ring0))
         dz = res.discretizer.len_cell_zdir[0, 0]
-        # tops and the last bottom: one face between layers, no rounding slivers
+        # Use the layer tops and the last bottom, so adjacent layers share one face.
         self.faces = np.r_[depth - 0.5 * dz, depth[-1] + 0.5 * dz[-1]]
         if not np.all(np.diff(self.faces) > 0):
             raise ValueError("SR grid: ring-0 depths must increase with k" + ADVICE)
@@ -690,17 +759,18 @@ class _SRView(_RadialView):
         dz = np.diff(z)  # a chord without a TVD change crosses no layer face
         T = (self.faces - z[:-1, None]) / np.where(dz == 0, np.inf, dz)[:, None]
         cuts = (b.md[:-1, None] + T * np.diff(b.md)[:, None])[(T > 0) & (T < 1)]
-        return cuts, self.faces, z  # layers by TVD
+        return cuts, self.faces, z  # pieces go to layers by their TVD
 
 
 class _TRView(_RadialView):
     """
-    TrajectoryRadialReservoir: rings swept along reservoir.xyz_nodes. A well is a main
-    bore through the TR face points in their order (1e-6 m), cut at its face MDs (the
-    first passage of each face after the previous one): one piece per segment and
-    chord. Its MD between faces must equal the TR's axial_lengths where it has them
-    (1e-9 relative), and its TVD at each segment's mid-MD the TR depth (1e-6 m), which
-    is the chord centre unless the TR was given depths (e.g. on arcs).
+    View of a ``TrajectoryRadialReservoir`` (family TR): rings swept along the polyline
+    ``reservoir.xyz_nodes``. A well must be a main bore that passes the face points
+    ``xyz_nodes`` in order, within 1e-6 m, and is cut at its face MDs, where it first
+    passes each face point after the previous one. Tracing raises ``ValueError`` unless
+    the MD between faces equals the ``axial_lengths`` (if given; relative tolerance
+    1e-9), and the TVD at each segment's mid-MD equals the segment depth within 1e-6 m.
+    That depth is the z of the chord centre unless the reservoir has explicit depths.
     """
 
     family = "TR"
@@ -710,8 +780,11 @@ class _TRView(_RadialView):
         self.faces = np.asarray(res.xyz_nodes, dtype=float)
 
     def default_trajectory(self) -> Trajectory:
-        """The path along the face points, MD from the axial lengths or the chords. A TR
-        with depths off the chord centres has none: its trajectory must be given."""
+        """
+        Return the trajectory ``'TR axis'`` through the face points, with MDs from 0
+        along the ``axial_lengths`` if the reservoir has them, else along the chords.
+        Raise ``ValueError`` if a segment depth is over 1e-6 m off its chord centre.
+        """
         centres = 0.5 * (self.faces[:-1, 2] + self.faces[1:, 2])
         if np.any(np.abs(self._engine_depth(self._local(self.ring0)) - centres) > 1e-6):
             msg = "TR grid: the TR has explicit depths, so the trajectory must be given"
@@ -722,7 +795,7 @@ class _TRView(_RadialView):
 
     def _axis(self, b):
         a, d, k0, last = b.xyz[:-1], np.diff(b.xyz, axis=0), 0, -np.inf
-        mf = np.empty(len(self.faces))  # face MDs, searched from the previous face on
+        mf = np.empty(len(self.faces))  # face MDs, each found after the previous face
         for f, p in enumerate(self.faces):
             u = np.clip(((p - a[k0:]) * d[k0:]).sum(1) / (d[k0:] ** 2).sum(1), 0, 1)
             off = np.linalg.norm(a[k0:] + u[:, None] * d[k0:] - p, axis=1)
@@ -732,8 +805,8 @@ class _TRView(_RadialView):
                 after = f" after face {f - 1}" if f else ""
                 msg = f"TR grid: face {f} at {p} is not on the trajectory{after}"
                 raise ValueError(msg + TR_ADVICE)
-            on = on[md[on] > last]  # the chord of the previous face also runs before it
-            if not on.size:  # e.g. the TR axis run in reverse
+            on = on[md[on] > last]  # chord k0 also extends before the previous face
+            if not on.size:  # e.g. a trajectory along the TR axis in reverse
                 msg = f"TR grid: the trajectory passes face {f} before face {f - 1}"
                 raise ValueError(msg + TR_ADVICE)
             mf[f] = last = md[on[0]]
@@ -754,24 +827,26 @@ class _TRView(_RadialView):
                 f"TR grid: the trajectory's TVD at the mid-MD of segment {s} is "
                 f"{tvd[s]} m, the TR depth {depth[s]} m" + TR_ADVICE
             )
-        return mf, mf, b.md  # cut at the face MDs, segments by MD
+        return mf, mf, b.md  # cut at the face MDs; pieces go to segments by MD
 
 
 def _lerp(a, i, t):
-    """a[i] + t (a[i + 1] - a[i]) for values or rows of a, exactly a[i + 1] at t = 1."""
+    """Return ``a[i] + t (a[i + 1] - a[i])``, exactly ``a[i + 1]`` where t = 1."""
     t = t[:, None] if a.ndim == 2 else t
     return np.where(t == 1, a[i + 1], a[i] + t * (a[i + 1] - a[i]))
 
 
 def _at(b, md):
-    """Points of a branch at MDs (chord fractions)."""
+    """Return the points of branch ``b`` at the MDs ``md``, linear along its chords."""
     k = np.clip(np.searchsorted(b.md, md, "right") - 1, 0, b.md.size - 2)
     return _lerp(b.xyz, k, (md - b.md[k]) / (b.md[k + 1] - b.md[k]))
 
 
 def _md_pieces(md, cuts):
-    """Chord and chord fractions t0, t1 of the pieces of a branch (station MDs md) cut
-    at the MDs cuts; cuts within 1 nm of a station are dropped: stations stay exact."""
+    """
+    Cut a branch with station MDs ``md`` at its stations and at the ``cuts`` farther
+    than 1e-9 m from them. Return each piece's chord and chord fractions t0, t1.
+    """
     cuts = cuts[(cuts > md[0]) & (cuts < md[-1])]
     j = np.searchsorted(md, cuts)
     m = np.union1d(md, cuts[np.minimum(md[j] - cuts, cuts - md[j - 1]) > 1e-9])
@@ -781,15 +856,20 @@ def _md_pieces(md, cuts):
 
 
 def _no_cell_flags(cell):
-    """GAP for pieces without a cell between cells of the branch, OUTSIDE before the
-    first and after the last."""
+    """
+    Return the flags of a branch's pieces in cells ``cell``: 0 in a cell, else ``GAP``
+    between pieces in cells and ``OUTSIDE`` before the first or after the last.
+    """
     on, n = np.flatnonzero(cell >= 0), np.arange(cell.size)
     inner = (n > on[0]) & (n < on[-1]) if on.size else np.zeros(cell.size, bool)
     return np.where(cell >= 0, 0, np.where(inner, GAP, OUTSIDE)).astype(np.uint8)
 
 
 def _csr(blocks):
-    """CSR offsets and node ids of blocks of equal-length rows."""
+    """
+    Concatenate blocks of equal-length rows of node ids into compressed sparse row (CSR)
+    arrays: int64 row offsets from 0 and the node ids.
+    """
     sizes = [np.zeros(0)] + [np.full(len(b), b.shape[1]) for b in blocks]
     nodes = np.concatenate([np.zeros(0)] + [np.ravel(b) for b in blocks])
     offsets = np.r_[0, np.cumsum(np.concatenate(sizes))]
@@ -798,17 +878,15 @@ def _csr(blocks):
 
 def _moment_frames(m6, K):
     """
-    Frames and sizes of cells from their central second moments: the eigenvectors of M,
-    turned inside each eigenspace whose eigenvalues agree within 1e-9 tr(M) (cubes,
-    regular tetrahedra) to diagonalize K there. Where K is isotropic on such an
-    eigenspace the eigensolver's basis stays: the CF of a straight piece does not depend
-    on it, that of a bent completion group does (well_index.projection_lengths). Sizes
-    sqrt(12 λ) from the eigenvalues of M (the edges of a box). Axes are ordered and
-    signed to lie closest to x, y, z.
-
-    :param m6: Moments (n, 6) as (xx, xy, xz, yy, yz, zz).
-    :param K: Permeability tensors (n, 3, 3) in the same frame.
-    :return: R (n, 3, 3), rows e1, e2, e3, and D (n, 3).
+    Compute the frames R (n, 3, 3), with rows e1, e2, e3, and the sizes D (n, 3) [m] of
+    cells from their central second moments per unit volume M, given as ``m6`` (n, 6) in
+    the order xx, xy, xz, yy, yz, zz [m²]. The axes are the eigenvectors of M. Where
+    eigenvalues agree within 1e-9 tr(M), as in a cube, the eigenspace axes are turned to
+    diagonalize the permeability ``K`` (n, 3, 3, same frame) there, unless K is
+    isotropic on it: the connection factor of a bent completion group depends on that
+    choice (``well_index.projection_lengths``). The axes are then ordered and signed to
+    lie closest to +x, +y and +z. The sizes are sqrt(12 λ) for the eigenvalues λ, the
+    edges of a box.
     """
     w, V = np.linalg.eigh(m6[:, [0, 1, 2, 1, 3, 4, 2, 4, 5]].reshape(-1, 3, 3))
     near = np.diff(w, axis=1) <= 1e-9 * w.sum(axis=1, keepdims=True)
@@ -832,13 +910,11 @@ def _moment_frames(m6, K):
 
 def _polygon_frames(P):
     """
-    Frames and in-plane sizes of fracture polygons from their area moments: rows e1, e2
-    in the plane (largest extent first) and the normal e3; sizes sqrt(12 λ) (the sides
-    of a rectangle). A quadrilateral is the fan of 4 triangles around its canonical
-    centre, the tracer's surface; a triangle given as (v0, v1, v2, v2) is its own fan.
-
-    :param P: Vertices (n, 4, 3).
-    :return: R (n, 3, 3) and the in-plane sizes (n, 2).
+    Compute the frames R (n, 3, 3) and in-plane sizes (n, 2) [m] of fracture polygons
+    with vertices ``P`` (n, 4, 3) from their second moments of area (see
+    ``_PolyView.fractures``). As in the tracer, a quadrilateral is the fan of 4
+    triangles around its centre ((v0 + v2) + (v1 + v3)) / 4; a triangle, given as
+    (v0, v1, v2, v2), is covered exactly by the same fan.
     """
     P = P - P[:, :1]
     c = (((P[:, 0] + P[:, 2]) + (P[:, 1] + P[:, 3])) * 0.25)[:, None]

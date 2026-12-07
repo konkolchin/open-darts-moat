@@ -1,9 +1,11 @@
 """
-Unit tests of the exact well tracer (darts.discretizer.WellCellSource, discretizer/src/mesh/well_trace.cpp).
+Test the exact well tracer ``darts.discretizer.WellCellSource`` (discretizer/src/mesh/well_trace.cpp).
 
-Expected owners come from the half-open rule [lo, hi) per axis on tensor grids, from analytic geometry, or from
-properties every owner must have (its closure contains the point), never from the tracer itself. The cell geometry
-is the fan surface: every quadrilateral face is the 4 triangles around its corner mean.
+The tracer cuts each chord of a well path into pieces, one per cell, at breakpoints t in [0, 1]. A point on a cell
+surface belongs to the cell that holds it after an infinitesimal shift towards +x, then +y, then +z; on a tensor grid
+this is the half-open rule [lo, hi) per axis. Every quadrilateral face is the fan of 4 triangles around the mean of its
+corners. Expected owners come from the half-open rule, from analytic geometry, or from a property that every owner has
+(its closure contains the point), never from the tracer. The unequal grid is XE x YE x ZE of conftest.py.
 """
 
 import itertools
@@ -21,7 +23,7 @@ OUT, GAP, OVL, BND, DEG = W.OUTSIDE, W.GAP, W.OVERLAP, W.BOUNDARY, W.DEGENERATE
 
 
 def half_open_owner(edges, p):
-    """Tensor-grid cell holding p under the half-open rule [lo, hi) per axis; -1 outside."""
+    """Return the tensor-grid cell holding p under the half-open rule [lo, hi) per axis, or -1 outside the grid."""
     pairs = zip(edges, p, strict=True)
     idx = [np.searchsorted(e, x, side='right') - 1 for e, x in pairs]
     if any(i < 0 or i >= len(e) - 1 for i, e in zip(idx, edges, strict=True)):
@@ -30,7 +32,7 @@ def half_open_owner(edges, p):
 
 
 def merged(cells, t0, t1):
-    """(cells, breakpoints) of rows with adjacent rows of one cell merged."""
+    """Return the cells and breakpoints of the rows (cells, t0, t1) after merging adjacent rows of the same cell."""
     c, ts = [], [float(t0[0])]
     for cell, b in zip(cells, t1, strict=True):
         if c and c[-1] == cell:
@@ -42,8 +44,7 @@ def merged(cells, t0, t1):
 
 
 def oracle(edges, p, q):
-    """(cells, breakpoints) of the chord p -> q in a tensor grid: crossings of the grid planes, then the half-open
-    owner of every midpoint."""
+    """Return the cells and breakpoints of the chord p -> q in the tensor grid of these edges by the half-open rule."""
     p, q = np.asarray(p, float), np.asarray(q, float)
     ts = {0.0, 1.0}
     for a, e in enumerate(edges):
@@ -56,14 +57,14 @@ def oracle(edges, p, q):
 
 
 def assert_pieces(r, cells, ts, tol=1e-12):
-    """The traced rows of one chord, merged by cell, have these cells and breakpoints t."""
+    """Assert that the rows r of a one-chord trace, merged by cell, have the given cells and breakpoints ts (to tol)."""
     got_cells, got_ts = merged(r['cell'], r['t0'], r['t1'])
     assert got_cells == list(cells)
     np.testing.assert_allclose(got_ts, ts, rtol=0, atol=tol)
 
 
 def table(r):
-    """Cells and flags of a trace as lists."""
+    """Return the cells and the flags of a trace as two lists."""
     return list(r['cell']), list(r['flag'])
 
 
@@ -72,8 +73,12 @@ def table(r):
 
 @pytest.mark.parametrize('kind', ['box', 'cpg', 'hex'])
 def test_box_grid_analytic(kind):
-    """Vertical, diagonal across i/j/k, start and end inside cells, random chords; wholly outside; leaving and
-    re-entering through a zero-length chord."""
+    """
+    Check that chords through the unequal grid get the cells and breakpoints of the half-open rule (to 1e-12 in t).
+
+    A chord wholly outside is one OUTSIDE row. A path that leaves the grid and re-enters after a zero-length chord gets
+    no row for that chord, keeps its length and MD, and has GAP rows between its OUTSIDE ends.
+    """
     src, _ = make_source(kind, XE, YE, ZE)
     rng = np.random.default_rng(1)
     chords = [((50, 25, 1990), (50, 25, 2040)), (LO, HI)]
@@ -82,7 +87,7 @@ def test_box_grid_analytic(kind):
     for p, q in chords:
         assert_pieces(trace(src, [p, q]), *oracle((XE, YE, ZE), p, q))
     assert table(trace(src, [(-50, 25, 1990), (-10, 25, 2040)])) == ([-1], [OUT])
-    # out through the side, a zero-length chord, back in: OUTSIDE, GAP between, OUTSIDE
+    # the path leaves through a side and comes back in after a zero-length chord outside
     line = [(50, 25, 1990), (50, 25, 2015), (200, 25, 2015), (200, 25, 2015)]
     line += [(120, 25, 2025), (120, 25, 2040)]
     r = trace(src, line)
@@ -96,8 +101,12 @@ def test_box_grid_analytic(kind):
 
 @pytest.mark.parametrize('kind', ['box', 'cpg', 'hex'])
 def test_paths_on_faces_edges_and_pillars(kind):
-    """Paths on an interior face, along a grid line and plane, along a pillar, through a vertex and through fan
-    centres go to the +x/+y/+z side; along the outer bottom face to the cell above it."""
+    """
+    Check that chords on faces, edges, vertices and fan centres go to the cell on their +x, +y, +z side.
+
+    The reference is the half-open rule, without DEGENERATE rows. A chord in the outer bottom face goes to the cells
+    above it as BOUNDARY rows; its reference is the chord moved up by 1e-9 m.
+    """
     src, _ = make_source(kind, XE, YE, ZE)
     chords = {
         'in the face x = 100': ((100, 0.2, 1995), (100, 0.7, 2035)),
@@ -119,9 +128,11 @@ def test_paths_on_faces_edges_and_pillars(kind):
 
 
 def test_cpg_beyond_pillar_ends_and_degenerate_pillar():
-    """Inclined pillars x = (z - 10) / 2 with COORD ends at z = 5 and 15, ZCORN from 0 to 20 (corners extrapolated),
-    and vertical right pillars given with zt == zb: a vertical chord at x = 3 leaves through the inclined face at z =
-    16."""
+    """
+    Check corners beyond the COORD ends of inclined pillars, and pillars with zt == zb, which are vertical.
+
+    A vertical chord at x = 3 leaves through the inclined face x = (z - 10) / 2 at z = 16, beyond the pillar end z = 15.
+    """
     coord = [[-2.5, y, 5, 2.5, y, 15, 10, y, 0, 10, y, 0] for y in (0.0, 10.0)]
     zcorn = np.repeat([[0.0, 10.0], [10.0, 20.0]], 4, axis=1).ravel()
     src = W.corner_point(1, 1, 2, np.ravel(coord).astype(float), zcorn)
@@ -133,14 +144,14 @@ def test_cpg_beyond_pillar_ends_and_degenerate_pillar():
 
 
 def lattice(xs, ys, zs):
-    """Every vertex, edge midpoint and face centre of a tensor grid."""
+    """Return every vertex, edge midpoint, face centre and cell centre of the tensor grid xs x ys x zs."""
     mids = [{0.5 * (a + b) for a, b in itertools.pairwise(v)} for v in (xs, ys, zs)]
     axes = [sorted(set(v) | m) for v, m in zip((xs, ys, zs), mids, strict=True)]
     return np.array(list(itertools.product(*axes)))
 
 
 def assert_owned(res, pts):
-    """Every point has an owner, and the owner's closure contains the point."""
+    """Assert that every point has an owner (res from locate()) whose closure contains the point."""
     assert np.all(res['cell'] >= 0), pts[res['cell'] < 0]
     ptr, closure = res['closure_ptr'], res['closure']
     for n, c in enumerate(res['cell']):
@@ -149,8 +160,11 @@ def assert_owned(res, pts):
 
 @pytest.mark.parametrize('grid', ['one cell', 'unequal'])
 def test_lattice_points_box_and_fan_sources(grid):
-    """Face centres, edge midpoints and vertices: owned everywhere, identically by the S box and the fan sources
-    (CPG, hexahedra), with the half-open owner inside the grid."""
+    """
+    Check that the box, corner-point and hexahedral sources give lattice points the same owners and flags.
+
+    Every point has an owner whose closure holds it, and points inside the grid get the half-open owner.
+    """
     edges = ([0.0, 1.0],) * 3 if grid == 'one cell' else (XE, YE, ZE)
     pts = lattice(*edges)
     owners = {k: make_source(k, *edges)[0].locate(pts) for k in ('box', 'cpg', 'hex')}
@@ -165,13 +179,13 @@ def test_lattice_points_box_and_fan_sources(grid):
 
 
 def rotated_hexes(xs, ys, zs, rot):
-    """Hexahedra of a tensor grid with the rotation rot applied to their nodes."""
+    """Build a polyhedral source of the hexahedra of the tensor grid xs x ys x zs, with rot applied to their nodes."""
     nodes, rows = hex_rows(xs, ys, zs)
     return cells_source(np.array([rot(p) for p in nodes]), rows)
 
 
 def exact(m):
-    """Rotation by the rational matrix m (Fractions), asserting that the results are exact."""
+    """Return a rotation by the rational matrix m (Fractions) that asserts each rotated point is exact in floats."""
 
     def rot(p):
         out = [sum(m[r][k] * F(float(p[k])) for k in range(3)) for r in range(3)]
@@ -182,7 +196,7 @@ def exact(m):
 
 
 def quaternion_rotation(w, x, y, z):
-    """The rational rotation of the integer quaternion (w, x, y, z), and its |q|^2."""
+    """Return the exact() rotation by the rational matrix of the integer quaternion (w, x, y, z), and |q|^2."""
     s = w * w + x * x + y * y + z * z
     m = [
         [w * w + x * x - y * y - z * z, 2 * (x * y - w * z), 2 * (x * z + w * y)],
@@ -193,9 +207,12 @@ def quaternion_rotation(w, x, y, z):
 
 
 def test_lattice_points_rotated_grids():
-    """A 2x2x2 part of the unequal grid rotated about z by atan(3/4), and 40 random rational 3-D rotations (integer
-    quaternions) of an integer grid: every vertex, edge and face point is owned, except outer corners of the 3-D
-    rotations (never midpoints of a chord)."""
+    """
+    Check that locate() gives lattice points of exactly rotated hexahedral grids an owner whose closure holds them.
+
+    The grids are a 2 x 2 x 2 grid rotated about z by atan(3/4) and 40 integer grids under random rational 3-D
+    rotations. The outer corners of the latter are left out, as a corner is never the midpoint of a traced interval.
+    """
     xs, ys, zs = [0.0, 100.0, 110.0], [0.0, 10.0, 50.0], [2000.0, 2010.0, 2012.0]
     rot = exact([[F(4, 5), F(-3, 5), 0], [F(3, 5), F(4, 5), 0], [0, 0, 1]])
     pts = np.array([rot(p) for p in lattice(xs, ys, zs)])
@@ -216,16 +233,18 @@ def test_lattice_points_rotated_grids():
 
 
 def test_chords_in_tilted_outer_face_and_edge():
-    """Chords exactly in a tilted outer face, and along a tilted outer edge, of a rationally rotated cube, past its
-    boundary (breakpoints at non-dyadic t): the part on the cube closure is owned with BOUNDARY and has its exact
-    length."""
+    """
+    Check that chords in a tilted outer face or edge of a rotated cube get the exact length of their part on it.
+
+    The chords run past the cube, so their breakpoints are not exact in binary; their part on it is BOUNDARY.
+    """
     m = [[2, 2, -1], [-1, 2, 2], [2, -1, 2]]
     rot = exact([[F(v, 3) for v in row] for row in m])
     src = rotated_hexes([0.0, 6.0], [0.0, 6.0], [0.0, 6.0], rot)
     rng = random.Random(11)
     for trial in range(200):
         r3 = lambda lo, hi: 3 * rng.randint(lo, hi)
-        if trial % 2:  # in the local face x = 0, from inside to beyond its far edges
+        if trial % 2:  # in the plane of the local face x = 0, past its far edge y = 6
             a, b = (0, r3(1, 5), r3(1, 5)), (0, r3(7, 40), r3(-20, 26))
         else:  # along the local edge x = y = 0, beyond its end
             a, b = (0, 0, r3(1, 5)), (0, 0, r3(3, 40))
@@ -244,16 +263,18 @@ def test_chords_in_tilted_outer_face_and_edge():
 
 
 def test_chords_in_faces_containing_the_first_ray():
-    """Chords lying exactly in a layer boundary that dips along J (z = 10 + y / 2, vertical pillars) contain e_x, the
-    first ray's direction, so the eps^2 (+y) term decides: the perturbed point lies above the boundary, in layer 0,
-    whatever the survey stations (rounded midpoints lie off the plane). Likewise chords along a pillar inclined in y
-    only (y = y_j + z / 2) belong to column (1, 1)."""
+    """
+    Check chords in faces that contain the x direction, where the +y shift decides the owner.
+
+    Chords in the layer boundary z = 10 + y / 2 belong to layer 0, with or without stations in between. Chords along the
+    pillar y = 10 + z / 2 belong to column (1, 1) with their exact length (to 1e-12).
+    """
     ye = np.arange(5) * 10.0
     top = np.array([[[ye[j] / 2] * 2 + [ye[j + 1] / 2] * 2] for j in range(4)])
     src = cpg_source([0.0, 10.0], ye, [top, top + 10], [top + 10, top + 20])
     rng = np.random.default_rng(1)
     dyadic = lambda lo, hi: np.round(rng.uniform(lo, hi, 2) * 2**20) / 2**20
-    for _ in range(100):  # owners: the half-open rule on the (x, y) footprint, layer 0
+    for _ in range(100):  # owners follow the half-open rule in x and y, in layer 0
         (x0, x1), (y0, y1) = dyadic(-5, 15), dyadic(-5, 45)
         r = trace(src, [(x0, y0, 10 + y0 / 2), (x1, y1, 10 + y1 / 2)])
         assert_pieces(r, *oracle(([0, 10], ye, [-1, 1]), (x0, y0, 0), (x1, y1, 0)))
@@ -277,8 +298,7 @@ def test_chords_in_faces_containing_the_first_ray():
 
 @pytest.mark.parametrize('kind', ['box', 'hex'])
 def test_zero_thickness_box(kind):
-    """A zero-thickness cell contains no perturbed point in either source: in a column, its depth goes to the cell
-    below; alone, a point on it is DEGENERATE."""
+    """Check that a zero-thickness cell owns no point; a point on it goes to the cell below, else it is DEGENERATE."""
     src, _ = make_source(kind, [0.0, 1.0], [0.0, 1.0], [0.0, 1.0, 1.0, 2.0])
     assert 1 not in trace(src, [(0.5, 0.5, -1), (0.5, 0.5, 3)])['cell']
     point = np.array([[0.5, 0.5, 1.0]])
@@ -289,8 +309,7 @@ def test_zero_thickness_box(kind):
 
 @pytest.mark.parametrize('kind', ['box', 'cpg'])
 def test_spe1_corner_wells(kind):
-    """Vertical wells through the 4 outer corner pillars of the SPE1 grid (10 x 10 x 3 cells of 1000 ft): columns
-    (0, 0), (9, 9), (0, 9), (9, 0) in every layer."""
+    """Check that vertical wells on the 4 corner pillars of the SPE1 grid are BOUNDARY rows of the corner columns."""
     edges = np.arange(11) * 1000.0
     src, _ = make_source(kind, edges, edges, [8325.0, 8345.0, 8375.0, 8425.0])
     for i, j in [(0, 0), (9, 9), (0, 9), (9, 0)]:
@@ -303,7 +322,7 @@ def test_spe1_corner_wells(kind):
 @pytest.mark.parametrize('kind', ['box', 'hex'])
 @pytest.mark.parametrize('k', [1, 2])
 def test_thin_layers(kind, k):
-    """A path between a 1 m and a 2^-30 m layer (k = 1), and between two 2^-30 m layers (k = 2): the +z cell k."""
+    """Check that a chord on the face above a 2^-30 m layer k, under a 1 m or 2^-30 m layer, belongs to layer k."""
     layers = [0.0, 1.0, 1 + 2**-30] + ([1 + 2**-29] if k == 2 else []) + [2.0]
     src, _ = make_source(kind, [0.0, 1.0], [0.0, 1.0], layers)
     r = trace(src, [(-1, 0.5, layers[k]), (2, 0.5, layers[k])])
@@ -311,7 +330,7 @@ def test_thin_layers(kind, k):
 
 
 def test_cube_on_thin_slab():
-    """A 1 m cube resting on a 1 km x 10 um cell: a path on the shared face belongs to the slab, the +z cell."""
+    """Check that a chord on the face between a 1 m cube and a 10 um thin cell below it belongs to the thin cell."""
     cube = hex_rows([0.0, 1.0], [0.0, 1.0], [0.0, 1.0])
     slab = hex_rows([-500.0, 500.0], [-500.0, 500.0], [1.0, 1.0 + 1e-5])
     src = cells_source(np.concatenate([cube[0], slab[0]]), [cube[1][0], slab[1][0] + 8])
@@ -319,13 +338,16 @@ def test_cube_on_thin_slab():
 
 
 def test_acute_outer_edge_is_degenerate():
-    """An outer edge with an interior angle of atan(1/2), from a cube sheared by x += 2 z and rotated and scaled by
-    the integer quaternion (-3, -3, -3, -2), hit exactly: no perturbation resolves it, so the interval is DEGENERATE,
-    and the trace names the cell whose closure holds it (the rounded midpoint of the interval lies off the edge)."""
+    """
+    Check that a chord along an acute outer edge gives a DEGENERATE piece that names the cell holding it.
+
+    The edge of a sheared, rotated and scaled cube has an interior angle of atan(1/2), and no shift resolves it. deg_row
+    and deg_cell name cell 0 although the rounded midpoint lies off the edge; locate() agrees at the edge midpoint.
+    """
     corners = [(0, 0, 0), (10, 60, -12), (22, 70, 48), (12, 10, 60)]
     corners += [(80, 108, -34), (90, 168, -46), (102, 178, 14), (92, 118, 26)]
     src = cells_source(np.array(corners, float), [range(8)])
-    edge = np.array([12.0, 10.0, 60.0])  # edge (0, 3) from the origin
+    edge = np.array([12.0, 10.0, 60.0])  # edge from corner 0 (the origin) to corner 3
     r = trace(src, [-edge, 4 * edge])
     assert table(r) == ([-1, -1, -1], [OUT, DEG, OUT])
     assert r['stats']['n_degenerate'] == 1
@@ -338,8 +360,7 @@ def test_acute_outer_edge_is_degenerate():
 
 
 def cpg_source(xe, ye, tops, bottoms, coord=None, active=None):
-    """Corner-point source from per-cell corner depths tops[k][j][i], bottoms[k][j][i] (4 values in CPG corner order
-    (i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)); vertical pillars unless coord is given."""
+    """Build a corner-point source from the corner depths tops[k][j][i], bottoms[k][j][i] of each cell, in CPG order."""
     tops, bottoms = np.asarray(tops, float), np.asarray(bottoms, float)
     nz, ny, nx = tops.shape[:3]
     if coord is None:
@@ -355,20 +376,19 @@ def cpg_source(xe, ye, tops, bottoms, coord=None, active=None):
 
 
 def flat(*depths):
-    """One 1 x 1 layer per depth, its 4 corners at that depth."""
+    """Return the corner depths of one flat 1 x 1 layer per depth, with all 4 corners at that depth."""
     return [[[[d] * 4]] for d in depths]
 
 
 def column_source(tops, bottoms, active=None):
-    """A 1 x 1 column of flat layers."""
+    """Build a corner-point source of a 1 x 1 column of flat layers, layer k from tops[k] to bottoms[k]."""
     return cpg_source(
         [0.0, 1.0], [0.0, 1.0], flat(*tops), flat(*bottoms), active=active
     )
 
 
 def test_cpg_inclined_pillars():
-    """Uniformly inclined pillars x = x_i + z / 2 (planar faces): a vertical chord at x = 12 crosses the I-face x = 10
-    + z / 2 at z = 4."""
+    """Check that a vertical chord at x = 12 crosses the inclined I-face x = 10 + z / 2 at z = 4."""
     coord = [[x, y, 0, x + 10, y, 20] for y in (0, 10) for x in (0, 10, 20)]
     tops = [[[[0.0] * 4, [0.0] * 4]], [[[10.0] * 4, [10.0] * 4]]]
     src = cpg_source(None, None, tops, np.add(tops, 10.0), coord=coord)
@@ -377,8 +397,7 @@ def test_cpg_inclined_pillars():
 
 
 def test_cpg_faulted_column_pair():
-    """Two columns, the right one thrown down by 3: a horizontal chord at z = 11.5 is in layer 1 left of the fault and
-    in layer 0 right of it."""
+    """Check that a horizontal chord at z = 11.5 crosses a 3 m fault throw from layer 1 into layer 0."""
     tops = [[[[0.0] * 4, [3.0] * 4]], [[[10.0] * 4, [13.0] * 4]]]
     src = cpg_source([0.0, 10.0, 20.0], [0.0, 10.0], tops, np.add(tops, 10.0))
     r = trace(src, [(-5, 5, 11.5), (25, 5, 11.5)])
@@ -386,7 +405,7 @@ def test_cpg_faulted_column_pair():
 
 
 # fmt: off
-LAYER_CASES = {  # tops, bottoms, active; then the pieces of a vertical chord: cells, flags, depths
+LAYER_CASES = {  # tops, bottoms, active, then the cells, flags and end depths of a vertical chord's pieces
     'pinched layer: no piece': ((0, 10, 10), (10, 10, 20), None,
                                 [-1, 0, 2, -1], [OUT, 0, 0, OUT], [-5, 0, 10, 20, 35]),
     'layer gap': ((0, 12), (10, 20), None,
@@ -410,8 +429,7 @@ LAYER_CASES = {  # tops, bottoms, active; then the pieces of a vertical chord: c
 
 @pytest.mark.parametrize('case', LAYER_CASES)
 def test_cpg_layer_cases(case):
-    """A vertical chord through a 1 x 1 column: pieces, flags (OVERLAP: the first active cell, then the lowest id)
-    and depths; MD continuous through inactive cells."""
+    """Check the rows and depths (to 1e-12 m) of a vertical chord through each 1 x 1 column of LAYER_CASES."""
     tops, bottoms, active, cells, flags, z = LAYER_CASES[case]
     r = trace(column_source(tops, bottoms, active), [(0.5, 0.5, -5), (0.5, 0.5, 35)])
     assert table(r) == (cells, flags)
@@ -424,16 +442,18 @@ def test_cpg_layer_cases(case):
     ids=['reversed layer', 'non-monotone hi_k (a bisection finds no layer)'],
 )
 def test_cpg_horizontal_chord_owner(tops, bottoms, z, cell):
-    """Horizontal chords: at z = 15 in the reversed layer (top 20, bottom 10); at z = 10 in layer 0 of a column with
-    hi_k = 20, 5, 30 (the linear scan)."""
+    """Check horizontal chords in a reversed layer and among layers whose maximum depths hi_k are not monotone."""
     r = trace(column_source(tops, bottoms), [(-0.5, 0.5, z), (1.5, 0.5, z)])
     assert table(r) == ([-1, cell, -1], [OUT, 0, OUT])
 
 
 def test_cpg_inverted_pillar():
-    """One inverted pillar in a monotone column (L0 top (0, 0, 0, 12), bottom (10, 10, 10, 8); L1 below): on the
-    chord y = 0.9, z = 10.25 the fan triangle z = 6 (x - 1) + 12 y of L0's top puts L0 over L1 from x = 109/120 on:
-    OVERLAP, L0 kept."""
+    """
+    Check that an inverted pillar corner makes layer 0 overlap layer 1, and that the OVERLAP piece keeps layer 0.
+
+    On the chord y = 0.9, z = 10.25, the fan triangle z = 6 (x - 1) + 12 y of layer 0's top starts the overlap at
+    x = 109/120 (to 1e-12 m).
+    """
     tops = [[[[0, 0, 0, 12]]], [[[10, 10, 10, 8]]]]
     src = cpg_source([0.0, 1.0], [0.0, 1.0], tops, [[[[10, 10, 10, 8]]], [[[20] * 4]]])
     r = trace(src, [(-0.5, 0.9, 10.25), (1.5, 0.9, 10.25)])
@@ -443,10 +463,12 @@ def test_cpg_inverted_pillar():
 
 
 def test_cpg_bow_tie_face():
-    """One cell with an inverted corner at pillar (22, 0) (top 16 below bottom 12): its +I face x = 22 is a bow-tie
-    quad. A chord in that plane is on the face over [0.6, 0.8], crosses its bottom edge into a part of the plane on
-    the cell's closure that no perturbation resolves (DEGENERATE), and leaves the closure at t = 93/115 across a fan
-    spoke, which only chord-coplanar triangles share."""
+    """
+    Check a chord in the plane of a +I face that an inverted corner turns into a bow tie (a self-intersecting quad).
+
+    The chord is BOUNDARY on the face for t in [0.6, 0.8], then DEGENERATE on the cell's closure, which it leaves at
+    t = 93/115 across a fan spoke (to 1e-14).
+    """
     src = cpg_source(
         [6.0, 22.0], [0.0, 12.0], [[[[12, 16, 12, 13]]]], [[[[16, 12, 16, 16]]]]
     )
@@ -457,7 +479,7 @@ def test_cpg_bow_tie_face():
 
 
 def test_cpg_left_handed_grid():
-    """J running towards -y: row j = 0 at y in [10, 20], j = 1 at y in [0, 10]."""
+    """Check that a chord along +y crosses rows j = 1 and j = 0 in this order when the J axis points towards -y."""
     one = [[[0.0] * 4], [[0.0] * 4]]
     src = cpg_source([0.0, 10.0], [20.0, 10.0, 0.0], [one], np.add([one], 10.0))
     r = trace(src, [(5, -5, 5), (5, 25, 5)])
@@ -465,8 +487,7 @@ def test_cpg_left_handed_grid():
 
 
 def test_cpg_wedge_and_pinched_cell():
-    """A wedge pinched along y = 0: exactly INSIDE and OUTSIDE off its surface, its pinched edge on its closure; a
-    fully pinched cell owns nothing off its face (its depth goes to the cell below)."""
+    """Check locate() on a wedge pinched along y = 0 and on a fully pinched cell, whose points go to the cell below."""
     wedge = cpg_source([0.0, 1.0], [0.0, 1.0], flat(0), [[[[0, 0, 10, 10]]]])
     res = wedge.locate(np.array([[0.5, 0.5, 2.5], [0.5, 0.5, 6.0], [0.5, 0.0, 0.0]]))
     assert table(res) == ([0, -1, 0], [0, OUT, BND])
@@ -475,8 +496,7 @@ def test_cpg_wedge_and_pinched_cell():
 
 
 def test_fan_contract():
-    """Top corners on z = x y: a vertical chord at (1/4, 1/4) enters at z = 1/8 on the fan, not at z = 1/16 on the
-    bilinear face."""
+    """Check that a vertical chord at (1/4, 1/4) enters the top z = x y on its fan at z = 1/8, not 1/16 (bilinear)."""
     src = cpg_source([0.0, 1.0], [0.0, 1.0], [[[[0, 0, 0, 1]]]], flat(2))
     r = trace(src, [(0.25, 0.25, -1), (0.25, 0.25, 3)])
     assert list(r['cell']) == [-1, 0, -1]
@@ -487,8 +507,7 @@ def test_fan_contract():
 
 
 def test_one_box_three_ways(tmp_path):
-    """The unequal grid as S box, as CPG (gen_cpg_grid) and as hexahedra, 6 tetrahedra and prisms per box, written
-    and read back with meshio: identical interval tables (split cells mapped to their hexahedra) to 1e-9 m."""
+    """Check that the unequal grid as box, corner-point, hexahedra, tetrahedra and prisms gives the same pieces."""
     from darts.tools.gen_cpg_grid import gen_cpg_grid
 
     g = gen_cpg_grid(3, 2, 3, *map(np.diff, (XE, YE, ZE)), 1, 1, 1, 0.2, start_z=ZE[0])
@@ -511,7 +530,7 @@ def test_one_box_three_ways(tmp_path):
 
 
 def random_wells(rng, lo, hi, n, n_pts=6):
-    """n random polylines of n_pts points starting in (and slightly around) the box [lo, hi]."""
+    """Return n random polylines of n_pts points that start in the box [lo, hi], widened by 10 % below lo."""
     lo, hi = np.asarray(lo, float), np.asarray(hi, float)
     start = rng.uniform(lo - 0.1 * (hi - lo), hi, (n, 1, 3))
     steps = rng.normal(0, 0.15, (n, n_pts - 1, 3)) * (hi - lo)
@@ -519,8 +538,7 @@ def random_wells(rng, lo, hi, n, n_pts=6):
 
 
 def test_invariance_shift_permutation_threads():
-    """UTM shift (6.7e6, 4.5e5, 0): identical cells and flags, piece ends to 1e-9 of the chord; a row permutation of
-    a polyhedral source: identical tables; 1 vs 8 threads: bitwise."""
+    """Check that the trace does not depend on a UTM-like shift, on the order of the cells or on the thread count."""
     nodes, rows = hex_rows(XE, YE, ZE)
     tets = np.concatenate([rows[:, t] for t in TETS])
     rng = np.random.default_rng(5)
@@ -529,7 +547,7 @@ def test_invariance_shift_permutation_threads():
     shift = np.array([6.7e6, 4.5e5, 0.0])
     moved = trace(cells_source(nodes + shift, tets), *[w + shift for w in wells])
     assert table(moved) == table(base)
-    for key in ('t0', 't1'):  # chord fractions: errors relative to the chord length
+    for key in ('t0', 't1'):  # chord fractions, so 1e-9 is relative to the chord
         np.testing.assert_allclose(moved[key], base[key], rtol=0, atol=1e-9)
     perm = rng.permutation(len(tets))
     permuted = trace(cells_source(nodes, tets[perm]), *wells)
@@ -543,8 +561,7 @@ def test_invariance_shift_permutation_threads():
 
 
 def test_conservation():
-    """On a faulted corner-point grid with inclined, perturbed pillars: piece lengths sum to the polyline length, and
-    in the hex_ecl frame of each cell the components of a piece keep its length (L1^2 + L2^2 + L3^2 = |dP|^2)."""
+    """Check that the pieces add up to each well's length and keep their length in the hex_ecl frame of their cell."""
     nx, ny, nz = 6, 5, 4
     rng = np.random.default_rng(2)
     x, y = np.meshgrid(np.arange(nx + 1) * 10.0, np.arange(ny + 1) * 8.0)
@@ -573,8 +590,7 @@ def exact_sign(v):
 
 
 def test_predicates_one_ulp_perturbations():
-    """Kettner et al. (2008): points one ulp apart near the line through (12, 12) and (24, 24), where the plain double
-    determinant gets signs wrong, and points 2^-49 off the plane z = 12: the predicates match exact rationals."""
+    """Check orient2d and orient3d against rational arithmetic on points one ulp apart (Kettner et al., 2008)."""
     u, wrong = 2.0**-53, 0
     q, r = (12.0, 12.0), (24.0, 24.0)
     for i, j in itertools.product(range(64), repeat=2):
@@ -589,7 +605,7 @@ def test_predicates_one_ulp_perturbations():
     a, b, c = (12.0, 12.0, 12.0), (24.0, 0.0, 12.0), (0.0, 24.0, 12.0)
     for i, j in itertools.product(range(-8, 9), repeat=2):
         d = (12.0 + i * 2.0**-49, 12.0 + j * 2.0**-49, 12.0 + (i - j) * 2.0**-49)
-        # rows a - d, b - d, c - d
+        # the rows of m are a - d, b - d and c - d
         m = [[F(v[k]) - F(d[k]) for k in range(3)] for v in (a, b, c)]
         det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
         det -= m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
@@ -601,9 +617,12 @@ def test_predicates_one_ulp_perturbations():
 
 
 def test_complexity_counters():
-    """A 1e5-cell dipping corner-point grid with 50 wells, a 1e5-cell tetrahedral mesh with 20 wells, and a mesh
-    refined 30-fold in its core (10 m cells in an 8 km domain) with 1000 short chords in the core: few index items
-    met and candidates per piece, no fallback or unresolved interval, an index of at most 24 B per tetrahedron."""
+    """
+    Check the tracer's work counters on three large meshes.
+
+    Wells through a dipping corner-point grid and a tetrahedral mesh of 1e5 cells meet at most 30 and 20 index items and
+    candidates per row, with no fallback or DEGENERATE row; short chords in a graded mesh meet at most 20 items per row.
+    """
     nx, ny, nz = 50, 50, 40
     x, y = np.meshgrid(np.arange(nx + 1) * 20.0, np.arange(ny + 1) * 20.0)
     coord = np.stack([x, y, 0 * x, x, y, 0 * x + 400], axis=-1)
@@ -644,7 +663,7 @@ A = 1e-3  # aperture [m]
 
 
 def tiles(n):
-    """n unit squares in the plane x = 0.5, side by side along y, ids 10, 11, ..."""
+    """Return set_surfaces() arguments for n unit squares along y in the plane x = 0.5, ids 10, 11, ..., aperture A."""
     nodes = np.array([(0.5, y, z) for y in range(n + 1) for z in (0.0, 1.0)])
     quads = [(2 * k, 2 * k + 2, 2 * k + 3, 2 * k + 1) for k in range(n)]
     offsets, ids = np.arange(0, 4 * n + 1, 4), 10 + np.arange(n)
@@ -652,7 +671,7 @@ def tiles(n):
 
 
 def fracture_trace(n_tiles, p, q):
-    """Fracture pieces of the chord p -> q through n_tiles tiles, with their lengths."""
+    """Trace p -> q through a box cell with n_tiles tiles, and add the lengths s_length [m] of the fracture pieces."""
     src, _ = make_source('box', [-1.0, 30.0], [-1.0, 30.0], [-1.0, 2.0])
     src.set_surfaces(*tiles(n_tiles))
     r = trace(src, [p, q])
@@ -662,8 +681,7 @@ def fracture_trace(n_tiles, p, q):
 
 @pytest.mark.parametrize('cos', [1.0, 1e-3, 1e-6, 1e-9, 0.0])
 def test_fracture_crossing_angles(cos):
-    """Through the centre of a 1 m tile at |cos| to its normal: one piece centred at the crossing, of min(a / |cos|,
-    1 / sin) (the path in the prism); in the plane, the tile's 1 m."""
+    """Check that a chord through a tile's centre gives one centred piece, of the length of its path in the prism."""
     sin = np.sqrt(1 - cos * cos)
     d = np.array([cos, sin, 0.0])
     r = fracture_trace(1, 0.5 - 2 * d, 0.5 + 2 * d)
@@ -674,9 +692,12 @@ def test_fracture_crossing_angles(cos):
 
 
 def test_fracture_parallel_tiles_and_edges():
-    """Parallel at 0.4 a (inside the prism: the tile's length) and 0.6 a (outside: nothing); 20 coplanar tiles at
-    1e-6 rad: 20 m in total; an oblique crossing on a shared edge: split without double counting; a normal chord in
-    the shared edge plane: one piece, lowest id."""
+    """
+    Check fracture pieces of chords parallel to tiles and across shared tile edges (aperture a).
+
+    A chord parallel to a tile gives 1 m at 0.4 a off its plane, none at 0.6 a, and 20 m along 20 tiles at 1e-6 rad. A
+    chord across a shared edge is split without double counting; a normal one in its plane gets the lower id.
+    """
     for off, n in ((0.4, 1), (0.6, 0)):
         r = fracture_trace(1, (0.5 + off * A, -1, 0.5), (0.5 + off * A, 2, 0.5))
         assert len(r['s_id']) == n and np.allclose(r['s_length'], 1.0, rtol=1e-12)
@@ -693,8 +714,7 @@ def test_fracture_parallel_tiles_and_edges():
 
 
 def test_fracture_parallel_planes():
-    """Unit squares in the parallel planes x = 0.5 (10) and x = 0.5 + a / 2 (11), whose prisms overlap: a chord along
-    y inside both prisms is a piece of each; only coplanar elements share a span."""
+    """Check that a chord inside the overlapping prisms of two parallel fractures gives a 1 m piece of each."""
     nodes = np.array([(0.5 + x, y, z) for x in (0.0, A / 2) for y, z in SQUARE], float)
     src, _ = make_source('box', [-1.0, 2.0], [-1.0, 2.0], [-1.0, 2.0])
     surfaces = nodes, np.array([0, 4, 8]), np.arange(8), np.array([10, 11])
@@ -705,9 +725,11 @@ def test_fracture_parallel_planes():
 
 
 def test_fracture_near_duplicate_first_vertices():
-    """Coplanar tiles in z = 0 sharing the edge x = 1 from their first vertices, which are near-duplicates: the
-    second is 1e-13 m off the plane, within the rounding margin (64 ulp of the 10 m extent of the shifted
-    coordinates, 1.1e-13 m). A chord normal to the tiles in their shared edge plane is one piece, of the lower id."""
+    """
+    Check that coplanar tiles count a span on their shared edge once although their first vertices differ by 1e-13 m.
+
+    The offset is below the rounding margin, 64 ulp of the shifted coordinates (1.1e-13 m for their 10 m extent).
+    """
     a = [(1, 0, 0), (0, 0, 0), (0, 1, 0), (1, 1, 0)]
     b = [(1, 0, 1e-13), (2, 0, 0), (2, 1, 0), (1, 1, 0)]
     src, _ = make_source('box', [-5.0, 5.0], [-5.0, 5.0], [-5.0, 5.0])
@@ -719,10 +741,12 @@ def test_fracture_near_duplicate_first_vertices():
 
 
 def test_fracture_pieces_do_not_depend_on_stations():
-    """A vertical path along the shared edge of the coplanar quads x = 0.5, y 0..1 (10) and y -4..0 (11) and along
-    an edge of the quad y = 0, x 0.5..0.5 + w (12), all over TVD 0-10: with no station, with stations at the edge's
-    ends and with dense ones, the coplanar pair counts once (lowest id), although the push-out of prism edges moves
-    the ends of unequal quads apart, and the perpendicular quad counts too, narrow or as wide as the first."""
+    """
+    Check that the fracture pieces of a straight path do not depend on its stations.
+
+    The path runs along the edge shared by the coplanar quads 10 and 11 and by quad 12, normal to them. Quad 10 gets
+    10 m, quad 11 none (the pair counts once) and quad 12 10 m, although pushed-out prism edges move span ends apart.
+    """
     for w in (0.1, 1.0):
         yz = [(0, 0), (1, 0), (1, 10), (0, 10), (-4, 0), (0, 0), (0, 10), (-4, 10)]
         xz = [(0, 0), (w, 0), (w, 10), (0, 10)]
@@ -740,7 +764,7 @@ def test_fracture_pieces_do_not_depend_on_stations():
 
 
 def test_gmsh_mesh_equals_meshio_cells():
-    """A repository gmsh mesh as the C++ Mesh (no copy) and read with meshio as polyhedral rows: identical pieces."""
+    """Check that wedge.msh gives the same pieces as a gmsh Mesh source and as meshio cells (lengths to 1e-9 m)."""
     meshio = pytest.importorskip('meshio')
     from darts.discretizer import Mesh, elem_loc
 
@@ -764,9 +788,7 @@ def test_gmsh_mesh_equals_meshio_cells():
 
 
 def test_gmsh_fracture_region(tmp_path):
-    """A unit cube of 6 Kuhn tetrahedra with their inner triangle (0, 0, 0), (1, 1, 0), (1, 1, 1) as a FRACTURE
-    element (id 6): a chord along x crosses its prism at 45 degrees, one piece of length a sqrt(2), with the Mesh's
-    aperture or a given one; a quadrilateral in the MATRIX region is not a 3-D cell."""
+    """Check that FRACTURE elements of a gmsh Mesh act as fracture surfaces, with the Mesh's or a given aperture a."""
     nodes = HEX_IJK.astype(float)
     elements = [(4, 99991, t) for t in TETS] + [(2, 9991, (0, 2, 6))]
     mesh = load_msh(tmp_path / 'cube.msh', nodes, elements, [A])
@@ -782,8 +804,7 @@ def test_gmsh_fracture_region(tmp_path):
 
 
 def test_input_errors():
-    """Malformed sources and trajectories raise naming the argument; so do corners that a degenerate pillar (zt - zb
-    = 1e-300) throws to infinity, and coordinates whose products would overflow the exact predicates."""
+    """Check that malformed sources and paths, corners thrown to infinity and coordinates beyond 1e15 m raise errors."""
     with pytest.raises(ValueError, match='z_faces'):
         W.box([0.0, 1.0], [0.0, 1.0], np.zeros((2, 1, 2)))
     with pytest.raises(ValueError, match='4, 5, 6 or 8'):

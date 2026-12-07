@@ -1,10 +1,9 @@
 """
-Tests of darts.wells.builder: the engine records and fields that write_well writes per mesh family and the engine
-arrays add_wells makes of them, the options reaching well_segments, set_connection_factors, the guards of the
-adjoint, the linear IPR and the lateral heat exchange, the atomicity of add_trajectory_wells, the DEGENERATE
-diagnostic, the report and VTP output, the equivalence of a trajectory EPM well with a legacy add_perforation well,
-and short runs of EPM producers. Expected values follow from the rules of write_well and well_segments, applied here
-to the geometry tables and the mesh.
+Test ``darts.wells.builder``, which builds wells along trajectories and writes them into the engine.
+
+The tests check what ``write_well`` and ``init_wells`` write on each mesh family, ``set_connection_factors``, the input
+checks of the adjoint, the linear IPR and the lateral heat exchange, ``add_trajectory_wells``, the summary and VTP
+output, and short runs of EPM producers, one against a legacy ``add_perforation`` well.
 """
 
 import re
@@ -36,8 +35,10 @@ EPM, DFM = ms_well.MS_Type.EPM, ms_well.MS_Type.DFM
 
 
 def records(g):
-    """The records of write_well: (i_w, i_r, WI = cf, WID = 2 wid) sorted, i_w the node row of an EPM well or the CV
-    row - 1 of a DFM well (segment 0 is the wellhead)."""
+    """
+    Return the sorted records (i_w, i_r, WI = cf, WID = 2·wid) that ``write_well`` must write for the geometry g, where
+    i_w is the node row of an EPM well or the CV row minus 1 of a DFM well, and i_r the engine cell.
+    """
     c = g.connections
     i_w = c["segment"] - (g.model == "dfm")
     rows = [i_w, c["local"], c["cf"], 2 * c["wid"]]
@@ -45,10 +46,10 @@ def records(g):
 
 
 def check_fields(w, g):
-    """The fields that write_well writes, and the pipe of a DFM well (default tubing)."""
+    """Check the fields that ``write_well`` wrote to the engine well w, and a DFM pipe, against the geometry g."""
     s = g.segments
     assert w.name == g.name and list(w.perforations) == records(g)
-    if g.model == "dfm":  # nodes on the path, one block per CV
+    if g.model == "dfm":  # one block per CV, at the node TVDs
         p = g.pipe_geometry
         assert (w.ms_type, w.num_segments) == (DFM, s["md0"].size)
         assert not w.check_perforation_depth
@@ -68,14 +69,16 @@ def check_fields(w, g):
         return
     eq(w.segment_depths, np.r_[tvd[0], tvd])
     eq(w.segment_volumes, np.r_[vol[0], vol])
-    assert w.segment_volume == vol[0]  # informational
+    assert w.segment_volume == vol[0]  # the engine uses segment_volumes instead
     chain = np.array_equal(out, np.arange(out.size) - 1)
     eq(w.segment_outlets, [] if chain else out + 1)
 
 
 def check_engine(res):
-    """After init_wells: every block takes its depth and volume, each record's link both ways carries its WI and
-    WID, body blocks link to their outlets (head + s - 1 in a chain) and the wellhead has one link."""
+    """
+    Check that the mesh arrays of ``init_wells`` give each well block of res its depth and volume, each record one link
+    each way with its WI and WID, each body block a link to its outlet, and the wellhead block one link.
+    """
     mesh = res.mesh
     m, p = np.asarray(mesh.block_m), np.asarray(mesh.block_p)
     tran, tranD = np.asarray(mesh.tran), np.asarray(mesh.tranD)
@@ -93,8 +96,10 @@ def check_engine(res):
 
 
 def s_wells():
-    """S: a fishbone tree with a heated stretch above a shut one (the root) and open bore beyond, its needles heated
-    only; a 'single' well; a thermal DFM well whose last segment volume is enlarged between building and writing."""
+    """
+    Build a 3 x 1 x 3 S grid with a thermal EPM fishbone tree T, shut from MD 30 to 60, a one-block EPM well S and a
+    thermal DFM well D, whose last segment volume is set to 1e20 before writing. Return the grid and the geometries.
+    """
     res = struct(3, 1, 3, 20.0, 100.0, 20.0, start_z=1000.0)
     comps = [Completion(30.0, 60.0, open=False), Completion(60.0, 99.0)]
     tree = add_trajectory_well(res, "T", fishbone_trajectory(), comps, thermal=True)
@@ -107,7 +112,7 @@ def s_wells():
 
 
 def c_wells():
-    """C: a deviated EPM chain and a DFM well."""
+    """Build a C grid with a deviated EPM chain E and a vertical DFM well D, and return it with their geometries."""
     res = cpg(size=(DX, DY, DZ))
     chain = Trajectory.from_xyz([[5, 5, 995.0], [85, 55, 1028.0]])
     dfm = Trajectory.from_xyz([[45, 30, 950.0], [45, 30, 1025.0]])
@@ -121,8 +126,7 @@ def sr_wells():
 
 
 def tr_wells():
-    """TR: a 6-segment arc, traced along its axis by default (no trajectory), by add_trajectory_well and by
-    add_trajectory_wells."""
+    """Build a TR grid with wells A and B on its default trajectory, and return it with their geometries."""
     from darts.reservoirs.trajectory_radial_reservoir import TrajectoryRadialReservoir
 
     s = np.linspace(0, 50 * np.pi, 7)
@@ -136,9 +140,10 @@ def tr_wells():
 
 @pytest.mark.parametrize("family", ["S", "C", "U", "SR", "TR"])
 def test_records_per_family(family, tmp_path):
-    """The fields of write_well per well model and family, accepted by add_wells: an EPM tree with outlets and HEAT,
-    SHUT and FLOW records, 'single', DFM wells on S (with the volume given at writing) and C, a FRACTURE record on
-    U, radial records on SR and TR."""
+    """
+    Check the wells that ``write_well`` writes on the mesh families S, C, U, SR and TR, and the mesh arrays of
+    ``init_wells``. On S the records must be FLOW, SHUT and HEAT, and only U may have a FRACTURE record.
+    """
     cases = dict(S=s_wells, C=c_wells, SR=sr_wells, TR=tr_wells)
     cases["U"] = lambda: fractured_pair_well(tmp_path)
     res, geometries = cases[family]()
@@ -155,11 +160,13 @@ def test_records_per_family(family, tmp_path):
 
 
 def test_m_legacy_layout(mpfa_reservoir_module):
-    """M (the model-local reservoir of models/2ph_do_thermal_mpfa): a deviated chain keeps the legacy layout;
-    set_connection_factors refuses M wells."""
+    """
+    Check that a deviated EPM well on the MPFA mesh of ``models/2ph_do_thermal_mpfa`` keeps the legacy layout of
+    ``add_wells_mpfa``, and that ``set_connection_factors`` raises ``NotImplementedError`` for it, as it needs TPFA.
+    """
     mesh = str(MPFA / "meshes/wedge.msh")
     res = mpfa_reservoir_module.UnstructReservoir("mpfa", mesh, n_vars=3)
-    mesh_view(res, z_down=True)  # gravity is off
+    mesh_view(res, z_down=True)  # gravity is off, so the view needs z_down
     xyz = [[100.0, 200.0, -2.0], [500.0, 650.0, 4.0], [900.0, 700.0, 12.0]]
     g = add_trajectory_well(res, "M", Trajectory.from_xyz(xyz))
     check_fields(res.wells[0], g)
@@ -168,12 +175,13 @@ def test_m_legacy_layout(mpfa_reservoir_module):
 
 
 def test_set_connection_factors(monkeypatch):
-    """A path A -> B -> A -> C gives cell A two records (one per visit), here written from a table of other code in
-    reverse order: set_connection_factors writes both directions of every record's link, and nothing else, the WIs
-    of well.perforations and connections['cf'], then pushes mesh.tran to a GPU engine; cf_open restores them; a well
-    without records takes nothing; a legacy well (add_well, add_perforation) is shut and reopened the same way. A
-    record without a link, which changes nothing, a well not in the mesh (before init_wells, while its block indices
-    are -1, or written after it) and an unknown name raise, as does a second 'T'."""
+    """
+    Check that ``set_connection_factors`` writes new WIs into ``well.perforations``, ``connections['cf']`` and both
+    directions of each record's link in ``mesh.tran``, and pushes ``mesh.tran`` to a stand-in GPU engine. Well T visits
+    cell A twice and has its connections reversed. ``cf_open`` must restore ``mesh.tran``, a legacy well must be shut
+    and reopened the same way, and a record without a link, a well not in the mesh, an unknown name and a second well T
+    must raise.
+    """
     res = struct(2, 1, 2, 10.0, 10.0, 10.0, start_z=1000.0)
     res.add_well("L")
     res.add_perforation("L", (2, 1, 2))
@@ -195,7 +203,7 @@ def test_set_connection_factors(monkeypatch):
     before, scale = tran.copy(), np.arange(1.0, cf.size + 1)
 
     def written(well):
-        """mesh.tran before, but with both directions of each record's link at its WI."""
+        """Return ``before`` with both directions of the link of each record of ``well`` set to its WI."""
         new = {(well.well_body_idx + p[0], p[1]): p[2] for p in well.perforations}
         new |= {(i_r, b): wi for (b, i_r), wi in new.items()}
         links = zip(res.mesh.block_m, res.mesh.block_p, strict=True)
@@ -209,7 +217,7 @@ def test_set_connection_factors(monkeypatch):
     set_connection_factors(model, "T", cf=g.connections["cf_open"])
     eq(tran, before)
     assert [d for d, _ in pushed] == ["tran_d"] * 3
-    eq(pushed[-1][1], before)  # mesh.tran after the write
+    eq(pushed[-1][1], before)  # the last push holds the restored mesh.tran
     legacy = res.wells[0]
     wi = [p[2] for p in legacy.perforations]
     set_connection_factors(model, "L", scale=0)
@@ -217,7 +225,7 @@ def test_set_connection_factors(monkeypatch):
     eq(tran, written(legacy))
     set_connection_factors(model, "L", cf=wi)
     eq(tran, before)
-    legacy.perforations = [*legacy.perforations, (0, 0, 1.0, 0.0)]  # cell 0: no link
+    legacy.perforations = [*legacy.perforations, (0, 0, 1.0, 0.0)]  # no link to cell 0
     with pytest.raises(ValueError, match="no single link"):
         set_connection_factors(model, "L", scale=0)
     eq(tran, before)
@@ -231,11 +239,11 @@ def test_set_connection_factors(monkeypatch):
 
 
 def test_trajectory_pipe_geometry():
-    """The interface inclinations of a DFM well's TrajectoryPipeGeometry make cos(θ) times the centroid distance the
-    node TVD difference (1e-12), also on the rising leg of a closed loop (θ > 90 degrees) and along vertical paths
-    (XYZ stations down and up, a survey of inclination 0) cut into uneven CVs, whose inclinations are exactly 0 (180
-    upward); a cos(θ) of 1 - 2e-12 keeps a nonzero inclination, and a node TVD change beyond the MD between the nodes
-    (8 m over 7.5 m) raises, naming them."""
+    """
+    Check that the interface inclinations θ of ``TrajectoryPipeGeometry`` make cos(θ) times the distance between
+    neighbouring CV centres equal their TVD difference (absolute 1e-12), on a closed loop with a rising leg and on
+    vertical paths, where θ is exactly 0 or 180 degrees. A TVD change larger than the MD between nodes must raise.
+    """
     from darts.pipes.define_pipe_geometry import TrajectoryPipeGeometry
 
     def gravity(pipe):
@@ -269,7 +277,7 @@ def test_trajectory_pipe_geometry():
 
 
 def row(wells, segmentation="single", **options):
-    """A row of four 10 m cells with trajectory wells along x over given x ranges."""
+    """Build an S grid of four 10 m cells along x with one horizontal well per entry ``name: (x0, x1)`` of ``wells``."""
     res = struct(4, 1, 1, 10.0, 10.0, 10.0, start_z=1000.0)
     for name, (x0, x1) in wells.items():
         traj = Trajectory.from_xyz([[x0, 5, 1005.0], [x1, 5, 1005.0]])
@@ -278,7 +286,7 @@ def row(wells, segmentation="single", **options):
 
 
 def adjoint(res):
-    """The opt-module settings of an adjoint model of the reservoir."""
+    """Return adjoint settings (``OptModuleSettings``) whose reservoir is res."""
     from darts.models.opt.opt_module_settings import OptModuleSettings
 
     opt = OptModuleSettings()
@@ -287,11 +295,12 @@ def adjoint(res):
 
 
 def test_adjoint_guard():
-    """With trajectory wells, adjoint WI controls raise, from both entry points, for a cell perforated twice over
-    all wells (trajectory wells sharing cells [1, 2, 2, 3], a trajectory and a legacy well), a multi-block well, a
-    zero-WI record and a DFM well. Legacy wells sharing a cell without trajectory wells, a legacy multi-block well
-    beside a trajectory well, and single-block trajectory wells with unique cells pass; the ranking is then a
-    permutation in the get_wells_tran order."""
+    """
+    Check that adjoint WI controls reject a cell perforated twice over all wells, a trajectory well of several blocks, a
+    record with WI 0 and a DFM well, but accept legacy wells that share a cell without trajectory wells or have two
+    blocks. With one-block wells in distinct cells, ``get_wells_tran`` indexed by the perforation ranking must give the
+    WIs in record order.
+    """
     legacy = row({"A": (12, 28)})
     legacy.add_well("L")
     legacy.add_perforation("L", (2, 1, 1))
@@ -301,7 +310,7 @@ def test_adjoint_guard():
         (legacy, "more than once"),
         (row({"A": (12, 28)}, "cells"), "'single'"),
         (row({"A": (12, 28)}, completions=shut), "WI > 0"),
-        (row({"D": (-5, 8)}, model="dfm"), "model='epm'"),  # one record, on block 0
+        (row({"D": (-5, 8)}, model="dfm"), "model='epm'"),  # only model="dfm" is wrong
     ):
         with pytest.raises(ValueError, match=msg):
             adjoint(res).activate_opt_options()
@@ -317,7 +326,7 @@ def test_adjoint_guard():
     for i in (3, 4):
         mixed.add_perforation("L", (i, 1, 1), ms_epm=True)
     adjoint(mixed).set_modifier_and_du_dT_and_x_idx(None, [0, 0, 3])
-    res = row({"A": (38, 22), "B": (2, 8)})  # cells 3, 2 and 0
+    res = row({"A": (38, 22), "B": (2, 8)})  # A in cells 3 and 2, B in cell 0
     res.init_wells()
     opt, wells_tran = adjoint(res), value_vector()
     opt.set_modifier_and_du_dT_and_x_idx(None, [0, 0, 3])
@@ -329,10 +338,11 @@ def test_adjoint_guard():
 
 
 def test_ipr_and_lateral_heat_guards():
-    """A linear IPR raises for a DFM record whose node is 2 mm off its cell's depth (TD 4 mm above the cell bottom),
-    whose well (thermal=False) does not conduct heat; numerical lateral heat links raise for a well whose records do
-    (thermal=True); the semi-analytical earth model takes the per-segment lengths L of earth_thermal_props, one per
-    segment, and the segment lengths without them."""
+    """
+    Check that ``LinearDFMWellIPR`` rejects a DFM record whose node is 2 mm off the depth of its cell, and that the
+    numerical lateral heat exchange rejects a well built with ``thermal=True``. The semi-analytical one must use the
+    segment lengths ``L`` of ``earth_thermal_props``, one per segment, or those of the pipe without them.
+    """
     from darts.pipes import add_lateral_heat_exchange as lateral
     from darts.pipes import linear_dfm_well_ipr as ipr
 
@@ -355,7 +365,7 @@ def test_ipr_and_lateral_heat_guards():
     props, linked = earth_thermal_props(g, earth)
     semi = lateral.SemiAnalyticalWellLateralHeatTransfer
     earth = lambda p, **kw: semi("H", pipe, p, 0.3, Ui=1.0, **kw)
-    half = props | {"L": props["L"] / 2}  # not the segment lengths
+    half = props | {"L": props["L"] / 2}  # differs from the segment lengths
     eq(earth(half, perforated_segments=linked).segment_lengths, half["L"])
     with pytest.raises(AssertionError, match="one length per"):
         earth(props | {"L": props["L"][1:]})
@@ -364,9 +374,10 @@ def test_ipr_and_lateral_heat_guards():
 
 
 def test_add_trajectory_wells_is_atomic(monkeypatch):
-    """A failing well (no connection, or a name in use) leaves reservoir.wells as it was; otherwise the wells are
-    written in dict order from one trace with their node_depth, per-well options taking precedence over common ones;
-    the tracer index is released at the end, also after a failure."""
+    """
+    Check that ``add_trajectory_wells`` writes all its wells or none, from one trace call in dict order, with per-well
+    options overriding common ones. A failing well must leave the wells unchanged, and the cached view must be released.
+    """
     res = column([10.0] * 4)
     res.add_well("L")
     res.add_perforation("L", (1, 1, 1))
@@ -386,13 +397,15 @@ def test_add_trajectory_wells_is_atomic(monkeypatch):
     assert [w.name for w in res.wells] == ["L", "B", "A"]
     assert [c[1] for c in calls] == ["path"]
     assert getattr(res, "_darts_wells_mesh_view", None) is None
-    assert len(res.wells[1].segment_depths) == 5  # 'cells': head and four nodes
+    assert len(res.wells[1].segment_depths) == 5  # 'cells' gives a head and four nodes
     eq(res.wells[2].segment_depths, [1005.0, 1005.0])  # the 'single' block at the root
 
 
 def test_degenerate_raise():
-    """A DEGENERATE piece (on a cell closure that no perturbation resolves) raises, naming branch, MD range and the
-    cells whose closure holds it."""
+    """
+    Check that ``build_well_geometry`` raises ``ValueError`` for a DEGENERATE piece, which the tracer cannot assign to
+    one of the cells on whose boundary it lies. The message must name its branch, MD range and cells.
+    """
     res = column([10.0] * 3)
     traj = vertical(990.0, 1030.0)
     t = mesh_view(res).trace(traj)
@@ -405,8 +418,10 @@ def test_degenerate_raise():
 
 
 def test_options_reach_well_segments(monkeypatch):
-    """build_well_geometry traces with the given view and node_depth and hands the view and every option but the
-    pipe's roughness to well_segments."""
+    """
+    Check that ``build_well_geometry`` traces with the given view and ``node_depth`` and passes the view, the well name
+    and every keyword option except ``roughness`` and ``intervals`` to ``well_segments``.
+    """
     res, traj, seen = column([10.0] * 3), vertical(990.0, 1030.0), {}
     t = mesh_view(res).trace(traj)
     view = SimpleNamespace(family="X", trace=lambda *a: seen.update(trace=a) or t)
@@ -419,7 +434,7 @@ def test_options_reach_well_segments(monkeypatch):
 
 
 def read_vtp(path):
-    """Points, polyline cells (point indices) and named arrays of a VTP file of write_lines_vtp."""
+    """Return the points (n, 3), polyline cells and Float64 arrays by name of a VTP file of ``write_lines_vtp``."""
     text = path.read_text()
     xyz, conn, ends = (
         np.array(re.search(key + '.*?">(.*?)<', text, re.S)[1].split(), float)
@@ -430,7 +445,7 @@ def read_vtp(path):
     return xyz.reshape(-1, 3), np.split(conn.astype(int), ends[:-1].astype(int)), data
 
 
-# write_lines_vtp of two points, one line cell and a cell array
+# output of write_lines_vtp for two points, one line cell and one cell array
 GOLDEN_VTP = """<?xml version="1.0"?>
 <VTKFile type="PolyData" version="0.1" byte_order="LittleEndian">
   <PolyData>
@@ -460,8 +475,7 @@ GOLDEN_VTP = """<?xml version="1.0"?>
 
 
 def test_write_lines_vtp(tmp_path):
-    """write_lines_vtp without point_data writes the golden file byte for byte; a cell or point array whose length is
-    not the number of cells or points raises."""
+    """Check that ``write_lines_vtp`` writes ``GOLDEN_VTP`` byte for byte and raises for arrays of the wrong length."""
     path = tmp_path / "w.vtp"
     write_lines_vtp(str(path), [[0, 0, -1000.0], [0.5, 0, -1005.25]], {"p": [100.125]})
     assert path.read_text() == GOLDEN_VTP
@@ -472,12 +486,11 @@ def test_write_lines_vtp(tmp_path):
 
 
 def test_summary_and_vtp(tmp_path):
-    """summary() reports path lengths per region and records per kind, and warns about gaps from 1 mm on; write_vtp
-    writes a well to one file, a polyline cell per branch through its piece ends and nodes, in the host's VTK frame:
-    z = -TVD on S, where the grid's VTK layer faces are points of the well, and on C; z = TVD on an S grid given
-    COORD and ZCORN, whose VTK keeps z = ZCORN. Its point data: the MD, the node whose visit holds the point (the
-    deeper one at a shared end, -1 outside the grid) and the given values per node, NaN outside; values of another
-    length raise."""
+    """
+    Check that ``WellGeometry.summary`` reports the path length per region and the records per kind, and warns when 1 mm
+    of path lies in gaps. ``write_vtp`` must write a polyline per branch with the MD, segment row and values as point
+    data, at z = -TVD on S and C grids and z = TVD on an S grid from COORD and ZCORN, as in their own VTK output.
+    """
     res, comp = column([10.0] * 3), [Completion(20.0, 99.0)]
     g = add_trajectory_well(res, "P", vertical(990.0, 1050.0), comp, thermal=True)
     text = g.summary()
@@ -486,7 +499,7 @@ def test_summary_and_vtp(tmp_path):
     g.stats["gap_length"] = 1e-3
     with pytest.warns(UserWarning, match="0.001 m of path in gaps"):
         g.summary()
-    v = np.array([7.0, 8.0, 9.0])  # per node
+    v = np.array([7.0, 8.0, 9.0])  # one value per node
     g.write_vtp(str(tmp_path / "p.vtp"), {"p": v})
     xyz, lines, d = read_vtp(tmp_path / "p.vtp")
     z = [990, 1000, 1005, 1010, 1015, 1020, 1025, 1030, 1050]  # piece ends and nodes
@@ -498,15 +511,15 @@ def test_summary_and_vtp(tmp_path):
     eq(d["p"], [np.nan, v[n1], v[n1], v[0], v[0], v[n3], v[n3], v[n3], np.nan])
     with pytest.raises(ValueError, match=r"'P': values\['p'\] needs one value per row"):
         g.write_vtp(str(tmp_path / "p.vtp"), {"p": v[1:]})
-    res.init_vtk(str(tmp_path), export_grid_data=False)  # the grid's VTK frame
+    res.init_vtk(str(tmp_path), export_grid_data=False)  # for the grid's own VTK frame
     assert set(np.unique(res.vtk_z).tolist()) == {-1000.0, -1010.0, -1020.0, -1030.0}
-    dz = np.repeat([10.0, 20.0, 5.0], 4)  # a 3-D grid: its VTK top is start_z
+    dz = np.repeat([10.0, 20.0, 5.0], 4)  # on a 3-D grid, the VTK top is at start_z
     res = struct(2, 2, 3, 50.0, 50.0, dz, start_z=1000.0)
     res.init_vtk(str(tmp_path), export_grid_data=False)
     assert set(np.unique(res.vtk_z).tolist()) == {-1000.0, -1010.0, -1030.0, -1035.0}
     ze = [1000.0, 1010.0, 1020.0, 1030.0]
     coord, zcorn = cpg_arrays([0.0, 100.0], [0.0, 100.0], ze)
-    res = column([10.0] * 3, coord=coord, zcorn=zcorn)  # written by GRDECL2VTK
+    res = column([10.0] * 3, coord=coord, zcorn=zcorn)  # VTK output from GRDECL2VTK
     assert build_well_geometry(res, "P", vertical(990.0, 1050.0)).vtk_z == 1.0
     res.init_vtk(str(tmp_path), export_grid_data=False)
     assert set(np.unique(res.vtkobj.meshio_points[:, 2]).tolist()) == set(ze)
@@ -523,12 +536,11 @@ def test_summary_and_vtp(tmp_path):
 
 
 def test_vtp_point_data(tmp_path):
-    """write_vtp of the S wells: md increases along every polyline and segment is the row whose node visit (EPM) or
-    CV (DFM) holds the point, on its branch, with the row's value: in the tree T everywhere but at the wellhead above
-    the grid, the needles included; in the 'single' S everywhere 0; in a DFM well with two needles, lumped on their
-    kick-off CV, the CV at the bore's piece ends, nodes and CV faces (the deeper CV at a face), and -1 with NaN on
-    the needles. On U, a path in the fracture plane of the fractured pair takes the matrix node, also where the
-    FRACTURE node's MD range lies inside its visit, and as a DFM well its CVs, the one with the FRACTURE record too."""
+    """
+    Check that the VTP point data ``md`` increases along every polyline and ``segment`` is the row whose node visit
+    (EPM) or CV (DFM) holds the point, or -1. The wells are those of ``s_wells``, a DFM well with lumped needles, and a
+    path in the fracture plane, which must map to its matrix node as an EPM well and to its CVs as a DFM well.
+    """
     res, (tree, single, _) = s_wells()
     bore = Trajectory.from_xyz([[45, 20, 900.0], [45, 20, 1030.0], [55, 20, 1030.0]])
     bore.add_fishbones([135.0], 2, length=8.0, exit_angle=90.0, build_angle=0.0)
@@ -542,12 +554,12 @@ def test_vtp_point_data(tmp_path):
         eq(d["p"], np.where(k >= 0, k + 0.5, np.nan))
         md, br, k = d["md"][k >= 0], d["branch"][k >= 0], k[k >= 0]
         holds = (s["md0"][k] <= md) & (md <= s["md1"][k]) & (s["branch"][k] == br)
-        assert holds.all() or g is single  # one block, whose visit is the root's
+        assert holds.all() or g is single  # S's one block spans only the root's visit
     assert np.flatnonzero(seg["T"] < 0).tolist() == [0] and set(seg["S"]) == {0}
-    assert len(lines) == 3  # N: the bore and two needles
+    assert len(lines) == 3  # N has the bore and two needles
     eq(d["md"][:11], [0, 15, 30, 45, 60, 80, 100, 110, 120, 130, 140])
     eq(seg["N"], [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4] + [-1] * 18)
-    # in the fracture plane x = 1 of the pair; the FRACTURE node is on the middle chord
+    # a zigzag in the fracture plane x = 1 of the pair, with the FRACTURE node on its middle chord
     zigzag = [[1, 0.3, 9.5], [1, 0.3, 10.2], [1, 0.7, 10.8], [1, 0.7, 11.5]]
     g = build_well_geometry(fractured_pair(tmp_path), "Z", Trajectory.from_xyz(zigzag))
     g.write_vtp(str(tmp_path / "z.vtp"))
@@ -556,20 +568,21 @@ def test_vtp_point_data(tmp_path):
     traj = Trajectory.from_xyz(zigzag)
     g = build_well_geometry(fractured_pair(tmp_path), "D", traj, model="dfm")
     g.write_vtp(str(tmp_path / "d.vtp"))
-    assert g.connections["kind"].tolist() == [FRACTURE, FLOW]  # both of CV 1
+    assert g.connections["kind"].tolist() == [FRACTURE, FLOW]  # both records on CV 1
     eq(read_vtp(tmp_path / "d.vtp")[2]["segment"], [0, 0, 1, 1, 1, 1, 1, 1])
 
 
 def test_well_output_to_vtp(tmp_path):
-    """Output.well_output_to_vtp with stand-ins (no simulation) after 10 cells, each well block's value its index: a
-    lone DFM well of 3 CVs writes the file of write_lines_vtp with all well blocks at z = -TVD; after an EPM well of
-    2 blocks, two DFM wells write the values of their own blocks, at z = vtk_z·TVD for a well of
-    reservoir.trajectory_wells."""
+    """
+    Check ``Output.well_output_to_vtp`` with stand-in objects, where each well block's value is its index. A lone DFM
+    well must write the file of ``write_lines_vtp`` at z = -TVD. DFM wells behind an EPM well must write their own
+    blocks, at z = vtk_z·TVD if registered in ``reservoir.trajectory_wells`` and z = -TVD otherwise.
+    """
     from darts.models.output import Output
 
     ns = SimpleNamespace
     clock = ns(start=lambda: None, stop=lambda: None)
-    xyz = np.c_[np.zeros((4, 2)), 1000 + np.arange(4.0)]  # 3 CVs
+    xyz = np.c_[np.zeros((4, 2)), 1000 + np.arange(4.0)]  # the faces of 3 CVs
 
     def write(heads, pipes, **reg):
         out = Output.__new__(Output)
@@ -578,7 +591,7 @@ def test_well_output_to_vtp(tmp_path):
         wells = [ns(name=n, well_head_idx=h, num_segments=3) for n, h in heads.items()]
         out.reservoir = ns(wells=wells, mesh=ns(n_res_blocks=10), trajectory_wells=reg)
         out.wells = {n: ns(geometry=ns(xyz_nodes=xyz)) for n in pipes}
-        p = np.arange(10.0, max(heads.values()) + 3)[None]  # each block's index
+        p = np.arange(10.0, max(heads.values()) + 3)[None]  # block i gets the value i
         out.variable_units = {"pressure": "[bar]", "temperature": "[K]"}
         out.well_output_properties = lambda **_: (
             0.0,
@@ -608,10 +621,11 @@ def test_well_output_to_vtp(tmp_path):
 
 
 def test_epm_legacy_equivalence(tmp_path):
-    """A vertical S column with a legacy ms_epm=True well and with a trajectory 'cells' well through the cell
-    centres (the legacy diameters, WID 0): the mesh arrays are equal, except WI rounding and the well blocks'
-    rock_cond (the legacy body blocks copy their cell's, explicit blocks have none; both inert at porosity 1), and
-    so are the solutions after 10 steps."""
+    """
+    Check that a trajectory EPM well with ``segmentation='cells'`` reproduces a legacy ``ms_epm=True`` well in a
+    3 x 3 x 5 S grid. The mesh arrays must be equal, except for WI rounding (relative 1e-14) and the ``rock_cond`` of
+    the well blocks, which differs but is inert at porosity 1, and the solutions after 10 steps must agree within 1e-10.
+    """
 
     def legacy(res):
         res.add_well("P")
@@ -642,8 +656,10 @@ def test_epm_legacy_equivalence(tmp_path):
 
 @pytest.mark.parametrize("family", ["S", "C"])
 def test_epm_fishbone_producer_runs_and_shuts(family, tmp_path):
-    """Fishbone producers on S and C meet their BHP over 3 steps while producing; shut by
-    set_connection_factors(scale=0), the S producer's records carry no rate and its wellhead almost none."""
+    """
+    Check that fishbone EPM producers on S and C grids hold their BHP of 200 bar over 3 steps while producing, and that
+    after ``set_connection_factors(scale=0)`` the S producer has no rate in any record and almost none at the wellhead.
+    """
     if family == "S":
         res = struct(3, 3, 3, 20.0, 40.0, 20.0, start_z=1000.0)
     else:
@@ -652,7 +668,7 @@ def test_epm_fishbone_producer_runs_and_shuts(family, tmp_path):
     model = RunModel(res, add, tmp_path)
     model.steps(3)
     data = model.physics.engine.time_data
-    q = data["P : c 0 rate (Kmol/day)"][-1]  # < 0: producing
+    q = data["P : c 0 rate (Kmol/day)"][-1]  # negative while producing
     assert wellhead_pressure(model, "P") == pytest.approx(200.0, rel=1e-8) and q < 0
     if family == "S":
         set_connection_factors(model, "P", scale=0)

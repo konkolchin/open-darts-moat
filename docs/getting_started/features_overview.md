@@ -59,17 +59,19 @@ See [Reservoir](../technical_reference/reservoir.md) for details.
 
 ## Wells
 
-* Wells with BHP and molar, mass, volumetric or advective-heat rate controls and pressure
-  limits (`DartsModel.set_well_control`), which may change in time: listed with their start times in
-  the input data, or read from an Eclipse schedule (`WCONINJE`, `WCONPROD`, `WCONINJH`, `WCONHIST`,
-  `WTEMP`) or an xlsx time series, optionally averaged over coarser intervals that keep the injected
-  volume and heat (`darts.tools.well_rates`). The rates of the file are plotted as history over the
-  simulated well data.
+* Wells with a BHP control, or with a molar, mass, volumetric or advective-heat rate control and
+  pressure limits (`DartsModel.set_well_control`). The controls may change in time. They are listed with
+  their start times in the input data, or read from an Eclipse schedule (`WCONINJE`, `WCONPROD`,
+  `WCONINJH`, `WCONHIST`, `WTEMP`) or from an xlsx time series (`darts.tools.well_rates`). The rates read
+  from a file can be averaged over coarser intervals that keep the injected volume and heat, and they are
+  plotted as history over the simulated well data.
 * **Drift-flux pipe model** (`DFMPipeModel`, `darts.pipes`) for multiphase flow in the
   wellbore coupled to the reservoir (`dfm_well`).
-* **Wells along arbitrary trajectories** (`darts.wells`): EPM and DFM wells along deviated,
-  horizontal and multilateral paths, traced through structured, corner-point, unstructured and
-  radial grids, with projection connection factors ([Wells along arbitrary trajectories](../technical_reference/well_traj.md)).
+* **Wells along arbitrary trajectories** (`darts.wells`): EPM wells (equivalent porous medium) and DFM
+  wells (drift-flux pipes) along deviated, horizontal and multilateral paths. A tracer finds the pieces of
+  the path in the cells of structured, corner-point and unstructured grids, and the connection factors
+  follow from these pieces by the projection method. On radial grids, the well follows the grid axis and
+  gets radial connection factors. See [Wells along arbitrary trajectories](../technical_reference/well_traj.md).
 
 See [Wells](../technical_reference/wells.md) and [Well controls changing in time](../technical_reference/well_controls.md) for details.
 

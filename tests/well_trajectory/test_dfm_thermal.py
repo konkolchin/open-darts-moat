@@ -1,10 +1,7 @@
 """
-Simulation tests of wells along arbitrary trajectories: the DFM CI model
-models/dfm_well/2ph_1comp_coupled_dfm_well_reservoir rebuilt from a vertical trajectory, the projected thermal WID of
-a fixed-temperature well against a fine radial grid and the earth temperature at the grid entry, the U-shaped CI
-model models/dfm_well/1ph_1comp_u_shaped_well in the engine and its closed loop as a heat-only DFM well in a box (S
-and CPG), and an EPM tree on the GPU engine against the CPU engine. The closed loop runs with DARTS_SLOW_TESTS=1,
-the GPU test with a GPU build and a GPU.
+Test simulations of DFM and thermal wells along arbitrary trajectories.
+
+The closed-loop test runs only with DARTS_SLOW_TESTS=1, and the GPU test needs a GPU build and a GPU.
 """
 
 import shutil
@@ -29,13 +26,13 @@ from darts.wells.segments import HEAT
 
 from .conftest import *
 
-# the arrays that add_wells writes (tran apart: WIs agree to rounding)
+# the arrays that add_wells writes, except tran, whose WIs agree only to rounding
 ARRAYS = ("depth", "volume", "poro", "op_num", "heat_capacity", "rock_cond")
 ARRAYS += ("mob_multiplier", "block_m", "block_p", "tranD")
 
 
 def _gpu():
-    """A GPU build (darts.engines copies to devices) and a GPU that nvidia-smi lists."""
+    """Return whether darts is a GPU build (darts.engines copies to devices) and nvidia-smi lists a GPU."""
     smi = hasattr(darts.engines, "copy_data_to_device") and shutil.which("nvidia-smi")
     return bool(smi) and not subprocess.run([smi, "-L"], capture_output=True).returncode
 
@@ -44,11 +41,12 @@ gpu = pytest.mark.skipif(not _gpu(), reason="needs a GPU build and a GPU")
 
 
 def test_dfm_legacy_equivalence(tmp_path, monkeypatch):
-    """The coupled CI model (a DFM CO2 injector of 41 segments of 50 m, perforated in the 50 m layer of a radial
-    grid with R0 = ID/2) rebuilt from a vertical trajectory: its own set_wells runs with the TrajectoryPipeGeometry
-    and write_well of 41 CVs of 50 m and a completion over the layer in place of PipeGeometry, add_well and
-    add_perforation. The engine arrays are the legacy build's (the WIs to rounding), and over the model's CI horizon
-    so are the time steps and, to 1e-10, the solution."""
+    """
+    Check that the coupled DFM CI model gives the same run when its well is built from a vertical trajectory.
+
+    build_well_geometry and write_well replace PipeGeometry, add_well and add_perforation in the model's set_wells. The
+    engine arrays, timesteps and Newton iterations stay the same, and the solution agrees within a relative 1e-10.
+    """
     monkeypatch.chdir(tmp_path)
     path = MODELS / "dfm_well/2ph_1comp_coupled_dfm_well_reservoir/model.py"
     module = load(path, "coupled_dfm_model")
@@ -85,14 +83,13 @@ def test_dfm_legacy_equivalence(tmp_path, monkeypatch):
 
 
 def temperatures(model):
-    """Temperature of every block [K], the last variable of a PT state."""
+    """Return the temperature [K] of every block, the last variable of a pressure-temperature state."""
     nv = model.physics.n_vars
     return np.asarray(model.physics.engine.X)[nv - 1 :: nv]
 
 
 def heat_rate(model):
-    """Heat flow from the first well into its cells [kJ/day], WID·(1 - φ)λ·ΔT per record: the engine's rock
-    conduction on a link to a block without rock."""
+    """Return the heat flow [kJ/day] from the first well into the cells, Σ WID·(1 - φ)·λ·(T_well - T_cell)."""
     mesh, w, T = model.reservoir.mesh, model.reservoir.wells[0], temperatures(model)
     poro, lam = np.asarray(mesh.poro), np.asarray(mesh.rock_cond)
     i_w, c, _, tran_d = np.array(w.perforations).T  # tranD = 2·WID
@@ -100,14 +97,14 @@ def heat_rate(model):
     return np.sum(tran_d / 2 * (1 - poro[c]) * lam[c] * (T[b] - T[c]))
 
 
-RW, T_W = 0.1, 350.0  # [m], [K] the radius and temperature of the heated well
+RW, T_W = 0.1, 350.0  # radius [m] and temperature [K] of the heated well
 LAM, HCAP = 3.0 * 86.4, 2200.0  # rock λ [kJ/(m·day·K)] and heat capacity [kJ/(m³·K)]
-EARTH_T = lambda z: 288.15 + 0.03 * z  # [K] initializes the formation
+EARTH_T = lambda z: 288.15 + 0.03 * z  # initial temperature [K] of the formation
 EARTH = EarthProfile([0.0], [3.0], [2650.0], [900.0], EARTH_T)
 
 
 def plain_water(timer):
-    """Single-phase water of constant properties without fluid conduction (PT)."""
+    """Build the physics of single-phase water with constant properties and without fluid heat conduction."""
     from darts.physics.base.property_container import PropertyContainer
     from darts.physics.properties.basic import ConstFunc
     from darts.physics.properties.density import DensityBasic
@@ -128,10 +125,11 @@ def plain_water(timer):
 
 
 class Conduction(RunModel):
-    """Heat flow from a heat-only EPM well (completions=[], thermal=True) at (x, y) into the 10 m layer of a
-    reservoir at TVD 1000 to 1010: an injector under BHP control at the initial pressure whose blocks, made huge,
-    keep the injection temperature T_W, in plain_water, so that heat moves by rock conduction alone; steps from 0.01
-    to 100 days."""
+    """
+    RunModel of the heat flow from a heat-only EPM well 'W' at ``xy`` into a 10 m layer at TVD 1000 to 1010 m.
+
+    The well blocks, of 1e20 m³, stay at T_W, and with plain_water heat moves by rock conduction alone.
+    """
 
     def __init__(self, reservoir, xy, folder):
         def add(res):
@@ -157,11 +155,12 @@ class Conduction(RunModel):
 
 
 def test_thermal_geometry(tmp_path):
-    """A well of radius 0.1 m kept at 350 K heats a 10 m layer initially at 318 K: in the 10 m cells of a Cartesian
-    box its projected WID gives, after 3000 days, the heat rate of a fine radial grid around it (1000 rings from
-    5 mm, the radial WID to the ring-0 centre) within 10 %. A thermal DFM well from the surface into the box takes,
-    at its first in-grid node, the earth temperature of the function that initialized the reservoir, within 0.1 K
-    of the initial temperature of that node's cell."""
+    """
+    Check the projected thermal WID against a fine radial grid, and the earth temperature of a DFM well.
+
+    After 3000 days the heat rate from a well at 350 K into 10 m cells is within 10 % of that into 1000 radial rings. A
+    thermal DFM well's earth temperature at its first in-grid control volume matches the cell within 0.1 K.
+    """
     from darts.reservoirs.struct_radial_reservoir import StructRadialReservoir
 
     rock = dict(rcond=LAM, hcap=HCAP)
@@ -182,19 +181,19 @@ def test_thermal_geometry(tmp_path):
     keys = dict(model="dfm", thermal=True, earth=EARTH)
     g = build_well_geometry(box, "D", vertical(0.0, 1015.0), [], **keys)
     T, c = earth_thermal_props(g, EARTH)[0]["T"], g.connections
-    first = np.argmin(c["segment"])  # a record of the first in-grid CV
+    first = np.argmin(c["segment"])  # a connection of the first in-grid control volume
     assert abs(T[c["segment"][first]] - initial[c["local"][first]]) < 0.1
 
 
-LOOP_T = lambda z: 298.15 + 0.025 * z  # [K] initializes the box and the U-shaped well
+LOOP_T = lambda z: 298.15 + 0.025 * z  # initial temperature [K] of the box and the well
 
 
 def closed_loop(module, host):
-    """The U-shaped CI model (module): its physics, injection control and horizon, with its trajectory (TVD from 0)
-    as a heat-only DFM well (completions=[], thermal=True, drift_flux_model='tang_2019', the CI model's diameter,
-    roughness and receiving outlet) in a 600 x 300 x 1050 m box of its formation rock (100 x 100 x 105 m cells,
-    negligible permeability), as S or as CPG (host 'C'), whose initial temperature LOOP_T the well's fluid starts
-    from too."""
+    """
+    Return the U-shaped CI model of ``module`` with its closed loop as a heat-only DFM well in a box, before init().
+
+    ``host`` is 'S' for a structured or 'C' for a corner-point box, whose cells start at LOOP_T, as the well does.
+    """
     from darts.pipes.pipe import Pipe
     from darts.pipes.set_initial_conditions import LinearAmbientTemperature
     from darts.reservoirs.cpg_reservoir import CPG_Reservoir
@@ -246,11 +245,12 @@ def closed_loop(module, host):
 
 @slow
 def test_closed_loop_in_a_box(tmp_path, monkeypatch):
-    """The U-shaped loop as a heat-only DFM well in a box, as S and as CPG: no record on segment 0 (whose heat link
-    is dropped with a warning), HEAT records elsewhere; it runs the CI horizon of 600 s, after which the outlet
-    temperature, read in the last regular segment (upstream of the receiving one), lies between the injection
-    temperature and the hottest initial formation temperature along the loop. The two hosts give the outlet
-    temperature and the heat flow through the records (from the formation into the well) within 1 %."""
+    """
+    Check the closed loop of the U-shaped model as a heat-only DFM well in a structured and a corner-point box.
+
+    init drops the heat link of segment 0 with a warning. After 600 s the outlet temperature lies between the injection
+    temperature and the hottest formation temperature, and the two boxes agree on it and on the heat flow within 1 %.
+    """
     monkeypatch.chdir(tmp_path)
     module = u_shaped_module(monkeypatch)
     outlet, heat = [], []
@@ -272,10 +272,12 @@ def test_closed_loop_in_a_box(tmp_path, monkeypatch):
 
 
 def test_u_shaped_model_runs(tmp_path, monkeypatch):
-    """The U-shaped CI model in the engine: the heat records of segments 1 to 59 link their blocks to the innermost
-    rings with WI 0 and tranD = 2·WID, segment 0 has none, the blocks lie at the ring depths and the receiving block
-    holds 1e20 m³; three steps of the injection ramp converge without a cut, cool segment 1 (segment 0 holds the
-    injection temperature) and drive the water through the well (inlet pressure above the receiving block's)."""
+    """
+    Check the setup of the U-shaped CI model and its first timesteps in the engine.
+
+    Each segment except 0 has a heat connection with WI 0 to the innermost ring of its layer. Three timesteps of the
+    injection ramp converge without a cut, cool segment 1 and push the water through the well.
+    """
     monkeypatch.chdir(tmp_path)
     model = u_shaped_module(monkeypatch).Model()
     model.init()
@@ -292,7 +294,7 @@ def test_u_shaped_model_runs(tmp_path, monkeypatch):
     eq(depth[blocks], depth[ring0])
     assert np.asarray(mesh.volume)[blocks][-1] == 1e20
     first = temperatures(model)[head + 1]
-    model.run(7 / 86400, **QUIET)  # steps of 1, 2 and 4 s
+    model.run(7 / 86400, **QUIET)  # timesteps of 1, 2 and 4 s
     stats = model.nonlinear_solver.stats
     assert (stats.n_timesteps_total, stats.n_timesteps_wasted) == (3, 0)
     x = np.asarray(model.physics.engine.X)[head * nv : (head + w.num_segments) * nv]
@@ -300,9 +302,13 @@ def test_u_shaped_model_runs(tmp_path, monkeypatch):
 
 
 def assert_within_gpu_tolerances(x, ref, n_res, nv):
-    """The CI's check of GPU solutions (darts.tools.cicd_tools.check_performance), per variable over the reservoir
-    and over the well blocks: max|x - ref| <= 0.1 range and |x - ref|₂ <= 0.01 n·range, with the range of ref, or
-    max(|ref|, 1) and the first check alone where ref is constant."""
+    """
+    Assert that the GPU solution ``x`` is within the CI's GPU tolerances of the CPU solution ``ref``.
+
+    As in darts.tools.cicd_tools.check_performance, each variable needs max|x - ref| <= 0.1·R and |x - ref|₂ <= 0.01·n·R
+    over the ``n_res`` reservoir blocks and over the well blocks, where R is the range of ref, or max(max|ref|, 1) with
+    the first condition only if ref is constant.
+    """
     cut = n_res * nv
     for name, part in (("reservoir", slice(cut)), ("well", slice(cut, None))):
         for v in range(nv):
@@ -323,10 +329,12 @@ class GpuRunModel(RunModel):
 
 @gpu
 def test_gpu_equals_cpu(tmp_path, monkeypatch):
-    """The S fishbone producer of test_builder.test_epm_fishbone_producer_runs_and_shuts (an EPM 'cells' tree) on
-    the GPU engine: the engine arrays are those of the CPU engine's model, after 10 steps its solution is within the
-    CI's GPU tolerances of the CPU solution, and shut by set_connection_factors(scale=0), which writes the WIs to the
-    device too, its wellhead rate falls to almost nothing in one step."""
+    """
+    Check that an EPM fishbone producer on the GPU engine matches the CPU engine.
+
+    The producer of test_builder.test_epm_fishbone_producer_runs_and_shuts gets the same engine arrays and a solution
+    within the CI's GPU tolerances, and set_connection_factors shuts it on the device too.
+    """
     monkeypatch.chdir(tmp_path)
     add = lambda r: add_trajectory_well(r, "P", fishbone_trajectory(1025.0, 30.0))
     models = []
@@ -340,7 +348,7 @@ def test_gpu_equals_cpu(tmp_path, monkeypatch):
     cpu, on_gpu = (m.steps(10) for m in models)
     assert_within_gpu_tolerances(on_gpu, cpu, a.n_res_blocks, models[0].physics.n_vars)
     rate = lambda: models[1].physics.engine.time_data["P : c 0 rate (Kmol/day)"][-1]
-    q = rate()  # < 0: producing
+    q = rate()  # negative for a producer
     set_connection_factors(models[1], "P", scale=0)
     models[1].steps(1)
     assert abs(rate()) < 1e-3 * -q

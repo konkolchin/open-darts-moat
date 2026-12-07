@@ -1,9 +1,13 @@
 """
-Wells along arbitrary trajectories: build_well_geometry traces a well and computes its
-segments and connections (darts.wells.segments), write_well creates its engine well and
-appends it to reservoir.wells, as add_well and add_perforation do,
-add_trajectory_well(s) do both, and set_connection_factors changes the WIs of a well in
-time.
+Build and register wells along arbitrary trajectories.
+
+``build_well_geometry()`` traces the well path and computes its segments and reservoir
+connections. ``write_well()`` creates the engine well from that geometry and adds it to
+the reservoir.
+
+``add_trajectory_well()`` performs both steps for one well, and
+``add_trajectory_wells()`` does so for several wells. Use ``set_connection_factors()``
+to update a well's connection factors between timesteps.
 """
 
 import warnings
@@ -19,22 +23,25 @@ from darts.wells.segments import FLOW, FRACTURE, HEAT, MIN_RECORD, SHUT, well_se
 _KINDS = {"FLOW": FLOW, "SHUT": SHUT, "HEAT": HEAT, "FRACTURE": FRACTURE}
 
 
-@dataclass(eq=False)  # generated __eq__ and __hash__ fail on numpy fields
+@dataclass(eq=False)  # a generated __eq__ would fail on the numpy fields
 class WellGeometry:
     """
-    A well along a trajectory (build_well_geometry, write_well); model: 'epm' or 'dfm'.
+    Geometry of one well along a trajectory, as built by :func:`build_well_geometry`.
 
-    :param intervals: The traced pieces (MeshView.trace).
-    :param segments: EPM nodes or DFM CVs, outlets first (well_segments).
-    :param connections: One row per engine record, by segment and engine cell; cf is the
-        WI that write_well writes (edit it before writing to replay given CFs).
-    :param pipe_geometry: DFM: the TrajectoryPipeGeometry of the well's Pipe.
-    :param stats: Counters of the tracer and of well_segments, with depth_residual (S)
-        and merged_dz.
-    :param family: Mesh family of the view.
-    :param vtk_z: z per metre of TVD in the host's VTK frame: -1 on S, C, SR and TR,
-        whose VTK output has z = -depth, but 1 on S grids given COORD and ZCORN (their
-        VTK keeps z = ZCORN); else the view's z_sign (U, M: the mesh's z axis), or 1.
+    :param name: Well name.
+    :param model: ``'epm'`` (equivalent porous medium) or ``'dfm'`` (drift-flux model).
+    :param intervals: Trace of the trajectory from ``MeshView.trace()``, one row per
+        piece of a chord in one cell or in no cell.
+    :param segments: One row per EPM node or DFM control volume, each after its outlet.
+    :param connections: One row per perforation record, sorted by segment and engine
+        cell. To use other connection factors, edit ``cf`` before :func:`write_well`.
+    :param pipe_geometry: ``TrajectoryPipeGeometry`` of the ``Pipe`` of a DFM well;
+        ``None`` for an EPM well.
+    :param stats: Diagnostic counters and lengths, which :meth:`summary` reports.
+    :param family: Mesh family of the view, e.g. ``'S'``, ``'C'``, ``'U'`` or ``'M'``.
+    :param vtk_z: Factor from TVD to the z of the reservoir's VTK output: -1 on S, C, SR
+        and TR grids, but 1 on S grids given COORD and ZCORN; on other meshes the view's
+        ``z_sign``, or 1 if the view has none.
     """
 
     name: str
@@ -49,10 +56,12 @@ class WellGeometry:
 
     def summary(self) -> str:
         """
-        Path lengths per region (active and inactive cells, gaps, outside the grid),
-        overlaps, records per kind, clamped radii, closure fallbacks, the S depth
-        residual and merged_dz; warns when gaps or overlaps reach MIN_RECORD (e.g.
-        slivers at faults of skew pillar pairs).
+        Return a one-line report of the well's path, connections and diagnostics.
+
+        Warn if the path has at least MIN_RECORD (1 mm) in gaps between cells or in
+        overlapping cells, such as slivers at faults between skewed pillar pairs.
+
+        :return: The report.
         """
         t, s, kind = self.intervals, self.stats, self.connections["kind"]
         length, flag, local = t["md1"] - t["md0"], t["flag"], t["local"]
@@ -74,22 +83,24 @@ class WellGeometry:
 
     def write_vtp(self, path, values=None) -> None:
         """
-        Write the well to one VTK PolyData file, a polyline cell per branch through its
-        piece ends, nodes and DFM CV faces, in the host's VTK frame (z = vtk_z·TVD),
-        with the point data md, branch and segment: the row of segments whose node
-        visit (EPM, not a fracture node) or CV (DFM) holds the point, the deeper one at
-        a shared end, -1 for none (EPM path outside the node visits, DFM laterals:
-        lumped on their kick-off CV); 0 everywhere for an EPM well of one block
-        ('single').
+        Write the well to a VTK PolyData file (.vtp), for example for ParaView.
 
-        :param values: {name: one value per row of segments}, written as point data,
-            NaN where segment is -1; e.g. the well's block states after init(): row k
-            is engine block well_body_idx + k (EPM) or well_head_idx + k (DFM).
-        :raises ValueError: for values of another length.
+        Each branch becomes one polyline, with z = ``vtk_z`` times TVD to line up with
+        the reservoir's VTK output. The point data are ``md`` [m], ``branch`` and
+        ``segment``: the row of ``segments`` whose cell visit or control volume holds
+        the point, or -1 where none does, as on EPM path outside node visits and on DFM
+        laterals. In an EPM well with one segment, ``segment`` is 0 everywhere.
+
+        :param path: Path of the .vtp file.
+        :param values: Extra point data, ``{name: array}`` with one value per row of
+            ``segments``. Each point takes the value of its ``segment`` row, NaN for -1.
+            Row k is engine block ``well_body_idx + k`` of an EPM well and
+            ``well_head_idx + k`` of a DFM well.
+        :raises ValueError: If an array in ``values`` has the wrong length.
         """
         t, s, c = self.intervals, self.segments, self.connections
         n, nb, nmd, nxyz = s["md0"].size, s["branch"], s["md_node"], s["xyz_node"]
-        if self.model == "dfm":  # and the CV faces, where the values change
+        if self.model == "dfm":  # also the control-volume faces, where values change
             nb = np.r_[nb, np.zeros(s["md_face"].size, nb.dtype)]
             nmd, nxyz = np.r_[nmd, s["md_face"]], np.r_[nxyz, s["xyz_face"]]
         frac = np.isin(np.arange(n), c["segment"][c["kind"] == FRACTURE])
@@ -114,7 +125,7 @@ class WellGeometry:
             if np.shape(v) != (n,):
                 msg = f"values[{name!r}] needs one value per row of segments ({n})"
                 raise ValueError(f"well {self.name!r}: {msg}")
-            data[name] = np.append(np.asarray(v, float), np.nan)[seg]  # -1: NaN
+            data[name] = np.append(np.asarray(v, float), np.nan)[seg]  # -1 gives NaN
         xyz *= [1.0, 1.0, self.vtk_z]
         write_lines_vtp(path, xyz, lines=lines, point_data=data)
 
@@ -125,19 +136,63 @@ def build_well_geometry(reservoir, name, trajectory, completions=None, *, model=
                         thermal_resistance=0.0, earth=None, wi=None, rules=None,
                         fractures=True, view=None, intervals=None):  # fmt: skip
     """
-    Geometry of a well in an initialized reservoir: its traced pieces, EPM nodes or DFM
-    CVs and engine records with their CFs and WIDs (well_segments documents the rules
-    and the other keywords), and for a DFM well its TrajectoryPipeGeometry.
+    Build the geometry and reservoir connections for a well trajectory.
 
-    :param name: Well name, not used by a well of the reservoir.
-    :param trajectory: Trajectory in the grid frame, z = TVD in the engine depth frame;
-        None: the axis of a TrajectoryRadialReservoir.
-    :param completions: None: open hole along the in-grid path; []: none.
-    :param roughness: DFM: wall roughness of the pipe [m].
-    :param view: MeshView to trace with; None: mesh_view(reservoir), cached on it.
-    :param intervals: The well's table of view.trace(trajectory, node_depth), if traced.
-    :raises ValueError: for a piece on a cell closure that no symbolic perturbation
-        resolves (DEGENERATE), naming branch, MD, point and cells.
+    Trace the trajectory through the reservoir grid, or reuse a supplied trace. Build
+    the EPM well segments or DFM control volumes and compute their connection factors
+    and, with ``thermal=True``, heat-transfer indices. For a DFM well, also build the
+    pipe geometry. Call ``write_well()`` to register the resulting geometry with the
+    simulator.
+
+    :param reservoir: Reservoir with an initialized grid.
+    :param name: Well name, unique within the reservoir.
+    :param trajectory: Well trajectory in the grid coordinate frame, with z given as
+        true vertical depth (TVD, positive downward) in the simulator's depth frame.
+        ``None`` uses the mesh view's default trajectory where supported (the axis of a
+        ``TrajectoryRadialReservoir`` without explicit depths).
+    :param completions: Completion intervals along the trajectory. ``None`` treats the
+        in-grid path as open hole. An empty list adds no perforations.
+    :param model: Well model, ``'epm'`` (equivalent porous medium) or ``'dfm'``
+        (drift-flux model).
+    :param segmentation: EPM segmentation. ``'cells'`` creates segments for cell visits
+        with connections. ``'single'`` uses one well body block.
+    :param diameter: Default borehole diameter [m] for calculating connection factors
+        and heat-transfer indices. A completion can override it.
+    :param tubing_id: Tubing inner diameter [m]. Sets segment volumes and the DFM pipe
+        cross-sectional area.
+    :param roughness: DFM pipe wall roughness [m].
+    :param datum_md: EPM only, not on M meshes. Measured depth [m] of the bottomhole
+        pressure reference on the main bore, inside an active cell. ``None`` uses the
+        default reference selected by ``well_segments()``, usually the node of the first
+        cell visit under a completion.
+    :param node_depth: EPM depth rule. ``'path'`` uses the trajectory, ``'cell'`` uses
+        the cell depths, and ``None`` uses the mesh view's default (``'cell'`` on M
+        meshes, else ``'path'``). DFM segment centers follow the trajectory.
+        ``'cell'`` raises ``ValueError`` for a DFM well.
+    :param thermal: Add heat-transfer connections along the in-grid well path.
+    :param thermal_resistance: Default series thermal resistance per unit length
+        [m·day·K/kJ]. A completion can override it.
+    :param earth: ``EarthProfile`` for DFM sections without reservoir heat connections.
+        Its layer boundaries can define control-volume faces.
+    :param wi: ``WIOptions`` for calculating well indices. ``None`` uses the defaults.
+    :param rules: ``SegmentRules`` for building segments and assigning connections.
+        ``None`` uses the defaults.
+    :param fractures: Include connections through open completions that intersect
+        fracture cells on supported meshes (U and M).
+    :param view: Mesh view used to build the well. ``None`` obtains the reservoir's view
+        through ``mesh_view(reservoir)``, which caches it on the reservoir until
+        ``release(reservoir)``.
+    :param intervals: Precomputed trace from ``view.trace(trajectory, node_depth)``.
+        ``None`` traces the trajectory here.
+    :return: ``WellGeometry`` containing the traced path, segments, connection records,
+        diagnostics, and pipe geometry for DFM wells.
+    :raises ValueError: If the well name is already in use, an input is invalid, an EPM
+        well gets no connection, a DFM well would connect its wellhead control volume
+        (segment 0), or the tracer cannot assign a piece on a cell boundary.
+    :raises NotImplementedError: If DFM or thermal well connections are requested on an
+        MPFA or elastic mesh (M), an EPM well on an M mesh has nodes on laterals, or a
+        DFM lateral is longer than ``SegmentRules.max_lumped_length``.
+    :raises TypeError: If ``view`` is ``None`` and no library view fits the reservoir.
     """
     if any(w.name == name for w in reservoir.wells):
         raise ValueError(f"well {name!r}: the reservoir has a well of that name")
@@ -145,7 +200,7 @@ def build_well_geometry(reservoir, name, trajectory, completions=None, *, model=
     trajectory = view.default_trajectory() if trajectory is None else trajectory
     t = view.trace(trajectory, node_depth) if intervals is None else intervals
     bad = np.flatnonzero(t["flag"] & DEGENERATE)
-    if bad.size:  # an outer edge hit exactly
+    if bad.size:  # possible only where the path hits an outer edge exactly
         i = bad[0]
         point, cells = (t["p0"][i] + t["p1"][i]) / 2, t["deg_cell"][t["deg_row"] == i]
         raise ValueError(
@@ -159,25 +214,33 @@ def build_well_geometry(reservoir, name, trajectory, completions=None, *, model=
     keys |= dict(fractures=fractures, name=name)
     seg, con, stats = well_segments(t, view, trajectory, completions, **keys)
     pipe = None
-    if model == "dfm":  # with thermal=True its records conduct heat to the cells
+    if model == "dfm":  # with thermal=True, the records conduct heat to the cells
         faces = (seg[a] for a in ("md_face", "tvd_face", "tvd_node", "xyz_face"))
         pipe = TrajectoryPipeGeometry(name, *faces, tubing_id, roughness, thermal)
     z = -1.0 if view.family in ("S", "C", "SR", "TR") else getattr(view, "z_sign", 1)
     if view.family == "S" and not np.isscalar(getattr(reservoir, "coord", 0)):
-        z = 1.0  # S grids given COORD and ZCORN: init_vtk keeps z = ZCORN (GRDECL2VTK)
+        z = 1.0  # for S grids given COORD and ZCORN, the VTK output keeps z = ZCORN
     return WellGeometry(name, model, t, seg, con, pipe, stats, view.family, float(z))
 
 
 def write_well(reservoir, geometry: WellGeometry):
     """
-    Create the engine well of a geometry, append it to reservoir.wells and register the
-    geometry in reservoir.trajectory_wells. Its records (i_w, i_r, WI = cf, WID = 2·wid)
-    are sorted by (i_w, i_r) and assigned once. EPM wells take explicit block depths and
-    volumes (the wellhead at the root's) and, for trees, segment_outlets; on M meshes
-    the legacy layout of add_wells_mpfa (blocks at their cells' depths, one volume). DFM
-    wells copy the segment volumes of geometry.pipe_geometry, which a model may edit.
+    Create the engine well from a well geometry and add it to the reservoir.
 
-    :return: The ms_well.
+    Append the new ``ms_well`` to ``reservoir.wells`` and store the geometry in
+    ``reservoir.trajectory_wells[name]``. Sort ``geometry.connections`` by well block
+    and engine cell, and make row j perforation record j, with well index ``cf`` and
+    thermal transmissibility ``2 * wid``, so that the record conducts ``wid`` times
+    (1 - φ)λ of the cell. An EPM well gets the depths and volumes of its nodes, with the
+    wellhead at the root node (the BHP reference); on M meshes, its blocks take the
+    depths of their cells and share one volume, as in ``add_wells_mpfa``. A DFM well
+    copies the segment depths and volumes of ``geometry.pipe_geometry``, which can be
+    edited before this call.
+
+    :param reservoir: Reservoir that the geometry was built for.
+    :param geometry: Well geometry from :func:`build_well_geometry`.
+    :return: The new ``ms_well``.
+    :raises ValueError: If the reservoir already has a well of that name.
     """
     from darts.engines import index_vector, ms_well, value_vector
 
@@ -185,9 +248,9 @@ def write_well(reservoir, geometry: WellGeometry):
     if any(w.name == name for w in reservoir.wells):  # wells are found by name
         raise ValueError(f"well {name!r}: the reservoir has a well of that name")
     epm, m = geometry.model == "epm", geometry.family == "M"  # M: add_wells_mpfa layout
-    i_w = c["segment"] - (0 if epm else 1)  # a DFM record of CV row s is on block s
+    i_w = c["segment"] - (0 if epm else 1)  # DFM CV row s is body block s - 1
     o = np.lexsort((c["local"], i_w))
-    geometry.connections = c = {k: v[o] for k, v in c.items()}  # row j: record j
+    geometry.connections = c = {k: v[o] for k, v in c.items()}  # row j is record j
     w, kind = ms_well(), ms_well.MS_Type
     w.name, w.ms_type = name, kind.EPM if epm else kind.DFM
     rows = zip(i_w[o], c["local"], c["cf"], 2 * c["wid"], strict=True)
@@ -199,7 +262,7 @@ def write_well(reservoir, geometry: WellGeometry):
         if not m:
             w.segment_depths = value_vector(np.r_[s["tvd_node"][0], s["tvd_node"]])
             w.segment_volumes = value_vector(np.r_[s["volume"][0], s["volume"]])
-            out = s["outlet"] + 1  # the root's outlet: the wellhead
+            out = s["outlet"] + 1  # the root's outlet -1 becomes 0, the wellhead
             if not np.array_equal(out, np.arange(out.size)):  # not a chain
                 w.segment_outlets = index_vector(out.tolist())
     else:
@@ -214,13 +277,22 @@ def write_well(reservoir, geometry: WellGeometry):
 
 def add_trajectory_well(reservoir, name, trajectory, completions=None, **options):
     """
-    Build and write one well (build_well_geometry, write_well). Call it from the
-    model's set_wells(), after init_reservoir(), as add_perforation is called.
-    model='dfm' returns the geometry whose pipe_geometry the model passes to
-    darts.pipes.pipe.Pipe; rising legs need a closure that accepts all inclinations,
-    e.g. drift_flux_model='tang_2019'.
+    Build one well along a trajectory and add it to the reservoir.
 
-    :return: The WellGeometry.
+    Run :func:`build_well_geometry`, then :func:`write_well`. Call this function from
+    the model's ``set_wells()``, after ``init_reservoir()``, in place of ``add_well()``
+    and ``add_perforation()``. For a DFM well, pass ``pipe_geometry`` of the result to
+    ``darts.pipes.pipe.Pipe``; if the well rises anywhere, the pipe needs a drift-flux
+    closure for all inclinations, such as ``drift_flux_model='tang_2019'``.
+
+    :param reservoir: Reservoir with an initialized grid.
+    :param name: Well name, unique within the reservoir.
+    :param trajectory: Trajectory in the grid frame; ``None`` uses the view's default.
+    :param completions: Completion intervals. ``None`` treats the in-grid path as open
+        hole, and an empty list adds no perforations.
+    :param options: Keyword arguments of :func:`build_well_geometry`, such as the well
+        model, segmentation, bore sizes, node depths, heat transfer or segment rules.
+    :return: The :class:`WellGeometry` of the new well.
     """
     geometry = build_well_geometry(reservoir, name, trajectory, completions, **options)
     write_well(reservoir, geometry)
@@ -229,13 +301,20 @@ def add_trajectory_well(reservoir, name, trajectory, completions=None, **options
 
 def add_trajectory_wells(reservoir, wells: dict, **common) -> dict:
     """
-    Build every well, traced in one call (per node_depth) with one tracer index that is
-    released at the end, then write them in dict order, so a failing well leaves
-    reservoir.wells untouched.
+    Build several wells along trajectories and add them to the reservoir.
 
-    :param wells: {name: {'trajectory': ..., 'completions': ..., keywords of
-        build_well_geometry}}, which take precedence over common (view: common only).
-    :return: {name: WellGeometry}.
+    Trace all wells with the same ``node_depth`` in one call and build each with
+    :func:`build_well_geometry`. Only if all of them build, add them with
+    :func:`write_well` in the order of ``wells``. At the end, also after an error,
+    release the reservoir's cached mesh view, so that its tracer index can be freed.
+
+    :param reservoir: Reservoir with an initialized grid.
+    :param wells: ``{name: options}``, the options of a well being keyword arguments of
+        :func:`build_well_geometry`, including ``trajectory`` (missing or ``None`` for
+        the default one) and ``completions``. They override ``common``.
+    :param common: Keyword arguments for all wells, such as the well model, bore sizes,
+        heat transfer or segment rules. A ``view`` is taken from here only.
+    :return: ``{name: WellGeometry}`` of the new wells, in the order of ``wells``.
     """
     specs = {n: common | s for n, s in wells.items()}
     try:
@@ -257,19 +336,26 @@ def add_trajectory_wells(reservoir, wells: dict, **common) -> dict:
 
 def set_connection_factors(model, name, cf=None, scale=None) -> None:
     """
-    Set the WIs of a well's records between time steps, e.g. to shut (scale=0), reopen
-    or rescale completions: cf (one per record, in the order of well.perforations, that
-    of geometry.connections for a well of write_well; None: the current WIs) times
-    scale. They go to both directions of each record's link in mesh.tran (and to its
-    device copy on a GPU engine, which assembles from it), to well.perforations (one new
-    list: the binding returns copies), which the engine's time data and Output read, and
-    for a well of write_well to connections['cf'] (cf=connections['cf_open'] reopens
-    it); Output reports every stored step with the WIs current at its call.
+    Set the connection factors of a well's perforation records between timesteps.
 
-    :param model: The model after init().
-    :raises ValueError: for an unknown well, or a record without exactly one link.
-    :raises NotImplementedError: on a mesh that keeps WIs in stencils (MPFA, elastic).
-    :raises RuntimeError: for a well that init() has not put in the mesh.
+    Use it to shut (``scale=0``), reopen or rescale completions of any well, also one
+    added by ``add_well()``. The new factors, ``cf * scale``, go to both directions of
+    each well-cell connection in ``mesh.tran`` and its device copy on a GPU engine, to
+    ``well.perforations``, and for a well of :func:`write_well` to ``connections['cf']``
+    of its geometry. ``Output.store_well_time_data()`` computes the rates of all stored
+    timesteps with the factors current at its call.
+
+    :param model: Model after ``init()``.
+    :param name: Well name.
+    :param cf: Connection factors [m³·cP/(day·bar)], one per record in the order of
+        ``well.perforations``, or one for all. ``None`` keeps the current values;
+        ``geometry.connections['cf_open']`` reopens shut completions in matrix cells.
+    :param scale: Factor, or one per record, that multiplies ``cf``; ``None`` means 1.
+    :raises ValueError: If the reservoir has no well of that name, or a record does not
+        have exactly one connection in ``mesh.tran``.
+    :raises NotImplementedError: If the well is on an M mesh or the mesh keeps well
+        indices in stencils (MPFA and elastic engines).
+    :raises RuntimeError: If ``init()`` has not yet added the well to the mesh.
     """
     res = model.reservoir
     names = [w.name for w in res.wells]
@@ -281,7 +367,7 @@ def set_connection_factors(model, name, cf=None, scale=None) -> None:
         raise NotImplementedError(msg)
     i, mesh = names.index(name), res.mesh
     well, chain = res.wells[i], res.wells[: i + 1]
-    # init() lays the wells out after the cells in list order; before it, indices are -1
+    # init() numbers the well blocks after the cells in list order, -1 until then
     ends = [mesh.n_res_blocks, *(w.well_bottom_idx + 1 for w in chain)]
     if [w.well_head_idx for w in chain] != ends[:-1] or ends[-1] > mesh.n_blocks:
         raise RuntimeError(f"well {name!r} is not in the mesh: call after init()")
@@ -290,7 +376,7 @@ def set_connection_factors(model, name, cf=None, scale=None) -> None:
     new = np.broadcast_to(np.multiply(cf, scale), len(perfs)).astype(float)
     m, p = np.asarray(mesh.block_m, np.int64), np.asarray(mesh.block_p, np.int64)
     span, tran = int(max(m.max(), p.max())) + 1, np.asarray(mesh.tran)
-    if tran.size != m.size:  # the MPFA and elastic engines keep WIs in stencils
+    if tran.size != m.size:  # MPFA and elastic engines keep well indices in stencils
         msg = f"well {name!r} is on a mesh of stencils; it needs TPFA engines"
         raise NotImplementedError(msg)
     i_w, cell = np.array([q[:2] for q in perfs], np.int64).reshape(-1, 2).T

@@ -268,6 +268,6 @@ class Model(DartsModel):
             if 'I' in w.name:
                 self.set_well_control(w.name, bhp=self.p_inj, is_inj=True, inj_composition=self.inj_stream,
                                       inj_temp=self.t_inj)
-                # or on a rate: rate=4000., rate_type=well_control_iface.MOLAR_RATE instead of bhp=self.p_inj
+                # For rate control, use rate=4000., rate_type=well_control_iface.MOLAR_RATE instead of bhp=self.p_inj
             else:
                 self.set_well_control(w.name, bhp=self.p_prod)

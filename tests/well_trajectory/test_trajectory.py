@@ -1,7 +1,8 @@
 """
-Unit tests of darts.wells.trajectory: survey arcs and resampling, the MD convention, map transforms, QC, the fishbone
-generator, the trajectory file of the model models/dfm_well/1ph_1comp_u_shaped_well, and paths through given cells
-(darts.wells.cell_path).
+Test the well paths of ``darts.wells.trajectory`` and the paths through given cells of ``darts.wells.cell_path``.
+
+The tests cover survey arcs and their resampling, the MD convention, map transforms, input checks, the fishbone
+generator and the trajectory file of models/dfm_well/1ph_1comp_u_shaped_well.
 """
 
 import warnings
@@ -21,7 +22,7 @@ def tangent(inc, azi):
 
 
 def exact_arc(p1, inc_azi1, inc_azi2, length, s):
-    """Points at arc length s of the circle from p1 between two survey tangents."""
+    """Return the points at arc lengths s of the arc from p1 that turns from inc_azi1 to inc_azi2 over length."""
     t1, t2 = tangent(*inc_azi1), tangent(*inc_azi2)
     beta = 2 * np.arctan2(np.linalg.norm(t2 - t1), np.linalg.norm(t2 + t1))
     if beta == 0:
@@ -32,7 +33,7 @@ def exact_arc(p1, inc_azi1, inc_azi2, length, s):
 
 
 def rotate(v, axis, angle):
-    """Right-handed rotation of v about the unit axis by angle [rad] (Rodrigues)."""
+    """Rotate v right-handedly about the unit vector axis by angle [rad] (Rodrigues' rotation formula)."""
     c, s = np.cos(angle), np.sin(angle)
     return v * c + np.cross(axis, v) * s + axis * (axis @ v) * (1 - c)
 
@@ -41,11 +42,11 @@ ARCS = [  # inclination and azimuth at both stations [deg], leg MD [m]
     ((0, 30), (90, 30), 75 * np.pi),  # build from vertical, R = 150 m
     ((90, 0), (90, 90), 50 * np.pi),  # azimuth turn in a horizontal plane, R = 100 m
     ((60, 350), (150, 20), 400.0),  # build past horizontal, turning through north
-    ((30, 10), (30.00001, 10), 50.0),  # dogleg 1.7e-7 rad: ratio-factor series
+    ((30, 10), (30.00001, 10), 50.0),  # dogleg 1.7e-7 rad, a ratio factor of nearly 1
     ((45, 120), (45, 120), 300.0),  # straight hold
 ]
-# and a horizontal turn 1.1e-6 rad short of a reversal (the raise is at 1e-6 rad): its rounding grows like
-# 1/(pi - dogleg), and the dogleg by atan2 keeps that small (1e-6 m)
+# and a horizontal turn 1.1e-6 rad short of a reversal; turns within 1e-6 rad of one raise. Its rounding error
+# grows like 1/(pi - dogleg), and computing the dogleg with atan2 keeps it near 1e-6 m
 NEAR_REVERSAL = (90, 0), (90, 180 - np.degrees(1.1e-6)), 100.0
 LEGS = [(a, 1e-9) for a in ARCS] + [(NEAR_REVERSAL, 1e-6)]  # the tolerances [m]
 LEG_IDS = ["build", "turn", "past_horizontal", "tiny_dogleg", "hold", "near_reversal"]
@@ -80,7 +81,7 @@ def test_chord_fraction_md_error(dls):
     traj = Trajectory([survey_leg((0, 0), (90, 0), r * np.pi / 2)])
     b, md = traj.branches[0], np.linspace(0, r * np.pi / 2, 100001)
     p = traj.position(md)
-    # MD of the arc point radially beyond p (the arc's centre is at y = r, z = 0)
+    # MD of the arc point on the ray from the arc's centre (y = r, z = 0) through p
     arc_md = r * np.arctan2(p[:, 2], r - p[:, 1])
     k = np.minimum(np.searchsorted(b.md, md, side="right") - 1, b.md.size - 2)
     assert np.max(np.abs(arc_md - md) / np.diff(b.md)[k]) < 1e-5
@@ -117,7 +118,7 @@ def test_azimuth_offset_rotates_about_first_station():
     assert_close(turned.xyz, start + d, 1e-9)
 
 
-# OPM SPE1CASE1_WELTRAJ_2 INJ (opm-common a490086c): map x, y and TVD [ft]; its MD is shorter than its chords
+# INJ of OPM SPE1CASE1_WELTRAJ_2 (opm-common a490086c) in map x, y and TVD [ft], with MD steps shorter than its chords
 SPE1_INJ = np.array([(2500, 3500, -100), (2500, 3500, 8325), (2750, 3750, 8375)])
 SPE1_INJ = np.r_[SPE1_INJ, [(3500, 4500, 8400), (4500, 5500, 8425)]]
 SPE1_INJ_MD = [0, 8325, 8375, 8400, 8425]
@@ -144,7 +145,7 @@ def test_mapaxes_orthogonal(mapaxes, grid_xy):
 
 
 def test_mapaxes_non_orthogonal():
-    # e_x = (1, 0), e_y = (0.6, 0.8); dot products would give (4.2, 3.8) and (0.6, 1)
+    # e_x = (1, 0) and e_y = (0.6, 0.8); projections by dot products would give (4.2, 3.8) and (0.6, 1)
     traj = Trajectory.from_xyz([(2004.2, 3001.6, 0), (2000.6, 3000.8, 10)])
     b = traj.transformed(mapaxes=(2060, 3080, 2000, 3000, 2100, 3000)).branches[0]
     assert_close(b.xyz[:, :2], [(3, 2), (0, 1)], 1e-12)
@@ -211,8 +212,8 @@ def test_branch_qc_accepts():
 
 
 def test_rounding_is_not_a_short_chord():
-    # chords of a few um between UTM coordinates round by ~1e-9 m, in the map and the grid frame; cumulative chord
-    # MDs round at the magnitude of the MD
+    # chords of a few um between UTM coordinates carry rounding errors of about 1e-9 m, in the map and the grid
+    # frame, and cumulative chord MDs carry rounding errors at the scale of the MD
     utm = (452311.37, 6712345.91, 2513.2)
     survey = [0, 300, 700, 1500], [0, 60, 90, 92], [10, 40, 80, 85], utm
     with warnings.catch_warnings():
@@ -242,12 +243,12 @@ def test_survey_qc_raises(md, inc, extra_md, match):
 
 def test_branches_and_kickoff():
     traj = Trajectory.from_xyz([(0, 0, 0), (0, 0, 1000)])
-    # 0.9 um off the parent is on it and moves onto it; MD continues by chord lengths
+    # a first point 0.9 um off the parent counts as on it and moves onto it; MD continues by chord lengths
     assert traj.add_branch([(0, 9e-7, 400), (30, 0, 440)], name="L1") == 1
     b = traj.branches[1]
     assert np.array_equal(b.xyz[0], (0, 0, 400)) and np.array_equal(b.md, [400, 450])
     assert_close(traj.position(b.md.mean(), 1), b.xyz.mean(axis=0), 1e-12)
-    # with given MDs too: the first point moves onto L1's end
+    # also with given MDs, the first point moves onto the end of L1
     assert traj.add_branch([(30, 9e-7, 440), (80, 0, 440)], [450, 500], 1) == 2
     assert np.array_equal(traj.branches[2].xyz[0], b.xyz[1])
     lateral = [(0, 0, 500), (100, 0, 500)]
@@ -263,7 +264,7 @@ def test_branches_and_kickoff():
         Trajectory([Branch([0, 1], [(0, 0, 0), (0, 0, 1)], parent=0)])
     with pytest.raises(ValueError, match="needs a main bore"):
         Trajectory([])
-    # the tree survives a skew MAPAXES (e_y = (0.6, 0.8)), which stretches off-parent offsets by up to 1/sin(skew)
+    # the tree survives a skew MAPAXES (e_y = (0.6, 0.8)), which stretches offsets from a parent by up to 1/sin(skew)
     skew = traj.transformed(mapaxes=(2060, 3080, 2000, 3000, 2100, 3000))
     tree = [(b.parent, b.name) for b in skew.branches]
     assert tree == [(-1, "main"), (0, "L1"), (1, "")]
@@ -274,7 +275,7 @@ def test_fishbones_klovning():
     subs, klovning = [100.0, 160.0], dict(length=12, exit_angle=90, build_angle=0)
     ids = traj.add_fishbones(subs, n_laterals=4, **klovning)
     assert ids == list(range(1, 9))
-    # needles normal to the bore: down, then in 90 deg steps right-handed about +y
+    # the needles are normal to the bore, first down, then turned in 90 deg steps right-handed about +y
     radial = [(0, 0, 1), (1, 0, 0), (0, 0, -1), (-1, 0, 0)] * 2
     for idx, r, m in zip(ids, radial, np.repeat(subs, 4), strict=True):
         b = traj.branches[idx]
@@ -286,14 +287,14 @@ def test_fishbones_klovning():
 @pytest.mark.parametrize("bore", [(1, 2, 2), (0, 0, 1)])
 def test_fishbones_resinsight_defaults(bore):
     t = np.array(bore) / np.linalg.norm(bore)
-    # radial reference: +z (down) normal to the bore, +y for a vertical bore
+    # the radial reference is +z (down) made normal to the bore, or +y for a vertical bore
     ref = np.array([0, 1, 0]) if bore == (0, 0, 1) else np.array([0, 0, 1]) - t[2] * t
     ref = ref / np.linalg.norm(ref)
     traj = Trajectory.from_xyz([(10, 20, 1000), (10, 20, 1000) + 600 * t])
     ids = traj.add_fishbones([250.0], rotation=336.0)  # 3 x 11 m, 35 deg, 6 deg/m
     for i, idx in enumerate(ids):
         b, r = traj.branches[idx], rotate(ref, t, np.radians(336.0 + 120.0 * i))
-        # stepwise march: leave 35 deg off t towards r, turn 6 deg about t × r per 1 m
+        # march in 1 m steps: start 35 deg off t towards r, then turn 6 deg about t × r per step
         d, pts = rotate(t, np.cross(t, r), np.radians(35.0)), [traj.position(250.0)]
         for _ in range(11):
             pts.append(pts[-1] + d)
@@ -334,11 +335,13 @@ def test_from_file_columns(tmp_path):
 
 
 def test_path_through_cells_straightens_a_staircase():
-    """13 cells stepping alternately along I and J in one layer of a rotated, sheared and dipping CPG grid: the
-    polyline through their centres turns by more than 60 degrees at every cell; the path of path_through_cells
-    crosses these cells in their order and no other, turning by less than 0.01 degrees at every station (a straight
-    line passes through the cells' boxes). Fewer than three cells give their points; points of another shape and views
-    without cell frames raise."""
+    """
+    Check that path_through_cells() straightens a staircase of cells.
+
+    The 13 cells step alternately along I and J in one layer of a rotated, sheared and dipping grid, so the polyline
+    through their centres turns by over 60 degrees at each cell; the path crosses them in order, and no other cell, with
+    turns under 0.01 degrees. Fewer than three cells give their points; bad input raises.
+    """
     n, k = 8, 3
     res = cpg(n=n, size=(80.0, 80.0, 5.0), angle=20.0, dip=3.0, shear=0.15)
     ids = np.array([(s + 1) // 2 + n * (s // 2 + n * k) for s in range(13)])

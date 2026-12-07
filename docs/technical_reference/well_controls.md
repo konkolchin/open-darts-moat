@@ -40,18 +40,20 @@ idata.sim.time_steps = np.full(5, 365.25)  # one report step per control
 ### How the controls are applied
 
 `run_simulation()` loops over the report steps in `idata.sim.time_steps` (step lengths, in days). At the
-start of each step it calls `set_well_controls_idata(time)`, which gives each well the controls of its list
-that are due (`control time <= step start`), in their order, through `DartsModel.set_well_control()`; the last
-of them stays in force. For every control to be in force from its own time:
+start of each step it calls `set_well_controls_idata(time)`. For each well, this method takes the controls of
+its list that are due (`control time <= step start`) and applies them in their order through
+`DartsModel.set_well_control()`. The last of them stays in force. For every control to be in force from its
+own time:
 
 * the controls of a well have to be sorted by time;
 * each control time within the run has to be the start of a report step. The simplest way is one report
-  step per control interval, `idata.sim.time_steps = np.diff(control_times)`.
+  step per control interval, `idata.sim.time_steps = np.diff(control_times)`;
+* no two controls of a well may be due at the same step, since only the last of them would stay in force.
 
 `run_simulation()` checks this before the first step with `WellData.check_control_times()` and raises a
-`ValueError` naming the well and the control that would be applied late. Control times are compared with
-the tolerance `darts.input.input_data.TIME_TOL` (1e-9 days), since the step starts are sums of step lengths.
-Controls after the start of the last report step are not applied.
+`ValueError` naming the well and the control that would be applied late or replaced. A control time may lie up
+to `darts.input.input_data.TIME_TOL` (1e-9 days) before its step start, since the step starts are sums of step
+lengths. Controls after the start of the last report step are not applied.
 
 The index of the next control of each well is stored in `idata.well_data.wells_next_control_idx`. A model applies
 the controls from where the previous one stopped, so build a new `idata` for each model or rerun.
@@ -63,13 +65,15 @@ the index of each well at the control in force at `t0` (the last one with `time 
 
 ### BHP limits
 
-The BHP limit (`bhp_constraint`) of a rate control becomes the BHP limit of the well's control
-(`set_well_control(name, rate=..., bhp=...)`): a well that cannot keep its rate within the limit switches
-onto a BHP control at the limit on a converged state, as [Well controls](well_control.md) describes.
+The BHP limit (`bhp_constraint`) of a rate control becomes the BHP limit of the well's control, as in
+`set_well_control(name, rate=..., bhp=...)`. A well that cannot keep its rate within the limit switches on a
+converged state: an EPM well onto BHP control at the limit, a DFM well onto the THP target that holds the limit,
+as [Well controls](well_control.md) describes.
 
-Each control of the list replaces the previous one as a whole: a rate control with `bhp_constraint=None`
-has no BHP limit, and nothing of an earlier control stays in place. A new rate control with a BHP limit for
-a well of the same type (producer or injector) keeps a well that switched onto its limit there.
+Each control of the list replaces the previous one as a whole. A rate control with `bhp_constraint=None` has
+no BHP limit, and nothing of an earlier control stays in place. There is one exception: a well that has
+switched onto its BHP limit stays there under a new rate control with a BHP limit for the same well type
+(producer or injector).
 
 ## Reading the controls from a data file
 

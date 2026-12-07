@@ -1,24 +1,24 @@
-// Exact well-trajectory tracer: cuts well branches (polylines of chords) into pieces, one per cell they cross.
-// - Sources: structured boxes, corner-point grids (COORD/ZCORN, active cells or not), polyhedral cells (tetrahedra,
-//   pyramids, prisms, hexahedra) and the gmsh Mesh; optional fracture polygons, thickened by their aperture.
-// - Index: a bounding-volume tree over the cells, or the columns of a structured source. A chord gathers its
-//   candidate cells by slab tests of their boxes, widened by 64 ulp so that rounding never drops an owner.
-// - Faces: a quadrilateral is the fan of 4 triangles around the mean of its corners; neighbours build the same
-//   triangles, so the cell surfaces are watertight.
-// - Breakpoints: a chord crosses a fan triangle where Shewchuk's exact orient3d puts its end points on opposite sides
-//   (or one on the plane) and the three edge tests agree; a chord in the triangle's plane breaks where it crosses
-//   the edges (exact orient2d). The chord parameter is computed only after the exact decision.
-// - Owners: each interval between breakpoints goes to the cell containing its midpoint, by exact ray parity. On a
-//   face, the cell holding the symbolically perturbed midpoint (+x/+y/+z side first) wins; triangles that contain
-//   the chord are evaluated on the chord itself, not at its rounded midpoint. A point no perturbation resolves
-//   (possible only on an acute outer edge hit exactly) is DEGENERATE.
-// - Rows: adjacent intervals of one cell and flag merge; flags OVERLAP (several cells: the first active, then the
-//   lowest id), BOUNDARY, DEGENERATE, and GAP or OUTSIDE once the whole branch is known.
+// Exact well-trajectory tracer: cuts well branches (polylines of chords) into pieces that each lie in one cell.
+// - Sources: box grids, corner-point grids (COORD and ZCORN, active and inactive cells), polyhedral cells (tetrahedra,
+//   pyramids, prisms, hexahedra) and the gmsh Mesh. Optional fracture polygons are thickened by their aperture.
+// - Index: a bounding-volume tree over the cells, or over the columns of a structured source. A chord gathers its
+//   candidate cells by slab tests on their boxes, which are widened by 64 ulp so that rounding never drops an owner.
+// - Faces: a quadrilateral face is split into a fan of 4 triangles around the mean of its corners. Neighbouring
+//   cells build the same triangles, so the cell surfaces are watertight.
+// - Breakpoints: a chord crosses a fan triangle if Shewchuk's exact orient3d puts its end points on opposite sides
+//   of the triangle's plane, or one end point on it, and the three edge tests agree. A chord in a triangle's plane
+//   breaks where it crosses the edge lines (exact orient2d). The chord parameter is computed only after these tests.
+// - Owners: each interval between breakpoints goes to the cell that contains its midpoint, by exact ray parity. A
+//   midpoint on a face goes to the cell that holds it after a symbolic perturbation, tried first towards +x, +y, +z.
+//   Triangles whose plane contains the chord are evaluated on the chord itself, not at its rounded midpoint. A
+//   point that no perturbation resolves, e.g. on an acute outer edge or a self-intersecting face, is DEGENERATE.
+// - Rows: adjacent intervals with the same cell and flag merge. Flags: OVERLAP (several cells; an active cell wins,
+//   then the lowest id), BOUNDARY, DEGENERATE, and GAP or OUTSIDE once the whole branch is known.
 // - Fractures: the parts of a chord inside fracture prisms; a part shared by elements of one plane counts once.
 // - Parallel: OpenMP threads trace chords into their own buffers, which are copied into the result in chord order,
-//   so the result does not depend on the thread count. locate_points gives the owners of points by the same rules.
-// - Build: -ffp-contract=off (/fp:strict): corners, fan centres and chord parameters must not depend on FMA
-//   contraction, so that every supported build takes the same decisions.
+//   so the result does not depend on the thread count. locate_points finds the owners of points by the same rules.
+// - Build: -ffp-contract=off (/fp:strict). Corners, fan centres and chord parameters must not depend on fused
+//   multiply-add contraction, so that every supported build takes the same decisions.
 #include "well_trace.h"
 
 #include <algorithm>
@@ -45,9 +45,9 @@ namespace mesh::wells
 {
 using P = Point;
 constexpr double INF = std::numeric_limits<double>::infinity();
-constexpr uint8_t PENDING = 128;  // no cell; GAP or OUTSIDE once the whole branch is known
-// Largest shifted coordinate [m]: the exact predicates multiply three coordinate differences and must not overflow;
-// this bound lies far beyond any reservoir and far below that limit.
+constexpr uint8_t PENDING = 128;  // in no cell; becomes GAP or OUTSIDE once the whole branch is traced
+// Largest shifted coordinate [m]. The exact predicates multiply three coordinate differences, and the product
+// must not overflow. The bound lies far beyond any reservoir and far below the overflow limit.
 constexpr double MAX_COORD = 1e15;
 
 namespace
@@ -66,7 +66,7 @@ inline double o3(const P& a, const P& b, const P& c, const P& d)
 	return orient3d(const_cast<double*>(a.data()), const_cast<double*>(b.data()), const_cast<double*>(c.data()),
 	                const_cast<double*>(d.data()));
 }
-// orient2d of (a, b, c) projected on the axes (j, k), with the exact sign.
+// orient2d of a, b and c projected on the plane of the axes j and k; its sign is exact.
 inline double o2(const P& a, const P& b, const P& c, int j, int k)
 {
 	double pa[2] = {a[j], a[k]}, pb[2] = {b[j], b[k]}, pc[2] = {c[j], c[k]};
@@ -89,7 +89,7 @@ inline P unit(const P& a)
 }
 inline P point(const P& p, const P& d, double t) { return {p[0] + t * d[0], p[1] + t * d[1], p[2] + t * d[2]}; }
 inline double maxabs(const P& a) { return std::max({std::fabs(a[0]), std::fabs(a[1]), std::fabs(a[2])}); }
-// Finite and at most MAX_COORD on every axis (false for NaN).
+// True if every coordinate is finite and at most MAX_COORD in absolute value.
 inline bool sane(const P& a)
 {
 	return std::fabs(a[0]) <= MAX_COORD && std::fabs(a[1]) <= MAX_COORD && std::fabs(a[2]) <= MAX_COORD;
@@ -98,7 +98,7 @@ inline double ulp(double x) { return std::nextafter(x, INF) - x; }
 // Mean of four values, bit-identical for every rotation and reversal of the cycle (a, b, c, d).
 inline double mean4(double a, double b, double c, double d) { return ((a + c) + (b + d)) * 0.25; }
 
-// Chord parameters [ta, tb] of p + t d, t in [0, 1], inside the closed box [lo, hi] inflated by m; false if empty.
+// Finds the range [ta, tb] of t in [0, 1] where p + t d lies in the closed box [lo, hi] widened by m; false if none.
 bool slab(const P& p, const P& d, const P& lo, const P& hi, double m, double& ta, double& tb)
 {
 	ta = 0.0;
@@ -117,7 +117,7 @@ bool slab(const P& p, const P& d, const P& lo, const P& hi, double m, double& ta
 	return true;
 }
 
-// Cell surfaces: outward face templates in VTK corner order (a triangle has -1 last); quads are fanned ------------
+// Cell faces: VTK corner ids ordered for an outward normal; -1 ends a triangle. Quadrilaterals are split into fans --
 
 using Face = std::array<int8_t, 4>;
 constexpr Face TET[] = {{0, 2, 1, -1}, {0, 1, 3, -1}, {1, 2, 3, -1}, {0, 3, 2, -1}};
@@ -146,9 +146,9 @@ template <class F> void for_each_triangle(const std::array<P, 8>& x, int n, F&& 
 	}
 }
 
-// Fan triangle with its vertices in lexicographic order, so that neighbours evaluate identical predicates; n holds
-// the signs of the normal's x, y, z components (orient2d on (y, z), (z, x), (x, y)); copl marks a triangle whose
-// plane contains the current chord.
+// Fan triangle with its vertices sorted lexicographically, so that neighbouring cells evaluate identical predicates.
+// n holds the signs of the x, y and z components of its normal (orient2d on (y, z), (z, x), (x, y)). copl is set
+// when the plane of the triangle contains the current chord.
 struct Tri
 {
 	P v[3];
@@ -156,8 +156,8 @@ struct Tri
 	uint8_t copl;
 };
 
-// Appends the fan triangles of a cell. Zero-area triangles (all three projections degenerate, e.g. at a pinched
-// pillar) bound no volume and are dropped: every cell boundary lies in the remaining ones.
+// Appends the fan triangles of a cell. Triangles of zero area, whose three projections all degenerate (e.g. at a
+// pinched pillar), bound no volume and are dropped; the remaining triangles still cover the whole cell boundary.
 void add_triangles(const std::array<P, 8>& x, int n, std::vector<Tri>& out)
 {
 	for_each_triangle(x, n, [&](const P& a, const P& b, const P& c) {
@@ -169,7 +169,7 @@ void add_triangles(const std::array<P, 8>& x, int n, std::vector<Tri>& out)
 	});
 }
 
-// Candidate cell of a chord: parameter range of its inflated bounding box, the box, and its triangles.
+// Candidate cell: the chord's parameter range in its widened box, the box, and the index range of its triangles.
 struct Cand
 {
 	int64_t cell;
@@ -178,7 +178,7 @@ struct Cand
 	uint32_t t0, t1;
 };
 
-// Point of a chord P -> Q tested for ownership: M = P + t (Q - P), rounded; P = Q = M for a bare point.
+// Point M = P + t (Q - P), rounded, of the chord P -> Q whose owner is tested; P = Q = M for a single point.
 struct ChordPoint
 {
 	P p, q, m;
@@ -186,28 +186,28 @@ struct ChordPoint
 
 enum class Loc : int8_t { OUTSIDE, INSIDE, ON_SURFACE };
 
-// Sign of a predicate f, affine in its moving point, on the chord itself: the common or the nonzero sign at P and
-// Q, and the sign at the rounded M only where those two are strictly opposite.
+// Sign of a predicate f, affine in its moving point, on the chord itself: the sign at P and Q if they agree, the
+// nonzero one if the other is zero, and the sign at the rounded M only if the two are strictly opposite.
 template <class F> int on_chord(const ChordPoint& m, F&& f)
 {
 	const int x = sgn(f(m.p)), y = sgn(f(m.q));
 	return x == y || y == 0 ? x : x == 0 ? y : sgn(f(m.m));
 }
-// Sign of orient2d(M, u, v) on (j, k): on the chord, or at the rounded M.
+// Sign of orient2d(M, u, v) on the axes (j, k): along the chord if `chord` is set, else at the rounded M.
 inline int e2(const ChordPoint& m, bool chord, const P& u, const P& v, int j, int k)
 {
 	return chord ? on_chord(m, [&](const P& y) { return o2(y, u, v, j, k); }) : sgn(o2(m.m, u, v, j, k));
 }
 
-// Simulation of Simplicity: is M_eps = M + s_i eps e_i + s_j eps^2 e_j + s_k eps^3 e_k, (i, j, k) cyclic and
-// eps -> 0+, inside the cell? Parity of the +e_i ray from M_eps over the fan triangles: M_eps never lies in a
-// triangle plane and its ray never meets a triangle edge, so the parity is that of a generic point, independent of
-// face orientation. A zero orient3d is resolved by the eps term, a zero orient2d by the eps^2, then eps^3 term.
-// With `chord`, every predicate is evaluated on the chord: an interval in a face plane gets the decision of the
-// chord, not of the rounded M, which lies off that plane and whose side the side faces would otherwise decide.
-// Triangles whose plane contains the chord are always evaluated on it.
-// Boxes compare coordinates: inside iff lo < hi and (lo < M < hi, or M = lo with s > 0, or M = hi with s < 0) on
-// every axis, i.e. the half-open [lo, hi) for s = (+, +, +), which is what the fan source of the box gives.
+// Simulation of Simplicity: is M_eps = M + s_i eps e_i + s_j eps^2 e_j + s_k eps^3 e_k, with (i, j, k) cyclic and
+// eps -> 0+, inside the cell? The parity of the crossings of the +e_i ray from M_eps with the fan triangles decides.
+// M_eps never lies in a triangle plane and its ray never meets a triangle edge, so the parity is that of a generic
+// point and does not depend on the face orientation. The eps term resolves a zero orient3d; the eps^2 term, then
+// the eps^3 term, resolve a zero orient2d. With `chord`, every predicate is evaluated on the chord, so an interval
+// in a face plane gets the decision of the chord, not that of the rounded M, which can lie on either side of that
+// plane. Triangles whose plane contains the chord are always evaluated on it. Boxes compare coordinates: M is inside
+// when lo < hi and, on every axis, lo < M < hi, M = lo with s > 0, or M = hi with s < 0. For s = (+, +, +) this is
+// the half-open box [lo, hi), the same as the fan triangles of the box give.
 bool contains(const Cand& c, const Tri* tris, bool box, const ChordPoint& m, const int8_t* s, int i, bool chord)
 {
 	const P& x = m.m;
@@ -228,7 +228,7 @@ bool contains(const Cand& c, const Tri* tris, bool box, const ChordPoint& m, con
 		if (!rule && (std::max({a[i], b[i], cc[i]}) < x[i] || x[j] < std::min({a[j], b[j], cc[j]}) ||
 		              x[j] > std::max({a[j], b[j], cc[j]}) || x[k] < std::min({a[k], b[k], cc[k]}) ||
 		              x[k] > std::max({a[k], b[k], cc[k]})))
-			continue;  // wholly behind M, or off the ray's (j, k) position
+			continue;  // the triangle lies wholly behind M or beside the ray
 		bool hit = true;
 		for (const auto& [u, v] : {std::pair{&a, &b}, {&b, &cc}, {&cc, &a}}) {
 			int e = e2(m, rule, *u, *v, j, k);
@@ -242,13 +242,13 @@ bool contains(const Cand& c, const Tri* tris, bool box, const ChordPoint& m, con
 		if (!hit) continue;
 		int o = rule ? on_chord(m, [&](const P& y) { return o3(a, b, cc, y); }) : sgn(o3(a, b, cc, x));
 		if (!o) o = -s[i] * n;
-		if (o == n) parity = !parity;  // the plane lies ahead of M_eps
+		if (o == n) parity = !parity;  // the ray crosses the triangle ahead of M_eps
 	}
 	return parity;
 }
 
-// Exact location of the unperturbed point: ON_SURFACE if it lies in a closed fan triangle (orient3d zero, then
-// inclusive orient2d tests on the first coordinate plane where the triangle does not degenerate).
+// Exact location of the unperturbed M: ON_SURFACE if it lies in a closed fan triangle (zero orient3d, then inclusive
+// orient2d tests on the first coordinate plane where the triangle has nonzero area), else INSIDE or OUTSIDE.
 Loc locate(const Cand& c, const Tri* tris, bool box, const ChordPoint& m)
 {
 	const P& x = m.m;
@@ -276,22 +276,22 @@ Loc locate(const Cand& c, const Tri* tris, bool box, const ChordPoint& m)
 	return contains(c, tris, false, m, up, 0, false) ? Loc::INSIDE : Loc::OUTSIDE;
 }
 
-// Span [t0, t1] of the line p + t d, and how far the push-out of prism edges moved each end outward (s0, s1).
+// Range [t0, t1] of the line p + t d, and how far pushing out the prism's edge planes moved each end outward (s0, s1).
 struct Span
 {
 	double t0 = -INF, t1 = INF, s0 = 0.0, s1 = 0.0;
 };
 
-// Fracture prism: triangle (a, b, c) thickened by `half` on both sides along its unit normal. Clips the line p + t d
-// against its 5 half-spaces (Cyrus-Beck) into r; the 3 edge planes are pushed out by `push`, so that a chord on a
-// shared edge is kept by at least one side.
+// Clips the line p + t d to a fracture prism, the triangle (a, b, c) thickened by `half` on both sides along its
+// unit normal, by Cyrus-Beck clipping against its 5 half-spaces into r; returns false if nothing remains. The 3 edge
+// planes are pushed out by `push`, so that a chord on an edge shared by two triangles is kept by at least one of them.
 bool clip_prism(const P& p, const P& d, const P& a, const P& b, const P& c, double half, double push, Span& r)
 {
 	P nrm = cross(sub(b, a), sub(c, a));
 	if (!(norm(nrm) > 0.0)) return false;
 	nrm = unit(nrm);
 	r = Span{};
-	const auto clip = [&](const P& g, double h, double e) {  // g . x <= h + e, e the push-out
+	const auto clip = [&](const P& g, double h, double e) {  // keeps g . x <= h + e, where e is the push-out
 		const double num = h + e - dot(g, p), den = dot(g, d);
 		if (den == 0.0) return num >= 0.0;
 		const double t = num / den;
@@ -340,8 +340,8 @@ struct FracSpan  // a fracture element's span on a chord's line, with the elemen
 	P n, v;
 };
 
-// Per-thread output (rows of the chords it traced, the closure cells of their DEGENERATE rows as (row, cell),
-// counters, the error of its first failing chord) and scratch buffers.
+// Buffer: the output of one thread, with the rows and fracture rows of its chords, the (row, cell) pairs of their
+// DEGENERATE rows, counters and the error of its lowest-numbered failing chord. Scratch: the work arrays of a thread.
 struct Buffer
 {
 	std::vector<Row> rows;
@@ -364,16 +364,16 @@ struct Scratch
 };
 } // namespace
 
-// Bounding-volume hierarchy over item boxes (columns, cells or fracture polygons): every inner node splits its items
-// along the longest axis of their box centres into the 8 * 2^a < m items with the smallest centres (ties by item id,
-// so the tree does not depend on the sort implementation) and the rest, so that every leaf but one holds 8 items
-// (18 B per item with the order). It adapts to any grading of the item sizes and stores every item once. -------------
+// Bounding-volume hierarchy over item boxes (columns, cells or fracture polygons). A node with m > 8 items splits
+// them along the axis where their box centres spread the widest: the 8 * 2^a items with the smallest centres, for
+// the largest 8 * 2^a < m, go left (ties by item id, so that the tree does not depend on the sort), the rest right.
+// Every leaf but one holds 8 items, each item is stored once (18 B per item), and the tree adapts to graded meshes. ---
 struct Tree
 {
 	struct Node
 	{
 		P lo, hi;
-		int32_t first, count;  // a leaf: items order[first, first + count); else (count 0) children first, first + 1
+		int32_t first, count;  // leaf: items order[first, first + count); if count is 0, children first and first + 1
 	};
 	std::vector<Node> nodes;
 	std::vector<int32_t> order;
@@ -397,7 +397,7 @@ struct Tree
 		while (!todo.empty()) {
 			const auto [k, a, m] = todo.back();
 			todo.pop_back();
-			P lo{INF, INF, INF}, hi{-INF, -INF, -INF}, clo = lo, chi = hi;  // boxes; centres (times 2)
+			P lo{INF, INF, INF}, hi{-INF, -INF, -INF}, clo = lo, chi = hi;  // box bounds; bounds of twice the centres
 			for (int32_t r = a; r < a + m; ++r)
 				for (int x = 0; x < 3; ++x) {
 					const P &l = b[order[r]][0], &h = b[order[r]][1];
@@ -422,11 +422,11 @@ struct Tree
 			nodes.resize(nodes.size() + 2);
 		}
 	}
-	// Calls f(item) for the items of every leaf whose box, inflated by `margin`, meets the chord p + t d, t in [0, 1]
-	// (d = 0: a point). Every item comes at most once.
+	// Calls f(item) for the items of every leaf whose box, widened by `margin`, meets the chord p + t d, t in [0, 1]
+	// (a point if d = 0). Each item comes at most once.
 	template <class F> void query(const P& p, const P& d, double margin, F&& f) const
 	{
-		int32_t stack[64];  // holds at most the depth + 1, which is below 32 for 2^31 items
+		int32_t stack[64];  // holds at most the tree depth + 1 entries, below 32 for 2^31 items
 		int top = 0;
 		if (!nodes.empty()) stack[top++] = 0;
 		while (top) {
@@ -446,10 +446,10 @@ struct Tree
 
 struct Index
 {
-	Tree cells, surfaces;           // columns (structured sources) or cells; fracture polygons
+	Tree cells, surfaces;           // cells, or columns of a structured source; fracture polygons
 	std::vector<P> col_lo, col_hi;  // column boxes
-	std::vector<uint8_t> col_mono;  // lo_k and hi_k non-decreasing in k: bisection, else a linear scan
-	double extent = 0.0;            // largest |shifted coordinate| of cells and surfaces
+	std::vector<uint8_t> col_mono;  // 1 if lo_k and hi_k never decrease with k (bisection), else 0 (layer scan)
+	double extent = 0.0;            // largest absolute shifted coordinate of the cells and surfaces
 };
 
 namespace
@@ -458,7 +458,8 @@ std::unique_ptr<Index> build_index(const CellSource& src)
 {
 	auto idx = std::make_unique<Index>();
 	if (src.nx > 0) {
-		// per column: lo_k / hi_k (min / max of the cell's 8 corner z), layers outer for sequential corner reads
+		// Per column: depth range, and whether lo_k and hi_k (min and max corner z of layer k) never decrease.
+		// The layer loop is the outer loop, so that the corners are read in sequence.
 		const int64_t ncol = src.nx * src.ny;
 		std::vector<double> zlo(ncol, INF), zhi(ncol, -INF), plo(ncol, -INF), phi(ncol, -INF);
 		idx->col_mono.assign(ncol, 1);
@@ -475,7 +476,7 @@ std::unique_ptr<Index> build_index(const CellSource& src)
 		idx->col_lo.resize(ncol);
 		idx->col_hi.resize(ncol);
 		for (int64_t col = 0; col < ncol; ++col) {
-			// pillars are evaluated slightly beyond the depth range, which covers the rounding of the shift
+			// Evaluate the pillars slightly beyond the column's depth range to cover the rounding of the shift.
 			const double dz = 64.0 * ulp(std::max({std::fabs(zlo[col]), std::fabs(zhi[col]), 1.0}));
 			src.column_xy(col, zlo[col] - dz, zhi[col] + dz, idx->col_lo[col], idx->col_hi[col]);
 			idx->col_lo[col][2] = zlo[col];
@@ -513,7 +514,7 @@ std::unique_ptr<Index> build_index(const CellSource& src)
 	return idx;
 }
 
-// Adds cell c if its bounding box, inflated by `margin`, meets the chord.
+// Adds cell c and its triangles to the candidates if its box, widened by `margin`, meets the chord.
 void add_candidate(const CellSource& src, int64_t c, const P& p, const P& d, double margin, Scratch& s)
 {
 	const int nc = src.corners(c, s.x);
@@ -530,15 +531,15 @@ void add_candidate(const CellSource& src, int64_t c, const P& p, const P& d, dou
 	s.cands.push_back({c, ta, tb, lo, hi, t0, (uint32_t)s.tris.size()});
 }
 
-// Candidate cells of the chord p + t d (d = 0: a point), each with its own parameter range. Structured sources
-// select layers of a candidate column by bisection on lo_k, hi_k against the chord's depth range in the column.
+// Collects the candidate cells of the chord p + t d (a point if d = 0), each with its own parameter range. In a
+// structured source, bisections on lo_k and hi_k select the layers of a column that meet the chord's depth range there.
 void gather(const CellSource& src, const Index& idx, const P& p, const P& d, double margin, Scratch& s)
 {
 	s.cands.clear();
 	s.tris.clear();
 	s.items.clear();
 	idx.cells.query(p, d, margin, [&](int32_t it) { s.items.push_back(it); });
-	std::sort(s.items.begin(), s.items.end());  // ascending ids: near-sequential corner reads
+	std::sort(s.items.begin(), s.items.end());  // ascending ids, so that corner reads are nearly sequential
 	if (src.nx == 0) {
 		for (int32_t c : s.items) add_candidate(src, c, p, d, margin, s);
 		return;
@@ -550,7 +551,7 @@ void gather(const CellSource& src, const Index& idx, const P& p, const P& d, dou
 		if (!slab(p, d, idx.col_lo[col], idx.col_hi[col], margin, ta, tb)) continue;
 		const double za = std::min(p[2] + ta * d[2], p[2] + tb * d[2]) - margin;
 		const double zb = std::max(p[2] + ta * d[2], p[2] + tb * d[2]) + margin;
-		const auto first = [&](auto&& pred) {  // first layer with pred(lo_k, hi_k); pred monotone false -> true
+		const auto first = [&](auto&& pred) {  // first layer where pred(lo_k, hi_k) holds; pred is false, then true
 			return (int64_t)(std::ranges::partition_point(ks, [&](int64_t k) {
 				                 src.zrange(col + layer * k, l, h);
 				                 return !pred(l, h);
@@ -565,11 +566,11 @@ void gather(const CellSource& src, const Index& idx, const P& p, const P& d, dou
 	}
 }
 
-// Owner of one elementary interval among the candidates `act` (their ranges hold its midpoint): INSIDE cells first
-// (the first active, then the lowest id; OVERLAP if several), else the cells whose closure contains M (s.surf),
-// tried with the 24 perturbations in a fixed order (axis orders x, y, z cyclic; sign patterns + before -, the eps^3
-// axis fastest) and evaluated on the chord: BOUNDARY, or DEGENERATE if none resolves it. `closure` collects the
-// cells whose closure contains M.
+// Decides the owner of one elementary interval among the candidates `act`, whose ranges hold its midpoint M. A cell
+// that contains M wins, an active cell first, then the lowest id, with OVERLAP if several do. Otherwise the cells
+// with M on their surface (s.surf) are tried with the 24 perturbations, evaluated on the chord, in a fixed order:
+// axis orders x, y, z cyclic; signs + before -, the eps^3 axis fastest. The flag is then BOUNDARY, or DEGENERATE if
+// no perturbation finds an owner; PENDING if no cell holds M. `closure` collects the cells whose closure holds M.
 std::pair<int64_t, uint8_t> decide(const CellSource& src, Scratch& s, const ChordPoint& m, TraceStats& st,
                                    std::vector<int64_t>* closure)
 {
@@ -611,16 +612,16 @@ std::pair<int64_t, uint8_t> decide(const CellSource& src, Scratch& s, const Chor
 	return {best, n_own ? flag : s.surf.empty() ? PENDING : (uint8_t)DEGENERATE};
 }
 
-// Largest sine of the angle between two fracture elements of one plane: between their normals, and between the plane
-// of one and the line through the first vertices of both (their offset counted beyond the rounding margin).
+// Largest sine of the angles between two fracture elements of one plane: between their normals, and between the
+// plane of one and the line through the first vertices of both (the rounding margin is added to the allowed offset).
 constexpr double COPLANAR = 1e-6;
 
-// Pieces of the chord inside fracture prisms: per element the union of its fan prisms' spans on the chord's line. A
-// span equal to that of a coplanar element within tol plus the push-out of their ends (a chord in a shared extruded
-// edge plane or through a shared vertex) counts once, for the lowest id; elements of different planes keep theirs
-// (fractures that meet along the path, or parallel ones whose prisms overlap). The parts in the chord longer than tol
-// are the pieces. Deciding on the spans on the line, not on their parts in the chord, makes the pieces of a straight
-// path the same for any stations.
+// Finds the pieces of the chord inside fracture prisms. The span of an element on the chord's line is the union of
+// the spans of its fan prisms. Coplanar elements with the same span, within tol plus the push-out of their ends,
+// count once, for the lowest id: this happens for a chord in the plane of a shared, extruded edge or through a shared
+// vertex. Elements of different planes keep their spans: fractures that meet along the path, or parallel ones whose
+// prisms overlap. The pieces are the parts of the spans inside the chord longer than tol. Comparing spans on the
+// whole line, not their parts in the chord, gives a straight path the same pieces for any stations.
 void fracture_pieces(const CellSource& src, const Index& idx, const P& p, const P& d, double margin, double tol,
                      Scratch& s, Buffer& out)
 {
@@ -671,8 +672,8 @@ void fracture_pieces(const CellSource& src, const Index& idx, const P& p, const 
 
 double margin_for(const Index& idx, double coord) { return 64.0 * ulp(std::max({idx.extent, coord, 1.0})); }
 
-// Traces one chord p -> q (shifted): breakpoints from inclusive exact segment-triangle tests on the original end
-// points, then the owner of every elementary interval from its midpoint.
+// Traces one shifted chord p -> q: breakpoints from exact, inclusive segment-triangle tests on p and q themselves,
+// then the owner of each elementary interval from its midpoint.
 void trace_chord(const CellSource& src, const Index& idx, const P& p, const P& q, Scratch& s, Buffer& out)
 {
 	const P d = sub(q, p);
@@ -683,16 +684,15 @@ void trace_chord(const CellSource& src, const Index& idx, const P& p, const P& q
 	out.st.n_gathered += (int64_t)s.items.size();
 	out.st.n_candidates += (int64_t)s.cands.size();
 
-	// breakpoints: duplicates are harmless; a point is missed only where the chord leaves a cell across coplanar
-	// adjacent faces, which affects the one interval around it
+	// Breakpoints; duplicates do no harm.
 	s.ts.clear();
-	const auto breakpoint = [&](double t) {  // the value only after the exact decision
+	const auto breakpoint = [&](double t) {  // called only after an exact test has found the crossing
 		s.ts.push_back(std::clamp(t, 0.0, 1.0));
 		++out.st.n_kernel;
 	};
 	for (Tri& t : s.tris) {
 		const P &a = t.v[0], &b = t.v[1], &c = t.v[2];
-		bool off = false;  // triangle box apart from the chord box
+		bool off = false;  // the triangle's box misses the chord's box, widened by margin
 		for (int k = 0; k < 3 && !off; ++k)
 			off = std::max({a[k], b[k], c[k]}) < std::min(p[k], q[k]) - margin ||
 			      std::min({a[k], b[k], c[k]}) > std::max(p[k], q[k]) + margin;
@@ -700,8 +700,8 @@ void trace_chord(const CellSource& src, const Index& idx, const P& p, const P& q
 		const double dp = o3(a, b, c, p), dq = o3(a, b, c, q);
 		if ((dp > 0.0 && dq > 0.0) || (dp < 0.0 && dq < 0.0)) continue;
 		if ((t.copl = dp == 0.0 && dq == 0.0)) {
-			// the chord lies in the triangle's plane and can leave the triangle across an edge that only
-			// chord-coplanar or dropped triangles share: its crossings of the edge lines are breakpoints
+			// The chord lies in the triangle's plane. It may leave the triangle across an edge shared only by
+			// triangles in the same plane or dropped ones, so the chord's crossings of the edge lines are breakpoints.
 			const int e = t.n[0] ? 0 : t.n[1] ? 1 : 2, j = (e + 1) % 3, k = (e + 2) % 3;
 			for (const auto& [u, v] : {std::pair{&a, &b}, {&b, &c}, {&c, &a}}) {
 				const double op = o2(p, *u, *v, j, k), oq = o2(q, *u, *v, j, k);
@@ -718,7 +718,7 @@ void trace_chord(const CellSource& src, const Index& idx, const P& p, const P& q
 		if (t - s.bp.back() >= tol && 1.0 - t >= tol) s.bp.push_back(t);
 	s.bp.push_back(1.0);
 
-	// elementary intervals, candidates swept by their parameter ranges
+	// Elementary intervals: sweep the candidates by parameter range; `act` keeps those whose range holds the midpoint.
 	s.order.resize(s.cands.size());
 	std::iota(s.order.begin(), s.order.end(), 0u);
 	std::stable_sort(s.order.begin(), s.order.end(),
@@ -735,7 +735,7 @@ void trace_chord(const CellSource& src, const Index& idx, const P& p, const P& q
 			out.rows.back().t1 = tb;
 		else
 			out.rows.push_back({cell, ta, tb, flag});
-		if (flag == DEGENERATE)  // without an owner, the ON_SURFACE candidates are the closure
+		if (flag == DEGENERATE)  // with no owner, the cells whose closure holds M are those with M on their surface
 			for (uint32_t ci : s.surf) out.deg.emplace_back((int64_t)out.rows.size() - 1, s.cands[ci].cell);
 	}
 	std::sort(out.deg.begin() + (int64_t)d0, out.deg.end());
@@ -797,8 +797,8 @@ public:
 	}
 };
 
-// Corners by pillar interpolation as Mesh::calc_cell_nodes (CPG corner n: pillar (i + n % 2, j + n / 2 % 2), top
-// for n < 4), recomputed here under this file's floating-point flags.
+// Corners interpolated on the pillars as in Mesh::calc_cell_nodes, recomputed here under this file's floating-point
+// flags. CPG corner n lies on pillar (i + n % 2, j + n / 2 % 2), on the top face for n < 4.
 class CornerPointSource final : public CellSource
 {
 public:
@@ -818,7 +818,7 @@ public:
 		const double xt = c[0], yt = c[1], zt = c[2], xb = c[3], yb = c[4], zb = c[5];
 		x = xt;
 		y = yt;
-		if (zt == zb) return;  // a degenerate pillar is vertical
+		if (zt == zb) return;  // a pillar with equal end depths is taken as vertical
 		double t = (xb - xt) / (zt - zb);
 		x = xt + t * (zt - z);
 		t = (yb - yt) / (zt - zb);
@@ -1017,8 +1017,8 @@ std::unique_ptr<CellSource> make_gmsh_source(const Mesh& mesh, const double* ape
 		}
 	}
 	if (s->count) s->origin = {std::floor(lo[0]), std::floor(lo[1]), std::floor(lo[2])};
-	// FRACTURE elements (triangles, quadrilaterals) as surfaces, one vertex list per element; by default with the
-	// Mesh's own apertures, which its fracture connections need too
+	// FRACTURE elements (triangles and quadrilaterals) become surfaces, one vertex list each. Their apertures
+	// default to init_apertures of the Mesh, which its fracture connections also use.
 	const auto [f0, f1] = range(FRACTURE);
 	if (f1 == f0) return s;
 	if (!aperture) {
@@ -1073,7 +1073,7 @@ TraceResult trace(const CellSource& src, const int64_t* branch_ptr, int64_t n_br
 	struct Span
 	{
 		int32_t tid;
-		int64_t r0, r1, f0, f1, d0, d1;  // the chord's rows, fracture rows and closure pairs in its thread's buffer
+		int64_t r0, r1, f0, f1, d0, d1;  // where the chord's rows, fracture rows and (row, cell) pairs lie in buf[tid]
 	};
 	std::vector<Buffer> buf(nt);
 	std::vector<Span> span(n_chords);
@@ -1085,7 +1085,7 @@ TraceResult trace(const CellSource& src, const int64_t* branch_ptr, int64_t n_br
 		try {
 			trace_chord(src, idx, shifted(xyz + 3 * i0, src.origin), shifted(xyz + 3 * (i0 + 1), src.origin), s, o);
 		}
-		catch (...) {  // nothing here allocates or throws
+		catch (...) {  // this handler neither allocates nor throws
 			if (g < o.err_chord) {
 				o.err_chord = g;
 				o.err = std::current_exception();
@@ -1095,7 +1095,7 @@ TraceResult trace(const CellSource& src, const int64_t* branch_ptr, int64_t n_br
 		sp.f1 = (int64_t)o.fr.size();
 		sp.d1 = (int64_t)o.deg.size();
 	};
-	// chords in parallel; every chord keeps its rows in its thread's buffer, placed in chord order below
+	// Trace the chords in parallel. The rows of each chord stay in its thread's buffer until the copy in chord order.
 #ifdef _OPENMP
 #pragma omp parallel num_threads(nt)
 	{
@@ -1108,7 +1108,7 @@ TraceResult trace(const CellSource& src, const int64_t* branch_ptr, int64_t n_br
 	Scratch s;
 	for (int64_t g = 0; g < n_chords; ++g) run(0, g, s);
 #endif
-	// exceptions never cross the parallel region: the error of the first failing chord is rethrown here
+	// Exceptions never leave the parallel region; the error of the lowest-numbered failing chord is rethrown here.
 	const Buffer& failed = *std::min_element(buf.begin(), buf.end(), [](const Buffer& a, const Buffer& b) {
 		return a.err_chord < b.err_chord;
 	});
@@ -1126,7 +1126,7 @@ TraceResult trace(const CellSource& src, const int64_t* branch_ptr, int64_t n_br
 		}
 	}
 
-	// offsets of every chord's rows in the result (prefix sums), then the copies in parallel
+	// Offsets of each chord's rows in the result, by prefix sums; then the rows are copied in parallel.
 	std::vector<int64_t> ro(n_chords + 1, 0), fo(n_chords + 1, 0), dof(n_chords + 1, 0);
 	for (int64_t g = 0; g < n_chords; ++g) {
 		ro[g + 1] = ro[g] + span[g].r1 - span[g].r0;
@@ -1171,7 +1171,7 @@ TraceResult trace(const CellSource& src, const int64_t* branch_ptr, int64_t n_br
 			r.deg_cell[at] = o.deg[sp.d0 + i].second;
 		}
 	}
-	// pieces without a cell: OUTSIDE before the first and after the last piece on the grid of a branch, else GAP
+	// PENDING rows become OUTSIDE before the first and after the last row in the mesh of their branch, else GAP.
 #ifdef _OPENMP
 #pragma omp parallel for num_threads(nt) schedule(dynamic, 16)
 #endif
@@ -1232,9 +1232,9 @@ int64_t cell_frames(const CellSource& src, const int64_t* ids, int64_t n, FrameM
 		if (!std::all_of(x.begin(), x.begin() + nc, sane))
 			throw std::invalid_argument("cell_frames: cell " + std::to_string(c) +
 			                            " has non-finite corner coordinates or coordinates beyond 1e15");
-		// volume and moments from the tetrahedra (vertex mean, fan triangle), relative to the vertex mean: per
-		// tetrahedron (0, u, v, w) with 6 V_t = u . (v x w) and s = u + v + w, int x dV = 6 V_t s / 24 and
-		// int x x^T dV = 6 V_t (u u^T + v v^T + w w^T + s s^T) / 120
+		// Volume and moments, relative to the vertex mean, from the tetrahedra between that mean and each fan triangle.
+		// A tetrahedron (0, u, v, w) with 6 V_t = u . (v x w) and s = u + v + w has int x dV = 6 V_t s / 24 and
+		// int x x^T dV = 6 V_t (u u^T + v v^T + w w^T + s s^T) / 120.
 		P c0{0.0, 0.0, 0.0};
 		for (int i = 0; i < nc; ++i) c0 = add(c0, x[i]);
 		c0 = scale(c0, 1.0 / nc);
@@ -1253,8 +1253,8 @@ int64_t cell_frames(const CellSource& src, const int64_t* ids, int64_t n, FrameM
 		});
 		if (V) V[r] = std::fabs(v6 / 6.0);
 		if (mode == FrameMode::MOMENTS) {
-			// a flat cell, or a self-intersecting one whose parts cancel, has no moments: zeros, counted (1e-12 of
-			// the summed tetrahedron volumes lies far above the rounding of their signed sum)
+			// A flat cell, or a self-intersecting one whose parts cancel, gets zero moments and counts as collapsed.
+			// Threshold: 1e-12 of the summed absolute tetrahedron volumes, far above the rounding of their signed sum.
 			if (!(std::fabs(v6) > 1e-12 * a6)) {
 				++n_collapsed;
 				if (M) std::fill(M + 6 * r, M + 6 * r + 6, 0.0);
@@ -1283,7 +1283,7 @@ int64_t cell_frames(const CellSource& src, const int64_t* ids, int64_t n, FrameM
 			D[3 * r + 2] = K[2];
 		}
 		if (W) {
-			// the outward HEX faces (+d, -d) of I, J, K; a quad's vector area is half the cross product of its diagonals
+			// outward HEX faces +d, -d of I, J, K; a quad's vector area is half the cross product of its diagonals
 			static const int faces[3][2] = {{3, 5}, {4, 2}, {1, 0}};
 			const auto area = [&](const Face& f) {
 				return scale(cross(sub(x[f[2]], x[f[0]]), sub(x[f[3]], x[f[1]])), 0.5);
@@ -1295,7 +1295,7 @@ int64_t cell_frames(const CellSource& src, const int64_t* ids, int64_t n, FrameM
 			}
 		}
 		if (!R) continue;
-		// symmetric orthonormalization (ResInsight/OPM): e3 = unit(I x J), e1 = unit(I + J x e3),
+		// symmetric orthonormalization as in ResInsight and OPM: e3 = unit(I x J), e1 = unit(I + J x e3),
 		// e2 = unit(J - I x e3); the identity for a collapsed cell
 		P e[3] = {P{1, 0, 0}, P{0, 1, 0}, P{0, 0, 1}}, e3 = cross(I, J);
 		if (norm(e3) > 1e-12 * norm(I) * norm(J)) {

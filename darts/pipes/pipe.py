@@ -136,6 +136,7 @@ class Pipe:
                                    for vertical gas/liquid flow.
                                    DOI: 10.1016/j.geothermics.2026.103862. Experiments used water/nitrogen
                                    at 20-180 degC; flashing steam at higher temperatures is extrapolation.
+
                                  Every closure lets gas and liquid slip only where the liquid is denser than the gas.
         :type drift_flux_model: str
         :param tang_parameter_set: If tang_2019 is used as the drift-flux model, parameterization of the
@@ -163,8 +164,8 @@ class Pipe:
                                  saturations can differ from 0 or 1 and destabilize the velocity calculation.
                                  Increase OBL resolution or use direct evaluation in that case.
         :param diff_method: Method for differentiation of wellbore phase velocities with respect to the primary
-                            variables: "OBL" (default) takes the derivatives of the engine's well operators of the
-                            segment blocks, "numerical" differentiates by perturbing the segment states
+                            variables. "OBL" (default) uses the derivatives of the operators that the engine
+                            interpolates for the pipe segments. "numerical" uses finite differences.
         :type diff_method: str
         :param eps_p: If diff_method is numerical, this variable will be used. It is a very small value used for
                       numerically differentiating pipe phase velocities with respect to pressure
@@ -476,8 +477,8 @@ class Pipe:
         # is_first_first_iter is true only for the first iteration of the first time step.
         self.is_first_first_iter = True
         self._accepted_pipe_state = None
-        # Segment states of the last evaluation with the engine's operator values, at which accept_pipe_state
-        # interpolates the viscosities and mass fractions; None after any other evaluation
+        # Segment states of the last evaluation that read the engine's operator values, or None after any other
+        # evaluation. accept_pipe_state interpolates the viscosities and mass fractions at these states.
         self._lagged_props_state = None
 
         self.lateral_heat_rate_eval = None
@@ -545,8 +546,8 @@ class Pipe:
         """
         Store the current pipe state as the last converged (accepted) pipe state.
 
-        The viscosities and mass fractions of an evaluation with the engine's operator values are interpolated here,
-        at its segment states: the next timestep uses them at the previous time level only.
+        If the last call of :meth:`eval_phase_vels` read the engine's operator values (see ``engine_ops``), interpolate
+        the viscosities and mass fractions that it left unset. The next timestep uses them at the previous time level.
         """
         if self._lagged_props_state is not None:
             xG_mass, xL_mass, _, _, _, _, muG, muL = self._obl_phase_props(
@@ -597,9 +598,9 @@ class Pipe:
             If 0  -> Used when we don't want to update the solution of the previous time step, e.g., during numerical differentiation
             If 1  -> Used when we want to update the solution of the previous time step
         :type flag: int
-        :param engine_ops: Whether the engine has interpolated the operators of the segment blocks at X_dfm_well, as in
-            an assembly; with prop_eval_method "OBL" and diff_method "OBL", the segment saturations and densities are
-            then the operator values
+        :param engine_ops: True if the engine has just interpolated the segment operators at X_dfm_well, as in each
+            assembly. With prop_eval_method and diff_method both "OBL", the saturations and densities then come from
+            these operator values, and :meth:`accept_pipe_state` interpolates the viscosities and mass fractions.
         :type engine_ops: bool
         """
         dt = dt * 24 * 60 * 60  # convert day to second
@@ -734,7 +735,7 @@ class Pipe:
         )
         self._lagged_props_state = np.array(X_dfm_well) if from_engine else None
         if from_engine:
-            # Viscosities and mass fractions enter at time level n only: accept_pipe_state interpolates them
+            # Only the previous time level needs viscosities and mass fractions. accept_pipe_state interpolates them.
             xG_mass = xL_mass = muG = muL = None
             sG = self._get_local_op_values(SAT_OP + g_idx)
             rhoG = self._get_local_op_values(GRAV_OP + g_idx)
@@ -1605,13 +1606,11 @@ class Pipe:
 
     def _slip_faces(self):
         """
-        Interfaces at which the lagged drift-flux closures let gas and liquid slip: both phases present at the previous
-        time level, with a positive gas density and a denser liquid. The density difference drives the drift, and the
-        closures take square roots and fractional powers of it and of the density ratio. Elsewhere, e.g. at an
-        incipient liquid lighter than the gas, which OBL interpolation can give next to a phase boundary, the profile
-        parameter is 1 and the drift velocity 0.
+        Return a boolean mask of the interfaces where the drift-flux closures let gas and liquid slip.
 
-        :return: Boolean mask over the interfaces.
+        Slip needs both phases at the previous time level, a positive gas density and a denser liquid, because the
+        closures take roots and fractional powers of the density difference and ratio. Elsewhere, such as at a light
+        liquid from OBL interpolation near a phase boundary, the profile parameter is 1 and the drift velocity 0.
         """
         _, _, sG, sL, rhoG, rhoL, _, _ = self.iter_phases_props0_face
         return (sG > 0) & (sL > 0) & (rhoL > rhoG) & (rhoG > 0)
@@ -2072,15 +2071,15 @@ class Pipe:
 
     def _obl_phase_props(self, X_dfm_well) -> tuple[list, tuple | None]:
         """
-        Interpolate the segment phase properties with physics.property_itor[0], from the output_props of
-        property container 0: s<phase>, rho<phase>, mu<phase> [cP] and x<component>_in_<phase>_mass of every
-        mobile phase. A single fluid component needs no mass-fraction keys: its mass fraction is 1.
+        Interpolate the phase properties of the pipe segments at X_dfm_well, the segment states one after another.
 
-        :param X_dfm_well: Segment states, ordered block by block
-        :return: Tuple (props, liquids): props is [xG_mass, xL_mass, sG, sL, rhoG, rhoL, muG, muL] with mu in
-            Pa.s, where the liquid of three mobile phases is L_a and L_b with densities and viscosities weighted
-            by saturation and mass fractions by mass; liquids is (sL_a, sL_b, rhoL_a, rhoL_b) for three mobile
-            phases, otherwise None.
+        ``physics.property_itor[0]`` interpolates the ``output_props`` of property container 0. Read ``s<phase>``,
+        ``rho<phase>``, ``mu<phase>`` [cP] and ``x<component>_in_<phase>_mass`` of each mobile phase. With one fluid
+        component, a missing mass-fraction key gives a mass fraction of 1. With three mobile phases, L_a and L_b form
+        one liquid L with saturation-weighted density and viscosity and mass-weighted mass fractions (0 where sL is 0).
+
+        :return: Tuple (props, liquids). props is [xG_mass, xL_mass, sG, sL, rhoG, rhoL, muG, muL] with viscosities in
+            Pa.s. liquids is (sL_a, sL_b, rhoL_a, rhoL_b) with three mobile phases and None with two.
         """
         pc = self.physics.property_containers[0]
         n = self.geometry.num_segments
@@ -2092,7 +2091,7 @@ class Pipe:
         prop = {name: values[:, i] for i, name in enumerate(pc.output_props)}
 
         def phase(name):
-            """s, rho, mu converted from cP to Pa.s, and mass fractions of a mobile phase."""
+            """Return the saturation, density, viscosity in Pa.s and mass fractions of the mobile phase ``name``."""
             keys = [f"x{c}_in_{name}_mass" for c in pc.components_name[: pc.nc_fl]]
             if pc.nc_fl == 1 and keys[0] not in prop:
                 x = np.ones((n, 1))
@@ -2125,12 +2124,10 @@ class Pipe:
 
     def _get_local_op_values(self, op_idx: int) -> np.ndarray:
         """
-        Return each segment's value of an operator at the state of the engine's last interpolation.
+        Return the value of operator op_idx (a column of the engine's per-block operator array) in each pipe segment.
 
-        A copy of the engine array, so that the pipe state keeps it when the engine interpolates the next iterate.
-
-        :param op_idx: Operator index in the engine's per-block operator array.
-        :return: Array of shape (num_segments,).
+        The values are from the engine's last interpolation. Return a copy, which the pipe state keeps after the
+        engine overwrites its array at the next interpolation.
         """
         n = self.geometry.num_segments
         start = self.reservoir.get_well(self.name).well_head_idx

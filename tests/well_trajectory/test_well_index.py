@@ -1,8 +1,8 @@
 """
-Unit tests of well indices: cell frames and sizes of the tracer sources (WellCellSource.frames, 'hex_ecl' and
-'moments'), checked against independent numpy formulas and closed-form moments; connection factors and thermal well
-indices (darts.wells.well_index) against the legacy well indices, the discretizers' own transmissibilities and
-closed forms.
+Test the cell frames and the well indices of wells along arbitrary trajectories.
+
+The tests check the frames, sizes and moments of ``WellCellSource.frames`` and the connection factors (CF) and thermal
+well indices (WID) against numpy formulas, closed forms, legacy well indices and TPFA transmissibilities.
 """
 
 import warnings
@@ -39,9 +39,11 @@ Q = np.array([[2.0, 2.0, -1.0], [-1.0, 2.0, 2.0], [2.0, -1.0, 2.0]]) / 3  # a ro
 
 
 def cell_dims(c):
-    """OPM getCellDims (DX, DY, DZ), the ResInsight/OPM symmetric frame and the TPFA weights (per direction the
-    face-centre difference times the summed vector areas Σ v_i × v_i+1 / 2 of its two faces, per axis) from the 8
-    corners of a cell in CPG order (relative to its first corner, to keep rounding small)."""
+    """
+    Return the sizes of OPM's ``getCellDims``, the symmetric frame of ResInsight and OPM, and the TPFA weights of a cell
+    from its 8 corners c in corner-point order. Weight row d is the face-centre difference along d times the summed
+    vector areas of the two d faces, elementwise.
+    """
     c = c - c[0]
     mean = lambda idx: c[list(idx)].mean(axis=0)
     di = mean([1, 3, 5, 7]) - mean([0, 2, 4, 6])  # +I minus -I face centre
@@ -52,15 +54,17 @@ def cell_dims(c):
     e1, e2 = di + np.cross(dj, e3), dj - np.cross(di, e3)
     R = np.array([e1 / np.linalg.norm(e1), e2 / np.linalg.norm(e2), e3])
     area = lambda p: 0.5 * np.cross(c[p], c[np.roll(p, -1)]).sum(axis=0)
-    # the -, + faces of I, J, K as cycles along +I, +J, +K
+    # corner cycles of the - and + faces of I, J and K, oriented so that their areas point along +I, +J, +K
     faces = [([0, 2, 6, 4], [1, 3, 7, 5]), ([0, 4, 5, 1], [2, 6, 7, 3])]
     faces += [([0, 1, 3, 2], [4, 5, 7, 6])]
     return D, R, np.array([(mean(p) - mean(m)) * (area(m) + area(p)) for m, p in faces])
 
 
 def test_hex_ecl_sheared_rotated_cpg():
-    """Inclined pillars, a 30 degree map rotation and dipping, uneven layers: sizes, frames and TPFA weights equal
-    the getCellDims formula, the symmetric frame and the weights from the corners; frames are orthonormal."""
+    """
+    Check that the ``'hex_ecl'`` sizes, frames and TPFA weights of a corner-point grid with inclined, perturbed pillars,
+    a 30 degree map rotation and uneven, dipping layers match ``cell_dims``, with orthonormal frames.
+    """
     nx, ny, nz = 4, 3, 3
     rng = np.random.default_rng(1)
     c, s = np.cos(np.pi / 6), np.sin(np.pi / 6)
@@ -86,9 +90,11 @@ def test_hex_ecl_sheared_rotated_cpg():
 
 
 def test_hex_ecl_box_frame_and_sizes():
-    """S boxes: the identity frame and exactly dx, dy, dz; the volume dx dy dz and the TPFA weights 2 dx dy dz on
-    the diagonal, exactly 0 off it; a cell collapsed in I gets the identity frame and is counted; hex_ecl needs
-    hexahedra."""
+    """
+    Check that the ``'hex_ecl'`` frames of the box grid XE, YE, ZE are the identity, with exact sizes and diagonal TPFA
+    weights 2·dx·dy·dz, that a cell of zero width counts in ``n_collapsed``, and that a tetrahedron raises
+    ``ValueError``.
+    """
     f = make_source('box', XE, YE, ZE)[0].frames(np.arange(18), 'hex_ecl')
     d = np.stack(np.meshgrid(*map(np.diff, (XE, YE, ZE)), indexing='ij'), axis=-1)
     d = d.transpose(2, 1, 0, 3).reshape(-1, 3)
@@ -105,32 +111,34 @@ def test_hex_ecl_box_frame_and_sizes():
 
 
 def moments(src):
-    """Volume and central second moments (3 x 3) of cell 0."""
+    """Return the volume and the 3 x 3 central second moments per unit volume of cell 0 of the source src."""
     f = src.frames(np.array([0]), 'moments')
     return f['V'][0], f['M'][0][[[0, 1, 2], [1, 3, 4], [2, 4, 5]]]
 
 
 # fmt: off
 @pytest.mark.parametrize('nodes, volume, expected', [
-    # right tetrahedron: centroid 1/4, int x^2 / V = 1/10, int x y / V = 1/20
+    # unit right tetrahedron, with centroid 1/4, mean x² 1/10 and mean xy 1/20
     (np.eye(4, 3, k=-1), 1 / 6, np.full((3, 3), -1 / 80) + np.eye(3) * 4 / 80),
-    # pyramid on [0, 1]^2 with apex (1/2, 1/2, 1): xx = yy = 1/20, zz = 3/80
+    # pyramid on the unit square with apex (1/2, 1/2, 1), with xx = yy = 1/20 and zz = 3/80
     ([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0.5, 0.5, 1)], 1 / 3, np.diag([1 / 20, 1 / 20, 3 / 80])),
-    # prism of the right triangle, height 1: xx = yy = 1/18, xy = -1/36, zz = 1/12
+    # right triangular prism of height 1, with xx = yy = 1/18, xy = -1/36 and zz = 1/12
     ([(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (0, 1, 1)], 1 / 2,
      np.array([[1 / 18, -1 / 36, 0], [-1 / 36, 1 / 18, 0], [0, 0, 1 / 12]])),
 ])
 # fmt: on
 def test_moments_closed_forms(nodes, volume, expected):
-    """Volumes and central second moments of a tetrahedron, a pyramid and a prism."""
+    """Check the volumes and central second moments of a tetrahedron, a pyramid and a prism against closed forms."""
     v, m = moments(cells_source(nodes, [range(len(nodes))]))
     assert v == pytest.approx(volume, rel=1e-14)
     np.testing.assert_allclose(m, expected, rtol=0, atol=1e-15)
 
 
 def test_moments_box_rotation_invariance():
-    """A 30 x 20 x 10 box: M = diag(a^2, b^2, c^2) / 12; rotated by a rational rotation: M = Q M0 Q^T, and the sizes
-    sqrt(12 lambda) are the box edges."""
+    """
+    Check that a 30 x 20 x 10 m box has the moments M0 = diag(a², b², c²)/12 of its edges a, b, c, and that after a
+    rotation by Q its moments are Q M0 Qᵀ, whose eigenvalues λ give back the edges as sqrt(12 λ).
+    """
     edges = np.array([30.0, 20.0, 10.0])
     v, m = moments(make_source('hex', [0.0, 30.0], [0.0, 20.0], [0.0, 10.0])[0])
     assert v == pytest.approx(6000.0, rel=1e-15)
@@ -149,8 +157,10 @@ def test_moments_box_rotation_invariance():
 ], ids=['top and bottom faces crossing at y = 1/2', 'flat'])
 # fmt: on
 def test_moments_of_zero_volume(nodes):
-    """A cell of zero signed volume, a self-intersecting hexahedron whose halves cancel or a flat one, has no
-    moments: V = 0, M = 0, counted in n_collapsed (no division by zero)."""
+    """
+    Check that a cell of zero signed volume, a self-intersecting hexahedron whose halves cancel or a flat one, gets zero
+    moments instead of a division by zero and is counted in ``n_collapsed``.
+    """
     src = cells_source(np.array(nodes, float), [range(8)])
     f = src.frames(np.array([0]), 'moments')
     assert f['V'][0] == pytest.approx(0, abs=1e-14) and f['n_collapsed'] == 1
@@ -159,13 +169,15 @@ def test_moments_of_zero_volume(nodes):
 
 # --- connection factors ---------------------------------------------------------------------------------------
 
-CENTRE = np.array([45.0, 30.0, 1015.0])  # of cell (1, 1, 1), global id 13 of the DX x DY x DZ boxes
+CENTRE = np.array([45.0, 30.0, 1015.0])  # centre of cell (1, 1, 1), id 13, of the 3 x 3 x 3 test grids
 
 
 @pytest.mark.parametrize("axis", [0, 1, 2], ids=["x_axis", "y_axis", "z_axis"])
 def test_aligned_limit_equals_struct_discretizer(axis):
-    """A straight well through the centre of an anisotropic S cell along x, y or z: the CF equals
-    StructDiscretizer.calc_well_index with skin, the WID its WID without skin (1e-13)."""
+    """
+    Check that a well along x, y or z through the centre cell of an anisotropic S grid gets the legacy CF of
+    ``StructDiscretizer`` with skin 0 and 2.5, and the legacy WID with skin 0, as only the legacy WID includes the skin.
+    """
     res = struct(3, 3, 3, DX, DY, DZ, start_z=1000.0)
     half = np.eye(3)[axis] * [DX, DY, DZ][axis] / 2
     traj = Trajectory.from_xyz([CENTRE - half, CENTRE + half])
@@ -181,10 +193,11 @@ def test_aligned_limit_equals_struct_discretizer(axis):
 
 @pytest.mark.parametrize("axis", [0, 1, 2], ids=["x_axis", "y_axis", "z_axis"])
 def test_cpg_well_index_equals_cpg_reservoir(axis):
-    """CPG_Reservoir.calc_well_index along x, y and z of an unrotated gen_cpg_grid box with anisotropic K takes the
-    perforation length along the well (dx, dy or dz): it equals StructDiscretizer.calc_well_index of the same box as
-    S and the projection CF of a piece across the cell (1e-6: the legacy CPG code adds 1e-6 mD to every
-    permeability)."""
+    """
+    Check that ``CPG_Reservoir.calc_well_index`` along x, y or z uses the cell length along the well, as the S grid's
+    well index and the trajectory CF do. The tolerance is 1e-6, as the legacy CPG code adds 1e-6 mD to every
+    permeability.
+    """
     res, direction = cpg(size=(DX, DY, DZ)), ["x_axis", "y_axis", "z_axis"][axis]
     local, wi, _ = res.calc_well_index(2, 2, 2, 0.2159, direction)
     box = struct(3, 3, 3, DX, DY, DZ, start_z=1000.0).discretizer
@@ -197,7 +210,7 @@ def test_cpg_well_index_equals_cpg_reservoir(axis):
 
 
 def test_kh_identity():
-    """|Kh|/L = sqrt(det K tᵀK⁻¹t) for a diagonal K and any direction t, and for a full k along a frame axis."""
+    """Check that ``projection_cf`` gives Kh = L·sqrt(det K · tᵀK⁻¹t) for a piece of length L along a unit vector t."""
     rng = np.random.default_rng(3)
     for _ in range(20):
         k, t = rng.uniform(1, 500, 3), rng.normal(size=3)
@@ -214,8 +227,7 @@ def test_kh_identity():
 
 
 def moments_cf(nodes, K, dP, rw=0.1):
-    """CF of a piece dP, or of a group of pieces dP (m, 3), in a hexahedron (VTK nodes) with tensor K, in the
-    moments frame of the U and M views."""
+    """Return ``projection_cf`` of the piece or pieces dP in a hexahedron with tensor K, in its moments frame."""
     f = cells_source(nodes, [range(8)]).frames(np.array([0]), "moments")
     R, D = _moment_frames(f["M"], K[None])
     k = R @ K @ R.transpose(0, 2, 1)
@@ -223,13 +235,15 @@ def moments_cf(nodes, K, dP, rw=0.1):
 
 
 def group_lengths(pieces, k):
-    """Axis lengths of a group of pieces (m, 3) in the cell frame tensor k: the sum over its pieces."""
+    """Return the axis lengths of a completion group, summed over the ``projection_lengths`` of its pieces."""
     return projection_lengths(pieces, np.broadcast_to(k, (len(pieces), 3, 3))).sum(0)
 
 
 def test_rotated_box_cf_equals_axis_aligned():
-    """A 30 x 20 x 10 box and K = diag(100, 50, 10) rotated together with the piece: the moments-frame CF equals the
-    CF of the axis-aligned box (1e-12)."""
+    """
+    Check that the moments-frame CF of a piece in a 30 x 20 x 10 m box with K = diag(100, 50, 10) mD equals
+    ``projection_cf`` in the box axes, also after box, K and piece rotate together by Q (relative 1e-12).
+    """
     dP = np.array([12.0, -5.0, 6.0])
     cf = projection_cf(np.abs(dP), np.diag(K), [30.0, 20.0, 10.0], 0.1)[0]
     assert moments_cf(BOX, np.diag(K), dP)[0] == pytest.approx(cf[0], rel=1e-12)
@@ -238,17 +252,17 @@ def test_rotated_box_cf_equals_axis_aligned():
 
 
 def tilt(deg):
-    """Rotation by deg about x, applied to row vectors (points @ tilt(deg))."""
+    """Return the matrix that rotates row vectors by deg degrees about the x axis, as ``points @ tilt(deg)``."""
     c, s = np.cos(np.radians(deg)), np.sin(np.radians(deg))
     return np.array([[1, 0, 0], [0, c, s], [0, -s, c]])
 
 
 def test_kh_is_frame_invariant(tmp_path):
-    """A vertical well through U boxes (40 x 30 x 10 m) tilted about x by 0, 20 and 45 degrees in K = diag(100, 50,
-    10): with the full frame tensor Kh/L = sqrt(det K tᵀK⁻¹t) = sqrt(100·50) in every frame (1e-12), and
-    perm_axes='cell' warns at 45 degrees, where its choice of cell axes for PERMX, PERMY, PERMZ is arbitrary; a cube
-    tilted by 45 degrees, whose degenerate frame diagonalizes k, and a box 1e-5 m longer, whose frame does not, give
-    CFs within 0.5 % (r0 only)."""
+    """
+    Check that the cell frame changes the CF of a straight piece only through r0, not through Kh/L. On U meshes tilted
+    by 0, 20 and 45 degrees, Kh/L must be sqrt(det K · tᵀK⁻¹t), and ``perm_axes='cell'`` must warn only at 45 degrees. A
+    tilted cube, whose degenerate frame diagonalizes k, and the same box 1e-5 m longer must give CFs within 0.5 %.
+    """
     nodes, hexes = hex_rows([0.0, 40.0, 80.0], [-15.0, 15.0], [-5.0, 5.0])
     for deg in (0.0, 20.0, 45.0):
         mesh = [("hexahedron", hexes, [1, 1])]
@@ -271,13 +285,13 @@ def test_kh_is_frame_invariant(tmp_path):
 
 
 def test_bent_groups_depend_on_the_frame_within_bounds():
-    """A completion group sums the axis lengths of its pieces p (the sum rule): Kh = Σ Kh_p for collinear pieces
-    with any tensor (1e-12), and sqrt(Σ Kh_p²) <= Kh <= Σ Kh_p for bent ones, which depend on the cell frame: the
-    pieces (1, 0, 0) and (0, 0.1, 0) m in K = diag(100, 1, 1) (Kh_p = 1) have Kh = sqrt(2) in a 10 m cube rotated
-    45 degrees about z, whose degenerate moments frame takes K's axes, and 2 where its edges are 20 and 10 µm
-    longer, so that the frame follows them."""
+    """
+    Check that the Kh of a completion group, whose axis lengths sum over its pieces p, is Σ Kh_p for collinear pieces
+    and between sqrt(Σ Kh_p²) and Σ Kh_p for bent ones. Two bent pieces with Kh_p = 1 mD·m must give sqrt(2) mD·m in a
+    cube whose degenerate frame takes the axes of K, and 2 mD·m in a slightly longer box whose frame follows its edges.
+    """
 
-    def kh(pieces, k):  # of a group of pieces in the cell frame tensor k
+    def kh(pieces, k):  # Kh of a group of pieces in a cell with the frame tensor k
         return projection_cf(group_lengths(pieces, k), k, [10.0] * 3, 0.1)[1][0]
 
     rng = np.random.default_rng(5)
@@ -289,7 +303,7 @@ def test_bent_groups_depend_on_the_frame_within_bounds():
         collinear = np.outer([1.0, -2.5], p[0])  # Σ Kh_p = 3.5 Kh_0
         assert kh(collinear, k) == pytest.approx(3.5 * each[0], rel=1e-12)
     c, K, group = 0.5**0.5, np.diag([100.0, 1.0, 1.0]), [[1.0, 0, 0], [0, 0.1, 0]]
-    rz, cube = np.array([[c, c, 0], [-c, c, 0], [0, 0, 1]]), []  # points @ rz: 45°
+    rz, cube = np.array([[c, c, 0], [-c, c, 0], [0, 0, 1]]), []  # rz turns points 45°
     for e in (0.0, 1e-5):
         n, h = hex_rows([0.0, 10.0 + 2 * e], [0.0, 10.0 + e], [0.0, 10.0])
         cube.append(moments_cf(n[h[0]] @ rz, K, group)[1][0])
@@ -297,8 +311,10 @@ def test_bent_groups_depend_on_the_frame_within_bounds():
 
 
 def tpfa_perm(res, cell, step, h=10.0):
-    """tran·h/(A·c_D) with A = h² of the CPG TPFA link between a cell and its neighbour cell + step on a grid of
-    h-cubes, mapped or sheared: the permeability it simulates along the link where the cell centres are h apart."""
+    """
+    Return the permeability [mD] that the CPG TPFA simulates on the link between ``cell`` and ``cell + step`` of a grid
+    of cubes of edge h [m], as tran·h/(A·c_D) with A = h², which assumes that the cell centres are h apart.
+    """
     d = res.discretizer
     ids = np.array(d.get_one_way_tpfa_transmissibilities())
     m, p = np.array(d.cell_m)[ids], np.array(d.cell_p)[ids]
@@ -307,31 +323,30 @@ def tpfa_perm(res, cell, step, h=10.0):
 
 
 def tpfa_factors(perm, **kw):
-    """cpg(perm, **kw), the factors by which perm scales the TPFA links of its cell 13 along I, J, K over K = 1, and
-    the view's 'model' k of the cell."""
+    """
+    Build ``cpg(perm, **kw)`` and return it with the factors by which ``perm`` scales the TPFA transmissibilities of its
+    cell 13 along I, J and K, relative to K = 1, and with the diagonal of the ``'model'`` tensor k of that cell.
+    """
     res, iso = cpg(perm, **kw), cpg((1.0, 1.0, 1.0), **kw)
     seen = [tpfa_perm(res, 13, s) / tpfa_perm(iso, 13, s) for s in (1, 3, 9)]
     return res, seen, np.diag(mesh_view(res).cells([13])["k"][0])
 
 
 def test_perm_axes_follow_the_discretizer():
-    """(a) K = (100, 1, 1) on a grid rotated 45 degrees in map view: the CPG TPFA simulates 50.5 along I and J and 1
-    along K, so the 'model' CF of a vertical well equals that of the unrotated grid with isotropic 50.5 (1e-12);
-    (b) layers dipping θ = 10 degrees along J with vertical pillars and K = (100, 100, 1): tran·h/(A·c_D) = 100,
-    100 cos²θ and 1 (the J centres are h/cos θ apart, so the TPFA is exact for flow along the dip), the 'model' CF
-    of a well along strike equals the 'cell' CF and Kh/L = sqrt(100·1) (1e-12); (c) the moments frame of an
-    axis-aligned 30 x 20 x 10 box with K = Rz45 diag(100, 1, 1) Rz45ᵀ and a vertical well: Kh_3/L = 10 = sqrt(det K
-    tᵀK⁻¹t) (1e-13), unchanged by rotating box and K together (1e-12); (d) the shear x ← x + y with K = (100, 1, 1):
-    the TPFA's I, J, K transmissibilities are 100, 1 and 1 times those with K = 1, as is the 'model' k, so a vertical
-    well through a cell centre has the 'cell' CF and Kh/L = 10 (1e-12); (e) the 'model' k equals these factors
-    (1e-12) on parallelepipeds sheared, rotated 30 degrees and dipping 10 degrees along J with leaning pillars,
-    right- and left-handed; (f) pillars leaning down a 10 degree dip by dy/dz = 0.2 with K = (1, 100, 1) make the K
-    factor negative: the TPFA zeroes those links, and the 'model' k_K is 0."""
+    """
+    Check that the ``'model'`` permeabilities follow what the TPFA of the discretizers simulates (relative 1e-12):
+
+    - On a C grid rotated 45 degrees, K = (100, 1, 1) mD acts as (50.5, 50.5, 1) mD, also in a well's CF.
+    - On layers dipping along J, the ``'model'`` and ``'cell'`` CFs of a well along the strike agree.
+    - The moments-frame CF of a box does not change when box, K and piece rotate together.
+    - On sheared, rotated, dipping and leaning grids, the ``'model'`` k equals the TPFA factors, also where
+      leaning pillars give the K links no transmissibility.
+    """
     rotated, box = cpg((100.0, 1.0, 1.0), angle=45.0), cpg((50.5, 50.5, 1.0))
     for step, k in ((1, 50.5), (3, 50.5), (9, 1.0)):
         assert tpfa_perm(rotated, 13, step) == pytest.approx(k, rel=1e-12)
     z = np.array([[0.0, 0.0, 1010.0], [0.0, 0.0, 1020.0]])
-    centre = np.array([15.0, 15.0, 0.0])  # of cell (1, 1, 1), and on the rotated grid:
+    centre = np.array([15.0, 15.0, 0.0])  # map-view centre of cell (1, 1, 1)
     on_rotated = np.array([0.0, 30.0 / 2**0.5, 0.0])
     cf_rot = build(rotated, Trajectory.from_xyz(on_rotated + z))[1]["cf"]
     cf_box = build(box, Trajectory.from_xyz(centre + z))[1]["cf"]
@@ -368,23 +383,23 @@ def test_perm_axes_follow_the_discretizer():
 
 
 def peaceman(ka, kb, da, db):
-    """Peaceman's radius as StructDiscretizer.calc_well_index writes it."""
+    """Return Peaceman's r0 [m] for transverse permeabilities ka, kb and sizes da, db, as in ``StructDiscretizer``."""
     root = np.sqrt(np.sqrt(kb / ka) * da**2 + np.sqrt(ka / kb) * db**2)
     return 0.28 * root / ((kb / ka) ** 0.25 + (ka / kb) ** 0.25)
 
 
 def test_guards():
-    """r0 below 1.1 rw is raised to it and counted on the axes with length; a perforated cell without permeability
-    keeps a record with WI 0 and warns once, a multiplier 0 does not warn; a tensor that is not finite, symmetric
-    and positive semidefinite raises (also through the pipeline, naming the well and cell), a rotated singular one
-    does not; ln(r0/rw) + skin <= 0 raises naming the well, cell and skin, only on axes with length; invalid
-    completions and WIOptions raise; NTG in r0 (OPM) or only on Kh_3 (ResInsight), indexed by source cell through
-    the pipeline."""
+    """
+    Check the guards of the connection factors. An r0 below 1.1 rw is raised to 1.1 rw and counted, and a non-positive
+    ln(r0/rw) + skin raises only on an axis with length. Invalid completions, ``WIOptions`` and tensors raise
+    ``ValueError``, naming the well and cell in a built well. A cell without permeability gets WI 0 and a warning, a
+    multiplier 0 gets WI 0 without one, and NTG is indexed by source cell and enters r0 (OPM) or only Kh_3 (ResInsight).
+    """
     cf, _, r0, n = projection_cf([0, 0, 10.0], np.diag([10.0] * 3), [0.1, 0.1, 10.0], 0.1)
     assert n.tolist() == [1] and r0[0, 2] == 1.1 * 0.1
     assert cf[0] == pytest.approx(DARCY * 2 * np.pi * 10 * 10 / np.log(1.1), rel=1e-14)
     k, D = np.diag([100.0, 100.0, 10.0]), [2.0, 50.0, 1.0]
-    cf, _, _, n = projection_cf([2.0, 0, 0], k, D, 0.108, skin=-1.0)  # ln(r0_2/rw) < 1
+    cf, _, _, n = projection_cf([2.0, 0, 0], k, D, 0.108, skin=-1.0)  # y has no length and ln(r0/rw) + skin < 0
     assert n.tolist() == [0] and cf[0] > 0
     for bad in ({"diameter": 0.0}, {"multiplier": -1.0}, {"thermal_resistance": -1e-3}):
         with pytest.raises(ValueError, match="needs md_top < md_bottom, diameter > 0"):
@@ -398,18 +413,18 @@ def test_guards():
         _, con, stats = build(res, traj)
     assert con["kind"].tolist() == [FLOW, FLOW] and con["cf"][1] == 0 < con["cf"][0]
     assert stats["n_zero_cf"] == 1
-    eye = np.eye(3)  # 1.9 I - 0.9 has the eigenvalues -0.8, 1.9, 1.9
+    eye = np.eye(3)  # 1.9 * eye - 0.9 has the eigenvalues -0.8, 1.9 and 1.9
     bad = [-eye, 1.9 * eye - 0.9, eye + 0.5 * np.eye(3, k=1), np.diag([np.nan, 1, 1])]
     for k in bad + [np.diag([np.inf, 1, 1])]:
         with pytest.raises(ValueError, match="row 0: k is not finite, symmetric"):
             projection_cf([1.0, 0, 0], k, [10.0] * 3, 0.1)
-    singular = Q @ np.diag([100.0, 50.0, 0.0]) @ Q.T  # 0 rounds to a tiny negative
+    singular = Q @ np.diag([100.0, 50.0, 0.0]) @ Q.T  # eigenvalue 0 rounds below zero
     assert projection_cf([1.0, 2, 3], singular, [10.0] * 3, 0.1)[0] > 0
     neg = np.where(np.arange(27) == 13, -100.0, 100.0)
     res = struct(3, 3, 3, DX, DY, DZ, perm=(neg, neg, neg), start_z=1000.0)
     with pytest.raises(ValueError, match="well 'P', cell 13: k is not finite"):
         build(res, traj, name="P")
-    actnum = np.where(np.arange(27) == 0, 0, 1)  # source ids differ from engine ids
+    actnum = np.where(np.arange(27) == 0, 0, 1)  # grid cell ids differ from engine ids
     res = struct(3, 3, 3, DX, DY, DZ, start_z=1000.0, actnum=actnum)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -436,12 +451,12 @@ def test_guards():
 
 
 def test_thermal_wid_radial_and_resistance():
-    """The thermal WID per axis with R' and the 1.1 r_wb clamp; two orthogonal equal needles in one cell sum their
-    WIDs (2 WID_0, not sqrt(2) WID_0); the radial CF and WID equal the legacy DFM default
-    (calc_well_index_for_dfm_well) for R0 = rw; through an SR view they sum over completion groups with their own
-    skin, multiplier and R' (the WID 2π L/(ln(r_c/r_wb) + 2π λ R') with λ = (1 - φ) λ_rock); radial_resistance of a
-    layer stack; r_wb >= r_c raises, for radial_cf with ln(r_c/r_wb) + skin negative and positive, and so do a
-    negative k_r, also through an SR view, naming the cell, and a NaN k_r; k_r = 0 gives CF 0."""
+    """
+    Check the thermal well index (WID) and the radial well indices. ``thermal_wid`` must follow its per-axis formula,
+    and the WIDs of two orthogonal branches in one cell must add. ``radial_cf`` and ``radial_wid`` must equal the legacy
+    DFM well index for r_c = rw + DX/2 and sum over the completion groups of an SR grid. ``radial_resistance`` must
+    equal its closed form, and a well radius not inside r_c or a negative or NaN k_r must raise ``ValueError``.
+    """
     D, L, lam, res = np.array([30.0, 20.0, 10.0]), np.array([3.0, 4.0, 5.0]), 2.5, 0.01
     r0 = np.maximum(0.14 * np.hypot(D[[1, 2, 0]], D[[2, 0, 1]]), 0.11)
     expected = np.linalg.norm(2 * np.pi * L / (np.log(r0 / 0.1) + 2 * np.pi * lam * res))
@@ -463,7 +478,7 @@ def test_thermal_wid_radial_and_resistance():
     _, con, _ = build(res, traj, comps, diameter=0.2, thermal=True)
     L = np.array([5.0, 10, 10])
     cf, wid = radial_cf(L, [10.0, 20, 30], 0.6, 0.1, 0.5), radial_wid(L, 0.6, 0.1)
-    cf[0] += 2 * radial_cf(5.0, 10.0, 0.6, 0.1, 1.0)  # layer 0 is half under a
+    cf[0] += 2 * radial_cf(5.0, 10.0, 0.6, 0.1, 1.0)  # a covers half of layer 0
     lam = (1 - 0.2) * 181.44  # the radial reservoir's porosity and rock conductivity
     wid[0] += 2 * np.pi * 5.0 / (np.log(0.6 / 0.1) + 2 * np.pi * lam * 0.01)
     np.testing.assert_allclose(con["cf"], cf, rtol=1e-13)
@@ -472,7 +487,7 @@ def test_thermal_wid_radial_and_resistance():
     assert radial_resistance([0.1, 0.11, 0.15], [50.0, 1.0]) == pytest.approx(expected)
     with pytest.raises(ValueError, match="ring-0 centre"):
         radial_wid(10.0, 0.09, 0.108)
-    for skin in (0.0, 1.0):  # 1: ln(r_c/r_wb) + skin > 0, so only r_wb >= r_c fails
+    for skin in (0.0, 1.0):  # ln(r_c/r_wb) + 1 > 0, so only r_wb >= r_c fails
         with pytest.raises(ValueError, match="ring-0 centre"):
             radial_cf(10.0, 10.0, 0.09, 0.108, skin)
     for k_r in (-1.0, np.nan):
@@ -485,12 +500,13 @@ def test_thermal_wid_radial_and_resistance():
 
 
 def test_multipliers_once_and_shut_completions():
-    """A 10 m cell split between completions (skin 0, multiplier 1) and (skin 5, multiplier 2): the CF, and the WI
-    written to the engine well, is CF_A + 2 CF_B (each multiplier once, on its own group); a shut completion with
-    multiplier 2 keeps a SHUT record with WI 0 and cf_open = 2 CF; the QA skin of a partly completed record is that
-    of its completion."""
+    """
+    Check that each completion's multiplier applies once, to its own part of a cell. Completions A and B (multiplier 2)
+    in one cell must give CF_A + 2·CF_B, also in the engine well. A shut completion must give a SHUT record with WI 0
+    and ``cf_open`` = 2·CF, and the QA ``skin`` of a partly completed record must be its completion's.
+    """
     res = struct(2, 1, 1, 100.0, 100.0, 10.0, perm=(100.0,) * 3, start_z=1000.0)
-    traj = Trajectory.from_xyz([[50, 50, 995.0], [50, 50, 1010.0]])  # MD 5-15 in it
+    traj = Trajectory.from_xyz([[50, 50, 995.0], [50, 50, 1010.0]])  # MD 5-15 in cell 0
     k, D, rw = np.diag([100.0] * 3), [100.0, 100.0, 10.0], 0.2159 / 2
     cf = lambda dz, skin: projection_cf([0, 0, dz], k, D, rw, skin)[0][0]
     b = Completion(10.0, 20.0, skin=5.0, multiplier=2.0)
@@ -501,16 +517,16 @@ def test_multipliers_once_and_shut_completions():
     assert con["kind"].tolist() == [SHUT] and con["cf"].tolist() == [0.0]
     assert con["cf_open"][0] == pytest.approx(2 * cf(10.0, 0), rel=1e-14)
     _, con, _ = build(res, traj, [Completion(13.0, 15.0, skin=5.0)])
-    assert con["skin"].tolist() == [5.0]  # QA: the completion's, not diluted
+    assert con["skin"].tolist() == [5.0]  # the completion's skin, not a diluted mean
 
 
 def test_fracture_cf(tmp_path):
-    """Two unit hexahedra with their shared face as a 1 mm fracture (k_f = a²/12): a normal crossing has the closed
-    form c_D 2π k_f a/ln(0.14 sqrt(D_1² + D_2²)/rw), also as one record of a DFM well, whose CV face at x = 1 cuts
-    its piece; a crossing at 60 degrees to the normal is a piece of length 2a, whose in-plane component a tan 60°
-    adds the in-plane axis (1e-9); fracture_cf is the WI of the record, also where a completion end splits its
-    piece. A DFM well along y in the fracture plane through 0.25 m CVs has a FRACTURE record on each of the 4 CVs of
-    its 1 m in-plane piece, with a quarter of the piece's CF, or of fracture_cf."""
+    """
+    Check the CFs of fracture records on two cells whose shared face is a fracture of aperture a = 1 mm. A normal
+    crossing, also of a DFM well, must have the closed-form CF c_D 2π k_f a/ln(r0/rw) with k_f = a²/12, and a crossing
+    at 60 degrees must add the CF of its in-plane component in quadrature. ``WIOptions(fracture_cf=...)`` must set the
+    FRACTURE CF, and a DFM well in the fracture plane must split the CF of its 1 m in-plane piece over 4 CVs.
+    """
     res = fractured_pair(tmp_path)
     a, rw, kf = 1e-3, 0.2159 / 2, 1e-6 / 12 * 1e15
     ln_n, ln_p = np.log(0.14 * 2**0.5 / rw), np.log(0.14 * (1 + a**2) ** 0.5 / rw)

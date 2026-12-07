@@ -1,18 +1,17 @@
 """
-Fishbone benchmarks B3 and B4 of trajectory wells after Klovning, C.-I. (2016), Simulation of Wells with Fishbones
-using ECLIPSE, MSc thesis, NTNU, https://hdl.handle.net/11250/2392298: the steady rate of a horizontal well with one
-sub of four 12 m needles at 90 degree phasing over that of the unstimulated well, simulated with ECLIPSE on fine
-grids. The ratios below are the thesis's, read from its vector figures (±0.005).
+Test fishbone wells against the benchmarks B3 and B4 after Klovning (2016).
 
-The replica is the thesis's fine-grid model in DARTS (pp. 16-19, 41): 284 m (x) x sub spacing (y) x 284 m (z), k =
-1 mD, φ = 0.3, the bore along y through the centre as its modified well (a 0.155 m square of k_w = 1e5 mD cells: a
-0.012 m centre cell and four 0.0179 m cells per side), the needles as 0.012 m cells with k_f = 1e8 mD in the plane
-of the sub, logarithmic cells around them (eq. 8: ΔL1 = 0.0179 m, nGR cells over 12 m), then one 10 m and six 20 m
-cells; along y, cells grow by about 2.4 from a 0.012 m plane at the sub. B4 compares the uplift of a trajectory well
-built by darts.wells (an EPM 'cells' tree from Trajectory.add_fishbones, projection CFs on a 0.5 m-graded box) with
-the replica's. Both models hold single-phase oil and the pore volume x1000 in the boundary planes that B3 names, and
-run one 1000-day step: the interior is then near steady state, its storage release the same fraction of the rate
-with needles and without, and the x1000 planes have drawn down little.
+Reference: Klovning, C.-I. (2016), Simulation of Wells with Fishbones using ECLIPSE, MSc thesis, NTNU,
+https://hdl.handle.net/11250/2392298. The thesis simulates a horizontal well with one sub of four 12 m needles at
+90 degree phasing on fine ECLIPSE grids, and reports its steady rate over that of the same well without needles. The
+tests call this ratio minus 1 the uplift. The ratios below are read from the vector figures of the thesis, to ±0.005.
+
+The replica rebuilds the fine-grid model of the thesis (pp. 16-19, 41): 284 m (x) by the sub spacing (y) by 284 m (z),
+with k = 1 mD and φ = 0.3. The bore along y is a 0.155 m square of cells with k_w = 1e5 mD, the needles are 0.012 m
+cells with k_f = 1e8 mD, and the cells grow logarithmically away from the bore and the needles (eq. 8). B3 checks the
+replica against the thesis, and B4 the uplift of a trajectory well, an EPM tree from ``Trajectory.add_fishbones``,
+against the replica. Both models hold single-phase oil, have 1000 times the volume in the boundary planes at the x and z
+ends, and run one 1000-day step, after which the interior is near steady state.
 """
 
 import numpy as np
@@ -24,18 +23,20 @@ from darts.wells import Completion, Trajectory, add_trajectory_well
 
 from .conftest import *
 
-# q_FB/q_open over the sub spacing [m] (Fig. 3.1) and the needle length [m] at 20 m
+# rate ratios q_FB/q_open by sub spacing [m] (Fig. 3.1) and by needle length [m] at 20 m spacing (Fig. 3.9)
 FIG31 = {15: 1.603, 20: 1.493, 30: 1.351, 40: 1.273, 60: 1.190}
 FIG39 = {2.1: 1.045, 3.2: 1.086, 4.9: 1.159, 7.67: 1.288, 12: 1.496, 22: 1.969}
-# ΔL1 of eq. 8, needle width (and the sub plane), needle length, bore radius [m]
+# first cell size ΔL1 of eq. 8, width of the needles and the sub plane, needle length, bore radius [m]
 D1, DW, LN, RW = 0.0179, 0.012, 12.0, 0.0825
-OUTER = [10.0] + [20.0] * 6  # cells beyond the needle zone [m]
+OUTER = [10.0] + [20.0] * 6  # sizes of the cells beyond the needle zone [m]
 ZONE = DW / 2 + 4 * D1 + LN  # half width of the needle zone [m]
 
 
 def cells(d, length, n=None, ratio=None):
-    """The n cells d·c^i (i = 1..n, eq. 8 with ΔL1 = d) that fill length; n=None: the count for a growth ratio c of
-    about ratio."""
+    """
+    Return the sizes d·c^i, i = 1 to n, of n cells that fill ``length`` [m], with the growth factor c solved for (eq. 8
+    of the thesis with ΔL1 = d). With ``n=None``, n is the cell count that gives c close to ``ratio``.
+    """
     if n is None:
         n = np.log(1 + length * (ratio - 1) / (d * ratio)) / np.log(ratio)
         n = max(1, round(n))
@@ -44,13 +45,15 @@ def cells(d, length, n=None, ratio=None):
 
 
 def mirror(side, centre):
-    """Cells of a symmetric axis: side reversed, the centre cell, side."""
+    """Return the cell sizes of an axis symmetric about a centre cell: ``side`` reversed, ``centre``, ``side``."""
     return np.r_[side[::-1], centre, side]
 
 
 def box(dx, dy, k):
-    """S box (dz = dx, from TVD 1000 m, φ = 0.3) with x1000 volume in the x-end and z-end planes, and the bore along
-    y through its centre."""
+    """
+    Build an S grid from TVD 1000 m with cell sizes dx, dy, dx along x, y, z, porosity 0.3, permeability k [mD], and the
+    boundary planes at the x and z ends enlarged 1000 times. Return it with the bore along y through its centre.
+    """
     d = np.meshgrid(dx, dy, dx, indexing="ij")
     n = (dx.size, dy.size, dx.size)
     res = StructReservoir(timer(), *n, *d, k, k, k, 0.3, start_z=1e3)
@@ -63,8 +66,11 @@ def box(dx, dy, k):
 
 
 def replica(spacing, n_gr, needles=True, n=None):
-    """The replica, with needles of n cells per arm beyond the modified well (None: n_gr, 12 m). Its well (radius
-    RW) perforates the centre cells, where r0 is raised to 1.1 RW, which is immaterial beside k_w."""
+    """
+    Build the replica for a sub spacing [m] and nGR = ``n_gr``, with or without needles of ``n`` cells per arm (default
+    ``n_gr``, 12 m), and return it with the arguments of its one-block well. The well's r0 is raised to 1.1 RW, which
+    does not matter beside k_w.
+    """
     dx = mirror(np.r_[[D1] * 4, cells(D1, LN, n=n_gr), OUTER], DW)
     dy = mirror(cells(DW, spacing / 2 - DW / 2, ratio=2.4), DW)
     k = np.ones((dx.size, dy.size, dx.size))
@@ -78,9 +84,11 @@ def replica(spacing, n_gr, needles=True, n=None):
 
 
 def fishbone(spacing, needles=True, split=False):
-    """The trajectory model: a 0.5 m centre cell along x, y and z (r0 > RW), cells growing by about 1.3 to the
-    needle zone's half width (x, z; then the replica's outer cells) and to the y ends; split: every growing cell
-    halved. One sub at mid-length; needles of 0.014 m diameter, the bore of radius RW."""
+    """
+    Build the trajectory model for a sub spacing [m] and return it with the arguments of its well. Around a 0.5 m centre
+    cell, so that r0 > RW, the cells grow by about 1.3, and ``split=True`` halves them. With ``needles``, one sub at
+    mid-length carries four needles of 0.014 m diameter, completed over their full length.
+    """
     xs = cells(0.5, ZONE - 0.25, ratio=1.3)
     ys = cells(0.5, spacing / 2 - 0.25, ratio=1.3)
     if split:
@@ -96,8 +104,7 @@ def fishbone(spacing, needles=True, split=False):
 
 
 def oil(timer):
-    """Single-phase oil after the thesis's PVT above the bubble point (App. A, B): 600 kg/m³ at 310 bar,
-    compressibility 2.1e-4 1/bar (from Bo), 0.54 cP."""
+    """Build single-phase oil with the density, compressibility and viscosity of the thesis (App. A, B)."""
     from darts.physics.dead_oil import DeadOilProperties
     from darts.physics.properties.basic import ConstFunc
     from darts.physics.properties.density import DensityBasic
@@ -113,8 +120,10 @@ def oil(timer):
 
 
 class Oil(RunModel):
-    """Single-phase oil (oil()) at 350 bar, a producer under BHP 310 bar written by add_trajectory_well(reservoir,
-    'P', **well), no gravity (steady single-phase rates hardly depend on it), one 1000-day step."""
+    """
+    Model of single-phase oil from 350 bar with a producer P at a BHP of 310 bar, built by ``add_trajectory_well``, and
+    one 1000-day time step. Gravity is off, as steady single-phase rates hardly depend on it.
+    """
 
     def __init__(self, reservoir, well, folder):
         add = lambda r: add_trajectory_well(r, "P", **well)
@@ -124,13 +133,15 @@ class Oil(RunModel):
         )
 
     def set_boundary_conditions(self):
-        # no gravity: init_wells has set the coefficients, the engine reads them next
+        # switch gravity off after init_wells has set the coefficients and before the engine reads them
         self.reservoir.mesh.init_grav_coef(0.0)
 
 
 def rate(model, folder):
-    """Steady rate times viscosity of a (reservoir, well) pair: Σ WI·(p_cell - p_node) over the well's records after
-    the step [m³·cP/day]."""
+    """
+    Run ``Oil`` for one 1000-day step on a (reservoir, well arguments) pair and return the rate times viscosity, the sum
+    of WI·(p_cell - p_node) over the records [m³·cP/day].
+    """
     m = Oil(*model, folder)
     m.run(1000.0, **QUIET)
     x, w = np.asarray(m.physics.engine.X), m.reservoir.wells[0]
@@ -138,16 +149,16 @@ def rate(model, folder):
 
 
 def uplift(build, folder, *args, **kw):
-    """u = q_FB/q_open - 1 of build(*args, needles, **kw) with needles and without."""
+    """Return the uplift q_FB/q_open - 1 of the models ``build(*args, needles, **kw)`` with and without needles."""
     q = [rate(build(*args, n, **kw), folder / str(n)) for n in (True, False)]
     return float(q[0] / q[1] - 1)
 
 
 def test_b4_fishbone_uplift(tmp_path, monkeypatch, record_property):
-    """B4: at 20 m and 60 m sub spacing the trajectory well's uplift, on the 0.5 m grading and on one twice as fine
-    (the growing cells halved; the centre cells, which hold the bore, keep r0 > r_w), is within 20 % of the
-    replica's with nGR = 8 and 12, and decreases with the spacing, u(20) > u(60) > 0. The uplifts and their change
-    between the gradings are recorded."""
+    """
+    Check benchmark B4: at 20 m and 60 m sub spacing, the uplift of the trajectory well, on the 0.5 m grading and on one
+    twice as fine, must be within 20 % of the uplift of the replica with nGR = 8 and 12, and u(20) > u(60) > 0.
+    """
     monkeypatch.chdir(tmp_path)
     u = {}
     for s in (20, 60):
@@ -162,15 +173,14 @@ def test_b4_fishbone_uplift(tmp_path, monkeypatch, record_property):
 
 
 def test_b3_replica_vs_eclipse(tmp_path, monkeypatch, record_property):
-    """B3: the replica (nGR = 12) reproduces the thesis's ECLIPSE rate ratios of Fig. 3.1 over the sub spacing and
-    of Fig. 3.9 over the needle length at 20 m spacing, the needles ending at the log-grid face nearest to each
-    length from the modified well (22 m: through the 10 m cell). Asserted on the uplifts, ratio - 1: within 5 % (the
-    thesis's estimate of its own model accuracy, p. 39) plus the figures' reading accuracy, 0.005, which keeps each
-    ratio within 5 %; a 5 % bound on the ratio alone would accept the 2.1 m point without needles. The 22 m case,
-    needles longer than the sub spacing, is a theoretical case of the thesis (p. 50) and is asserted as well. The
-    x1000 planes: the thesis (p. 41) puts them at the ends normal to z and to y, the latter holding the bore's ends;
-    only the z and x ends reproduce Fig. 3.1 within 5 % at 15, 20, 30 and 60 m, and they are used. The ratios are
-    recorded."""
+    """
+    Check benchmark B3: the rate ratios of the replica with nGR = 12 against Fig. 3.1 of the thesis over the sub
+    spacing, and against Fig. 3.9 over the needle length at 20 m spacing, with each needle ending at the log-grid face
+    nearest to its length. The uplifts must agree within 5 %, the accuracy that the thesis estimates for its model
+    (p. 39), plus 0.005, the reading accuracy; a 5 % bound on the ratio alone would accept the 2.1 m point without
+    needles. The replica enlarges the boundary planes at the x and z ends, not at the y and z ends as the thesis does
+    (p. 41), as only these reproduce Fig. 3.1 within 5 %.
+    """
     monkeypatch.chdir(tmp_path)
     by_spacing = {s: 1 + uplift(replica, tmp_path / f"{s}", s, 12) for s in FIG31}
     q0 = rate(replica(20, 12, False), tmp_path / "open")

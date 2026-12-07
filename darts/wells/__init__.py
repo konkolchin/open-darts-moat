@@ -1,8 +1,11 @@
 """
-Wells along arbitrary trajectories.
+Build equivalent-porous-medium (EPM) and drift-flux-model (DFM) wells along arbitrary
+trajectories.
 
-The function mesh_view shadows its module as a package attribute; the module's names
-import as from darts.wells.mesh_view import GAP.
+Describe a well path with ``Trajectory``, or fit one through completed cells with
+``path_through_cells()``, then add the well with ``add_trajectory_well()``. The function
+``mesh_view`` hides the module of the same name; import the module's other names
+directly, for example ``from darts.wells.mesh_view import GAP``.
 """
 
 from darts.wells.builder import (

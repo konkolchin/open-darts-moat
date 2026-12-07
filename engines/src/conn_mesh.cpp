@@ -1895,8 +1895,8 @@ int conn_mesh::set_wells_tran(std::vector<value_t>& well_tran)
   return 0;
 }
 
-// Explicit block geometry of EPM (trajectory) wells, checked for all wells before add_wells changes the mesh, so that
-// an invalid well leaves the mesh untouched. Legacy EPM wells set none of these fields.
+// Check the explicit block geometry of EPM (trajectory) wells. add_wells calls this for all wells before it changes
+// the mesh, so an invalid well leaves the mesh unchanged. Other EPM wells set none of the geometry fields.
 static void check_explicit_geometry(const std::vector<ms_well*>& wells)
 {
 	for (const ms_well* w : wells)
@@ -1912,7 +1912,7 @@ static void check_explicit_geometry(const std::vector<ms_well*>& wells)
 			blocks.insert(std::get<0>(perf));
 		if (blocks.empty())
 			fail("explicit block geometry needs perforations");
-		const index_t n = *blocks.rbegin() + 1;  // n_segments
+		const index_t n = *blocks.rbegin() + 1;  // number of body blocks (n_segments)
 		if (*blocks.begin() < 0 || (index_t)blocks.size() != n)
 			fail("perforations must lie on body blocks 0.." + std::to_string(n - 1) + " and cover each of them");
 		if ((index_t)w->segment_depths.size() != n + 1 || (index_t)w->segment_volumes.size() != n + 1)
@@ -1973,7 +1973,7 @@ int conn_mesh::add_wells(std::vector<ms_well *> &wells)
 		  is_dfm_well = true;
 		  n_seg_conns = wells[iw]->num_segments - 1;
 	  }
-	  const std::vector<index_t>& outlets = wells[iw]->segment_outlets;  // outlet of each body block; empty: a chain
+	  const std::vector<index_t>& outlets = wells[iw]->segment_outlets;  // outlet of each body block; empty for a chain
 	  for (index_t seg = 0; seg < n_seg_conns; ++seg)
 	  {
 		  add_conn(well_head_idx + (outlets.empty() ? seg : outlets[seg]), well_head_idx + seg + 1, wells[iw]->well_transmissibility, 0, is_dfm_well);
@@ -2030,7 +2030,7 @@ int conn_mesh::add_wells(std::vector<ms_well *> &wells)
 
 	  if (wells[iw]->ms_type == ms_well::MS_Type::EPM && !wells[iw]->segment_depths.empty())
 	  {
-		  // Trajectory wells: every block takes its depth and volume on the well path; no rock (poro = 1, rock_cond = 0)
+		  // Trajectory wells: each block takes its depth and volume from the well path and holds no rock
 		  const index_t n = wells[iw]->n_segments + 1;
 		  std::copy(wells[iw]->segment_depths.begin(), wells[iw]->segment_depths.end(), depth.begin() + well_head_idx);
 		  std::copy(wells[iw]->segment_volumes.begin(), wells[iw]->segment_volumes.end(), volume.begin() + well_head_idx);
@@ -2154,7 +2154,7 @@ void conn_mesh::store_wellhead_conn_idx(index_t n_res_conns, std::vector<ms_well
 // well_transmissibility of the first well used
 int conn_mesh::connect_segments(ms_well* well1, ms_well* well2, int iseg1, int iseg2, int verbose)
 {
-	// A trajectory well's indices must name body blocks: its wellhead keeps one link (well controls, GPU head rows, adjoint)
+	// Trajectory wells connect only at body blocks: the well controls, GPU head rows and adjoint need one wellhead link
 	for (const auto& [w, s] : {std::pair{well1, iseg1}, std::pair{well2, iseg2}})
 		if (w->ms_type == ms_well::MS_Type::EPM && !w->segment_depths.empty() && (s < 1 || s > w->n_segments))
 			throw std::runtime_error("connect_segments: well '" + w->name + "': segment " + std::to_string(s) + " is not a body block 1.." + std::to_string(w->n_segments));

@@ -165,7 +165,7 @@ class DartsModel:
         # e.g. self.ts_control.dt_first = ..., self.ts_control.runtime = ....
         self.ts_control = TimestepControl()
 
-        # Controls of the wells of set_well_control, switched on converged states
+        # Applies the well controls and switches wells between rate targets and limits
         self.well_controller = WellController(self)
 
         # Stop recording "initialization" time
@@ -317,7 +317,7 @@ class DartsModel:
         self.set_op_list()
         self.set_boundary_conditions()
         self.set_well_controls()
-        # EPM wells before engine.init(), which initializes their blocks from their controls
+        # engine.init() initializes the EPM well blocks from the controls applied here
         self.well_controller.start(ms_well.MS_Type.EPM)
 
         # Materialize the solvers (and default specs/ts_control if the model did
@@ -352,7 +352,7 @@ class DartsModel:
             self.initialize_history_fields()
         self.ts_control.print()
         self.linear_solver._warn_if_direct_solver_oversized()
-        # DFM wells from the initial states of their pipes, on a restart in load_restart_data
+        # DFM controls need the engine state; load_restart_data applies them on restart
         if not restart:
             self.well_controller.start(ms_well.MS_Type.DFM)
 
@@ -665,9 +665,8 @@ class DartsModel:
         self.physics.engine.t = time_res[0]
         # the saved well data starts here, not at t = 0
         self.output.t_start = time_res[0]
-        if (
-            ms_well.MS_Type.DFM not in self.well_controller.started
-        ):  # left by init(restart=True)
+        # init(restart=True) leaves the start of the DFM wells to this call
+        if ms_well.MS_Type.DFM not in self.well_controller.started:
             self.well_controller.start(ms_well.MS_Type.DFM)
 
         # Push the restored history columns into engine.Xhistory. reset() has already allocated
@@ -776,8 +775,8 @@ class DartsModel:
 
     def set_well_controls(self):
         """
-        Give the wells their controls with :meth:`set_well_control`, one call per well;
-        every EPM well needs one.
+        Set the well controls: call :meth:`set_well_control` once for each well. Every
+        EPM well needs a control; a DFM well can run without one.
 
         This function is empty in DartsModel, needs to be overloaded in child Model.
         """
@@ -1127,28 +1126,33 @@ class DartsModel:
 
     def switch_well_controls(self, t: float, failed: bool = False) -> bool:
         """
-        Hook of the Newton solver on each converged state, before the engine accepts it:
-        switch the wells of :meth:`set_well_control` on that state
-        (:meth:`WellController.switch <darts.models.well_controls.WellController.switch>`)
-        and return whether a well switched, which fails the attempt, so that the
-        nonlinear solver repeats the timestep with the same dt
-        (``NonlinearSolverSpec.max_control_repeats``). The state is that of the last
-        assembly: a Newton solver whose ``converged()`` restores another iterate must
-        assemble it again first. With ``NonlinearSolverSpec.switch_on_failure`` also on
-        the last iterate of a failed attempt (failed), whose repeat it then asks for.
+        Switch well controls at the end of a timestep attempt.
+
+        The nonlinear solver calls this hook when an attempt converges, before the
+        engine accepts the state; :meth:`WellController.switch
+        <darts.models.well_controls.WellController.switch>` switches the wells. With
+        ``NonlinearSolverSpec.switch_on_failure``, the Newton solver also calls it with
+        ``failed=True`` on the last iterate of a failed attempt. After a switch, the
+        solver repeats the timestep with the same timestep size, at most
+        ``NonlinearSolverSpec.max_control_repeats`` times. The controller reads the
+        state of the last assembly, so a Newton solver whose ``converged()`` moves to
+        another iterate must assemble that iterate first.
 
         :param t: Simulation time at the start of the timestep [day]
-        :param failed: The state is the last iterate of a failed attempt
-        :return: Whether a well switched
+        :param failed: ``True`` if the state is the last iterate of a failed attempt
+        :return: ``True`` if a well switched its control
         """
         return self.well_controller.switch(t, failed)
 
     def follow_well_targets(self):
         """
-        Hook of the Newton solver of a model with DFM wells before the assembly of each
-        of the first ``NonlinearSolverSpec.well_target_iterations`` iterations of a
-        timestep: the THP target of a DFM well on a BHP limit follows the iterate
-        (:meth:`WellController.follow <darts.models.well_controls.WellController.follow>`).
+        Update the THP targets that hold the BHP limits of DFM wells from the current
+        Newton iterate (:meth:`WellController.follow
+        <darts.models.well_controls.WellController.follow>`).
+
+        The Newton solver of a model with DFM wells calls this hook before the assembly
+        of each of the first ``NonlinearSolverSpec.well_target_iterations`` iterations
+        of a timestep.
         """
         self.well_controller.follow()
 
@@ -1173,7 +1177,7 @@ class DartsModel:
         """
         scheduled = [
             w.name for w in self.reservoir.wells if w.name in self.idata.well_data.wells
-        ]  # a well without a schedule keeps its control (set_well_controls_idata)
+        ]  # check only scheduled wells: the others keep their controls
         self.idata.well_data.check_control_times(self.idata.sim.time_steps, scheduled)
         time = 0.0
         for ith_step, dt in enumerate(self.idata.sim.time_steps):
@@ -1314,10 +1318,13 @@ class DartsModel:
 
     def set_well_controls_idata(self, time: float = 0.0, verbose: int | None = None):
         """
-        Give the wells the controls of ``idata.well_data`` due by ``time`` through
-        :meth:`set_well_control`, in their order: a BHP, or a rate with its
-        ``bhp_constraint`` as a BHP limit. A well keeps its control until the next one of
-        its schedule is due; a well without a schedule keeps the control the model gives it.
+        Apply the controls of ``idata.well_data`` that are due by ``time``.
+
+        For each well with a schedule, pass the due controls that have not been applied
+        yet to :meth:`set_well_control`, in schedule order; the last one stays in force
+        until the next one is due. A BHP control becomes a BHP target, and a rate
+        control a rate target with its ``bhp_constraint`` as a BHP limit. A well
+        without a schedule keeps the control that the model gave it.
 
         :param time: simulation time, [days]
         :param verbose: Verbosity level (``int``; ``bool`` accepted). Defaults to
@@ -1332,11 +1339,10 @@ class DartsModel:
                 self.idata.well_data.wells_next_control_idx[w.name] = 0
 
         for w in self.reservoir.wells:
-            if (
-                w.name not in self.idata.well_data.wells
-            ):  # no schedule: it keeps its control
+            # a well without a schedule keeps its control
+            if w.name not in self.idata.well_data.wells:
                 continue
-            # the controls due by this time, in their order: the last one stays
+            # apply the due controls in order; the last one stays in force
             controls = self.idata.well_data.wells[w.name].controls
             idx = self.idata.well_data.wells_next_control_idx[w.name]
             while idx < len(controls) and controls[idx][0] <= time:
@@ -1355,7 +1361,10 @@ class DartsModel:
                     )
 
     def _idata_well_control(self, name, wctrl):
-        """The set_well_control fields of an idata.well_data control (darts.input.input_data.WellControl)."""
+        """
+        Convert the idata control ``wctrl`` of well ``name`` to keyword arguments of
+        :meth:`set_well_control`. Raise ``ValueError`` for an unknown type or mode.
+        """
         if wctrl.type not in ("inj", "prod") or wctrl.mode not in ("rate", "bhp"):
             raise ValueError(
                 f"well {name}: unknown control type {wctrl.type!r} or mode {wctrl.mode!r}"

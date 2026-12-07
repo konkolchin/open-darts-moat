@@ -620,8 +620,8 @@ def run(model_folder, decouple_geomech=None, generate_mesh=None, report_step=Non
 
     m.time_steps = []
     data = []
-    # a case can stop the wells during the run (cases/check_analytical.py); the report
-    # steps end exactly at stop_time, so the switch happens at that time
+    # A case can stop the wells during the run, as cases/check_analytical.py does. The report
+    # step is shortened to end at stop_time, so the wells stop exactly at that time.
     stop_time = getattr(m.idata.other, 'stop_time', None)
     # Run over all reporting time-steps:
     ith_step = 0
@@ -838,7 +838,7 @@ if __name__ == '__main__':
     # HM: one injector in the reservoir centre, 10 years, for the poroelastic formula
     #cases += ['rect_17x17x15_check_analytical']
     cases += ['rect_41x41x66_check_analytical']
-    # THM: doublet at (0, +-2 km), 100 years of injection then 5 years stopped (cases/check_analytical.py)
+    # THM: a doublet at (0, +-2 km) injects for 100 years, then stops for 5 years (cases/check_analytical.py)
     #cases += ['thm_rect_17x17x15_check_analytical']
     #cases += ['thm_rect_41x41x66_check_analytical']
 

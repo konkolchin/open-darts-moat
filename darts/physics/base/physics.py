@@ -830,11 +830,14 @@ class PhysicsBase:
 
     def set_well_controls(self, *args, **kwargs) -> None:
         """
-        Not supported: wells take their controls from :meth:`DartsModel.set_well_control
-        <darts.models.darts_model.DartsModel.set_well_control>`, which also replaces the
-        engine constraints (a BHP limit is ``bhp=``).
+        Raise ``NotImplementedError``: give each well its control with
+        :meth:`DartsModel.set_well_control
+        <darts.models.darts_model.DartsModel.set_well_control>` instead, which also sets
+        the pressure limits that replace engine constraints, e.g. ``rate=..., bhp=...``.
 
-        :raises NotImplementedError: always
+        :param args: Ignored.
+        :param kwargs: Ignored.
+        :raises NotImplementedError: Always.
         """
         raise NotImplementedError(
             "physics.set_well_controls() is not supported: give each well its control with "

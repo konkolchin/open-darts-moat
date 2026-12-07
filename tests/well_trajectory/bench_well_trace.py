@@ -1,12 +1,14 @@
 """
-Performance harness of the exact well tracer (not collected by pytest): an S box grid of 400 x 400 x 60, a faulted
-corner-point grid of 250 x 250 x 40 with inclined pillars, a structured-split tetrahedral mesh of 1e6 cells and a
-hexahedral mesh with a 1 km core of 10 m cells in a 17 km domain, each with 1,000 random deviated and horizontal
-wells of 1-3 km that stay in the reservoir below their kick-off; and one fishbone well (200 subs x 4 laterals of
-12 m) on the tetrahedra. Reports source and index build times, the index size, trace times at 1, 8 and 16 threads
-(tables checked bitwise equal), pieces in cells per second (and rows per second, OUTSIDE rows included), numpy
-post-processing time per piece, the source's resident-set increase (Linux /proc) and the counters as JSON. Run it
-on an idle node: `python bench_well_trace.py [--quick]` (`nproc --all`; shells may see nproc = 1).
+Benchmark the exact well tracer on four large meshes; pytest does not collect this script.
+
+The meshes are a box grid of 400 x 400 x 60 cells, a faulted corner-point grid of 250 x 250 x 40 cells with inclined
+pillars, 1e6 tetrahedra, and hexahedra with a 1 km core of 10 m cells in a 17 km domain, each with 1,000 random deviated
+or horizontal wells; the tetrahedra also get a fishbone well of 200 subs with 4 laterals of 12 m. The JSON report gives
+the build times of the source and its index, the index size, the trace times at 1, 8 and 16 threads (checked bitwise
+equal), pieces and rows per second, post-processing time per piece, the source's resident set growth and the counters.
+
+Run it on an idle node with ``python bench_well_trace.py [--quick]``; ``nproc --all`` gives the core count, as plain
+``nproc`` honours OMP_NUM_THREADS.
 """
 
 import argparse
@@ -25,10 +27,12 @@ def rss_mb():
 
 
 def random_wells(rng, lo, hi, top, thickness, n, step=10.0):
-    """n wells with heads in the middle 60 % of the map box [lo, hi], from 200 m above the reservoir top `top(x, y)`:
-    vertical to a kick-off in the upper half of the reservoir, then 1-3 km of hold: horizontal (90 +- 2 degrees,
-    undulating) for every second well, else deviated with a TVD drop of 30-90 % of the thickness left (at most
-    0.9 of its length); stations every `step` m."""
+    """
+    Return n random wells, polylines with stations every ``step`` m, whose heads lie in the middle 60 % of [lo, hi].
+
+    Each runs vertically from 200 m above ``top(x, y)`` to a kick-off 10 to 50 % of ``thickness`` deeper, then holds 1
+    to 3 km: horizontal at 88 to 92 degrees for odd wells, else dropping 30 to 90 % of the thickness below the kick-off.
+    """
     lo, hi, out = np.asarray(lo, float), np.asarray(hi, float), []
     for w in range(n):
         x0 = rng.uniform(lo + 0.2 * (hi - lo), hi - 0.2 * (hi - lo))
@@ -52,7 +56,7 @@ def random_wells(rng, lo, hi, top, thickness, n, step=10.0):
 
 
 def fishbone(x0, z, n_subs=200, n_lat=4, length=12.0, spacing=5.0):
-    """A horizontal main bore along x and n_lat needles of `length` at 90 degrees per sub, 1 m steps."""
+    """Return the polylines of a horizontal main bore along x and n_lat needles at each of its n_subs subs."""
     x = x0[0] + np.arange(n_subs + 2) * spacing
     main = np.stack([x, np.full(n_subs + 2, x0[1]), np.full(n_subs + 2, z)], axis=1)
     lines = [main]
@@ -65,7 +69,7 @@ def fishbone(x0, z, n_subs=200, n_lat=4, length=12.0, spacing=5.0):
 
 
 def post_process(r, xyz, ptr):
-    """Representative numpy enrichment of the trace table: MD and end points of pieces, visit ids."""
+    """Compute the MDs, end points and visit ids that a caller typically adds to a trace table, to time it."""
     i0 = ptr[r['branch']] + r['chord']
     d = xyz[i0 + 1] - xyz[i0]
     md = np.zeros(len(xyz))
@@ -87,7 +91,7 @@ def bench(make, wells, threads, extra=None):
     src = make()
     t_source, rss1 = time.perf_counter() - t, rss_mb()
     t = time.perf_counter()
-    # no chord: builds the index only
+    # a trace without chords builds only the index
     st = src.trace(np.array([0, 1]), np.zeros((1, 3)))['stats']
     t_index = time.perf_counter() - t
     xyz = np.concatenate(wells)
@@ -149,11 +153,11 @@ def main():
         x, y = np.meshgrid(np.arange(n + 1) * 40.0, np.arange(n + 1) * 40.0)
         bottom = [x + 0.05 * y, y - 0.05 * x, 0 * x + 2600]  # inclined pillars
         coord = np.stack([x, y, 0 * x + 1800, *bottom], axis=-1)
-        # x (and y) of the ZCORN columns (rows)
+        # x of the ZCORN columns, also y of the ZCORN rows
         xc = np.repeat(np.arange(n) * 40.0, 2) + np.tile([0, 40.0], n)
         throw = 15.0 * ((np.arange(2 * n) // 2) >= n // 2)  # fault along i = n / 2
         top = 2000.0 + 0.03 * xc[None, :] + 0.02 * xc[:, None] + throw[None, :]
-        # pillar of each ZCORN row and column: corners shared off the fault
+        # the pillar of each ZCORN row and column, so that corners are shared except at the fault
         p = (np.arange(2 * n) + 1) // 2
         dz = rng.uniform(3, 8, (40, n + 1, n + 1))[:, p][:, :, p]
         dz = np.vstack([np.zeros((1, 2 * n, 2 * n)), dz])

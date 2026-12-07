@@ -13,17 +13,17 @@ def write_lines_vtp(
     """
     Write polylines as a VTK XML PolyData file (.vtp) - convenient for well visualization.
 
-    Nodes define N segments via consecutive pairs (node i → node i+1), one line cell
-    each, unless ``lines`` gives the cells.
-    ParaView's Tube filter requires PolyData input - this function produces it.
+    Each pair of consecutive nodes forms one line cell, unless ``lines`` gives the
+    cells. ParaView's Tube filter requires PolyData input - this function produces it.
 
     :param path: Output file path (should end in .vtp).
     :param nodes_xyz: Node coordinates, shape (n_nodes, 3).
-    :param output_properties: Optional dict of per-cell arrays, each length n_nodes-1
-        (len(lines) with ``lines``).
-    :param lines: Optional node index sequences, one polyline cell each (e.g. one per
-        branch of a well).
-    :param point_data: Optional dict of per-node arrays, each length n_nodes.
+    :param output_properties: Optional dict of cell data arrays, one value per cell.
+    :param lines: Optional list of node index sequences, each forming one polyline
+        cell, e.g. one per well branch.
+    :param point_data: Optional dict of point data arrays, one value per node.
+    :raises ValueError: If an array in ``output_properties`` or ``point_data`` has the
+        wrong number of values.
     """
     coords = np.asarray(nodes_xyz, dtype=float)
     npts = coords.shape[0]

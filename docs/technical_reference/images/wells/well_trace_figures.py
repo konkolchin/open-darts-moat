@@ -1,17 +1,17 @@
 """
-Figures of docs/technical_reference/well_trace.md (figures 1-4) and
-docs/technical_reference/well_index.md (figures 5-6).
+Draw the figures of the well-trace and well-index pages of the technical reference.
 
-Run from the repository root with an installed open-DARTS (the figures are written next to
-this script):
+Figures 1-4 illustrate docs/technical_reference/well_trace.md and figures 5-6 illustrate
+docs/technical_reference/well_index.md. Run the script from the repository root with
+open-DARTS installed. It writes the PNG files next to itself:
 
     python docs/technical_reference/images/wells/well_trace_figures.py
 
-The pieces, rows and counters come from the C++ tracer (darts.discretizer.WellCellSource).
-The tracer does not expose its bounding-volume hierarchy, so `Tree` below rebuilds it with
-the same rules as discretizer/src/mesh/well_trace.cpp (struct Tree) to draw its nodes; the
-OpenMP schedule is simulated from per-chord counters of the real tracer. The well-index
-figures use darts.wells.well_index and build_well_geometry() on a StructReservoir.
+The pieces, rows and counters come from the C++ tracer, darts.discretizer.WellCellSource.
+The tracer does not expose its bounding-volume hierarchy (BVH), so the class ``Tree``
+rebuilds it by the rules of struct Tree in discretizer/src/mesh/well_trace.cpp to draw its
+nodes. Figure 4 simulates the OpenMP schedule from the tracer's work per chord. Figure 5
+uses darts.wells.well_index and figure 6 uses build_well_geometry() on a StructReservoir.
 """
 
 import os
@@ -61,8 +61,8 @@ class Tree:
             q = (m - 1) // 8
             left = 8 * (
                 1 << (q.bit_length() - 1)
-            )  # 8 * bit_floor((m - 1) / 8): at least m / 2
-            # nth_element with ties by item id: the left part holds the `left` smallest (centre, id)
+            )  # 8 * bit_floor((m - 1) / 8), which is at least m / 2
+            # Sort by centre, ties by item id, so the left part matches nth_element in the C++ code.
             self.order[a : a + m] = items[np.lexsort((items, c2[items, ax]))]
             first = len(self.nodes)
             node[3], node[5] = 0, (first, first + 1)
@@ -71,8 +71,8 @@ class Tree:
             todo.append((first + 1, a + left, m - left, depth + 1))
 
     def query(self, p, q):
-        """Items of the leaves whose box meets the chord p -> q, and the visited nodes with
-        the outcome of their slab test."""
+        """Return the sorted items of the leaves whose box meets the chord from p to q,
+        and the visited nodes as (node index, slab-test result) pairs."""
         items, visited, stack = [], [], [0]
         while stack:
             k = stack.pop()
@@ -89,7 +89,7 @@ class Tree:
 
 
 def slab(p, d, lo, hi):
-    """Does the chord p + t d, t in [0, 1], meet the closed box [lo, hi]?"""
+    """Return True if the chord p + t * d, t in [0, 1], meets the closed box [lo, hi]."""
     ta, tb = 0.0, 1.0
     for x in range(3):
         if d[x] == 0.0:
@@ -108,7 +108,8 @@ def rect(ax, lo, hi, i=0, j=2, **kw):
 
 
 def polyline_points(xyz, ds):
-    """Stations every ds along a polyline (and its vertices)."""
+    """Return the vertices of polyline xyz with equally spaced points at most ds apart
+    added on each edge."""
     pts = [xyz[0]]
     for a, b in zip(xyz[:-1], xyz[1:], strict=True):
         n = max(1, int(np.ceil(np.linalg.norm(b - a) / ds)))
@@ -125,7 +126,8 @@ def trace(src, branches, n_threads=1):
 
 # Figure 1: BVH broad phase on an unstructured mesh --------------------------------------------
 def graded_hex_mesh():
-    """One layer (in y) of hexahedra on a graded, perturbed x-z grid, as WellCellSource.cells."""
+    """Return the nodes and cells (eight node indices each) of one layer (in y) of
+    hexahedra on a graded, perturbed x-z grid, as input for WellCellSource.cells."""
     xs = np.concatenate(
         [
             np.linspace(0, 300, 7)[:-1],
@@ -327,7 +329,7 @@ def figure_columns():
         handles, ["gathered", "column box hit", "crossed"], loc="upper left", fontsize=8
     )
 
-    # one column the build section crosses steeply: chord depth range against the layers
+    # Layers within the chord's depth range in a column that the build section crosses steeply
     a, b = path[1], path[2]
     i, j = 4, 3
     col = i + nx * j
@@ -392,7 +394,7 @@ def figure_columns():
     return src, stations, r
 
 
-# Figure 3: exact step: fan triangles, breakpoints, owners --------------------------------------
+# Figure 3: exact step with fan triangles, breakpoints and owners -------------------------------
 def figure_exact(src, stations, r):
     fig = plt.figure(figsize=(12, 4.9))
     ax = fig.add_axes([0.0, 0.0, 0.36, 0.8], projection="3d", computed_zorder=False)
@@ -419,7 +421,7 @@ def figure_exact(src, stations, r):
             *tri.T, color=plt.get_cmap("Pastel1")(k), alpha=0.85, edgecolor="k", lw=0.6
         )
     P, Q = np.array([0.35, 0.3, 0.45]), np.array([0.75, 0.62, 1.75])
-    # crossing with the fan triangle that holds it (plain float, for the drawing only)
+    # Point where the chord crosses a fan triangle, in plain floats since it is only drawn
     best = None
     for k in range(4):
         a, b, cc = top[k], top[(k + 1) % 4], m
@@ -466,7 +468,7 @@ def figure_exact(src, stations, r):
         y=1.08,
     )
 
-    # (b) chord parameter axis of the real trace: breakpoints, midpoints, owners
+    # (b) breakpoints, midpoints and owner cells of the real trace along the chord parameter
     ax = fig.add_axes([0.42, 0.56, 0.56, 0.3])
     sel = np.flatnonzero(r["chord"] == np.argmax(np.bincount(r["chord"])))
     k = r["chord"][sel[0]]
@@ -491,7 +493,7 @@ def figure_exact(src, stations, r):
         "each interval goes to the cell holding its midpoint (dot); its cell (i, j, k) above"
     )
 
-    # (c) ownership by ray parity, with the perturbed point on a face
+    # (c) owner cell by ray parity, and a perturbed point on a shared face
     ax = fig.add_axes([0.42, 0.06, 0.26, 0.36])
     cellA = np.array([[0, 0], [1.1, 0.15], [1.2, 1.0], [0.1, 0.9]])
     cellB = np.array([[1.1, 0.15], [2.2, 0.0], [2.3, 1.1], [1.2, 1.0]])
@@ -549,7 +551,7 @@ def figure_exact(src, stations, r):
 
 # Figure 4: parallel tracing -----------------------------------------------------------------
 def figure_parallel():
-    # (a, b) schedule of real per-chord work, simulated as OpenMP schedule(dynamic, 16) on 4 threads
+    # (a, b) simulate OpenMP schedule(dynamic, 16) on 4 threads with the real work of each chord
     x, y, zf = box_grid(nx=40, ny=40, nz=30, dx=25.0, dz=4.0)
     src = WellCellSource.box(x, y, zf)
     wells = []
@@ -602,7 +604,7 @@ def figure_parallel():
         "chords differ in cost (candidate cells and triangles), so chunks finish out of order"
     )
 
-    # (b) buffers -> prefix sums -> result in chord order
+    # (b) per-thread buffers, prefix sums and the result in chord order
     ax = fig.add_axes([0.06, 0.04, 0.55, 0.4])
     ax.axis("off")
     ax.set_xlim(0, 1)
@@ -647,7 +649,7 @@ def figure_parallel():
         loc="left",
     )
 
-    # (c) measured: one large trace for 1..16 threads, index built once beforehand
+    # (c) time one large trace on 1 to 16 threads, after building the index once
     x, y, zf = box_grid(nx=250, ny=250, nz=60, dx=20.0, dz=2.0)
     big = WellCellSource.box(x, y, zf)
     trace(
@@ -701,7 +703,9 @@ def figure_parallel():
 
 # Figure 5: projection well index of one cell --------------------------------------------------
 def axis_cfs(L, k, D, rw, skin=0.0):
-    """CF_1, CF_2, CF_3 and their quadrature sum, from well_index.projection_cf."""
+    """Return the connection factors of each piece as an (n, 4) array: CF_1, CF_2 and CF_3
+    from its length along one cell axis alone, and the total CF, their quadrature sum.
+    projection_cf computes them from L, k, D, rw and skin."""
     from darts.wells.well_index import projection_cf
 
     parts = [projection_cf(L * np.eye(3)[d], k, D, rw, skin)[0] for d in range(3)]
@@ -713,12 +717,12 @@ def figure_wi_projection():
 
     fig = plt.figure(figsize=(12, 4.6))
 
-    # (a) a dipping hexahedron: hex_ecl frame and sizes, and the projections of a traced piece
+    # (a) a dipping hexahedron with its hex_ecl frame and sizes, and a traced piece's projections
     dip, th, w = np.deg2rad(15.0), 8.0, 40.0
     top = lambda x: 10.0 + x * np.tan(dip)  # noqa: E731
     xs = [0.0, w, w, 0.0]
     nodes = []
-    for dz in (0.0, th):  # VTK: 0-3 the -K face, 4-7 the +K face (z = depth)
+    for dz in (0.0, th):  # VTK order with nodes 0-3 on the -K face and 4-7 on the +K face, z down
         for x, y in zip(xs, [0.0, 0.0, 20.0, 20.0], strict=True):
             nodes.append((x, y, top(x) + dz))
     nodes = np.array(nodes)
@@ -759,7 +763,7 @@ def figure_wi_projection():
         fontsize=9,
     )
 
-    # (b) the transverse section of axis 1: Peaceman's anisotropic radius
+    # (b) Peaceman's anisotropic radius in the cross-section normal to axis 1
     k2, k3, D2, D3, rw = 100.0, 10.0, 20.0, 8.0, 0.1
     q = (k3 / k2) ** 0.25
     r0 = 0.28 * np.hypot(q * D2, D3 / q) / (q + 1 / q)
@@ -796,7 +800,7 @@ def figure_wi_projection():
         fontsize=9,
     )
 
-    # (c) one 25 x 25 x 5 m cell: CF of the straight piece through its centre vs inclination
+    # (c) CF against inclination for a straight piece through the centre of a 25 x 25 x 5 m cell
     dx, dz, kh, kv, rw = 25.0, 5.0, 100.0, 10.0, 0.1
     box = WellCellSource.box(
         np.array([0.0, dx]), np.array([0.0, dx]), np.array([[[0.0, dz]]])

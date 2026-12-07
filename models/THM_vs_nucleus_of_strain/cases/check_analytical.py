@@ -2,8 +2,8 @@ from cases.base import input_data_struct_like, _set_reservoir_bounds
 
 # Cases whose stress change can be compared with the uniaxial-strain formulas of the README:
 # poroelastic (HM, injection into a closed reservoir) and thermoelastic (THM, injection, then the
-# wells stopped (wellhead closed, perforations open) so the pressure equilibrates while the cooled zone
-# stays; run() stops the wells at idata.other.stop_time).
+# wells stopped with closed wellheads and open perforations, so the pressure equilibrates while the
+# cooled zone stays). run() stops the wells at idata.other.stop_time.
 # The names start with rect_ (thm_rect_ for THM), so the box mesh is generated on the fly
 
 
@@ -19,7 +19,7 @@ def _rect(mesh, thermal):
 
 
 def _check_thermoelastic(mesh):
-    # thermoelastic check (THM): the doublet injects cold water for 100 years; after 5 years stopped
+    # thermoelastic check (THM): the doublet injects cold water for 100 years and then stops. After 5 years
     # the pressure change is ~0 and the cooled zone remains.
     idata = _rect(mesh, thermal=True)
 

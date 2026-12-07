@@ -121,20 +121,20 @@ public:
     value_t segment_diameter;
     value_t segment_roughness;
 
-    // Per-block depth and volume from the wellhead block (index 0) to the bottom block (index n_segments).
-    // DFM wells: always given. EPM wells: empty (each body block takes the depth of the cell of its perforation and
-    // segment_volume), or given by trajectory wells, whose blocks sit on the well path.
+    // Depth and volume of each well block, from the wellhead (index 0) to the bottom block (index n_segments).
+    // Given for DFM wells and for trajectory EPM wells, whose blocks lie on the well path. Empty for other EPM
+    // wells: each body block takes segment_volume and the depth of the cell of its perforation.
     std::vector<value_t> segment_volumes;
     std::vector<value_t> segment_depths;
     index_t num_segments;  // DFM wells: number of blocks, wellhead included
-    // EPM wells with explicit block geometry: outlet block offset (from the wellhead) of body block s = 0..n_segments-1;
-    // empty for a chain. outlets[0] = 0, so the wellhead keeps its single link; 1 <= outlets[s] <= s otherwise.
+    // EPM wells with explicit block geometry: for body block s = 0..n_segments-1, the offset from the wellhead of the
+    // block it links to; empty for a chain. outlets[0] = 0 gives the wellhead one link; 1 <= outlets[s] <= s for s > 0.
     std::vector<index_t> segment_outlets;
-    // DFM wells: require each perforated segment within 1 mm of its cell depth. Trajectory wells place segment nodes
-    // on the well path and carry the head across the perforation link instead, so they set it to false.
+    // DFM wells: if true, each perforated segment must lie within 1 mm of the depth of its cell. Trajectory wells set
+    // it to false, because their segments lie on the well path and the perforation link carries the hydrostatic head.
     bool check_perforation_depth = true;
 
-    // -1 until conn_mesh (add_wells, add_wells_mpfa) places the well, so that one not in the mesh is told apart
+    // -1 marks a well that conn_mesh (add_wells, add_wells_mpfa) has not yet added to the mesh
     index_t well_head_idx = -1;   // index of the wellhead segment, where well controls apply
     index_t well_body_idx = -1;   // index of the well segment right below the wellhead segment
     index_t well_bottom_idx = -1; // index of the well bottom segment

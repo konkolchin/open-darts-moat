@@ -1,14 +1,10 @@
 """
-A DFM pipe with prop_eval_method='OBL' on the CI model
-models/dfm_well/2ph_2comp_isothermal_dfm_vertical_well_vs_olga (CO2 and water, 20 segments, one property container)
-over its first 25 timesteps, in which gas enters the pipe: every Newton iteration takes the segment saturations and
-densities from the engine's well operators, which equal those of property_itor[0] at the same states bit for bit;
-property_itor[0] gives the properties at Xn of the first timestep and at the accepted states, in no iteration, and
-outside an assembly at the states it is given; the derivatives the pipe takes are those of the interpolant; and the
-run, also with diff_method='numerical', is that of a pipe that interpolates property_itor[0] in every iteration, bit
-for bit. The U-shaped CI model, of one fluid component without mass fractions in its output_props, runs with mass
-fractions 1, while CO2 and water need them. An incipient liquid lighter than the gas at an interface does not slip,
-with every drift-flux closure.
+Test a DFM pipe that evaluates its phase properties by OBL interpolation (prop_eval_method='OBL').
+
+Most tests run the CI model models/dfm_well/2ph_2comp_isothermal_dfm_vertical_well_vs_olga, with CO2 and water in 20
+segments, for 25 timesteps, in which gas enters the pipe. In each Newton iteration the pipe takes its saturations and
+densities from the engine's well operators, and it interpolates property_itor[0] itself only at accepted states and
+outside an assembly.
 """
 
 import importlib.util
@@ -25,7 +21,7 @@ from darts.pipes.pipe import Pipe
 MODELS = Path(__file__).resolve().parents[1] / "models" / "dfm_well"
 MODEL = MODELS / "2ph_2comp_isothermal_dfm_vertical_well_vs_olga"
 U_SHAPED = MODELS / "1ph_1comp_u_shaped_well"
-STEPS = 25  # gas enters the pipe in the 15th
+STEPS = 25  # gas enters the pipe in timestep 15
 
 
 class _Done(Exception):
@@ -33,7 +29,7 @@ class _Done(Exception):
 
 
 def load(path, patch):
-    """Import the Python file path as the module of its name, which sys.modules holds for the test."""
+    """Import the file ``path`` as a module of its name, held in sys.modules by ``patch``, and return it."""
     spec = importlib.util.spec_from_file_location(path.stem, path)
     module = importlib.util.module_from_spec(spec)
     patch.setitem(sys.modules, path.stem, module)
@@ -53,12 +49,11 @@ def run(
     **pipe_kw,
 ):
     """
-    Run a model for `steps` timesteps with prop_eval_method='OBL' and the Pipe keywords pipe_kw, and call
-    iteration(model, pipe) after every evaluation of the pipe, accepted(model, pipe) after every accepted timestep.
+    Run a copy of the CI model folder ``model`` in ``work`` on the CPU, with OBL pipes, for ``steps`` timesteps.
 
-    :param engine_ops: False: the pipe interpolates property_itor[0] in every iteration
-    :param before_init: called with the model before its init()
-    :return: Velocities and their derivatives of every assembly, the model and its pipe
+    With ``engine_ops=False`` every Pipe interpolates property_itor[0] in every iteration. ``iteration(model, pipe)``
+    runs after each pipe evaluation, ``accepted(model, pipe)`` after each accepted timestep and ``before_init(model)``
+    before init(). Return the velocities and derivatives of each evaluation, the model and the pipe.
     """
     shutil.copytree(model, work, ignore=shutil.ignore_patterns("ref"))
     patch.chdir(work)
@@ -105,14 +100,14 @@ def run(
 
 
 def states(m, pipe, name="X"):
-    """Segment states of the pipe in the engine's X or Xn, (num_segments, n_vars)."""
+    """Return a copy of the segment states (num_segments, n_vars) of ``pipe`` in the engine's X or Xn (``name``)."""
     X = np.asarray(getattr(m.physics.engine, name)).reshape(-1, m.physics.n_vars)
     start = m.reservoir.wells[0].well_head_idx
     return X[start : start + pipe.geometry.num_segments].copy()
 
 
 def interpolate(itor, X, n_ops):
-    """Values (n, n_ops) and derivatives (n, n_ops, n_dims) of an interpolator at the states X (n, n_dims)."""
+    """Return the values (n, n_ops) and derivatives (n, n_ops, n_dims) of ``itor`` at the states ``X`` (n, n_dims)."""
     n, nd = X.shape
     values = value_vector(np.zeros(n * n_ops))
     ders = value_vector(np.zeros(n * n_ops * nd))
@@ -122,15 +117,18 @@ def interpolate(itor, X, n_ops):
 
 
 def output_props(m, X):
-    """Output properties of property_itor[0] at the states X, by name."""
+    """Return the output properties that property_itor[0] interpolates at the states ``X``, by name."""
     values = interpolate(m.physics.property_itor[0], X, m.physics.n_ops)[0]
     names = m.physics.property_operators[0].props_idx
     return {name: values[:, i] for name, i in names.items()}
 
 
 def assert_interpolated(m, X, phase_props):
-    """The phase properties [xG_mass, xL_mass, sG, sL, rhoG, rhoL, muG, muL] of a pipe (mu in Pa.s) are those of
-    property_itor[0] at the states X, bit for bit."""
+    """
+    Assert that the pipe's ``phase_props`` equal, bit for bit, those of property_itor[0] at the states ``X``.
+
+    ``phase_props`` is [xG_mass, xL_mass, sG, sL, rhoG, rhoL, muG, muL], with the viscosities in Pa·s instead of cP.
+    """
     props = output_props(m, X)
     xG, xL, sG, sL, rhoG, rhoL, muG, muL = phase_props
     for name, value in dict(sG=sG, sL=sL, rhoG=rhoG, rhoL=rhoL).items():
@@ -142,7 +140,7 @@ def assert_interpolated(m, X, phase_props):
 
 
 def used_ops(m, pipe):
-    """Indices of the operators of the pipe's sG, sL, rhoG, rhoL and p."""
+    """Return the indices of the engine operators of the pipe's sG, sL, rhoG, rhoL and pressure, by name."""
     ops, gas, liquid = m.physics.reservoir_operators[0], pipe.g_idx, pipe.l_idx
     s, rho = ops.SAT_OP, ops.GRAV_OP
     return dict(
@@ -151,9 +149,12 @@ def used_ops(m, pipe):
 
 
 def test_iteration_values(tmp_path, monkeypatch):
-    """sG, sL, rhoG and rhoL of every iteration are the values of the engine's well operators of the pipe blocks and
-    of property_itor[0] at their states; the properties at time level n and those of an accepted state are those of
-    property_itor[0] at Xn and at that state, the only states at which the pipe interpolates it."""
+    """
+    Check where the OBL pipe takes its phase properties from in each Newton iteration.
+
+    In every iteration sG, sL, rhoG and rhoL equal bit for bit the engine's well operators and property_itor[0] at the
+    segment states. The pipe calls property_itor[0] itself only at Xn of the first timestep and at accepted states.
+    """
     two_phase, interpolations, obl_props = [], [], Pipe._obl_phase_props
 
     def iteration(m, pipe):
@@ -176,13 +177,16 @@ def test_iteration_values(tmp_path, monkeypatch):
     )
     run(tmp_path / "run", monkeypatch, iteration=iteration, accepted=accepted)
     assert len(two_phase) > STEPS and sum(two_phase) > 0
-    assert len(interpolations) == 1 + STEPS  # Xn of the first timestep, accepted states
+    assert len(interpolations) == 1 + STEPS  # Xn of timestep 1 and each accepted state
 
 
 def test_derivatives_of_interpolant(tmp_path, monkeypatch):
-    """The derivatives that the pipe takes from the engine at the final state are those of the well interpolator,
-    and equal central differences of its values inside the OBL cell of every segment state: within a cell, the
-    multilinear interpolant is linear along each axis."""
+    """
+    Check that the derivatives the pipe takes from the engine are those of the well interpolator.
+
+    At the final state they equal bit for bit those of acc_flux_w_itor, and central differences within each OBL cell to
+    a relative 1e-9, as the multilinear interpolant is linear along each axis of a cell.
+    """
     _, m, pipe = run(tmp_path / "run", monkeypatch)
     itor, n_ops = m.physics.acc_flux_w_itor, m.physics.n_ops
     X, ops = states(m, pipe), used_ops(m, pipe)
@@ -204,7 +208,7 @@ def test_derivatives_of_interpolant(tmp_path, monkeypatch):
         minus = interpolate(itor, X[rows] - dx, n_ops)[0]
         for name, op in ops.items():
             fd = (plus[:, op] - minus[:, op]) / (2 * h[rows, k])
-            # round-off of the differences: some ulps of the largest value, over the step
+            # The round-off of a central difference is some ulps of the largest value, divided by the step.
             ulps = 64 * np.finfo(float).eps * np.abs(values[:, op]).max()
             tol = 1e-9 * np.abs(fd) + ulps / h[rows, k]
             assert np.all(np.abs(ders[rows, op, k] - fd) <= tol), (name, k)
@@ -214,9 +218,12 @@ def test_derivatives_of_interpolant(tmp_path, monkeypatch):
 def test_equals_interpolation_in_every_iteration(
     tmp_path, monkeypatch, diff_method, steps
 ):
-    """The velocities and their derivatives of every assembly and the final state equal, bit for bit, those of a
-    pipe that interpolates property_itor[0] in every iteration (engine_ops=False), as the pipe does anyway with
-    diff_method='numerical'."""
+    """
+    Check that reading the engine's well operators gives the same run as interpolating in every iteration.
+
+    The velocities and derivatives of every assembly and the final states equal those of engine_ops=False bit for bit,
+    also with diff_method='numerical', where the pipe interpolates in every iteration anyway.
+    """
     runs = {}
     for engine_ops in (True, False):
         with monkeypatch.context() as patch:
@@ -233,8 +240,7 @@ def test_equals_interpolation_in_every_iteration(
 
 
 def test_interpolation_outside_assembly(tmp_path, monkeypatch):
-    """Outside an assembly, as in the velocity replay of save_dfm_well_props, the pipe takes its properties from
-    property_itor[0] at the states it is given, not from the engine's operator values or its last assembly."""
+    """Check that the pipe interpolates at the given states outside an assembly, as in save_dfm_well_props."""
     _, m, pipe = run(tmp_path / "run", monkeypatch, steps=3)
     X = pipe.initial_conditions.initial_conditions_vector
     pipe.reset_pipe_state()
@@ -244,8 +250,7 @@ def test_interpolation_outside_assembly(tmp_path, monkeypatch):
 
 
 def test_single_component_without_mass_fractions(tmp_path, monkeypatch):
-    """The U-shaped CI model of water, with the x<component>_in_<phase>_mass of its output_props removed, runs with
-    'OBL' and mass fractions 1."""
+    """Check that a single-component pipe without mass fractions in its output_props uses mass fractions of 1."""
     load(U_SHAPED / "completion.py", monkeypatch)
 
     def drop_mass_fractions(m):
@@ -267,8 +272,7 @@ def test_single_component_without_mass_fractions(tmp_path, monkeypatch):
 
 
 def test_several_components_need_mass_fractions(tmp_path, monkeypatch):
-    """Mass fractions default to 1 for one fluid component only: without x<component>_in_<phase>_mass in the
-    output_props, the interpolation for CO2 and water fails, and a new 'OBL' pipe names the missing keys."""
+    """Check that an OBL pipe of CO2 and water needs the mass fractions in the output_props, unlike one component."""
     _, m, pipe = run(tmp_path / "run", monkeypatch, steps=1)
     pc = m.physics.property_containers[0]
     props = {k: v for k, v in pc.output_props.items() if not k.endswith("_mass")}
@@ -284,13 +288,16 @@ def test_several_components_need_mass_fractions(tmp_path, monkeypatch):
     "state", [(1 - 1e-6, 1e-6, 128.3, 95.2), (1e-6, 1 - 1e-6, -1.0, 995.0)]
 )
 def test_incipient_phase_without_slip(tmp_path, monkeypatch, closure, state):
-    """At an interface whose segments hold gas and an incipient liquid lighter than the gas at the previous time
-    level, or an incipient gas of a non-positive density, as OBL interpolation can give next to a phase boundary,
-    the phases do not slip (profile parameter 1, no drift velocity), and the velocities and their derivatives of the
-    next assembly are finite."""
+    """
+    Check that the phases do not slip at an interface with an unphysical incipient phase.
+
+    The accepted properties at interface 9 hold an incipient liquid lighter than the gas, or an incipient gas of
+    non-positive density, as OBL interpolation gives next to a phase boundary. Every drift-flux closure then gives a
+    profile parameter of 1, no drift velocity and finite velocities.
+    """
     _, m, pipe = run(tmp_path / "run", monkeypatch, steps=1, drift_flux_model=closure)
     _, _, sG, sL, rhoG, rhoL, _, _ = pipe._accepted_pipe_state["iter_phases_props"]
-    face = slice(9, 11)  # the segments of interface 9
+    face = slice(9, 11)  # segments 9 and 10, on both sides of interface 9
     sG[face], sL[face], rhoG[face], rhoL[face] = state
     X = states(m, pipe).ravel()
     vels, ders = pipe.eval_phase_vels_and_ders(X, X, 1e-5, m.physics.engine.t, 0)

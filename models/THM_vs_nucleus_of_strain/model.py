@@ -325,7 +325,7 @@ class Model(THMCModel):
         return 0
 
     def stop_wells(self):
-        # every well stopped from the next timestep on: wellhead closed, perforations open (Eclipse STOP)
+        # Stop every well from the next timestep on. As with Eclipse STOP, the perforations stay open.
         for w in self.reservoir.wells:
             self.set_well_control(w.name, status='stop')
 

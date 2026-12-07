@@ -30,9 +30,11 @@ class DFMPipeModel(DartsModel):
     :class:`~darts.pipes.viz.plot_live.DartsModelWithLivePlots` first among the base
     classes: ``class Model(DartsModelWithLivePlots, DFMPipeModel)``.
 
-    :meth:`DartsModel.set_well_control` gives a DFM well, as an EPM well, a status, a
-    rate target and limits, which :attr:`DartsModel.well_controller` switches on
-    converged states: a THP limit at its wellhead and a BHP limit at a CV down the pipe.
+    Give a DFM well its control with :meth:`DartsModel.set_well_control`, as an EPM
+    well, or run it without one. Its tubing-head pressure (THP) limit applies at the
+    wellhead, and its bottom-hole pressure (BHP) limit at a control volume (CV)
+    further down the pipe. :attr:`DartsModel.well_controller` switches the well
+    between its rate target and these limits.
 
     :ivar wells: Pipe of each DFM well, keyed by well name
     """
@@ -108,8 +110,8 @@ class DFMPipeModel(DartsModel):
         them to the engine.
 
         :meth:`assemble_dfm_linear_system` calls this method in each assembly, after the
-        engine has evaluated the operators of the current state. A shut well is skipped:
-        its pipe is at rest, with the zero velocities set when it was shut.
+        engine has evaluated the operators of the current state. Shut wells are skipped:
+        their pipes rest with the zero phase velocities that the well controller set.
 
         :param dt: Timestep size [day]
         :param t: Simulation time at the start of the timestep [day]
@@ -145,8 +147,8 @@ class DFMPipeModel(DartsModel):
 
         The velocity evaluation of the next timestep starts from the accepted state, so
         this method must run after a timestep converges and never after a failed
-        attempt; :meth:`after_converged_timestep` calls it. Shut wells are skipped: their
-        pipes are not evaluated, and opening a well resets its pipe.
+        attempt; :meth:`after_converged_timestep` calls it. Shut wells are skipped:
+        their pipes are not evaluated, and reopening a well resets its pipe state.
         """
         if not self.has_dfm_well:
             return

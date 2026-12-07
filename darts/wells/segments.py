@@ -1,14 +1,13 @@
 """
-Segments and connections of wells along arbitrary trajectories.
+Build the segments and reservoir connections of wells along arbitrary trajectories.
 
-The traced pieces of a well (mesh_view(reservoir).trace) are split at the ends of its
-completions. An EPM well gets nodes, one per (branch, cell visit) with a record, or one
-body block; a DFM well gets a chain of control volumes (CVs) along its main bore. Each
-node or CV has one connection (engine perforation record) per cell it is linked to,
-with the CF and thermal WID summed over its completion groups. Tables are dicts of
-numpy arrays: segments (one row per node or CV, every outlet before its children) and
-connections (one row per record, ordered by segment and engine cell). Units: m, mD, CF
-in m³·cP/(day·bar), WID in m, λ in kJ/(m·day·K), the earth profile in SI.
+``well_segments()`` builds the segments and connections tables of one well, dicts of
+numpy arrays, from its trace. ``earth_thermal_props()`` returns the earth properties of
+drift-flux-model (DFM) segments for the semi-analytical heat-transfer model.
+
+Lengths are in m, permeabilities in mD, connection factors (CFs) in m³·cP/(day·bar),
+heat-transfer indices (WIDs) in m and thermal conductivities λ in kJ/(m·day·K).
+``EarthProfile`` and ``earth_thermal_props()`` use SI units.
 """
 
 import warnings
@@ -28,34 +27,40 @@ from darts.wells.well_index import (
 )
 
 FLOW, HEAT, FRACTURE, SHUT = 0, 1, 2, 3  # connection kinds; HEAT and SHUT have WI 0
-REGION_GRID, REGION_OUTSIDE, REGION_GAP = 0, 1, 2  # the class of most of a DFM CV
-# [m] shortest in-grid length of a written matrix record and of a perforating stretch of
-# a cell visit under open (or under shut) completions (MD rounding at cell faces)
+REGION_GRID, REGION_OUTSIDE, REGION_GAP = 0, 1, 2  # where most of a DFM CV lies
+# [m] shortest path of a matrix connection in its cell, and shortest perforating stretch
+# of a visit under open, or under shut, completions; longer than MD round-off at faces
 MIN_RECORD = 1e-3
-# shortest perforating stretch of a fracture visit per metre of aperture: longer than the
-# slivers where the tracer's pushed-out prism edges overlap (a completion end on an edge)
+# shortest perforating stretch of a fracture visit per metre of aperture; it exceeds the
+# slivers that a completion end cuts where the tracer's pushed-out prism edges overlap
 MIN_FRACTURE = 1e-3
-MIN_NODE_LENGTH = 0.5  # [m] shortest length of an EPM node volume
+MIN_NODE_LENGTH = 0.5  # [m] least length used for the volume of an EPM node
 _PIECE = ("branch", "md0", "md1", "p0", "p1", "cell", "local")
 
 
 @dataclass(frozen=True)
 class Completion:
     """
-    MD interval of one branch. A piece of the path is perforated where its MD lies in
-    an open completion.
+    Completion interval: a measured-depth (MD) range on one branch of the well.
 
-    :param md_top: Top MD [m].
-    :param md_bottom: Bottom MD [m].
-    :param branch: Branch index.
-    :param diameter: Borehole diameter for the CF and WID [m]; None: the well's.
-    :param skin: Skin factor.
-    :param open: False: shut; its cells keep records with WI = 0 whose cf_open holds the
-        CF for set_connection_factors.
-    :param multiplier: CF multiplier, applied once, to the CF of this completion's
-        pieces in a cell.
-    :param thermal_resistance: Series casing and cement resistance per unit length R'
-        [m·day·K/kJ]; None: the well's.
+    An open completion connects the well to the active cells and fractures on its path.
+    A shut one connects only the cells and adds its connection factor (CF) only to
+    ``cf_open``, for reopening with ``set_connection_factors()``. A connection under
+    shut completions only is ``SHUT``, with well index (WI) 0. Completions on one branch
+    must not overlap.
+
+    :param md_top: MD of the top of the interval [m].
+    :param md_bottom: MD of the bottom of the interval [m].
+    :param branch: Branch index, 0 for the main bore.
+    :param diameter: Borehole diameter [m] for the CF and the heat-transfer index (WID).
+        ``None`` uses the well's ``diameter``.
+    :param skin: Skin factor of the CF.
+    :param open: ``True`` for an open completion, ``False`` for a shut one.
+    :param multiplier: Factor that multiplies the CF of this completion in each cell.
+    :param thermal_resistance: Series thermal resistance R' of casing and cement per
+        unit length [m·day·K/kJ]. ``None`` uses the well's ``thermal_resistance``.
+    :raises ValueError: If ``md_top >= md_bottom``, ``diameter <= 0``,
+        ``multiplier < 0`` or ``thermal_resistance < 0``.
     """
 
     md_top: float
@@ -80,21 +85,33 @@ class Completion:
 @dataclass(frozen=True)
 class SegmentRules:
     """
-    Control volumes (CVs) of DFM wells, and the records of EPM 'cells' and DFM wells.
+    Rules for building the control volumes (CVs) of DFM wells and for assigning
+    connections to segments. ``link_rule`` applies to DFM wells and to EPM wells with
+    ``segmentation='cells'``, the other fields to DFM wells only.
 
-    :param min_length: Shorter CVs merge with their neighbours [m]; None: max(0.5, 0.25
-        × the median length of the main bore's visits of active cells), at most
-        max_length / 2, so that the parts of a split CV do not merge again.
-    :param max_length: Longer CVs are split into equal parts; tubing CVs grade up to
-        this length [m].
-    :param top_length: Length of an unconnected segment 0 carved from the start of a
-        path that starts inside a cell, at most max_length [m].
-    :param max_lumped_length: Longest DFM lateral, lumped on the CV of its kick-off [m].
-    :param required_md: Extra main-bore CV faces [m] (casing shoes, lithology tops).
-    :param link_rule: 'per_segment': one record per (EPM node or DFM CV, cell);
-        'one_per_cell': one per (well, cell), at the node or CV of the cell's home
-        visit, its longest perforated visit, else its longest (ECLIPSE semantics); DFM
-        homes avoid segment 0 where the cell has another visit.
+    :param min_length: Shortest CV length [m]; shorter CVs merge with their neighbours.
+        ``None`` uses 0.25 times the median length of the main bore's active cell
+        visits, at least 0.5 m and at most ``max_length / 2``, which keeps split CVs
+        from merging again.
+    :param max_length: Longest CV length [m]; longer CVs are split into equal parts.
+        Tubing CVs outside the grid double in length away from it, up to this length.
+    :param top_length: Length [m] of segment 0, the wellhead CV, cut from the start of
+        the main bore, or less if another CV face comes first. Segment 0 has no
+        connections, so set this if the path starts in a cell. It must be positive, at
+        most ``max_length``, and shorter than the main bore's first cell visit or
+        stretch outside active cells. ``None`` cuts nothing.
+    :param max_lumped_length: Longest lateral [m], which is lumped onto the CV holding
+        its kick-off from the main bore. Longer laterals raise ``NotImplementedError``.
+    :param required_md: Measured depths [m] on the main bore where a CV face must lie,
+        for example at casing shoes or lithology tops. CVs never merge across them.
+    :param link_rule: ``'per_segment'`` creates one connection per segment and cell or
+        fracture, which in an EPM well is one per cell or fracture visit.
+        ``'one_per_cell'`` creates one per cell or fracture for the whole well, as
+        ECLIPSE does. A cell's connection lies on the node of its home visit, its
+        longest visit under a completion, else its longest visit; in a DFM well, on the
+        CV with the longest piece of that visit, avoiding segment 0 if possible. A
+        fracture's connection lies on the segment of its longest open piece.
+    :raises ValueError: If ``max_length <= 0`` or ``link_rule`` is not one of these.
     """
 
     min_length: float | None = None
@@ -116,14 +133,18 @@ class SegmentRules:
 @dataclass(frozen=True, eq=False)  # generated __eq__ and __hash__ fail on numpy fields
 class EarthProfile:
     """
-    Formation around the well outside the grid, in the SI units of
-    SemiAnalyticalWellLateralHeatTransfer.
+    Layered rock, in the SI units of ``SemiAnalyticalWellLateralHeatTransfer``, that
+    exchanges heat with a DFM well where the well has no heat connections to cells, for
+    example outside the grid.
 
-    :param tvd_top: Layer tops [m], increasing; the last layer extends downward.
-    :param conductivity: Per layer [W/(m·K)].
-    :param density: Per layer [kg/m³].
-    :param heat_capacity: Per layer [J/(kg·K)].
-    :param temperature: T(tvd) [K], the function that initializes the reservoir.
+    :param tvd_top: True vertical depths (TVDs) of the layer tops [m], increasing. Each
+        layer reaches down to the next top, the last one without limit.
+    :param conductivity: Thermal conductivity of each layer [W/(m·K)].
+    :param density: Density of each layer [kg/m³].
+    :param heat_capacity: Specific heat capacity of each layer [J/(kg·K)].
+    :param temperature: Function that returns the earth temperature [K] at a TVD [m],
+        for example the one that sets the initial temperature of the reservoir.
+    :raises ValueError: If the four arrays differ in length or the tops do not increase.
     """
 
     tvd_top: np.ndarray
@@ -147,60 +168,115 @@ def well_segments(intervals, view, trajectory, completions=None, *, model="epm",
                   thermal_resistance=0.0, earth=None, wi=None, rules=None,
                   fractures=True, name=""):  # fmt: skip
     """
-    Segments and connections of one well. A record (connection) links a node or CV (EPM
-    per cell visit, DFM per (CV, cell); per cell with 'single' or 'one_per_cell') to an
-    active cell with at least MIN_RECORD (1 mm) of path there that is perforated (FLOW
-    if a piece is open, else SHUT) or with thermal=True (HEAT, WI 0), and to the datum's
-    cell (HEAT if not perforated); and to every fracture with open pieces (FRACTURE). A
-    stretch of a cell visit under open (or under shut) completions shorter than
-    MIN_RECORD does not perforate it, nor does one of a fracture visit shorter than
-    MIN_FRACTURE (1e-3) times the aperture; adjacent completions of one kind count
-    together. An EPM well needs a record, as its nodes are those of its records; a DFM
-    well without one is a pipe without cell links, which warns if completions were
-    given.
+    Build the segments and reservoir connections of one well from its trace.
 
-    :param intervals: The well's intervals table (view.trace(trajectory)).
-    :param view: The reservoir's MeshView.
-    :param trajectory: The well's Trajectory.
-    :param completions: Completions; None: open hole along the in-grid path; []: none.
-    :param model: 'epm' or 'dfm'.
-    :param segmentation: EPM: 'cells' (nodes per cell visit) or 'single' (one block).
-    :param diameter: Borehole diameter of the completions without one [m].
-    :param tubing_id: Inner diameter of the segment volumes [m].
-    :param datum_md: EPM: MD on the main bore of the BHP reference (the root node, at
-        the datum's TVD, or its cell's depth with node_depth='cell'), inside an active
-        cell; None: the node of the first perforated visit, else of the first open
-        fracture or record (on M meshes the first main-bore node).
-    :param node_depth: EPM nodes: 'path', 'cell' or None (the view's default). DFM
-        nodes lie on the path, which is traced in the engine depth frame ('path').
-    :param thermal: Heat links (WID) along every in-grid piece.
-    :param thermal_resistance: Series resistance R' of the completions without one
-        [m·day·K/kJ].
-    :param earth: EarthProfile of a DFM well; its layer tops become CV faces where the
-        path has no heat link: outside active cells, and with thermal=False also inside
-        them (not in the top_length carve).
-    :param wi: WIOptions; None: the defaults.
-    :param rules: SegmentRules; None: the defaults.
-    :param fractures: Connect fractures with open pieces (U, M).
+    An equivalent-porous-medium (EPM) well gets one node per connection, linked into a
+    tree whose root is the bottom-hole pressure (BHP) reference, or with
+    ``segmentation='single'`` one body block. A drift-flux-model (DFM) well gets a chain
+    of control volumes (CVs) along its main bore. Its segment 0, the wellhead CV, has no
+    connections, and a heat connection there is dropped with a warning. A DFM well can
+    have no connections; then a non-empty list of completions gives a warning.
+
+    A connection (engine perforation record) links a segment to an active cell where the
+    segment has at least ``MIN_RECORD`` (1 mm) of path in that cell under completions,
+    or of any path there with ``thermal=True``, or to a fracture that the path crosses
+    under an open completion. An EPM well also connects its root to the cell at
+    ``datum_md``. A stretch of a cell visit under open completions, or under shut ones,
+    does not perforate the cell if it is shorter than ``MIN_RECORD``, nor does a stretch
+    of a fracture visit shorter than ``MIN_FRACTURE`` (1e-3) times the aperture.
+
+    :param intervals: Trace of the well from ``view.trace(trajectory, node_depth)``, one
+        row per piece of the path in one cell or in none.
+    :param view: Mesh view of the reservoir from ``mesh_view(reservoir)``.
+    :param trajectory: The traced ``Trajectory``.
+    :param completions: List of ``Completion``. ``None`` treats every branch as open
+        hole, and an empty list adds no perforations.
+    :param model: ``'epm'`` or ``'dfm'``.
+    :param segmentation: EPM segmentation, ``'cells'`` (one node per connection) or
+        ``'single'`` (one body block).
+    :param diameter: Default borehole diameter [m], which a completion can override.
+    :param tubing_id: Tubing inner diameter [m], which sets the segment volumes.
+    :param datum_md: Measured depth (MD) [m] of the BHP reference of an EPM well, on the
+        main bore inside an active cell; not on M meshes. The root node moves there.
+        ``None`` puts the root at the node of the first visit under a completion, in
+        branch and MD order, else of the first open fracture, else of the first
+        connected visit; on M meshes with ``segmentation='cells'``, at the first
+        main-bore node.
+    :param node_depth: Depth of EPM nodes. ``'path'`` takes the true vertical depth
+        (TVD) of the path, plus the cell's depth residual on S grids, ``'cell'`` the
+        cell's depth, and ``None`` the view's default. A DFM well takes only ``'path'``
+        or ``None``.
+    :param thermal: Add heat connections along all the path in active cells.
+    :param thermal_resistance: Default series thermal resistance R' [m·day·K/kJ], which
+        a completion can override.
+    :param earth: ``EarthProfile`` of a DFM well, or ``None``. Its layer tops become CV
+        faces where the main bore crosses them without heat connections: outside active
+        cells and, with ``thermal=False``, inside them past ``rules.top_length``.
+    :param wi: ``WIOptions`` for the connection factors; ``None`` uses the defaults.
+    :param rules: ``SegmentRules`` for CVs and connections; ``None`` uses the defaults.
+    :param fractures: Connect fractures that open completions cross (U and M meshes).
     :param name: Well name for messages.
-    :return: (segments, connections, stats). segments: branch, md0, md1 (the node's
-        visit, or the CV), md_node, xyz_node, tvd_node (engine depth frame), outlet
-        (row, -1 for the root), region, L_free and tvd_free (DFM: length and mean TVD of
-        the pieces without a heat link), volume (π/4 tubing_id² times the CV length;
-        EPM: times max(length of the node's matrix pieces, MIN_NODE_LENGTH (0.5 m)), so
-        a FRACTURE node, whose path the matrix nodes hold, gets the floor), lam, rhoc
-        (length-weighted (1 - φ)λ and heat capacity of the in-grid pieces) and for DFM
-        md_face, xyz_face, tvd_face.
-        connections: segment, cell (source id), local (engine id), kind, L and L_th (Σ
-        ``|R·ΔP|`` of the open and of all pieces), R, D, k (cell frame, sizes, tensor),
-        rw, skin, resistance (length-weighted), cf (engine WI: Σ multiplier·CF over the
-        open completion groups), cf_open (over open and shut groups), kh, r0, n_clamped,
-        wid (Σ over groups), depth_cell, depth_node. stats: the trace's counters with
-        n_clamped, n_zero_cf (FLOW records without permeability), n_collapsed,
-        merged_dz (the largest TVD offset of a visit with inflow or heat from the node
-        it is aggregated to) and the MD lengths of the GAP and OVERLAP pieces,
-        gap_length and overlap_length, which a report should show from MIN_RECORD on
-        (faults of skew pillar pairs leave slivers of both).
+    :return: ``(segments, connections, stats)``. ``segments`` has one row per segment,
+        each after its outlet, with the columns:
+
+        - ``branch``, ``md0``, ``md1``: branch and MD range [m] of the EPM node's cell
+          visit or fracture piece, or of the DFM CV.
+        - ``md_node``, ``xyz_node``, ``tvd_node``: MD, point and TVD [m] of the node, in
+          the middle of the range or at ``datum_md``; the TVD in the engine depth frame.
+        - ``outlet``: row of the next segment towards the wellhead, -1 for the root.
+        - ``region``: DFM only, where most of the CV's main bore lies: ``REGION_GRID``
+          in active cells, ``REGION_OUTSIDE`` before the first or after the last one,
+          ``REGION_GAP`` between them.
+        - ``L_free``, ``tvd_free``: DFM only, length and mean TVD [m] of the CV's path
+          without heat connections, lumped laterals included; NaN TVD without such path.
+        - ``volume`` [m³]: π/4·``tubing_id``² times the CV length, or for an EPM node
+          times its connections' matrix path, at least ``MIN_NODE_LENGTH`` (0.5 m).
+        - ``lam``, ``rhoc``: length-weighted (1 - φ)λ [kJ/(m·day·K)] and heat capacity
+          [kJ/(m³·K)] of the active cells on the segment's path, NaN without such cells.
+        - ``md_face``, ``xyz_face``, ``tvd_face``: DFM only, MDs, points and TVDs [m] of
+          the CV faces.
+
+        ``connections`` has one row per connection, sorted by segment and engine cell:
+
+        - ``segment``, ``cell``, ``local``: row in ``segments``, and trace id and engine
+          id of the cell or fracture.
+        - ``kind``: ``FLOW`` if some of the path is under an open completion, ``SHUT``
+          if under shut completions only, ``HEAT`` if under none, else ``FRACTURE``.
+          ``SHUT`` and ``HEAT`` connections have a well index (WI) of 0.
+        - ``L``, ``L_th``: lengths [m] along the three cell axes of the path under open
+          completions, and of all the path in matrix cells.
+        - ``R``, ``D``, ``k``: frame of the cell or fracture with its axes as rows,
+          sizes [m] along these axes, and permeability tensor [mD] in that frame.
+        - ``rw``, ``skin``, ``resistance``: well radius [m], skin and R' [m·day·K/kJ],
+          weighted by length over the path under completions, else over all the path.
+        - ``cf``: connection factor (CF) [m³·cP/(day·bar)] that the engine uses as WI,
+          the sum of multiplier × CF over the open completions. ``cf_open`` is the same
+          sum over open and shut completions, used to reopen shut ones.
+        - ``kh``, ``r0``, ``n_clamped``: permeability-thickness [mD·m], largest Peaceman
+          radius on each cell axis [m] or NaN without permeability, and the number of
+          radii raised to 1.1 times the well radius.
+        - ``wid``: heat-transfer index (WID) [m] of all the path in matrix cells, 0
+          without ``thermal``.
+        - ``depth_cell``, ``depth_node``: engine depth of the cell or fracture, and TVD
+          of the node [m].
+
+        ``stats`` holds ``intervals['stats']`` and the counts ``n_clamped`` (raised
+        radii), ``n_zero_cf`` (``FLOW`` connections with a CF of 0 because the cell has
+        no permeability across the well, which cause a warning) and ``n_collapsed``
+        (cells without a frame or with zero volume). ``merged_dz`` is the largest TVD
+        difference [m] between the middle of a visit with inflow or heat and the node of
+        its connection, with ``'single'`` or ``'one_per_cell'``; else 0. ``gap_length``
+        and ``overlap_length`` are the trace lengths [m] in gaps between cells and in
+        overlapping cells.
+    :raises ValueError: If an option is invalid, completions overlap or lie on a missing
+        branch, ``datum_md`` is on an M mesh or outside the active cells of the main
+        bore, an EPM well has no connection, a DFM branch has a chord longer than its MD
+        increment, segment 0 would perforate a cell or cross a fracture,
+        ``rules.top_length`` is out of range, or a CF or WID of a cell cannot be
+        computed: its permeability tensor is invalid, ln(r0/rw) + skin <= 0, or on a
+        radial grid the borehole radius reaches the ring-0 cell centres.
+    :raises NotImplementedError: For DFM or thermal wells on M meshes, EPM nodes on
+        laterals on M meshes, and DFM laterals longer than ``rules.max_lumped_length``.
     """
     where, wi, rules = f"well {name!r}", wi or WIOptions(), rules or SegmentRules()
     if model not in ("epm", "dfm") or segmentation not in ("cells", "single"):
@@ -219,7 +295,7 @@ def well_segments(intervals, view, trajectory, completions=None, *, model="epm",
             "start_z and dz, or a view of your own)"
         )
     comps = _completions(completions, trajectory, where)
-    cuts = {}  # completion ends per branch (infinite ones cut nothing)
+    cuts = {}  # completion ends per branch; infinite open-hole ends cut nothing
     for c in comps:
         cuts[c.branch] = np.union1d(cuts.get(c.branch, []), [c.md_top, c.md_bottom])
     P = _split({k: np.asarray(intervals[k]) for k in _PIECE}, cuts)
@@ -231,9 +307,9 @@ def well_segments(intervals, view, trajectory, completions=None, *, model="epm",
         for i, c in enumerate(comps):
             inside = (t["branch"] == c.branch) & (c.md_top < mid) & (mid < c.md_bottom)
             t["comp"][inside] = i
-    opened = np.array([c.open for c in comps] + [False])  # comp -1: no completion
+    opened = np.array([c.open for c in comps] + [False])  # comp -1 is no completion
     state = lambda t: (t["comp"] >= 0) * (1 + opened[t["comp"]])  # none, shut, open
-    run = _runs(P["branch"], P["cell"], state(P))  # a visit's stretch in one state
+    run = _runs(P["branch"], P["cell"], state(P))  # stretches of a visit in one state
     P["comp"][np.bincount(run, P["len"])[run] < MIN_RECORD] = -1
     if F["len"].size:  # likewise for fracture visits, relative to the aperture
         ids, i = np.unique(F["cell"], return_inverse=True)
@@ -241,7 +317,7 @@ def well_segments(intervals, view, trajectory, completions=None, *, model="epm",
         run = _fracture_visits(F, state(F))
         F["comp"][np.bincount(run, F["len"])[run] < floor] = -1
     P["open"], F["open"] = opened[P["comp"]], opened[F["comp"]]
-    if model == "epm":  # both add columns to P and F; _dfm also splits them at CV faces
+    if model == "epm":  # _epm and _dfm modify P and F in place
         args = (P, F, view, trajectory, segmentation, rules.link_rule, datum_md)
         seg, rec, dz = _epm(*args, node_depth, thermal, tubing_id, where)
     else:
@@ -260,7 +336,7 @@ def well_segments(intervals, view, trajectory, completions=None, *, model="epm",
                 "axis over 25 degrees off; perm_axes='model' does not depend on it",
                 stacklevel=2,
             )
-    own, ns = np.flatnonzero(P["seg"] >= 0), seg["md0"].size  # in-grid pieces owned
+    own, ns = np.flatnonzero(P["seg"] >= 0), seg["md0"].size  # pieces with a segment
     w, s, ci = P["len"][own], P["seg"][own], np.searchsorted(cells, P["cell"][own])
     with np.errstate(invalid="ignore"):
         for key, prop in (("lam", "lam"), ("rhoc", "hcap")):
@@ -276,17 +352,24 @@ def well_segments(intervals, view, trajectory, completions=None, *, model="epm",
 
 def earth_thermal_props(geometry, earth: EarthProfile) -> tuple[dict, list[int]]:
     """
-    Earth properties per segment of a DFM well for SemiAnalyticalWellLateralHeatTransfer,
-    so that every piece of path exchanges heat with exactly one model: the numerical
-    heat links over the pieces with a heat record, the semi-analytical model over the
-    others (L_free; q is linear in L, so CVs with both are split exactly).
+    Return the earth properties of each segment of a DFM well for
+    ``SemiAnalyticalWellLateralHeatTransfer``.
 
-    :param geometry: The well's geometry (with a segments table) or segments table.
-    :param earth: EarthProfile covering every segment with L_free > 0.
-    :return: ({'T', 'K', 'rho', 'c', 'L'} arrays per segment, with L = L_free and T, K,
-        rho, c at the mean TVD of the free pieces), and the segments with L_free = 0,
-        to pass as perforated_segments; these carry their CV length and the values at
-        their node TVD, clamped to the profile, as positive placeholders.
+    Pieces of the path with a heat connection to a cell exchange heat through that
+    connection, and the semi-analytical model covers the rest, the free path. The
+    model's heat flow is proportional to the length ``L`` it gets, so ``L = L_free``
+    splits a CV with both kinds of pieces exactly.
+
+    :param geometry: ``WellGeometry`` of a DFM well, or its segments table.
+    :param earth: ``EarthProfile`` that covers every segment with free path.
+    :return: ``(props, linked)``. ``props`` holds one value per segment of the
+        temperature ``'T'`` [K], conductivity ``'K'`` [W/(m·K)], density ``'rho'``
+        [kg/m³] and heat capacity ``'c'`` [J/(kg·K)] at the mean TVD of the free path,
+        and the length ``'L'`` = ``L_free`` [m]. ``linked`` lists the segments without
+        free path, to pass as ``perforated_segments``; their ``props`` are positive
+        placeholders: the CV length, and the values at the node TVD or the profile top,
+        whichever is deeper.
+    :raises ValueError: If a segment's free path has its mean TVD above the profile.
     """
     s = getattr(geometry, "segments", geometry)
     free, top = s["L_free"] > 0, earth.tvd_top[0]
@@ -304,24 +387,14 @@ def earth_thermal_props(geometry, earth: EarthProfile) -> tuple[dict, list[int]]
 def _epm(P, F, view, traj, segmentation, link_rule, datum_md, node_depth, thermal,
          tubing_id, where):  # fmt: skip
     """
-    Nodes of an EPM well and the record of each piece (P['rec'], F['rec'], -1: none).
-
-    Matrix records are per (branch, visit) of an active cell ('cells' and
-    'per_segment') or per cell, fracture records per fracture visit or per fracture. A
-    node sits at the mid-MD of its record's visit (the home visit when aggregated), a
-    fracture node at the mid-MD of its longest open piece. The root (BHP reference) is
-    the datum's node, moved to datum_md, else the node of the first piece in (branch,
-    MD) order of: a completion in a visit of at least MIN_RECORD with a record, an open
-    fracture, any such visit; an aggregated record's node moves to that piece's visit.
-    On M meshes, whose wells are chains from their first node, the root is the first
-    main-bore node in MD order. Nodes are numbered breadth-first from the root (_tree).
-
-    :return: segments, records {'cell', 'local', 'frac', 'seg'} (matrix records
-        first) and merged_dz.
+    Build the nodes and connections of an EPM well, and add to ``P`` and ``F`` the
+    connection ``rec`` of each piece and to ``P`` its segment row ``seg`` (-1 for none).
+    Return the segments table, the connections as arrays ``cell``, ``local``, ``frac``
+    and ``seg``, matrix connections first, and ``merged_dz``.
     """
     per_visit = segmentation == "cells" and link_rule == "per_segment"
     vi, V = _visits(P)
-    dv = -1  # the datum's visit
+    dv = -1  # the visit at datum_md, -1 for none
     if datum_md is not None:
         on = (P["branch"] == 0) & (P["md0"] <= datum_md) & (datum_md <= P["md1"])
         on = np.flatnonzero(on & (P["local"] >= 0))
@@ -345,14 +418,14 @@ def _epm(P, F, view, traj, segmentation, link_rule, datum_md, node_depth, therma
         keep[g[dv]] = True
     rec_v = _renumber(g, keep)
     P["rec"], nm = rec_v[vi], int(keep.sum())
-    home = _home(rec_v, V["len"], V["perf"])  # node visit per matrix record
+    home = _home(rec_v, V["len"], V["perf"])  # node visit of each matrix connection
     fg = _groups(_fracture_visits(F) if per_visit else F["cell"], F["open"])
     F["rec"] = np.where(fg >= 0, nm + fg, -1)
-    longest = _home(fg, F["len"], F["open"])  # node piece per fracture record
+    longest = _home(fg, F["len"], F["open"])  # node piece of each fracture connection
     rec = {k: np.r_[V[k][home], F[k][longest]] for k in ("cell", "local")}
     rec["frac"] = np.arange(rec["cell"].size) >= nm
     node = {k: np.r_[V[k][home], F[k][longest]] for k in ("branch", "md0", "md1")}
-    v = -1  # a visit that the root's node moves to
+    v = -1  # the visit that the root node moves to, -1 for none
     if view.family == "M" and segmentation == "cells":
         if np.any(node["branch"] != 0):
             raise NotImplementedError(
@@ -383,7 +456,7 @@ def _epm(P, F, view, traj, segmentation, link_rule, datum_md, node_depth, therma
         ids = rec["cell"][fr]
         if (node_depth or view.node_depth) == "cell":  # the fracture's engine depth
             tvd[fr] = view.fractures(ids)["depth"]
-        else:  # the path; fractures (U, M) have no depth residual
+        else:  # the path TVD; fractures lie on U and M meshes, without depth residual
             tvd[fr] = view.node_tvd(ids, xyz[fr, 2], node_depth)
     if segmentation == "single":  # one block at the root
         order, outlet, rec["seg"] = np.array([root]), np.array([-1]), 0 * rec["cell"]
@@ -407,21 +480,13 @@ def _epm(P, F, view, traj, segmentation, link_rule, datum_md, node_depth, therma
 
 def _dfm(P, F, traj, rules, earth, thermal, tubing_id, where):
     """
-    CVs of a DFM well along its main bore (_cv_faces) and the record of each piece;
-    splits P and F in place at the CV faces (F with 'one_per_cell' only at the end of
-    a top_length carve, else with a column 'unit', the fracture visit of each piece).
-    Laterals up to max_lumped_length are lumped on the CV of their kick-off; a chord
-    longer than its MD increment raises. Records are per (CV, cell), or per cell on the
-    CV of the longest piece of its home visit ('one_per_cell'); fracture records per
-    (CV, fracture) for each part of a fracture visit in a CV of at least MIN_RECORD,
-    and on the CV of the visit's longest open piece for the shorter parts (a crossing
-    cut at a CV face, edge slivers) or, with 'one_per_cell', for the whole fracture.
-    Nodes and faces lie on the path (path TVD). Segment 0, the wellhead (control) CV,
-    has no record: with top_length its main-bore path is unconnected, in cells and
-    fractures; a perforation there otherwise (and on a needle from it) raises, and a
-    heat link is dropped with a warning.
-
-    :return: segments, records and merged_dz.
+    Build the CVs and connections of a DFM well from its matrix pieces ``P`` and
+    fracture pieces ``F``, and return them as ``_epm()`` does. Split ``P`` at the CV
+    faces and add the columns ``rec``, the connection of each piece, and ``seg``, the CV
+    of each piece in an active cell. Add ``rec`` to ``F``, which may be split at CV
+    faces; with ``'per_segment'``, ``F`` gets the column ``unit``, the open fracture
+    visit of each piece. A part of such a visit in one CV connects there if it is at
+    least ``MIN_RECORD`` long, else in the CV of the visit's longest open piece.
     """
     br, kick = traj.branches, np.zeros(len(traj.branches))  # main-bore kick-off MDs
     for b, branch in enumerate(br):  # parents precede their laterals
@@ -443,7 +508,7 @@ def _dfm(P, F, traj, rules, earth, thermal, tubing_id, where):
     P |= _split(P, {0: faces[1:-1]})
     ncv = faces.size - 1
 
-    def cv_of(t):  # the CV of a piece's mid-MD on the main bore, else of its kick-off
+    def cv_of(t):  # the CV at a main-bore piece's mid-MD or a lateral's kick-off MD
         md = np.where(t["branch"] == 0, 0.5 * (t["md0"] + t["md1"]), kick[t["branch"]])
         return np.minimum(np.searchsorted(faces, md, "right") - 1, ncv - 1)
 
@@ -452,9 +517,9 @@ def _dfm(P, F, traj, rules, earth, thermal, tubing_id, where):
     ok &= ~(carve & (cv == 0) & (P["branch"] == 0))
     vi, V = _visits(P)
     nv, per_cell = vi[-1] + 1, rules.link_rule == "one_per_cell"
-    rcv = cv  # the CV of each piece's record
+    rcv = cv  # the CV of each piece's connection
     if per_cell:  # the CV of the longest piece of the cell's home visit
-        other = ok & (cv != 0)  # the home avoids segment 0 where the cell has others
+        other = ok & (cv != 0)  # avoid segment 0 if the cell has pieces in other CVs
         _, ci = np.unique(P["cell"], return_inverse=True)
         use = other | ok & (np.bincount(ci, other)[ci] == 0)
         gv = _groups(V["cell"], np.bincount(vi, P["len"] * ok, nv) > 0)
@@ -467,7 +532,7 @@ def _dfm(P, F, traj, rules, earth, thermal, tubing_id, where):
     g = _groups(rcv * (P["cell"].max() + 1) + P["cell"], ok)
     keep = np.bincount(g[ok], P["len"][ok]) >= MIN_RECORD
     perf = np.bincount(g[ok], P["len"][ok] * (P["comp"][ok] >= 0)) >= MIN_RECORD
-    first = _home(g, np.zeros(g.size), ok)  # a piece of each record
+    first = _home(g, np.zeros(g.size), ok)  # one piece of each connection
     at0 = keep & (rcv[first] == 0)
     if np.any(at0 & perf):
         raise ValueError(
@@ -481,13 +546,13 @@ def _dfm(P, F, traj, rules, earth, thermal, tubing_id, where):
     keep &= ~at0
     P["rec"] = _renumber(g, keep)
     first, nm = first[keep], int(keep.sum())
-    if carve:  # the carve's main-bore path is unconnected in fractures too
+    if carve:  # the main bore in segment 0 connects to no fractures either
         F |= _split(F, {0: faces[1:2]})
         F["open"] &= (F["branch"] != 0) | (cv_of(F) != 0)
     fv = _groups(F["cell"] if per_cell else _fracture_visits(F), F["open"])
     fhome = np.r_[cv_of(F)[_home(fv, F["len"], F["open"])], -1]  # longest open piece
     fcv = fhome[fv]
-    if not per_cell:  # a visit's parts of at least MIN_RECORD in other CVs join those
+    if not per_cell:  # parts of a visit of at least MIN_RECORD connect in their own CV
         F |= _split(F | {"unit": fv}, {0: faces[1:-1]})
         part, o = _groups(F["unit"] * ncv + cv_of(F), F["open"]), F["open"]
         big = np.r_[np.bincount(part[o], F["len"][o]) >= MIN_RECORD, False][part]
@@ -505,7 +570,7 @@ def _dfm(P, F, traj, rules, earth, thermal, tubing_id, where):
     zmid, mid = 0.5 * (P["p0"][:, 2] + P["p1"][:, 2]), 0.5 * (P["md0"] + P["md1"])
     cls = np.where(P["local"] >= 0, REGION_GRID, REGION_GAP)
     cls = np.where((mid < entry) | (mid > exit_), REGION_OUTSIDE, cls)
-    main = P["len"] * (P["branch"] == 0)  # the class with most of a CV's main bore
+    main = P["len"] * (P["branch"] == 0)  # the region with most of each CV's main bore
     region = np.argmax([np.bincount(cv, main * (cls == c), ncv) for c in range(3)], 0)
     md_node = 0.5 * (faces[:-1] + faces[1:])
     xyz_face, xyz_node = traj.position(faces), traj.position(md_node)
@@ -518,7 +583,7 @@ def _dfm(P, F, traj, rules, earth, thermal, tubing_id, where):
     seg["volume"] = np.pi / 4 * tubing_id**2 * np.diff(faces)
     seg |= {"md_face": faces, "xyz_face": xyz_face, "tvd_face": xyz_face[:, 2]}
     P["seg"] = np.where(P["local"] >= 0, cv, -1)
-    if not per_cell:  # else: the visits with a record piece and the CV of their record
+    if not per_cell:  # otherwise merged_dz compares visits with their connection's CV
         return seg, rec, 0.0
     v = np.flatnonzero(np.bincount(vi, P["rec"] >= 0, nv) > 0)
     r = P["rec"][_home(np.where(P["rec"] >= 0, vi, -1), P["len"], P["rec"] >= 0)]
@@ -528,17 +593,13 @@ def _dfm(P, F, traj, rules, earth, thermal, tubing_id, where):
 def _connections(P, F, seg, rec, comps, view, cells, cd, diameter, resistance,
                  thermal, wi, where):  # fmt: skip
     """
-    Connections of the records: per completion group (branch, completion) of a record
-    the CF of its perforated pieces (projection, radial or fracture), and, with
-    thermal, the WID of all its pieces per (branch, completion or none); a record sums
-    multiplier·CF over its open groups (cf) and over all (cf_open), and its WIDs. The
-    QA columns rw, skin and resistance are length-weighted over the record's pieces
-    under a completion, or over all where it has none.
-
-    :return: connections ordered by (segment, local), and stats.
+    Compute the connections table and the counters for ``stats``. A connection sums the
+    CFs of its completion groups, its pieces on one branch under one completion, and
+    with ``thermal`` the WIDs of all its matrix pieces, grouped the same way.
+    ``diameter`` and ``resistance`` are the well's defaults.
     """
     n, frac, mat = rec["cell"].size, rec["frac"], ~rec["frac"]
-    c = comps + [Completion(-np.inf, np.inf)]  # comp -1: the well's defaults
+    c = comps + [Completion(-np.inf, np.inf)]  # comp -1 takes the well's defaults
     pick = lambda v, default: default if v is None else v
     rw = np.array([pick(x.diameter, diameter) for x in c]) / 2
     skin, mult = np.array([x.skin for x in c]), np.array([x.multiplier for x in c])
@@ -561,11 +622,11 @@ def _connections(P, F, seg, rec, comps, view, cells, cd, diameter, resistance,
     get = lambda key: np.concatenate([t[key][i] for t, i in rows])
     r, b, comp, length, is_open = map(get, ("rec", "branch", "comp", "len", "open"))
     dP = np.einsum("nij,nj->ni", R[r], get("p1") - get("p0"))
-    Lp, Lk = np.abs(dP), projection_lengths(dP, k[r])  # for QA and WIDs; for CFs
-    if radial:  # the QA lengths of radial records: the MD along the axis
+    Lp, Lk = np.abs(dP), projection_lengths(dP, k[r])  # Lp for L, L_th, WID; Lk for CF
+    if radial:  # on radial grids, Lp is the MD length along the third axis
         Lp = length[:, None] * [0.0, 0.0, 1.0]
     labels = lambda rg: np.char.add(f"{where}, cell ", rec["cell"][rg].astype(str))
-    perf = comp >= 0  # matrix pieces under a completion, open fracture pieces
+    perf = comp >= 0  # matrix pieces under a completion and open fracture pieces
     g, gr, gc = _group_rows(r, b, comp, perf)
     Lg, lg = _sums(g, Lk, perf, gr.size), np.bincount(g[perf], length[perf], gr.size)
     if radial:
@@ -577,7 +638,7 @@ def _connections(P, F, seg, rec, comps, view, cells, cd, diameter, resistance,
         args = (rw[gc], skin[gc], ntg[gr], wi.ntg_in_r0, wi.darcy, labels(gr))
         cf_g, kh_g, r0_g, ncl_g = projection_cf(Lg, k[gr], D[gr], *args)
     if wi.fracture_cf is not None:  # the CF of a fracture contact, shared by length
-        u = F.get("unit", F["rec"])[F["rec"] >= 0]  # a DFM visit, else the record
+        u = F.get("unit", F["rec"])[F["rec"] >= 0]  # a DFM visit, else the connection
         f, piece = frac[r], np.zeros(r.size)  # a piece's share of its contact
         piece[f] = length[f] / np.bincount(u, length[f])[u]
         share = np.bincount(g[perf], piece[perf], gr.size)
@@ -596,10 +657,10 @@ def _connections(P, F, seg, rec, comps, view, cells, cd, diameter, resistance,
     bare = np.bincount(gr, cf_g * opened, n)  # the CF before the multipliers
     zero = int(np.sum((con["kind"] == FLOW) & (bare == 0)))
     con["kh"], con["r0"] = np.bincount(gr, kh_g, n), np.full((n, 3), np.nan)
-    np.fmax.at(con["r0"], gr, r0_g)  # the largest over the record's groups
+    np.fmax.at(con["r0"], gr, r0_g)  # the largest over the connection's groups
     con["n_clamped"] = np.bincount(gr, ncl_g, n).astype(np.uint8)
     con["wid"] = np.zeros(n)
-    if thermal:  # per (branch, completion or none) over all matrix pieces
+    if thermal:  # WIDs over all matrix pieces, per branch and completion or none
         h = ~frac[r]
         g, gr, gc = _group_rows(r, b, comp, h)
         if radial:
@@ -623,7 +684,7 @@ def _connections(P, F, seg, rec, comps, view, cells, cd, diameter, resistance,
 
 
 def _completions(completions, trajectory, where):
-    """Completions sorted by branch and MD and checked; None: open hole per branch."""
+    """Check and sort the completions; ``None`` gives open hole on every branch."""
     n = len(trajectory.branches)
     if completions is None:
         return [Completion(-np.inf, np.inf, b) for b in range(n)]
@@ -638,9 +699,10 @@ def _completions(completions, trajectory, where):
 
 
 def _split(t, cuts):
-    """Pieces of a table (branch, md0, md1, p0, p1 and per-row columns) cut at the
-    MDs cuts[branch] strictly inside them, with the points by MD fraction (pieces are
-    straight; a cut gives both pieces the same point), and their MD lengths 'len'."""
+    """
+    Return the pieces of ``t`` cut at the MDs ``cuts[branch]`` inside them, with end
+    points interpolated linearly in MD and the MD length in the column ``len``.
+    """
     rows, at = [np.zeros(0, int)], [np.zeros(0)]
     for b, c in cuts.items():
         r = np.flatnonzero(t["branch"] == b)
@@ -663,7 +725,7 @@ def _split(t, cuts):
 
 
 def _runs(*keys):
-    """Run index (0, 1, ...) of each row; a run ends where any key changes."""
+    """Return the index, from 0, of each row's run of equal values in all ``keys``."""
     new = np.zeros(len(keys[0]), bool)
     new[:1] = True
     for k in keys:
@@ -672,10 +734,10 @@ def _runs(*keys):
 
 
 def _fracture_visits(F, *keys):
-    """Visit index of each fracture piece: runs of MD-contiguous pieces of a branch in
-    one fracture (so that a fracture crossed twice has two visits), in MD order per
-    fracture, as pieces of other fractures can lie between them in trace order; per-piece
-    keys split them further (e.g. into stretches of one completion state)."""
+    """
+    Return the visit index of each fracture piece of ``F``; a visit is a run of pieces
+    of one branch in one fracture whose MD ranges join. ``keys`` split visits further.
+    """
     o = np.lexsort((F["md0"], F["cell"], F["branch"]))
     gap = np.r_[False, F["md0"][o][1:] > F["md1"][o][:-1] + 1e-9]
     v = np.empty(o.size, int)
@@ -684,9 +746,10 @@ def _fracture_visits(F, *keys):
 
 
 def _visits(t):
-    """Visits of a pieces table (runs of pieces of one branch in one cell): the visit
-    of each piece, and per visit its branch, cell, local, md0, md1, len and perf (a
-    completion covers some of it)."""
+    """
+    Return the visit of each piece of ``t``, a run of pieces of one branch in one cell,
+    and a visits table whose ``perf`` is true if a completion covers part of it.
+    """
     vi = _runs(t["branch"], t["cell"])
     ids = np.arange(vi[-1] + 1 if vi.size else 0)
     first, last = np.searchsorted(vi, ids), np.searchsorted(vi, ids, "right") - 1
@@ -697,28 +760,33 @@ def _visits(t):
 
 
 def _groups(key, mask):
-    """Group of each row with mask, 0, 1, ... in the order of its key; -1 elsewhere."""
+    """Return each row's group, numbered in ``key`` order, or -1 outside ``mask``."""
     g = np.full(len(key), -1)
     g[mask] = np.unique(key[mask], return_inverse=True)[1]
     return g
 
 
 def _renumber(g, keep):
-    """Rank of each row's group among the kept groups, -1 for none (or group -1)."""
+    """Renumber the groups ``g`` that ``keep`` marks from 0; other rows get -1."""
     return np.r_[np.cumsum(keep) - 1, -1][np.where(np.r_[keep, False][g], g, -1)]
 
 
 def _home(group, length, prefer):
-    """Per group (in order) its first row by: prefer true, the greatest length, the
-    smallest index; rows of group -1 take no part."""
+    """
+    Return one row per group, in group order: a row with ``prefer`` true first, then the
+    greatest ``length``, then the smallest index. Group -1 is ignored.
+    """
     o = np.lexsort((np.arange(group.size), -length, ~prefer, group))
     o = o[group[o] >= 0]
     return o[np.unique(group[o], return_index=True)[1]]
 
 
 def _group_rows(r, b, comp, mask):
-    """Completion groups (record, branch, completion) of the rows with mask: the group
-    of each row (-1 elsewhere), and per group its record and completion."""
+    """
+    Group the rows in ``mask`` by connection ``r``, branch ``b`` and completion
+    ``comp``. Return each row's group (-1 outside ``mask``) and each group's connection
+    and completion.
+    """
     g, key = np.full(r.size, -1), np.stack([r, b, comp], axis=1)[mask]
     if not key.size:
         return g, np.zeros(0, int), np.zeros(0, int)
@@ -728,14 +796,14 @@ def _group_rows(r, b, comp, mask):
 
 
 def _sums(g, v, mask, n):
-    """Sums per group 0, ..., n - 1 of the rows of v (m, 3) with mask."""
+    """Sum the rows of ``v`` (m, 3) in ``mask`` per group ``g`` into an (n, 3) array."""
     out = np.zeros((n, 3))
     np.add.at(out, g[mask], v[mask])
     return out
 
 
 def _points(trajectory, branch, md):
-    """Points of the trajectory at the MDs on the branches."""
+    """Return the trajectory points at the MDs ``md`` on the branches ``branch``."""
     out = np.zeros((md.size, 3))
     for b in np.unique(branch):
         out[branch == b] = trajectory.position(md[branch == b], int(b))
@@ -743,20 +811,24 @@ def _points(trajectory, branch, md):
 
 
 def _merged_dz(trajectory, V, v, z_node):
-    """Largest TVD offset of the mid-MDs of the visits v from the nodes they attach to."""
+    """
+    Return the largest TVD difference [m] between the mid-MD points of the visits ``v``
+    of ``V`` and the TVDs ``z_node`` of their nodes.
+    """
     md = 0.5 * (V["md0"][v] + V["md1"][v])
     z = _points(trajectory, V["branch"][v], md)[:, 2]
     return float(np.abs(z - z_node).max(initial=0.0))
 
 
 def _tree(branch, md, root, trajectory):
-    """Breadth-first order of EPM nodes from the root and the outlet row of each row
-    (-1 for the root). Consecutive nodes of a branch in MD order are linked, and the
-    first node of a lateral to its parent's node with the largest MD up to the
-    kick-off, else the parent's first node; a parent without nodes passes on to its own
-    parent at its kick-off, and a lateral without such an ancestor links to the root
-    unless the root is on it or on one of its descendants (which link it already)."""
-    rank = np.argsort(np.lexsort((md, branch)))  # place in (branch, MD) order
+    """
+    Link the EPM nodes into a tree and return their breadth-first order from ``root``
+    and the outlet row of each row. Each branch is a chain in MD order. The first node
+    of a lateral links to the last node at or before the kick-off on the nearest
+    ancestor branch with nodes, else to that branch's first node. Without one, it links
+    to the root unless the root is on the lateral or one of its descendants.
+    """
+    rank = np.argsort(np.lexsort((md, branch)))  # position in branch and MD order
     anc, p = set(), int(branch[root])  # the root's branch and its ancestors
     while p >= 0:
         anc.add(p)
@@ -788,16 +860,12 @@ def _tree(branch, md, root, trajectory):
 
 def _cv_faces(P, start, end, rules, earth, thermal, where):
     """
-    Faces of the DFM CVs along the main bore from start to end: one CV per visit of an
-    active cell and per stretch without one between them; tubing before the grid entry
-    and after the grid exit graded from the length of the adjacent visit (_graded);
-    faces at the required MDs (the grid entry, rules.required_md, start + top_length,
-    and every crossing of an earth layer top by the path without heat links: outside
-    active cells, with thermal=False also inside them except in the top_length carve);
-    then longer CVs split into equal parts, shorter ones merged (_merge), and a lone CV
-    halved (a Pipe needs two segments).
-
-    :return: The faces, and the grid entry and exit MDs (end and start without cells).
+    Return the CV faces of the main bore of a DFM well from ``start`` to ``end``, and
+    the MDs of the grid entry and exit (``end`` and ``start`` without active cells).
+    Each active cell visit or stretch between them is a CV, the tubing outside the grid
+    is graded (``_graded()``), required faces are added, and CVs are split, merged
+    (``_merge()``) and, if alone, halved. Raise ``ValueError`` for a bad
+    ``rules.top_length``.
     """
     q = np.flatnonzero(P["branch"] == 0)
     act = P["local"][q] >= 0
@@ -821,15 +889,16 @@ def _cv_faces(P, start, end, rules, earth, thermal, where):
                 "and not exceed max_length"
             )
         required.append(start + top)
-    if earth is not None:  # every crossing of a layer top (once at a station on it)
-        free = q[~act] if thermal else q  # the pieces without heat links
+    if earth is not None:  # each crossing of a layer top, once if a station lies on it
+        free = q[~act] if thermal else q  # main-bore pieces without heat links
         z0, z1 = P["p0"][free, 2][:, None], P["p1"][free, 2][:, None]
         tops = earth.tvd_top
         cross = (np.minimum(z0, z1) <= tops) & (tops < np.maximum(z0, z1))
         with np.errstate(divide="ignore", invalid="ignore"):
             f = (tops - z0) / (z1 - z0)
         md = P["md0"][free, None] + f * P["len"][free, None]
-        cross &= (P["local"][free, None] < 0) | (md >= start + (top or 0))  # 1 carve CV
+        # crossings in active cells count only past top_length; segment 0 stays one CV
+        cross &= (P["local"][free, None] < 0) | (md >= start + (top or 0))
         required += list(md[cross])
     f = np.clip(np.r_[faces, required], start, end)
     req = np.r_[np.zeros(faces.size, bool), np.ones(len(required), bool)]
@@ -848,10 +917,11 @@ def _cv_faces(P, start, end, rules, earth, thermal, where):
 
 
 def _graded(length, first, longest):
-    """Interior faces, as distances from the grid, of the tubing CVs over a stretch of
-    the given length: CV k = 1, 2, ... from the grid is first·2^k long, at most
-    longest, and the last one takes the remainder, which joins its neighbour when it is
-    shorter than half its graded length."""
+    """
+    Return the interior faces of the tubing CVs over a stretch of ``length`` outside the
+    grid, as distances [m] from it. CV k = 1, 2, ... from the grid is ``first * 2**k``
+    long, at most ``longest``; a last remainder under half its CV joins the previous CV.
+    """
     faces, at, step = [], 0.0, first
     while length - at > (step := min(2 * step, longest)):
         at += step
@@ -862,11 +932,13 @@ def _graded(length, first, longest):
 
 
 def _merge(faces, required, min_length):
-    """Indices of the faces kept when CVs shorter than min_length merge, greedily in MD
-    order and never across a required face: consecutive short CVs join until their sum
-    reaches min_length; a short remainder joins the previous CV, or the next one at the
-    start of a stretch between required faces."""
-    kept, rest = [0], False  # rest: the CVs after kept[-1] are a short remainder
+    """
+    Merge CVs shorter than ``min_length``, keeping every ``required`` face, and return
+    the indices of the kept ``faces``. Consecutive short CVs combine until they reach
+    ``min_length``; a short remainder joins the previous CV, or the next one if it
+    starts at a required face.
+    """
+    kept, rest = [0], False  # rest marks a short remainder after kept[-1]
     for j in range(1, faces.size):
         short = faces[j] - faces[j - 1] < min_length
         if rest and not short and not required[kept[-1]]:

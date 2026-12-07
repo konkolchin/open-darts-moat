@@ -313,7 +313,7 @@ class THMCModel(DartsModel):
         self.set_boundary_conditions()
         self.set_initial_conditions()
         self.set_well_controls()
-        # EPM wells before the engine initializes their blocks from their controls
+        # the engine initializes the EPM well blocks from the controls applied here
         self.well_controller.start(ms_well.MS_Type.EPM)
         self.reset()  # engine is created here
         # TODO replace the lines above with this;

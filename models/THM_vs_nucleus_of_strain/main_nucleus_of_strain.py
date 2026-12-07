@@ -1312,7 +1312,7 @@ if __name__ == '__main__':
     #cases += ['rect_17x17x15_check_analytical']
     #cases += ['rect_41x41x66_check_analytical']
     #cases += ['rect_71x71x66_check_analytical']
-    # THM: doublet at (0, +-2 km), 100 years of injection then 5 years stopped (cases/check_analytical.py)
+    # THM: a doublet at (0, +-2 km) injects for 100 years, then stops for 5 years (cases/check_analytical.py)
     #cases += ['thm_rect_17x17x15_check_analytical']
     cases += ['thm_rect_41x41x66_check_analytical']
     modes += ['print_at_point'] # compare both THM and nucleus-of-strain solution versus analytical solution

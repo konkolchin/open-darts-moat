@@ -166,7 +166,7 @@ class LinearDFMWellIPR:
                     "Set well_indexD=0.0 when calling add_perforation()."
                 )
             well_block_idx = well.well_body_idx + perf_segment_local
-            # the IPR has no hydrostatic term between the segment and its cell
+            # The IPR has no hydrostatic term, so it needs equal segment and cell depths.
             depth = np.asarray(self.model.reservoir.mesh.depth)
             if abs(depth[well_block_idx] - depth[res_block_idx]) > 1e-3:
                 raise ValueError(

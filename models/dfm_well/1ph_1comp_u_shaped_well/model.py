@@ -23,13 +23,18 @@ from completion import build_completion_grid
 
 def u_shaped_trajectory(num_segments: int):
     """
-    The well's trajectory by minimum curvature from its survey (azimuth 90 degrees: +x),
-    with stations at the faces and mid-MDs of num_segments equal-MD segments, which
-    thus lie exactly on its circular arcs.
+    Build the trajectory of the U-shaped well and split it into equal segments.
 
-    :return: The trajectory, the segments' face MDs and mid-MDs [m].
+    The well drops 850 m vertically, turns horizontal on a quarter circle of 150 m
+    radius, runs 200 m along +x, turns up on a second quarter circle and rises 850 m
+    back to the surface. The trajectory follows the survey by minimum curvature, with
+    the segment faces and midpoints as extra stations, so they lie exactly on the arcs.
+
+    :param num_segments: Number of segments, all of equal length along the well.
+    :return: The trajectory, the measured depths of the segment faces and those of the
+        segment midpoints [m].
     """
-    arc = 75.0 * np.pi  # a quarter circle of radius 150 m
+    arc = 75.0 * np.pi  # length of a quarter circle of radius 150 m
     md = np.array([0.0, 850.0, 850.0 + arc, 1050.0 + arc, 1050.0 + 2 * arc, 1900.0 + 2 * arc])
     inclination, azimuth = [0.0, 0.0, 90.0, 90.0, 180.0, 180.0], np.full(md.size, 90.0)
     faces = np.linspace(0.0, md[-1], num_segments + 1)
@@ -47,12 +52,12 @@ class Model(DFMPipeModel):
     A C++ mass-rate control injects liquid water into the first segment. The
     final segment has a very large volume and therefore approximates a
     constant-pressure production wellhead over the simulated period. There are
-    no reservoir perforations. Heat-only connections couple every well segment
-    except the controlled inlet to a trajectory-following radial completion and
-    formation grid. Water flows inside the casing, surrounded by the casing
-    wall, cement, and formation.
+    no reservoir perforations. Every well segment except the controlled inlet
+    exchanges heat, but no fluid, with a radial grid of the completion and
+    formation that follows the trajectory. Water flows inside the casing,
+    surrounded by the casing wall, cement, and formation.
 
-    :param num_segments: Number of equal-MD well segments.
+    :param num_segments: Number of well segments, all of equal length along the well.
     """
 
     def __init__(self, num_segments: int = 60):

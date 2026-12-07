@@ -1,7 +1,10 @@
 """
-Unit tests of darts.wells.segments: EPM nodes per visit, roots, datums and trees, DFM control volumes (grading,
-splitting, merging, required faces, segment 0, lumped needles), records, the thermal bookkeeping of free path and
-the U-shaped model's well. Expected values come from the path geometry, computed here independently of the code.
+Test the segments and connections that ``darts.wells.segments`` builds for wells along trajectories.
+
+The tests cover equivalent-porous-medium (EPM) nodes per cell visit (a run of consecutive pieces of a branch in one
+cell), roots, datums and trees; drift-flux-model (DFM) control volumes (CVs): grading, splitting, merging, required
+faces, segment 0 (the wellhead CV) and lumped needles; the connection records, the free path of thermal DFM wells and
+the U-shaped model's well. Expected values come from the path geometry, computed in the tests, not by the code.
 """
 
 import warnings
@@ -25,14 +28,14 @@ from .conftest import *
 
 
 def along(xyz, s):
-    """Points at arc lengths s of a polyline."""
+    """Return the points of the polyline xyz at the arc lengths s from its start."""
     xyz = np.asarray(xyz, float)
     md = np.r_[0, np.cumsum(np.linalg.norm(np.diff(xyz, axis=0), axis=1))]
     return np.column_stack([np.interp(s, md, xyz[:, d]) for d in range(3)])
 
 
 def assert_tree(seg):
-    """Rows are breadth-first: every outlet precedes its row, the root is row 0."""
+    """Assert that the segments form a tree rooted at row 0 in which the outlet of every other row is an earlier row."""
     out = seg["outlet"]
     assert out[0] == -1 and np.all((out[1:] >= 0) & (out[1:] < np.arange(1, out.size)))
 
@@ -41,10 +44,13 @@ def assert_tree(seg):
 
 
 def test_epm_visit_nodes_and_one_per_cell():
-    """A->B->A->C in 10 m cells (visits A 1.667, B 1.951, A 7.139, C 10 m): 'cells' has one node per visit (two A
-    records), rooted on A's first visit at TVD 1000.667; one_per_cell has one A record whose CF is that of both
-    visits' pieces, rooted on A's first visit (not B at 1002.127, not A's home visit at 1006.443): merged_dz is the
-    TVD offset of A's home visit, 5.776 m, and 0 when A's re-entry has neither inflow nor heat."""
+    """
+    Check the EPM nodes and records of a path through the 10 m cells A, B, A again and C, open over its length.
+
+    With 'cells', each visit gets a node and a record, in a chain rooted on A's first visit (MD and TVD to 1e-12 m).
+    With 'one_per_cell', A gets one record with the lengths and connection factor of both visits, the root stays on A's
+    first visit, and merged_dz is the 5.776 m TVD offset between A's visits, or 0 if A's second visit is not perforated.
+    """
     res = struct(2, 1, 2, 10.0, 10.0, 10.0, start_z=1000.0)
     traj = Trajectory.from_xyz(ABAC)
     s = np.cumsum([0, 2.5, 5**0.5, 36.25**0.5, 10])  # station MDs
@@ -77,19 +83,19 @@ def test_epm_visit_nodes_and_one_per_cell():
 
 
 def test_epm_root_datum_heat_records_and_single():
-    """A vertical well from TVD 990 through four 10 m layers, completed 1015-1035: the root is layer 1's node;
-    thermal=True adds HEAT records (layer 0 above the root), which move neither the root nor its depth; a datum
-    moves its visit's node there (keeping the record) or adds a zero-WI record; a datum above the grid raises for
-    both segmentations, and a datum alone is no connection; a DFM well is a pipe without cell links then, which
-    warns if its completions perforate nothing (one above the grid), not with []; a datum on the face above an
-    inactive cell lies in the active one; 'single' is one node at the root with unique cells; a completion top
-    1e-10 m above a face (MD rounding) perforates nothing there."""
+    """
+    Check the root, datums, heat records and the 'single' segmentation of a vertical EPM well.
+
+    The well runs from TVD 990 m through four 10 m layers, completed from TVD 1015 to 1035 m, and its root is the node
+    of layer 1. HEAT records (thermal=True) move neither the root nor its depth. A datum moves the node of its visit, or
+    adds a HEAT record with zero factors in layer 0; a datum above the grid, or a well without completions, raises.
+    """
     res = column([10.0] * 4)
     traj, comp = vertical(990.0, 1040.0), [Completion(25.0, 45.0)]  # MD = TVD - 990
     seg, con, _ = build(res, traj, comp)
     np.testing.assert_array_equal(con["cell"], [1, 2, 3])
     np.testing.assert_allclose(seg["tvd_node"], [1015.0, 1025.0, 1035.0], atol=1e-12)
-    noisy = build(res, traj, [Completion(20.0 - 1e-10, 45.0)])  # MD 20: layer 1 top
+    noisy = build(res, traj, [Completion(20.0 - 1e-10, 45.0)])  # layer 1 top at MD 20
     np.testing.assert_array_equal(noisy[1]["cell"], [1, 2, 3])
     assert noisy[0]["tvd_node"][0] == 1015.0
     np.testing.assert_array_equal(seg["outlet"], [-1, 0, 1])
@@ -126,15 +132,17 @@ def test_epm_root_datum_heat_records_and_single():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert build(res, traj, [], model="dfm")[1]["kind"].size == 0
-    gap = column([10.0] * 4, actnum=[1, 1, 0, 1])  # MD 30: the top of the inactive cell
+    gap = column([10.0] * 4, actnum=[1, 1, 0, 1])  # MD 30 is the inactive cell's top
     assert build(gap, traj, comp, datum_md=30.0)[0]["md_node"][0] == 30.0
 
 
 def test_completion_partitions_and_face_rounding():
-    """Adjacent completions of one kind act as one: two 0.6 mm halves of a 1.2 mm completion keep its record (EPM
-    and DFM) and root; completions cut 0.4 mm off the layer faces give the CFs of one completion; an insulated
-    completion split 0.6 mm before a face keeps its R'. A completion end under 1 mm past a face perforates nothing
-    there, also next to a shut completion and at both ends of a layer."""
+    """
+    Check how completions near layer faces perforate a vertical well through four 10 m layers.
+
+    Adjacent completions of one kind act as one, also when cut 0.4 or 0.6 mm off a face (relative 1e-12). A completion
+    end less than 1 mm past a face perforates nothing beyond it, so next to a shut completion that cell is SHUT.
+    """
     res = column([10.0] * 4, rcond=180.0)
     traj, low = vertical(990.0, 1040.0), Completion(35.0, 45.0)  # MD = TVD - 990
     halves = [Completion(25.0, 25.0006), Completion(25.0006, 25.0012)]
@@ -159,12 +167,13 @@ def test_completion_partitions_and_face_rounding():
 
 
 def test_epm_laterals_trees_and_datum_on_lateral_home():
-    """Two 50 m wide columns, a vertical main bore at x = 5 and two laterals along +x from TVD 1005 and 1006 into
-    the second column: with 'cells' the second column's cell keeps one node per lateral and each lateral hangs from
-    the main-bore node above its kick-off; with one_per_cell a datum in the first cell, whose home visit is on a
-    lateral, puts that cell's node on the main bore at the datum. A main bore above the grid with a cased lateral
-    and a sub-lateral perforated below it is a chain from the root on the sub-lateral: the cased lateral hangs from
-    the sub-lateral's kick-off, not from the root."""
+    """
+    Check EPM trees with laterals, and a datum in a cell whose home visit lies on a lateral.
+
+    Two laterals into the second of two 50 m wide columns get a node each there, hanging from the main-bore node above
+    their kick-off; with 'one_per_cell', a datum puts the first cell's node on the main bore. A cased lateral with a
+    perforated sub-lateral gives a chain rooted on the sub-lateral.
+    """
     res = struct(2, 1, 2, 50.0, 10.0, 10.0, start_z=1000.0)
     traj = Trajectory.from_xyz([[5, 5, 1000], [5, 5, 1020]])
     for z in (1005.0, 1006.0):
@@ -172,7 +181,7 @@ def test_epm_laterals_trees_and_datum_on_lateral_home():
     seg, con, _ = build(res, traj)
     assert_tree(seg)
     np.testing.assert_array_equal(np.sort(con["cell"]), [0, 0, 0, 1, 1, 2])
-    for b in (1, 2):  # rows are breadth first: a lateral's first row is its first node
+    for b in (1, 2):  # with breadth-first rows, a lateral's first row is its first node
         up = seg["outlet"][np.flatnonzero(seg["branch"] == b)[0]]
         assert (seg["branch"][up], seg["md_node"][up]) == (0, 5.0)
     rules = SegmentRules(link_rule="one_per_cell")
@@ -183,7 +192,7 @@ def test_epm_laterals_trees_and_datum_on_lateral_home():
     np.testing.assert_array_equal(np.sort(ocon["cell"]), [0, 1, 2])
     traj = Trajectory.from_xyz([[5, 5, 900], [5, 5, 990]])
     l1 = traj.add_branch([[5, 5, 950], [5, 5, 1005], [95, 5, 1005]])
-    l2 = traj.add_branch([[55, 5, 1005], [55, 5, 1018]], parent=l1)  # cells 1, 3
+    l2 = traj.add_branch([[55, 5, 1005], [55, 5, 1018]], parent=l1)  # in cells 1 and 3
     comp = [Completion(traj.branches[l2].md[0] + 6.0, 1e3, branch=l2)]
     seg, con, _ = build(res, traj, comp, thermal=True)
     np.testing.assert_array_equal(seg["outlet"], [-1, 0, 1, 2])
@@ -192,8 +201,7 @@ def test_epm_laterals_trees_and_datum_on_lateral_home():
 
 
 def test_epm_fishbone_tree():
-    """Klovning needles at two subs of a horizontal EPM bore: a node per needle visit, and each needle's first node
-    hangs from the bore's node with the largest MD up to its sub."""
+    """Check that each needle of an EPM fishbone well hangs from the bore node with the largest MD up to its sub."""
     res = struct(3, 1, 3, 20.0, 40.0, 20.0, start_z=1000.0)
     traj = Trajectory.from_xyz([[0, 20, 1030], [60, 20, 1030]])
     subs = [25.0, 35.0]
@@ -208,8 +216,11 @@ def test_epm_fishbone_tree():
 
 
 class ColumnView:
-    """A MeshView of a vertical column of 10 m cells (cell k from TVD 10 k) with one 1 mm fracture at TVD 12 (engine
-    id 100), for synthetic interval tables."""
+    """
+    Minimal MeshView of a vertical column of 10 m cells with 1 mm fractures, for synthetic interval tables.
+
+    Cell k spans TVD 10 k to 10 k + 10 m, and fracture f lies at TVD 12 m with the engine id 100 + f.
+    """
 
     def __init__(self, family):
         self.family = family
@@ -232,8 +243,11 @@ class ColumnView:
 
 
 def column_table(md0=(11.9995,), md1=(12.0005,), frac=0):
-    """Intervals of a vertical path from TVD 0 to 30 (MD = TVD) through cells 0, 1, 2 with pieces [md0, md1] of the
-    fractures frac, in trace order (default: 1 mm of fracture 0 at TVD 12, the upper half of cell 1)."""
+    """
+    Return a synthetic intervals table and the trajectory of a vertical path from TVD 0 to 30 m through ColumnView.
+
+    The path crosses cells 0, 1 and 2 with MD = TVD; its fracture pieces span md0[i] to md1[i] in the fractures frac.
+    """
     z, m0, m1 = np.array([0.0, 10.0, 20.0, 30.0]), np.array(md0), np.array(md1)
     n, p, f = m0.size, np.c_[np.zeros((4, 2)), z], np.broadcast_to(frac, m0.size)
     t = {"branch": np.zeros(3, np.int32), "chord": np.zeros(3, np.int32)}
@@ -246,8 +260,7 @@ def column_table(md0=(11.9995,), md1=(12.0005,), frac=0):
 
 
 def test_one_per_cell_home_visit():
-    """A cell visited over MD 20-50 with 1 m perforated and again over MD 80-85, all perforated: in EPM and DFM
-    alike its home visit is the longest perforated visit, the first (EPM node and DFM CV centred at MD 35)."""
+    """Check that a cell's home visit with 'one_per_cell' is its longest perforated visit, in EPM and DFM wells."""
     res = struct(2, 1, 2, 100.0, 100.0, 50.0, start_z=1000.0)
     x, z = (90, 90, 110, 110, 95), (980, 1020, 1020, 1030, 1030)
     traj = Trajectory.from_xyz([[a, 50.0, b] for a, b in zip(x, z, strict=True)])
@@ -259,9 +272,12 @@ def test_one_per_cell_home_visit():
 
 
 def test_m_root_is_the_first_main_bore_node():
-    """A FRACTURE node above the first perforated visit's node: on M the root is the first main-bore node (the
-    fracture's) and the well is a chain; on U the root is the perforated visit's node, below the fracture node, so
-    the rows are a tree."""
+    """
+    Check the root when a FRACTURE node lies above the node of the first perforated visit.
+
+    On family 'M' the root is the first main-bore node, the fracture's, and the nodes form a chain. On 'U' the root is
+    the perforated visit's node, and the other two nodes hang from it. 'M' rejects datum_md and laterals.
+    """
     t, traj = column_table()
     comp = [Completion(10.0, 30.0)]
     m, mcon, _ = well_segments(t, ColumnView("M"), traj, comp)
@@ -281,11 +297,12 @@ def test_m_root_is_the_first_main_bore_node():
 
 
 def test_fracture_crossed_twice():
-    """Two crossings of one fracture (TVD 12 and 25) are two fracture visits: two FRACTURE nodes in an EPM 'cells'
-    well, records on two CVs of a DFM well, and one record with one_per_cell. Fractures 0 and 1 holding the path
-    over MD 11.9-12.1 and 11.95-12.1 are one visit each, also where a station at MD 12 splits both and the trace
-    lists their pieces chord by chord (0, 1, 0, 1): two FRACTURE records, and fracture_cf counts once per
-    fracture."""
+    """
+    Check the fracture visits of a path that crosses one fracture twice, and of two overlapping fractures.
+
+    Two crossings give two FRACTURE nodes (EPM), records on two CVs (DFM), or one record with 'one_per_cell'.
+    Overlapping fractures are one visit each, also when a station splits them, and fracture_cf counts once per fracture.
+    """
     view = ColumnView("U")
     t, traj = column_table((11.9995, 24.9995), (12.0005, 25.0005))
     seg, con, _ = well_segments(t, view, traj)
@@ -306,11 +323,12 @@ def test_fracture_crossed_twice():
 
 
 def test_completion_ends_on_fracture_edges(tmp_path):
-    """The 1 mm fractures x = 1 over TVD 10-11 (0) and 11-12 (1), whose pushed-out prisms overlap by ~1e-12 m at their
-    shared edge: a well in their plane with a completion ending on that edge (MD 1.5) has a FRACTURE record for the
-    fracture the completion covers only, not for that sliver of the other (EPM and DFM). A normal crossing of the
-    fractured pair whose completion ends 1 nm inside the prism has no FRACTURE record either; one ending on the
-    fracture's mid-plane perforates half the crossing."""
+    """
+    Check completions that end on the edge of a fracture or inside its prism.
+
+    Two 1 mm fractures in one plane share an edge, where their prisms overlap by about 1e-12 m; a completion ending
+    there links only the fracture it covers. Across a fracture, a completion ending 1 nm inside the prism links nothing.
+    """
     nodes, hexes = hex_rows([0.0, 1.0, 2.0], [0.0, 1.0], [10.0, 11.0, 12.0])
     quads = [[6 + k, 9 + k, 10 + k, 7 + k] for k in (0, 1)]  # x = 1 in layers 0 and 1
     path = tmp_path / "plane.msh"
@@ -334,9 +352,7 @@ def test_completion_ends_on_fracture_edges(tmp_path):
 
 
 def test_epm_node_depths_on_a_3ph_bo_like_deck():
-    """Depths 2540/2548/2560 on dz 6/9/15 (c = 2537.5, residuals -0.5/0/0): EPM nodes take the path TVD plus the
-    residual of their cell, i.e. the cell depths for a vertical well; DFM nodes stay on the path, so
-    node_depth='cell' raises for them."""
+    """Check that EPM nodes take the cell depths of a deck like models/3ph_bo, while DFM nodes stay on the path."""
     depth = np.array([2540.0, 2548.0, 2560.0])
     res = struct(1, 1, 3, 100.0, 100.0, np.array([6.0, 9.0, 15.0]), depth=depth)
     traj = vertical(2530.0, 2570.0)
@@ -355,18 +371,18 @@ def test_epm_node_depths_on_a_3ph_bo_like_deck():
 
 
 def lengths(seg):
-    """MD lengths of the CVs."""
+    """Return the MD lengths of the rows (CVs or nodes) of a segments table."""
     return seg["md1"] - seg["md0"]
 
 
 def test_dfm_grading_split_and_md_conservation():
-    """A vertical DFM well from TVD 0 through a 10 m and a 120 m layer and a 75 m rathole (min_length 1 m): tubing
-    CVs grade from the adjacent in-grid CV as 20, 40, 50, ... m, the last one taking the remainder (40 m at the
-    wellhead, and 25 m, not under half of its 50 m, at the bottom); the 120 m layer splits into 3 x 40 m; the CVs
-    cover the MD exactly, the records sit on the CVs of their pieces and the perforated length is the completion's
-    overlap with the grid. With max_length 0.5 m all 2000 CVs of the 1000 m of tubing are capped: faces every 0.5
-    m. The default min_length is at most max_length / 2: two 1010 m layers keep the 48.1 m parts of their split
-    visits (0.25 x the median visit is 252.5 m)."""
+    """
+    Check the grading, splitting and MD coverage of the DFM CVs of a vertical well.
+
+    The well runs from TVD 0 m through a 10 m and a 120 m layer, from TVD 1000 m, into a 75 m rathole. The tubing CVs
+    grow as 20, 40, 50, ... m away from the grid, the last taking the remainder, the 120 m layer splits into 3 CVs of
+    40 m, and the CVs cover the MD exactly. The default min_length is at most max_length / 2.
+    """
     res = column([10.0, 120.0])
     comp, rules = [Completion(990.0, 1100.0)], SegmentRules(min_length=1.0)
     seg, con, _ = build(res, vertical(0.0, 1205.0), comp, model="dfm", rules=rules)
@@ -376,7 +392,7 @@ def test_dfm_grading_split_and_md_conservation():
     np.testing.assert_array_equal(seg["outlet"], np.arange(len(expected)) - 1)
     np.testing.assert_array_equal(seg["region"], [1] * 21 + [0] * 4 + [1] * 2)
     np.testing.assert_array_equal(con["segment"], [21, 22, 23, 24])
-    assert con["L"][:, 2].sum() == pytest.approx(100.0, rel=1e-14)  # 1000 to 1100
+    assert con["L"][:, 2].sum() == pytest.approx(100.0, rel=1e-14)  # TVD 1000 to 1100
     np.testing.assert_allclose(seg["volume"], np.pi / 4 * 0.1524**2 * lengths(seg))
     np.testing.assert_allclose(seg["tvd_face"], seg["md_face"], rtol=0, atol=1e-9)
     seg, _, _ = build(res, vertical(0.0, 1205.0), comp, model="dfm")
@@ -392,9 +408,11 @@ def test_dfm_grading_split_and_md_conservation():
 
 
 def test_dfm_greedy_merge_and_required_faces():
-    """Ten 0.1 m layers between 10 m layers merge greedily into CVs of about min_length = 0.25 m (0.3, 0.3, 0.4: the
-    remainder joins the previous CV) that keep every cell's connection; required MDs split a layer and no merge
-    crosses them."""
+    """
+    Check the greedy merging of short DFM CVs and the faces at required MDs.
+
+    Ten 0.1 m layers merge in MD order into CVs of 0.3, 0.3 and 0.4 m, and no merge crosses a required MD.
+    """
     res = column([10.0] + [0.1] * 10 + [10.0])
     traj = vertical(990.0, 1021.0)
     rules = SegmentRules(min_length=0.25, required_md=(15.0,))
@@ -409,8 +427,7 @@ def test_dfm_greedy_merge_and_required_faces():
 
 
 def test_dfm_lone_cv_is_halved():
-    """A main bore without a CV face inside is one CV, halved as a Pipe needs two segments: 10 m above the grid (a
-    pipe without cell links) and 0.4 m across 0.1 m layers without records, which min_length merges into one CV."""
+    """Check that a main bore without a CV face inside it is one CV, halved because a Pipe needs two segments."""
     for dz, z0, z1 in (([10.0] * 2, 900.0, 910.0), ([0.1] * 10, 1000.05, 1000.45)):
         g = build_well_geometry(column(dz), "S", vertical(z0, z1), [], model="dfm")
         faces = np.linspace(0, z1 - z0, 3)
@@ -419,16 +436,18 @@ def test_dfm_lone_cv_is_halved():
 
 
 def test_dfm_layer_tops_split_undulating_tubing():
-    """Every crossing of an earth layer top by an undulating path outside the grid's cells is a CV face, also at a
-    station on a top and in a gap between two grid visits (the path leaves the grid at TVD 1000 for a loop up to
-    440), so every CV lies in one layer of the profile."""
+    """
+    Check that every crossing of an earth layer top by the path outside the grid's cells is a DFM CV face.
+
+    The path leaves the grid for a loop up to TVD 440 m; crossings at a station on a top and in the gap are faces too.
+    """
     z = (100.0, 300.0, 500.0, 350.0, 1005.0, 440.0, 1015.0)
     traj = Trajectory.from_xyz([[50.0, 50.0, h] for h in z])
     T = lambda h: 280 + 0.03 * h
     earth = EarthProfile([0.0, 300.0, 450.0], [2.0] * 3, [2500.0] * 3, [900.0] * 3, T)
     seg, _, _ = build(column([10.0, 10.0]), traj, model="dfm", earth=earth)
     faces = seg["md_face"]
-    for md in (200.0, 350.0, 450.0, 650.0, 1760.0, 1780.0):  # TVD 300, 450 x 5
+    for md in (200.0, 350.0, 450.0, 650.0, 1760.0, 1780.0):  # TVD 300, 5 times TVD 450
         assert np.min(np.abs(faces - md)) < 1e-9
     assert np.any(seg["region"] == 2)  # the loop above the grid is a gap
     for a, b in zip(faces[:-1], faces[1:], strict=True):
@@ -437,9 +456,11 @@ def test_dfm_layer_tops_split_undulating_tubing():
 
 
 def test_dfm_layer_tops_split_free_in_grid_path():
-    """With thermal=False the in-grid path has no heat links either, so a layer top inside an active cell (TVD 1005,
-    conductivity 1 above and 10 below) is a CV face and every CV takes the conductivity of its own layer; with
-    thermal=True it is not a face; the top_length carve stays one unconnected CV."""
+    """
+    Check where earth layer tops inside the grid become DFM CV faces.
+
+    A top inside an active cell is a face only with thermal=False, as the in-grid path then has no heat links.
+    """
     T = lambda h: 280 + 0.03 * h
     earth = EarthProfile([900.0, 1005.0], [1.0, 10.0], [2500.0] * 2, [900.0] * 2, T)
     res, traj = column([10.0, 10.0]), vertical(990.0, 1020.0)  # MD = TVD - 990
@@ -456,11 +477,13 @@ def test_dfm_layer_tops_split_free_in_grid_path():
 
 
 def test_dfm_segment_0_and_top_length():
-    """A path starting inside a cell: a perforation on segment 0 raises, a heat link there is dropped with a
-    warning, also with a completion top rounded 1e-10 m above the next face; top_length carves an unconnected
-    segment 0 whose path is free; it must be shorter than the first piece and max_length, and a perforated needle
-    from it raises as from any segment 0. With one_per_cell, a cell visited in segment 0 and again later keeps its
-    record on the later CV."""
+    """
+    Check segment 0, the wellhead CV, of a DFM well whose path starts inside a cell.
+
+    A perforation on segment 0 raises, and a heat link there is dropped with a warning. top_length carves an unconnected
+    segment 0, which must be shorter than the first piece and at most max_length. With 'one_per_cell', a cell visited in
+    segment 0 and again later keeps its record on the later CV.
+    """
     res = column([10.0, 10.0])
     traj = vertical(1002.0, 1020.0)
     with pytest.raises(ValueError, match="segment 0"):
@@ -468,7 +491,7 @@ def test_dfm_segment_0_and_top_length():
     with pytest.warns(UserWarning, match="segment 0"):
         seg, con, _ = build(res, traj, [], model="dfm", thermal=True)
     assert 0 not in con["segment"]
-    with pytest.warns(UserWarning, match="segment 0"):  # MD 8: the top of layer 1
+    with pytest.warns(UserWarning, match="segment 0"):  # MD 8 is the top of layer 1
         build(res, traj, [Completion(8.0 - 1e-10, 18.0)], model="dfm", thermal=True)
     rules = SegmentRules(top_length=1.0)
     seg, con, _ = build(res, traj, [], model="dfm", thermal=True, rules=rules)
@@ -492,9 +515,7 @@ def test_dfm_segment_0_and_top_length():
 
 
 def test_dfm_top_length_carve_in_fractures():
-    """The top_length carve (MD 0-0.5) is unconnected in fractures too: a fracture crossed at MD 0.25 has a record
-    only for its crossing at MD 12, and a crossing over MD 0.45-0.55 keeps the 5 cm below the carve, as with a
-    completion from MD 0.5 (per_segment and one_per_cell)."""
+    """Check that the top_length carve, MD 0 to 0.5 m, links no fracture; a crossing keeps only its part below it."""
     view = ColumnView("U")
     for rule in ("per_segment", "one_per_cell"):
         rules = SegmentRules(top_length=0.5, link_rule=rule)
@@ -509,9 +530,7 @@ def test_dfm_top_length_carve_in_fractures():
 
 
 def test_dfm_lumped_needles():
-    """Klovning needles (4 x 12 m) on a horizontal DFM bore are lumped onto the CV of their sub: cells crossed by
-    the bore and a needle share one record per (CV, cell), the other needle cells get records on that CV; a 20 m
-    lateral raises."""
+    """Check that the needles of a DFM fishbone well are lumped onto the CV of their sub, and a 20 m lateral raises."""
     res = struct(3, 1, 3, 20.0, 40.0, 20.0, start_z=1000.0)
     traj = Trajectory.from_xyz([[0, 20, 1030], [60, 20, 1030]])
     traj.add_fishbones([30.0], 4, length=12.0, exit_angle=90.0, build_angle=0.0)
@@ -527,7 +546,7 @@ def test_dfm_lumped_needles():
 
 
 def test_dfm_md_shorter_than_chord_raises():
-    """A chord longer than its MD increment cannot be a DFM pipe."""
+    """Check that a chord longer than its MD increment warns and cannot be a DFM pipe."""
     with pytest.warns(UserWarning, match="longer than their MD"):
         traj = Trajectory.from_xyz([[5, 5, 1000], [5, 5, 1010]], md=[0.0, 9.0])
     with pytest.raises(ValueError, match="DFM pipe"):
@@ -535,8 +554,7 @@ def test_dfm_md_shorter_than_chord_raises():
 
 
 def test_closed_loop_heat_only():
-    """A U-shaped closed loop through an S box (down, along x, up): completions=[] and thermal=True give HEAT
-    records only, none on segment 0, whose in-grid lengths add up to the in-grid MD length."""
+    """Check that a closed U-shaped loop through a box, with completions=[] and thermal=True, has HEAT records only."""
     res = struct(3, 1, 2, 20.0, 20.0, 10.0, start_z=1000.0)
     loop = [[5, 10, 990], [5, 10, 1015], [55, 10, 1015], [55, 10, 990]]
     seg, con, _ = build(res, Trajectory.from_xyz(loop), [], model="dfm", thermal=True)
@@ -548,14 +566,15 @@ def test_closed_loop_heat_only():
 
 
 def test_thermal_bookkeeping_of_free_path():
-    """A vertical DFM well with thermal=True through a column with a 1 m inactive layer, a 0.2 m active clip between
-    30 m inactive layers, a re-entry of the last layer and a 3 m rathole, with a 12 m needle kicking off in an
-    inactive layer: per CV, the free plus the linked length is the CV length plus its needle; the CV holding the
-    clip (merged into a 30 m inactive stretch) has L_free = 30 + 12 m and stays with the earth model; with
-    one_per_cell the re-entry CV, linked through its cell's record on another CV, is excluded; the earth model's
-    total over a linear profile equals that of the free pieces themselves."""
+    """
+    Check the bookkeeping of the free path, the path without heat links, of a thermal DFM well.
+
+    The well crosses inactive layers, a 0.2 m active layer and a layer that it leaves and re-enters, with a 12 m needle
+    in an inactive layer. The free plus the linked lengths make up the CV lengths and the needle, the re-entry CV is
+    left out of the earth model, and the model's total over a linear profile is that of the free pieces.
+    """
     dz = np.repeat([10.0, 1.0, 10.0, 30.0, 0.2, 30.0, 10.0], 2)  # two columns, so that
-    actnum = np.repeat([1, 0, 1, 0, 1, 0, 1], 2)  # the active cells have connections
+    actnum = np.repeat([1, 0, 1, 0, 1, 0, 1], 2)  # active cells have grid connections
     res = struct(2, 1, 7, 100.0, 100.0, dz, start_z=1000.0, actnum=actnum)
     path = [[50, 50, 990.0], [50, 50, 1087.2], [50, 50, 1078.0], [50, 50, 1094.2]]
     traj = Trajectory.from_xyz(path)
@@ -575,7 +594,7 @@ def test_thermal_bookkeeping_of_free_path():
         linked = np.bincount(con["segment"], con["L_th"].sum(axis=1), n)
         needle = np.where(np.arange(n) == clip[0], 12.0, 0.0)
         assert np.sum(con["cell"] == 12) == (2 if rule == "per_segment" else 1)
-        if rule == "per_segment":  # one_per_cell puts a record's L_th on one CV
+        if rule == "per_segment":  # one_per_cell puts all of a record's L_th on one CV
             assert np.allclose(seg["L_free"] + linked, length + needle, rtol=1e-12)
         total = np.sum(seg["L_free"] + linked)
         assert total == pytest.approx(np.sum(length) + 12.0, rel=1e-12)
@@ -589,10 +608,12 @@ def test_thermal_bookkeeping_of_free_path():
 
 
 def test_u_shaped_tie_heat_records():
-    """Addendum U6: the U-shaped model's TR envelope (PETREL_PipeGeometry of its trajectory with 60 segments, its
-    completion grid) traced along PETREL's face MDs as a heat-only DFM well with r_wb = R0 and R' = 0: one HEAT
-    record per segment 1..59 on the segment's ring-0 cell, whose WID is the 'radial' coefficient 2π L/ln(r_c/R0) of
-    add_numerical_well_lateral_heat_transfer (1e-14), and PETREL's node TVDs (1e-12 m)."""
+    """
+    Check the heat records of the U-shaped model's well in a trajectory-radial (TR) reservoir.
+
+    Traced as a heat-only DFM well along the face MDs of PETREL's 60 segments, segments 1 to 59 each get one HEAT record
+    on their ring-0 cell, with the 'radial' WID 2π L / ln(r_c / R0), and the node TVDs of PETREL (to 1e-12 m).
+    """
     from darts.pipes.define_pipe_geometry import PETREL_PipeGeometry
     from darts.reservoirs.trajectory_radial_reservoir import TrajectoryRadialReservoir
 
@@ -623,13 +644,13 @@ def test_u_shaped_tie_heat_records():
 
 
 def test_u_shaped_model_build(monkeypatch):
-    """The U-shaped model's TR envelope and its well (set_wells): the CV faces are the TR face points; faces and
-    nodes are survey stations, on the arcs of the path (1e-12 m); CV MD = the TR axial lengths, 60 equal parts of
-    the loop, and node TVD = the TR depths, exactly; the pipe has the casing's 177.413 mm ID and 25 µm roughness;
-    segments 1 to 59 have a HEAT record on their innermost ring with the 'radial' WID of
-    add_numerical_well_lateral_heat_transfer for their MD length; the last segment is the receiving volume of 1e20
-    m³. The model's trajectory against a TR on the same faces with chord depths raises, and so do a path with chord
-    MDs and no trajectory (the TR's depths are explicit, so it has no default) against the model's TR."""
+    """
+    Check the U-shaped model's TR reservoir and the well that its set_wells() builds.
+
+    The CV faces are the TR face points and survey stations on the arcs of the path (to 1e-12 m), and the CV lengths and
+    node TVDs are the TR axial lengths and depths. The pipe has the casing's 177.413 mm inner diameter, and segments 1
+    to 59 a HEAT record on ring 0. Trajectories whose depths or MDs disagree with the TR raise, as does a missing one.
+    """
     from darts.reservoirs.trajectory_radial_reservoir import TrajectoryRadialReservoir
 
     model = u_shaped_module(monkeypatch).Model()

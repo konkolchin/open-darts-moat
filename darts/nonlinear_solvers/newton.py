@@ -342,7 +342,7 @@ class NewtonSolver(NonlinearSolver):
         residual_history = self.status.residual_history
         for i in range(max_newt + 1):
             self.invalidate_op_vals()  # the assembly below evaluates new operators
-            # the THP targets of DFM wells on a BHP limit follow this iterate
+            # recompute the THP targets for the BHP limits of DFM wells at this iterate
             if model.has_dfm_well and i < spec.well_target_iterations:
                 model.follow_well_targets()
             # A RecoverableEvaluationError raised by a property/flash evaluator (OBL
@@ -449,9 +449,9 @@ class NewtonSolver(NonlinearSolver):
 
         # End of newton loop: the convergence decision is made here and the
         # engine only commits (converged) or rolls back (failed) its state. A well
-        # that switches its control on the converged state fails the attempt, which
-        # solve_timestep repeats with the same dt, as one that switches on the last
-        # iterate of a failed attempt (spec.switch_on_failure).
+        # that switches its control fails the attempt, and solve_timestep repeats it
+        # with the same dt; spec.switch_on_failure lets wells switch on a failed
+        # attempt too.
         converged = self.converged()
         if converged and model.switch_well_controls(t):
             converged, status.control_switched = False, True

@@ -1,7 +1,7 @@
 # Wells
 
-Well output and multi-segment wells of `add_well()` and `add_perforation()` are described below; the other pages on
-wells are:
+This page describes the well output, and the multi-segment wells built with `add_well()` and `add_perforation()`.
+The other pages on wells are:
 
 - [Well controls](well_control.md)
 - [Wells along arbitrary trajectories](well_traj.md)

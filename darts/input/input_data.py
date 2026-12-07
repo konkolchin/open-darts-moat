@@ -445,16 +445,18 @@ class WellData:
         Check that DartsModel.run_simulation applies every well control at its time.
 
         run_simulation calls DartsModel.set_well_controls_idata once at the start of each report step, and that call
-        applies the controls of each well that are due, in their order, so that the last of them stays in force. A
-        control is therefore in force from its time only if the controls are sorted by time, each control time
-        within the run is the start of a report step and no two controls of a well are due at the same step:
-        otherwise it takes effect at a later step, or never, when a later control due at the same step replaces
-        it. The controls after the start of the last report step are not applied and not checked.
+        applies, in list order, the controls of each well that are due and not applied yet, so the last of them
+        stays in force. A control is therefore in force from its own time only if three conditions hold: the
+        controls are sorted by time, each control time within the run is the start of a report step, and no two
+        controls of a well are due at the same report step. Otherwise a control takes effect at a later step, or
+        never if a later control due at the same step replaces it. The controls after the start of the last report
+        step are not applied; only their order is checked.
 
         :param time_steps: report step lengths, as idata.sim.time_steps, [days]
         :param well_names: the wells to check, all wells if None
         :param tol: how much earlier than the step start a control time may be, [days]
-        :raises ValueError: for the first well with unsorted controls or a control applied late
+        :raises ValueError: for the first well with unsorted controls, a control applied late, or two controls due at
+            the same report step
         """
         # the step starts as run_simulation accumulates them, so that the due test below is the same
         starts = []

@@ -1884,10 +1884,12 @@ class Output:
         output_directory: str = None,
     ):
         """
-        Evaluate and store well primary and secondary variables of the ith step in vtp files,
-        one per DFM well with the values of its own blocks per segment, at the z of the
-        grid's VTK output: vtk_z·TVD of the well's geometry in reservoir.trajectory_wells,
-        else -TVD.
+        Evaluate and store well primary and secondary variables of the ith step in vtp files.
+
+        Write one vtp file per DFM well, with one value per block of the well. The z
+        coordinate of the well points matches the reservoir's VTK output: the ``vtk_z``
+        of the well's geometry in ``reservoir.trajectory_wells`` times the true vertical
+        depth (TVD), or -TVD for other DFM wells.
 
         :param ith_step: ith reporting step for which you want to create vtp files for
         :type ith_step: int
@@ -1928,7 +1930,8 @@ class Output:
             nodes_coords = np.array(geometry.xyz_nodes, dtype=float, copy=True)
             # Convert DARTS depth (positive downward) to the z of the grid's VTK output
             nodes_coords[:, 2] *= getattr(geometries.get(w_name), "vtk_z", -1.0)
-            rows = w.well_head_idx - n_res + np.arange(w.num_segments)  # its blocks
+            # indices of this well's blocks among all well blocks
+            rows = w.well_head_idx - n_res + np.arange(w.num_segments)
 
             self.write_well_output_properties_to_vtp(
                 well_name=w_name,

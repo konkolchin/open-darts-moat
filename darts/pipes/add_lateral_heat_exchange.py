@@ -106,7 +106,7 @@ class SemiAnalyticalWellLateralHeatTransfer:
         "c": Earth specific heat capacity (float or list)
         "K": Earth thermal conductivity (float or list)
         "rho": Earth density (float or list)
-        "L": Per-segment length exchanging heat with the earth [m] (optional; default: the segment lengths)
+        "L": Heat-exchanging length of each segment [m] (optional, default: the full segment lengths)
         :type earth_thermal_props: dict
         :param outermost_layer_OD: The outside diameter of the outermost layer of the wellbore before the formation, so
         it could be a casing, a cement sheath, etc.

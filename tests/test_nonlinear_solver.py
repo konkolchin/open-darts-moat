@@ -600,9 +600,9 @@ def test_control_switch_hook_on_converged_states_only(make_newton):
 
 
 def test_control_switch_on_failure(make_newton):
-    # with switch_on_failure an attempt that does not converge asks the hook about its
-    # last iterate (failed=True) before the rollback; a switch there repeats it with the
-    # same dt, which then converges
+    # With switch_on_failure, an attempt that does not converge calls the hook with
+    # failed=True on its last iterate, before the rollback. A switch there repeats the
+    # attempt with the same dt, and the repeat converges.
     spec = NewtonSpec(max_iterations=3, switch_on_failure=True)
     solver, model, engine, log = make_newton(spec=spec, res_seq=[1.0] * 4 + [1.0, 1e-9])
     calls, runs, run = [], [], solver.run_timestep
@@ -627,8 +627,8 @@ def test_control_switch_repeats_are_bounded(make_newton, repeats):
 
 
 def test_well_targets_follow_the_first_iterates(make_newton):
-    # with DFM wells the hook sets the well targets before the assembly of each of the
-    # first well_target_iterations iterations of a timestep, and only then
+    # With DFM wells, follow_well_targets updates the well targets before the assembly
+    # in the first well_target_iterations iterations of a timestep, and in no others.
     spec = NewtonSpec(max_iterations=5, well_target_iterations=2)
     solver, model, engine, log = make_newton(spec=spec, res_seq=[1.0, 0.5, 0.1, 1e-9])
     asm = engine.assemble_linear_system
@@ -766,7 +766,7 @@ def test_mechanics_per_component_convergence(make_mechanics):
 
 
 def test_mechanics_control_switch_fails_the_attempt(make_mechanics):
-    """A well that switches its control on the converged state fails the attempt and marks it, as in NewtonSolver."""
+    """Check that a control switch fails a converged MechanicsNewtonSolver attempt."""
     solver, model, engine, _ = make_mechanics(
         dev_seq=[(1.0, 1.0), (1e-9, 1e-9)], well_seq=[0.0, 0.0]
     )

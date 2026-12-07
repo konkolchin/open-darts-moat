@@ -293,13 +293,14 @@ class PETREL_PipeGeometry(PipeGeometry):
 
 class TrajectoryPipeGeometry(PipeGeometry):
     """
-    Geometry of a DFM well along a trajectory (darts.wells): segment MD lengths, the
-    absolute TVD of the segment nodes and faces in the reservoir depth frame, and the
-    absolute face points as xyz_nodes (VTP output). Interface inclinations follow from
-    the node TVD change over the MD distance of the segment centroids, as in
-    PETREL_PipeGeometry, so the momentum equation's g·cos(θ)·distance is the node TVD
-    difference; a cos(θ) within 1e-12 of ±1 is ±1, so vertical interfaces are exactly
-    0 or 180 degrees.
+    Pipe geometry of a DFM well along a trajectory, built by :mod:`darts.wells`.
+
+    The segment lengths are measured-depth (MD) lengths. The true vertical depths (TVD)
+    of the segment centres and faces are absolute, in the reservoir's depth frame. As in
+    :class:`PETREL_PipeGeometry`, cos(θ) of an interface is the TVD difference of its
+    two segment centres divided by their MD distance, so the gravity term of the
+    momentum equation is ρ·g times that TVD difference. A cos(θ) within 1e-12 of ±1 is
+    set to ±1, so vertical interfaces are exactly 0 or 180 degrees.
     """
 
     def __init__(
@@ -314,14 +315,20 @@ class TrajectoryPipeGeometry(PipeGeometry):
         conducts_to_cells: bool = False,
     ):
         """
-        :param md_faces: MD of the segment faces, increasing [m]
-        :param tvd_faces: TVD of the faces [m]
-        :param tvd_nodes: TVD of the segment nodes [m]
-        :param xyz_faces: Face points (n + 1, 3) in the grid frame [m]
-        :param pipe_ID: Internal diameter of the pipe [m]
-        :param wall_roughness: Wall roughness of the pipe [m]
-        :param conducts_to_cells: True if the well's records conduct heat to its cells,
-            so that add_numerical_well_lateral_heat_transfer must not add more links
+        :param pipe_name: Name of the pipe, the same as the name of its well.
+        :param md_faces: MD of the segment faces [m], increasing.
+        :param tvd_faces: TVD of the segment faces [m].
+        :param tvd_nodes: TVD of the segment centres [m].
+        :param xyz_faces: Face points in the grid frame, one row (x, y, z) per face [m],
+            stored as ``xyz_nodes`` for the VTP output.
+        :param pipe_ID: Internal diameter of the pipe [m].
+        :param wall_roughness: Wall roughness of the pipe [m].
+        :param conducts_to_cells: True if the well's connections already carry heat to
+            its cells (``thermal=True`` in :func:`~darts.wells.build_well_geometry`).
+            ``add_numerical_well_lateral_heat_transfer`` then rejects this well.
+        :raises ValueError: If neighbouring centres differ more in TVD than in MD, if
+            the pipe has fewer than two segments, if a segment length or pipe_ID is
+            not positive and finite, or if wall_roughness is negative or not finite.
         """
         md_faces, tvd_nodes = np.asarray(md_faces, float), np.asarray(tvd_nodes, float)
         lengths, dz = np.diff(md_faces), np.diff(tvd_nodes)

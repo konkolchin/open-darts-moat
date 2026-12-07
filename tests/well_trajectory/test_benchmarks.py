@@ -1,17 +1,17 @@
 """
-Benchmarks of trajectory wells against other tools, their numbers embedded as facts with their sources.
+Test trajectory wells against benchmark values of other tools, which are embedded below with their sources.
 
-B1, OPM SPE1 WELTRAJ: the connection factors that ResInsight computes for the WELTRAJ paths of the decks
-SPE1CASE1_WELTRAJ.DATA, SPE1CASE1_WELTRAJ_2.DATA and SPE1CASE1_WELTRAJ_MSW.DATA of OPM opm-common (commit a490086c),
-as its tests assert them (tests/parser/ConnectionTests.cpp:724-783, MultisegmentWellTests.cpp:2287-2329, the
-latter also the MSW node MDs); the SPE1 grid is rebuilt here, no deck file is used.
+B1, OPM SPE1 WELTRAJ: the connection factors that ResInsight computes for the WELTRAJ well paths of the decks
+SPE1CASE1_WELTRAJ.DATA, SPE1CASE1_WELTRAJ_2.DATA and SPE1CASE1_WELTRAJ_MSW.DATA of OPM opm-common (commit a490086c), as
+the opm-common tests assert them (tests/parser/ConnectionTests.cpp:724-783 and MultisegmentWellTests.cpp:2287-2329,
+which also asserts the MDs of the MSW nodes). The test rebuilds the SPE1 grid and reads no deck file.
 
-B2, Norne: an extract of nine completion connections of the Norne history schedule (BC0407_HIST01122006.SCH, written
-by Schlumberger SCHEDULE 2006.2) with the cells' corners, permeabilities and NTG and the cell sizes DX, DY, DZ of the
-ECLIPSE 100 2014.2 INIT, from OPM opm-tests norne/ (commit 7486607ca477, Copyright (C) 2015 Statoil, now Equinor).
-Contains information from the Norne field data, which is made available here under the Open Database License
-(ODbL). The rows are the first three X, the first three Y and the first three Z connections of deviated wells in
-the schedule's order.
+B2, Norne: an extract of nine completion connections of the Norne history schedule (BC0407_HIST01122006.SCH, written by
+Schlumberger SCHEDULE 2006.2), with the corners, permeabilities and NTG of their cells and the cell sizes DX, DY, DZ of
+the ECLIPSE 100 2014.2 INIT file, from OPM opm-tests norne/ (commit 7486607ca477, Copyright (C) 2015 Statoil, now
+Equinor). Contains information from the Norne field data, which is made available here under the Open Database License
+(ODbL). The rows are the first three X, the first three Y and the first three Z connections of deviated wells, in the
+order of the schedule.
 """
 
 import warnings
@@ -24,7 +24,7 @@ from darts.wells.well_index import projection_cf
 
 from .conftest import *
 
-# B1: stations (x, y, TVD, MD) in ft, completion MD range, ResInsight's cells and CFs [cP·rb/(day·psi)]
+# B1: stations (x, y, TVD, MD) [ft], MAPAXES, completion MD range, ResInsight's cells and CFs [cP·rb/(day·psi)]
 SPE1_MAPAXES = (2000, 3100, 2000, 3000, 2100, 3000)  # map origin (2000, 3000) ft
 WELTRAJ = {
     "WELTRAJ INJ": (
@@ -48,17 +48,19 @@ MSW_NODES = [8325.0, 8425.8, 8689.4, 8935.1, 9157.9, 9838.8, 10597.0, 11321.0, 1
 
 @pytest.fixture(scope="module")
 def spe1():
-    """The SPE1 grid: 10 x 10 x 3, DX = DY = 1000 ft, DZ 20/30/50 ft, isotropic 500/50/200 mD, TOPS 8325 ft."""
+    """Build the SPE1 grid as an S grid in feet, from its cell sizes, layer permeabilities and top depth."""
     perm, dz = np.repeat([500.0, 50.0, 200.0], 100), np.repeat([20.0, 30.0, 50.0], 100)
     return struct(10, 10, 3, 1000.0, 1000.0, dz, (perm,) * 3, start_z=8325.0)
 
 
 @pytest.mark.parametrize("name", WELTRAJ)
 def test_b1_spe1_weltraj(spe1, name):
-    """B1: the cells of the completed path and its CFs with the ECLIPSE conventions (perm_axes='cell', FIELD Darcy
-    constant 0.001127, diameter 0.5 ft, skin 0.1): within 2e-4 for WELTRAJ and _2 (the reference set mixes the E100
-    and E300 FIELD constants), 1e-6 for _MSW, whose node MDs (the grid entry, then the cell pieces' mid-MDs) are
-    within 2e-4 of the truncated reference."""
+    """
+    Check benchmark B1: the connected cells and CFs of a WELTRAJ well against ResInsight's values, with the ECLIPSE
+    conventions ``perm_axes='cell'``, FIELD Darcy constant 0.001127, diameter 0.5 ft and skin 0.1. The cells must match
+    in MD order. The CFs must match within 2e-4 (relative), as the reference values mix the E100 and E300 FIELD
+    constants, and within 1e-6 for WELTRAJ_MSW, whose node MDs must also match ``MSW_NODES`` within 2e-4.
+    """
     stations, mapaxes, (top, bottom), cells, cfs = WELTRAJ[name]
     stations = np.array(stations, dtype=float)
     with warnings.catch_warnings():  # the decks' MDs may be shorter than their chords
@@ -111,16 +113,17 @@ NORNE = [  # well, (I, J, K), dir, (PERMX, PERMY, PERMZ), NTG, (DX, DY, DZ), KH,
 
 
 def test_b2_norne_extract(record_property):
-    """B2 validates cell sizes, the CF formula and radii, not computed CFs (the decks carry no trajectory; B1 validates
-    computed CFs): (a) the hex_ecl sizes from each row's 8 corners equal the ECLIPSE INIT DX, DY (2e-4) and DZ (5e-4
-    m: ZCORN is float32); (b) the deck's CF is 0.008527·2π·KH/(ln(Ro/rw) + skin) within half a unit of the 3 printed
-    decimals of CF, KH, Ro and the diameter; (c) with our sizes, the cell permeabilities and NTG in r0 (OPM), the
-    deck's Ro lies between the smallest and the largest of the three axis radii r0_d, with 2.5 % slack (the
-    radius-convention spread of the axis rows), on every row: per-axis P83 combined in quadrature gives ln(Ro/rw) + S
-    = |Kh|/|Kh_d/a_d|, a weighted mean of the a_d = ln(r0_d/rw) + S, so the effective radius of any projected
-    crossing lies between the axis radii; and r0 of the connection's axis is within 2 % of Ro in the median of the
-    rows. Each row's r0/Ro - 1 and the medians of |r0/Ro - 1| with NTG in r0 and with NTG on Kh only (ResInsight)
-    are recorded."""
+    """
+    Check benchmark B2 on the Norne extract: the cell sizes, the CF formula and the Peaceman radii. The schedule has no
+    trajectories, so B2 checks the inputs of the CFs, and B1 the computed CFs.
+
+    - The ``'hex_ecl'`` sizes from the cell corners must equal DX and DY of the INIT file (relative 2e-4), and DZ
+      within 5e-4 m, as ZCORN is stored in single precision.
+    - The CF of the schedule must equal 0.008527·2π·KH/(ln(Ro/rw) + skin) within the rounding of its printed values.
+    - With NTG in r0 (OPM), Ro must lie between the smallest and largest axis radius r0_d, with 2.5 % slack, as the
+      per-axis Peaceman CFs combined in quadrature make ln(Ro/rw) + skin a weighted mean of the ln(r0_d/rw) + skin. The
+      median of ``|r0/Ro - 1|`` on the axis of each connection must be at most 2 %.
+    """
     errors = {True: [], False: []}
     for well, ijk, direction, perm, ntg, dims, kh, ro, d, skin, cf, corners in NORNE:
         hexahedron = np.array(corners)[[0, 1, 3, 2, 4, 5, 7, 6]]  # CPG to VTK order
@@ -135,7 +138,7 @@ def test_b2_norne_extract(record_property):
             args = (np.ones(3), np.diag(perm), D, d / 2, skin, ntg, in_r0, 0.008527)
             r0 = projection_cf(*args)[2][0]
             errors[in_r0].append(r0["XYZ".index(direction)] / ro - 1)
-            if in_r0:  # OPM
+            if in_r0:  # NTG in r0, as in OPM
                 assert 0.975 * r0.min() <= ro <= 1.025 * r0.max(), (well, ijk)
         record_property(f"r0_error_{well}_{ijk}_{direction}", float(errors[True][-1]))
     median = {k: float(np.median(np.abs(v))) for k, v in errors.items()}

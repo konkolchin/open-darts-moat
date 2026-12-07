@@ -251,18 +251,21 @@ class NonlinearSolverSpec:
         state far off (out of the OBL box, into a failing flash) when the solve
         is poor. A hard linear failure (non-finite or growing residual) always
         cuts, regardless of this policy.
-    :ivar max_control_repeats: repeats of a timestep with the same dt after an
-        attempt that converged to a state on which a well switched its control
-        (``DartsModel.switch_well_controls``), before the fallbacks and the cut.
-    :ivar switch_on_failure: also switch on the last iterate of a failed attempt,
-        a well on its rate onto a limit that the iterate violates (a rate the well
-        cannot deliver, whose drawdown makes the Newton loop diverge), which is
-        then repeated as after a switch on a converged state.
-    :ivar well_target_iterations: Newton iterations of a timestep, from its first,
-        before whose assembly a DFM well on a limit with a BHP limit takes the THP
-        target of its limits with the column of the iterate
-        (``WellController.follow``; NUPCOL of Eclipse); later iterations keep the
-        last target. 0: the target of the last converged state.
+    :ivar max_control_repeats: maximum number of times the solver repeats a timestep
+        with the same timestep size after a well switched its control
+        (``DartsModel.switch_well_controls``). If the timestep still fails, the solver
+        tries the ``fallbacks``; the timestep is cut only if they fail too. Default 2.
+    :ivar switch_on_failure: if ``True``, a well on its rate target can also
+        switch onto a pressure limit that the last Newton iterate of a failed
+        attempt violates, and the solver repeats the timestep. This helps a well
+        that cannot deliver its rate, when the pressure drop for that rate makes
+        the Newton iterations diverge. Default ``False``.
+    :ivar well_target_iterations: number of Newton iterations at the start of a
+        timestep before whose assembly the THP targets that hold the BHP limits
+        of DFM wells are recomputed from the current iterate
+        (``WellController.follow``), like NUPCOL in Eclipse. Later iterations
+        keep the last target. With 0, the targets change only on converged
+        states. Default 3.
     """
 
     tolerance: float = 1e-3
@@ -401,7 +404,7 @@ class NonlinearStatus:
         # set by the divergence guard of the Newton driver when it abandons the
         # timestep (see NewtonSpec.max_residual & co.); None otherwise
         self.divergence_reason = None
-        # a well switched its control on the converged state (DartsModel.switch_well_controls)
+        # a well switched its control in this attempt (DartsModel.switch_well_controls)
         self.control_switched = False
 
     def reset(self):
@@ -421,8 +424,8 @@ class SolverStats:
         # timestep attempts abandoned by the divergence guard (a subset of
         # n_timesteps_wasted)
         self.n_divergence_aborts = 0
-        # timestep attempts on whose converged state a well switched its control (a
-        # subset of n_timesteps_wasted)
+        # timestep attempts in which a well switched its control (a subset of
+        # n_timesteps_wasted)
         self.n_control_switches = 0
 
     def update(self, converged: bool, status: NonlinearStatus):
@@ -536,12 +539,18 @@ class NonlinearSolver:
         raise NotImplementedError
 
     def solve_timestep(self, dt: float, t: float, verbose: int | None = None) -> bool:
-        """Solve one timestep: run the primary solver, repeat it while a well
-        switches its control on the converged state (up to
-        ``spec.max_control_repeats`` times) and, on divergence, try the spec's
-        fallbacks in order (each retries the SAME dt — the failed attempt
-        rolled the engine state back). Only when every fallback fails does the
-        caller cut the timestep."""
+        """
+        Solve one timestep and return whether it converged.
+
+        Run the primary solver, and rerun it with the same dt while a well switched its
+        control in the last attempt, at most ``spec.max_control_repeats`` times. If the
+        timestep still fails, try the fallbacks of the spec in order, with the same dt
+        from the rolled-back state. The caller cuts the timestep only if they all fail.
+
+        :param dt: Timestep size [day].
+        :param t: Simulation time at the start of the timestep [day].
+        :param verbose: Verbosity level; ``None`` uses ``model.verbose``.
+        """
         converged = self.run_timestep(dt, t, verbose)
         for _ in range(self.spec.max_control_repeats):
             if converged or not self.status.control_switched:

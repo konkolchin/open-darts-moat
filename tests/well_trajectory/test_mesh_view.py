@@ -1,8 +1,10 @@
 """
-Unit tests of darts.wells.mesh_view: dispatch per mesh family, trace frames, engine ids and depths, the S depth
-policy, the radial axis rules (SR, TR), fractures and per-cell frames and tensors. Expected values come from the
-reservoir classes and loaders, from analytic geometry or from another family traced on the same geometry, never from
-the view itself.
+Test the mesh views of ``darts.wells.mesh_view``, which trace wells through a reservoir and give per-cell data.
+
+The view families are S (StructReservoir), SR (StructRadialReservoir), TR (TrajectoryRadialReservoir), C
+(CPG_Reservoir), U (UnstructReservoir and model-local TPFA reservoirs) and M (UnstructReservoirMech and model-local MPFA
+reservoirs). Expected values come from the reservoir classes and mesh loaders, from analytic geometry, or from another
+family traced on the same geometry, never from the view itself. The unequal grid is XE x YE x ZE of conftest.py.
 """
 
 import importlib
@@ -17,7 +19,7 @@ from darts.wells import Trajectory, mesh_view, release
 from .conftest import *
 
 W = discretizer.WellCellSource
-# the module, which the package attribute darts.wells.mesh_view (the function) shadows
+# the module itself, as the package attribute darts.wells.mesh_view is the function
 mv = importlib.import_module("darts.wells.mesh_view")
 KEYS = ("branch", "chord", "cell", "local", "flag", "visit")
 BOUNDARY = [991, 992, 993, 994, 995, 996]
@@ -25,20 +27,20 @@ MATRIX = {"matrix": [99991]}
 
 
 def tensor_box(actnum=1):
-    """The unequal 3 x 2 x 3 grid as S: dx(i), dy(j), dz(k), start_z 2000 m."""
+    """Build the unequal grid as an S reservoir from start_z = 2000 m, with the cell activity actnum."""
     d = [np.diff(e) for e in (XE, YE, ZE)]
     dx, dy, dz = (np.broadcast_to(a, (3, 2, 3)).copy() for a in np.ix_(*d))
     return struct(3, 2, 3, dx, dy, dz, start_z=ZE[0], actnum=actnum)
 
 
 def axes(mapaxes):
-    """Origin and unit grid axes, in map coordinates, of a MAPAXES record."""
+    """Return the origin and the unit x and y grid axes, in map coordinates, of a MAPAXES record."""
     y1, o, x1 = np.reshape(mapaxes, (3, 2))
     return o, (x1 - o) / np.linalg.norm(x1 - o), (y1 - o) / np.linalg.norm(y1 - o)
 
 
 def tensor_cpg(mapaxes=None, perm=(100.0, 50.0, 10.0), actnum=None):
-    """The same grid as CPG (gen_cpg_grid), COORD mapped to the map frame of mapaxes."""
+    """Build the unequal grid as a C reservoir from gen_cpg_grid, mapped to the map frame of mapaxes if given."""
     from darts.reservoirs.cpg_reservoir import CPG_Reservoir
     from darts.tools.gen_cpg_grid import gen_cpg_grid
 
@@ -66,9 +68,12 @@ def assert_same_tables(a, b, atol=1e-9):
 
 
 def test_flags_and_dispatch():
-    """Flags equal the tracer's; library classes get their family; only TR views have a default trajectory, the
-    others raise a ValueError for a well without one; a user view is cached and returned and release() drops the
-    cache; unsupported reservoirs raise with the view= advice."""
+    """
+    Check the flags of the views and the dispatch of reservoirs to views by mesh_view().
+
+    The flags equal the tracer's and INACTIVE differs from them. Library reservoirs get their family's view, cached
+    until release(), as is a user's view. Only TR views have a default trajectory; unsupported reservoirs raise.
+    """
     from darts.reservoirs.unstruct_radial_reservoir import UnstructRadialReservoir
     from darts.reservoirs.unstruct_reservoir_mech import UnstructReservoirMech
 
@@ -120,7 +125,7 @@ def test_flags_and_dispatch():
 
 
 def bo3(**kw):
-    """The 10 x 10 x 3 grid of models/3ph_bo: dz 6/9/15 m, dx = dy = 300 m."""
+    """Build the 10 x 10 x 3 grid of models/3ph_bo as an S reservoir, with dx = dy = 300 m and dz = 6, 9 and 15 m."""
     return struct(10, 10, 3, 300.0, 300.0, np.repeat([6.0, 9.0, 15.0], 100), **kw)
 
 
@@ -128,8 +133,12 @@ VERTICAL = Trajectory.from_xyz([[150.0, 150.0, 2530.0], [150.0, 150.0, 2575.0]])
 
 
 def test_s_depth_policy_3ph_bo():
-    """The shipped depth 2540/2548/2560 is accepted: c = 2537.5, residual -0.5 m in layer 0 (0 below), EPM node TVD
-    = path TVD + r (NaN without a cell). Depth = centre + 2537.5 and start_z = 2537 without depth give r = 0."""
+    """
+    Check the S depth policy on the grid of models/3ph_bo with its cell depths 2540, 2548 and 2560 m.
+
+    The view takes the frame shift c = 2537.5 m and the residuals -0.5, 0 and 0 m; EPM node TVDs are the path TVD plus
+    the residual, or the cell depth with 'cell'. Depths at the centres plus c, or start_z = 2537 m, give zero residuals.
+    """
     v = mesh_view(bo3(depth=np.repeat([2540.0, 2548.0, 2560.0], 100)))
     t = v.trace(VERTICAL)
     assert v.c == 2537.5
@@ -142,7 +151,7 @@ def test_s_depth_policy_3ph_bo():
     c = v.cells([0, 100, 200])
     eq(c["residual"], [-0.5, 0.0, 0.0])
     eq(c["depth"], [2540.0, 2548.0, 2560.0])
-    tvd = np.array([2540.5, 2548.0, 2560.0, 2570.0])  # path TVD at the layer centres
+    tvd = np.array([2540.5, 2548.0, 2560.0, 2570.0])  # layer centres and below the grid
     eq(v.node_tvd([0, 100, 200, -1], tvd), tvd + [-0.5, 0, 0, np.nan])
     eq(v.node_tvd([0, 100, 200, -1], tvd, "cell"), [*c["depth"], np.nan])
     centres = np.repeat([3.0, 10.5, 22.5], 100)
@@ -155,9 +164,11 @@ def test_s_depth_policy_3ph_bo():
 
 
 def test_s_one_inconsistent_cell():
-    """A depth typo in one cell of 3ph_bo, (9, 9, 1) at 2539 m (1 m above (9, 9, 0), r = -9 m), changes neither the
-    deck's frame nor its orientation: a well in column (0, 0) is traced at c in both modes; a well through the cell
-    raises for 'path' and warns for 'cell'."""
+    """
+    Check one inconsistent cell depth in the grid of models/3ph_bo, 1 m shallower than the cell above it.
+
+    A well in column (0, 0) keeps c = 2537.5 m; one through the cell raises for 'path' and warns for 'cell'.
+    """
     depth = np.repeat([2540.0, 2548.0, 2560.0], 100)
     depth[199] = 2539.0
     v = mesh_view(bo3(depth=depth))
@@ -173,9 +184,12 @@ def test_s_one_inconsistent_cell():
 
 
 def test_s_constant_depth_raises_and_cell_mode():
-    """One depth over 5 layers (CoaxWell-like): c = 1990, r = 8/4/0/-4/-8 m. A well crossing layer 0 raises naming
-    c, r and the layer; with node_depth='cell' it warns, traces in the start_z frame (c = 0) and its nodes take the
-    model's 2000 m, also with 2 layers (r = ±dz/2). A well in the consistent middle layer only is accepted."""
+    """
+    Check an S grid with one depth over all layers, as in CoaxWell-like models.
+
+    With 2000 m over 5 layers of 4 m, c = 1990 m and the residuals are 8 to -8 m: a well crossing layer 0 raises, one in
+    the middle layer passes. With node_depth='cell', a well warns, uses the start_z frame and has nodes at 2000 m.
+    """
     v = mesh_view(struct(2, 2, 5, 10.0, 10.0, 4.0, depth=2000.0))
     eq(v.cells(np.arange(0, 20, 4))["residual"], [8, 4, 0, -4, -8])
     with pytest.raises(ValueError, match=r"layer k = 0.*r = \+8 m.*c = 1990 m"):
@@ -194,7 +208,7 @@ def test_s_constant_depth_raises_and_cell_mode():
 
 
 def test_s_k_upward_raises():
-    """A depth decreasing with k (SPE11b-like) raises, also with node_depth='cell'."""
+    """Check that an S grid whose depth decreases with k, as in SPE11b, raises for node_depth 'path' and 'cell'."""
     depth = np.repeat(1200.0 - 10 * np.arange(4), 2)
     v = mesh_view(struct(2, 1, 4, 10.0, 1.0, 10.0, depth=depth))
     well = Trajectory.from_xyz([[5.0, 0.5, 1150.0], [5.0, 0.5, 1250.0]])
@@ -204,8 +218,7 @@ def test_s_k_upward_raises():
 
 
 def test_s_rejects_non_tensor_grids():
-    """Pseudo-radial S (dy varying with i), dx varying with j and engine cell counts other than the active cell
-    count (LGR variants) are rejected."""
+    """Check that the S view rejects dy varying with i, dx varying with j, and more engine cells than active cells."""
     with pytest.raises(ValueError, match="dy must depend on j only.*view="):
         mesh_view(struct(3, 1, 1, 1.0, np.array([1.0, 2.0, 4.0]), 1.0))
     with pytest.raises(ValueError, match="dx must depend on i only"):
@@ -220,9 +233,12 @@ def test_s_rejects_non_tensor_grids():
 
 
 def test_one_box_as_s_c_u(tmp_path):
-    """The unequal grid as S, as CPG (gen_cpg_grid) and as hexahedra (gmsh file, U): identical interval tables
-    (cells, engine ids, flags, visits; MD and points 1e-9 m) for 30 wells and a fishbone well traced in one call,
-    and identical per-cell depths, frames, sizes and model tensors (U with moments and hex_ecl frames)."""
+    """
+    Check that the unequal grid as S, C (gen_cpg_grid) and U (hexahedra in a gmsh file) gives the same results.
+
+    30 random wells and a fishbone well, traced in one call, get identical tables, MDs and points to 1e-9 m. Per-cell
+    engine ids, depths, frames, sizes and 'model' tensors agree to 1e-12, also for U with 'hex_ecl' frames.
+    """
     nodes, hexes = hex_rows(XE, YE, ZE)
     write_msh(tmp_path / "box.msh", nodes, [("hexahedron", hexes, np.full(18, 7))])
     views = [mesh_view(tensor_box()), mesh_view(tensor_cpg())]
@@ -249,8 +265,7 @@ def test_one_box_as_s_c_u(tmp_path):
 
 
 def test_unstruct_z_axis_from_coordinates(tmp_path):
-    """A U mesh with z pointing up (all z <= 0) is traced at z = -TVD: the box mirrored in z gives the tables,
-    depths and sizes (moments and hex_ecl frames) of the S box; z of both signs raises."""
+    """Check that a U mesh with z up (all z <= 0) is traced at z = -TVD like the S box, and z of both signs raises."""
     nodes, hexes = hex_rows(XE, YE, ZE)
     box = [("hexahedron", hexes, [7] * 18)]
     write_msh(tmp_path / "up.msh", nodes * [1, 1, -1], box)
@@ -271,8 +286,7 @@ def test_unstruct_z_axis_from_coordinates(tmp_path):
 
 
 def test_inactive_cells_s_and_c():
-    """An inactive cell (ACTNUM 0) is traced with flag INACTIVE and engine id -1, MD continuous through it; S and C
-    give identical tables and engine ids."""
+    """Check that S and C views trace an inactive cell alike, as INACTIVE with engine id -1 and the MD running on."""
     actnum = np.ones(18, dtype=int)
     actnum[7] = 0
     s, c = mesh_view(tensor_box(actnum)), mesh_view(tensor_cpg(actnum=actnum))
@@ -287,8 +301,7 @@ def test_inactive_cells_s_and_c():
 
 
 def test_flag_counts_per_well():
-    """Wells traced in one call count their own BOUNDARY, OVERLAP and DEGENERATE rows: a well on a pillar has
-    BOUNDARY rows, a well inside a column none."""
+    """Check that wells traced in one call count only their own BOUNDARY, OVERLAP and DEGENERATE rows."""
     inside = Trajectory.from_xyz([[50.0, 0.5, 1990.0], [50.0, 0.5, 2040.0]])
     pillar = Trajectory.from_xyz([[100.0, 1.0, 1990.0], [100.0, 1.0, 2040.0]])
     a, b = mesh_view(tensor_box()).trace([inside, pillar])
@@ -302,9 +315,7 @@ ROTATED = (1950.0, 3000 + 50 * 3**0.5, 2000.0, 3000.0, 2000 + 50 * 3**0.5, 3050.
 
 @pytest.mark.parametrize("mapaxes", [SHEARED, ROTATED], ids=["sheared", "rotated_30"])
 def test_cpg_in_map_frame(mapaxes):
-    """A CPG grid whose COORD is the box mapped by MAPAXES: map-frame wells traced through it equal the same wells
-    mapped back by Trajectory.transformed(mapaxes=...) and traced through the unmapped grid (cells and flags exact,
-    MD 1e-9 m), as affine maps keep chord fractions."""
+    """Check that wells in a C grid mapped by MAPAXES match the same wells mapped back through the unmapped grid."""
     mapped, grid = mesh_view(tensor_cpg(mapaxes)), mesh_view(tensor_cpg())
     o, ex, ey = axes(mapaxes)
     rng = np.random.default_rng(5)
@@ -321,8 +332,7 @@ def test_cpg_in_map_frame(mapaxes):
 
 
 def test_cpg_model_tensor_45_degrees():
-    """K = (100, 1, 1) on a grid rotated 45 degrees in map view: the 'model' tensor is the CPG TPFA's diag(50.5,
-    50.5, 1) in the rotated frame, 'cell' diag(100, 1, 1)."""
+    """Check that a C grid turned 45 degrees with K = (100, 1, 1) mD gets the 'model' tensor diag(50.5, 50.5, 1)."""
     h = 100 / 2**0.5
     rotated = (2000 - h, 3000 + h, 2000.0, 3000.0, 2000 + h, 3000 + h)
     v = mesh_view(tensor_cpg(rotated, (100.0, 1.0, 1.0)))
@@ -339,8 +349,7 @@ def test_cpg_model_tensor_45_degrees():
 
 
 def mixed_mesh(path):
-    """Matrix cells of 4 geometries (two matrix tags) after a triangle block that mixes fracture and boundary
-    elements, and a quad block of fractures: geom_order differs from the file order."""
+    """Write a gmsh file whose block order differs from the loader's geom_order, and return its physical tags."""
     cube = HEX_IJK.astype(float)
     pts, blocks = [], []
 
@@ -378,9 +387,7 @@ def mixed_mesh(path):
     ids=["wedge", "tetra", "hex+fractures", "mixed"],
 )
 def test_unstruct_order_equals_loader(tmp_path, mesh, tags):
-    """The U view's matrix rows are the loader's matrix cells in mat_count order and its fracture polygons the
-    loader's fractures in order (three repository meshes, the first with its matrix tag as a set, and a mesh of four
-    matrix geometries with fracture and boundary elements interleaved); engine ids put the fractures first."""
+    """Check that a U view orders cells and fractures as the loader does, with the fractures first in the engine ids."""
     path = tmp_path / "mixed.msh" if mesh == "mixed" else MODELS / mesh
     tags = mixed_mesh(path) if tags is None else {"boundary": BOUNDARY} | tags
     res = unstruct(path, tags, load_only=True, frac_aper=1e-3)
@@ -401,9 +408,12 @@ def test_unstruct_order_equals_loader(tmp_path, mesh, tags):
 
 
 def test_unstruct_fracture(tmp_path):
-    """Two unit hexahedra with their shared face as a fracture (1 mm): a normal crossing is one piece of length a at
-    MD 1.5 on fracture 0 (engine id 0; matrix cells are 1, 2); its frame has the normal x, sizes (1, 1, a) and the
-    parallel-plate permeability a²/12."""
+    """
+    Check a 1 mm fracture on the shared face of two unit hexahedra of a U mesh.
+
+    A normal crossing gives one fracture piece from MD 1.4995 to 1.5005 m with the engine id 0; the matrix cells get 1
+    and 2. The fracture frame has the normal x, the sizes (1, 1, a) and the permeability a²/12, and its depth is 10.5 m.
+    """
     v = mesh_view(fractured_pair(tmp_path))
     t = v.trace(Trajectory.from_xyz([[-0.5, 0.5, 10.5], [2.5, 0.5, 10.5]]))
     eq(t["cell"], [-1, 0, 1, -1])
@@ -419,9 +429,7 @@ def test_unstruct_fracture(tmp_path):
 
 
 def test_gmsh_fracture(tmp_path):
-    """The cube of 6 tetrahedra with the inner triangle (0,0,0), (1,1,0), (1,1,1) as the FRACTURE element 6 of the
-    gmsh Mesh of an UnstructReservoirMech (mech_discretizer, gravity down): the chord along x crosses it at
-    45 degrees, a piece of length a sqrt(2) with engine id 6; the frame normal is (1, -1, 0)/sqrt(2), and D3 = a."""
+    """Check the piece, engine id, frame and depth of a FRACTURE element of an UnstructReservoirMech's gmsh Mesh."""
     from darts.reservoirs.unstruct_reservoir_mech import UnstructReservoirMech
 
     elements = [(4, 99991, t) for t in TETS] + [(2, 9991, (0, 2, 6))]
@@ -445,11 +453,12 @@ def test_gmsh_fracture(tmp_path):
 
 
 def test_model_local_reservoirs_and_m_z_axis(mpfa_reservoir_module):
-    """The model-local reservoir of models/2ph_do_thermal_mpfa on its wedge mesh, dispatched by duck typing: 'mpfa'
-    gives an M view (gravity off: z_down needed; node depth 'cell'), 'tpfa' a U view, and both trace a deviated well
-    identically (element id = matrix ordinal). The z axis follows the sign of discr.grav_vec[2]: pointing up, the
-    mirrored well gives the same cells and the node depths -TVD for 'path'; a z_down that contradicts gravity
-    raises."""
+    """
+    Check the model-local reservoir of models/2ph_do_thermal_mpfa, which mesh_view() dispatches by duck typing.
+
+    'mpfa' gives an M view with 'cell' node depths, which needs z_down while gravity is off, and 'tpfa' a U view that
+    traces alike. The M view's z axis follows the sign of discr.grav_vec[2], and a z_down against gravity raises.
+    """
     mesh = str(MPFA / "meshes" / "wedge.msh")
     m = mpfa_reservoir_module.UnstructReservoir("mpfa", mesh, n_vars=3)
     u = mpfa_reservoir_module.UnstructReservoir("tpfa", mesh, n_vars=3)
@@ -487,10 +496,12 @@ def test_model_local_reservoirs_and_m_z_axis(mpfa_reservoir_module):
 
 
 def test_struct_radial_axis():
-    """SR layers [1000, 1005), [1005, 1015), [1015, 1020] from the ring-0 depths: a vertical well is cut at the
-    layer faces (one visit across a station inside a layer, OUTSIDE above and below); per-cell data are k_r and the
-    ring-0 centre radius R0 + dr0/2; a deviated well and a lateral raise. 30 layers of 0.1 m, whose faces are not
-    exact in binary, give one piece per layer."""
+    """
+    Check the axis rule of an SR view, which cuts a vertical well at the layer faces from the ring-0 depths.
+
+    A station inside a layer keeps one visit, the cells give k_r and the ring-0 centre radius R0 + dr0/2, and 30 layers
+    of 0.1 m, whose faces are not exact in binary, give one piece each. A deviated well and a lateral raise.
+    """
     from darts.reservoirs.struct_radial_reservoir import StructRadialReservoir
 
     kw = dict(dr=np.full(4, 1.0), poro=0.2, permr=100.0, permz=10.0, R0=0.1)
@@ -522,14 +533,14 @@ def test_struct_radial_axis():
 
 
 def test_trajectory_radial_rule():
-    """A chord-depth TR on 6 faces of a 100 m arc: the default trajectory along the faces (MD = chords) and one with
-    other face MDs are accepted, one piece per segment with the trajectory's MD, OUTSIDE pieces beyond the faces;
-    the survey along the arc (stations at the faces and mid-MDs) fails the TVD rule, a path 1 mm off a face the face
-    rule, paths against the face order (the arc reversed; a straight TR whose faces one chord runs through upward)
-    the order rule. With axial lengths = the arc lengths, the default trajectory takes them as its MDs between the
-    faces, and MDs 1e-8 too long fail the axial-length rule; with ring-0 depths on the arc as well, the survey is
-    accepted, but not with a depth 1e-5 m off, the chord path fails the axial-length rule and there is no default
-    trajectory; laterals raise."""
+    """
+    Check the rules that a trajectory must meet in a TR view, on a quarter circle of 100 m radius in 6 segments.
+
+    With chord-centre depths, the default trajectory and a path through the faces with other MDs pass, with one piece
+    per segment. A survey along the arc fails the depth rule, a path 1 mm off a face the face rule, and paths against
+    the face order the order rule. With the arc lengths as axial lengths, MDs 1e-8 too long fail the axial-length rule;
+    with the arc's depths too, the survey passes, but not with a depth 1e-5 m off. Failed rules and laterals raise.
+    """
     from darts.reservoirs.trajectory_radial_reservoir import TrajectoryRadialReservoir
 
     R, n = 100.0, 6
@@ -599,9 +610,7 @@ def test_trajectory_radial_rule():
 
 
 def test_trajectory_radial_face_passed_twice():
-    """A path A, O, B, D, C through the faces A, B, C of a TR that also passes C before B (C halves the chord O-B):
-    a face's MD is its first passage after the previous face, so C's passage after B counts. The TR has the path's
-    MDs between the faces as axial lengths and its TVDs at the mid-MDs as depths (z = 1000 + x)."""
+    """Check that a TR view takes each face's MD at its first passage after the previous face, not at an earlier one."""
     from darts.reservoirs.trajectory_radial_reservoir import TrajectoryRadialReservoir
 
     xyz = np.c_[[0, 0, 10, 10, 5], [10, 0, 0, 5, 0], [1000, 1000, 1010, 1010, 1005.0]]
@@ -621,10 +630,13 @@ def test_trajectory_radial_face_passed_twice():
 # ReservoirBase.__del__ reads an attribute that a failed __init__ has not set
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
 def test_trajectory_radial_lengths_and_depths():
-    """TrajectoryRadialReservoir on the faces of a 100 m arc (azimuth 53°) has the connections, transmissibilities
-    and volumes of a StructRadialReservoir with the chord lengths as dz, and the depths of the chord midpoints,
-    bitwise; with axial_lengths and depths, those of one with these lengths as dz, and the given depths. Lengths
-    shorter than the chords, NaN depths and arrays of another size raise."""
+    """
+    Check a TrajectoryRadialReservoir on the 7 faces of a quarter circle of 100 m radius, at azimuth 53 degrees.
+
+    Without axial lengths and depths it equals, bitwise, a StructRadialReservoir with the chords as dz and the depths of
+    the chord midpoints; with them, one with these lengths as dz and the given depths. Lengths shorter than the chords,
+    NaN depths and wrong sizes raise.
+    """
     from darts.reservoirs.struct_radial_reservoir import StructRadialReservoir
     from darts.reservoirs.trajectory_radial_reservoir import TrajectoryRadialReservoir
 
@@ -657,9 +669,12 @@ def test_trajectory_radial_lengths_and_depths():
 
 
 def test_moment_frames_align_degenerate_eigenspaces_with_k():
-    """A cube (equal moments) takes the eigenvectors of K and a square prism turns only its degenerate pair;
-    isotropic K and K = 0 leave the axes, and a non-degenerate box is not moved by K. Sizes are the edges; axes are
-    ordered closest to x, y, z."""
+    """
+    Check cell frames from second moments with equal moment eigenvalues, where K decides the axes.
+
+    A cube takes the eigenvectors of K, and a square prism turns only its equal pair of axes, by K's 0.3 rad rotation.
+    An isotropic K or K = 0 keeps a cube's axes, K never turns a box with distinct edges, and the sizes are the edges.
+    """
     c, s = np.cos(0.3), np.sin(0.3)
     Q = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
     K = Q @ np.diag([100.0, 1.0, 10.0]) @ Q.T

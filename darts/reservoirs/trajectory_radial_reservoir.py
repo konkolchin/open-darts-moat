@@ -9,8 +9,9 @@ class TrajectoryRadialReservoir(StructRadialReservoir):
     Axisymmetric radial grid swept along a three-dimensional trajectory.
 
     Each simulation cell represents a complete annulus around one trajectory
-    segment, with a single state, the segment's axial length and the vertical
-    depth of its center (by default those of the chord between its face points).
+    segment, with a single state. The cells of a segment use its axial length
+    and the vertical depth of its center, by default the length and midpoint
+    depth of the chord between the segment's two face points.
     The angular sectors generated for VTK output only visualize that annulus;
     they do not add simulation cells or circumferential fluid flow or heat
     transport. Circumferential variations, including gravity segregation around
@@ -31,10 +32,11 @@ class TrajectoryRadialReservoir(StructRadialReservoir):
     :param hcap: Volumetric heat capacity [kJ/(m3 K)].
     :param op_num: Operator-region numbers.
     :param vtk_n_sides: Angular subdivisions used only for VTK visualization.
-    :param axial_lengths: Axial length of each segment, not shorter than its chord,
-        for the annulus volumes and transmissibilities [m]; None: the chord lengths.
-    :param depths: Vertical depth of each segment's cells [m]; the exported cell
-        centres stay at the chord midpoints. None: the chord midpoints' depths.
+    :param axial_lengths: Axial length of each segment [m], not shorter than its chord,
+        such as the measured-depth length of a curved segment. The cell volumes and
+        transmissibilities use these lengths. ``None`` uses the chord lengths.
+    :param depths: Vertical depth of the cells of each segment [m]. The cell centers in
+        the VTK output stay at the chord midpoints. ``None`` uses their depths.
     """
 
     def __init__(
@@ -71,7 +73,7 @@ class TrajectoryRadialReservoir(StructRadialReservoir):
         z = np.array(centers[:, 2] if depths is None else depths, dtype=float)
         if lengths.shape != segment_lengths.shape or z.shape != lengths.shape:
             raise ValueError("axial_lengths and depths need one value per segment")
-        # not shorter than a chord, up to the rounding of chords of straight segments
+        # The 1e-9 margin allows for rounding when an axial length equals its chord.
         if np.any(~np.isfinite(lengths + z) | (lengths < segment_lengths * (1 - 1e-9))):
             msg = "axial_lengths and depths must be finite, axial_lengths at least the chords"
             raise ValueError(msg)

@@ -140,10 +140,12 @@ class OptModuleSettings:
     # -----------------------------------------------------------------------------------------------------------------------
     def _check_trajectory_wells_for_adjoint(self):
         '''
-        With trajectory wells (darts.wells), check what adjoint WI controls need: they rank the perforated cells of
-        all wells with a strict <, so each cell must be perforated once over all wells, and the adjoint strips one
-        wellhead link per well, so each trajectory well must be one EPM block (segmentation='single') whose records
-        are WI controls (WI > 0: no HEAT, SHUT or datum records).
+        Check that trajectory wells fit the adjoint well-index (WI) controls; skip the check if there are none.
+
+        The adjoint ranks the perforated cells of all wells with a strict comparison, so no cell may be perforated
+        twice. It removes the link between the head and the body of each well, so each trajectory well must be one
+        EPM block (``model='epm'``, ``segmentation='single'``) whose connections all have WI > 0 (no HEAT, SHUT or
+        datum records). Raise ``ValueError`` otherwise.
         '''
         trajectory_wells = getattr(self.reservoir, 'trajectory_wells', None)
         if not trajectory_wells:
@@ -155,7 +157,7 @@ class OptModuleSettings:
             bad = w.ms_type != ms_well.MS_Type.EPM or any(
                 p[0] or not p[2] for p in w.perforations
             )
-            if w.name in trajectory_wells and bad:  # several blocks or a zero WI
+            if w.name in trajectory_wells and bad:  # not one EPM block, or a zero WI
                 msg = f"Adjoint WI controls: {w.name!r} needs model='epm', segmentation='single' and WI > 0"
                 raise ValueError(msg)
 
@@ -456,12 +458,14 @@ class OptModuleSettings:
 
     def make_single_forward_simulation(self, x: np.array, *args) -> int:
         """
-        The forward run of the heuristic rate control (``heuristic_rate_control``), which
-        is not supported: it set engine controls and constraints directly and ran the
-        engine's own time loop, and needs a port to ``DartsModel.set_well_control`` and
-        ``DartsModel.run``.
+        Raise ``NotImplementedError``: the forward run of the heuristic rate control
+        (``heuristic_rate_control``) is not supported. Supporting it requires a forward
+        run that sets the well controls with ``DartsModel.set_well_control`` and
+        advances the simulation with ``DartsModel.run``.
 
-        :raises NotImplementedError: always
+        :param x: Model control variables (not used).
+        :param args: Extra arguments (not used).
+        :raises NotImplementedError: Always.
         """
         raise NotImplementedError(
             "heuristic_rate_control is not supported: its forward run needs a port to "

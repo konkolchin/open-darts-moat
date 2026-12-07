@@ -1,42 +1,46 @@
 """
-Smooth well paths through given cells, for wells known by their completed cells only,
-such as the COMPDAT records of a deck without a survey.
+Build a smooth well path through a given sequence of cells with
+``path_through_cells()``, for wells known only by the cells they are completed in, such
+as the COMPDAT records of a deck without a directional survey.
 """
 
 import numpy as np
 
 from darts.wells.trajectory import Trajectory
 
-TIE = 1e-8  # weight of the squared box coordinates of the waypoints, a tie-break
+TIE = 1e-8  # tie-break weight of the squared box coordinates of the waypoints
 
 
 def path_through_cells(view, cells, points, shrink=0.8, spacing=2.0, rounds=8):
     """
-    Stations of a smooth path through cells, in their order.
+    Compute the stations of a smooth path that passes through the given cells in order.
 
-    A polyline through the cells' centres turns at every cell where consecutive cells
-    step along different grid axes, by about 90 degrees per cell for a deviated well
-    whose completions make a staircase in a grid not aligned with it. Here each cell
-    holds one waypoint, free in a box of the cell's frame around its point (view.cells:
-    the frame rows R and half-sizes shrink·D/2). The waypoints minimize the sum of
-    1 - cos of the turn angles of the polyline through them, and the path is the
-    natural cubic spline through them in chord length, sampled every ``spacing`` metres
-    and at the waypoints. The path is traced: a cell it misses gets half its box, and
-    after ``rounds`` rounds its point as its waypoint.
+    A polyline through the cell centres turns at every cell where consecutive cells step
+    along different grid axes, by about 90 degrees for a deviated well whose completed
+    cells form a staircase in a grid not aligned with the well. Instead, each cell holds
+    one waypoint that can move in a box around the cell's point, with the box edges
+    along the cell's axes. The waypoints minimize the sum of 1 - cos(turn angle) over
+    the polyline through them. The path is the natural cubic spline through the
+    waypoints, parametrized by chord length, and it is traced to check that it visits
+    every cell.
 
-    :param view: MeshView of the reservoir, of a family whose cells() gives frames (S,
-        C, U, M).
-    :param cells: Source ids of the cells (as the intervals' cell), in path order.
-    :param points: Points (n, 3) inside the cells, e.g. their centroids, in the
-        trajectory frame (z = TVD) [m].
-    :param shrink: Largest move of a waypoint from its point along each frame axis, as a
-        fraction of the cell's half-size.
-    :param spacing: Largest station spacing along the path [m].
-    :param rounds: Rounds of halved boxes before a missed cell takes its point.
-    :return: Stations (m, 3) from the first cell's waypoint to the last's; the points for
-        fewer than three cells.
-    :raises ValueError: for points of another shape than (len(cells), 3), a view without
-        cell frames (SR, TR), or cells that the path misses with their points as waypoints.
+    :param view: Mesh view of the reservoir from ``mesh_view(reservoir)``, with cell
+        frames: the S, C, U and M views have them, the radial (SR, TR) views do not.
+    :param cells: Ids of the cells in path order, as in the ``cell`` column of a trace:
+        i + nx·(j + ny·k) with zero-based i, j and k on S and C grids.
+    :param points: Points inside the cells (n, 3), for example their centroids, in the
+        trajectory frame with z = TVD [m].
+    :param shrink: Half-size of a waypoint's box along each cell axis, as a fraction of
+        the cell's half-size.
+    :param spacing: Approximate largest distance between consecutive stations [m];
+        every waypoint is also a station.
+    :param rounds: Number of times the boxes of missed cells are halved before a missed
+        cell's waypoint is fixed at its point.
+    :return: Stations (m, 3) [m] from the first cell's waypoint to the last cell's, for
+        ``Trajectory.from_xyz()``. For fewer than three cells, a copy of ``points``.
+    :raises ValueError: If ``points`` does not have the shape (len(cells), 3), the view
+        has no cell frames, or the path misses cells even with their points as
+        waypoints.
     """
     from scipy.interpolate import CubicSpline
     from scipy.optimize import minimize
@@ -68,16 +72,20 @@ def path_through_cells(view, cells, points, shrink=0.8, spacing=2.0, rounds=8):
 
 
 def _turns(x, p, a):
-    """The sum of 1 - cos of the turn angles of the polyline through the waypoints
-    p + a u (box coordinates u = x as (n, 3)) with the tie-break, and its gradient."""
+    """
+    Return the objective of ``path_through_cells()`` and its gradient with respect to
+    ``x``. The objective is the sum of 1 - cos(turn angle) over the polyline through the
+    waypoints ``p + a·u``, where ``u`` is ``x`` as (n, 3), plus ``TIE`` times the sum of
+    ``u²``.
+    """
     u = x.reshape(-1, 3)
     d = np.diff(p + np.einsum("kia,ka->ki", a, u), axis=0)
     n = np.maximum(np.linalg.norm(d, axis=1), 1e-12)[:, None]
     t = d / n
-    g = np.zeros_like(t)  # by the unit chords t
+    g = np.zeros_like(t)  # gradient with respect to the unit chords t
     g[:-1] -= t[1:]
     g[1:] -= t[:-1]
-    g = (g - (g * t).sum(axis=1, keepdims=True) * t) / n  # by the chords d
+    g = (g - (g * t).sum(axis=1, keepdims=True) * t) / n  # with respect to the chords d
     gw = np.zeros_like(p)
     gw[1:] += g
     gw[:-1] -= g
