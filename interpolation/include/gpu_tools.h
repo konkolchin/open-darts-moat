@@ -4,6 +4,10 @@
 #include <iostream>
 #include <cuda_runtime.h>
 
+#ifndef OD_WARP_FULL_MASK
+#define OD_WARP_FULL_MASK 0xffffffffu
+#endif
+
 // ── Kernel launch helpers ────────────────────────────────────────────────────
 
 #define KERNEL_1D_THREAD(n_threads_total, n_threads_block) \

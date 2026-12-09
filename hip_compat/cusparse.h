@@ -1,0 +1,88 @@
+#ifndef OD_HIP_CUSPARSE_H
+#define OD_HIP_CUSPARSE_H
+
+// hipSPARSE for the AMD GPU build. Shared solver sources still call
+// cusparseDbsrmv, the block-ILU entry points, and the generic SpMV.
+// This header binds those names to hipSPARSE.
+
+#ifndef __HIP_PLATFORM_AMD__
+#define __HIP_PLATFORM_AMD__
+#endif
+#include <hipsparse/hipsparse.h>
+#include <hip/library_types.h>
+
+#ifndef CUDA_R_64F
+#define CUDA_R_64F HIP_R_64F
+#endif
+#ifndef CUDA_R_32F
+#define CUDA_R_32F HIP_R_32F
+#endif
+
+using cusparseHandle_t = hipsparseHandle_t;
+using cusparseMatDescr_t = hipsparseMatDescr_t;
+using cusparseSpMatDescr_t = hipsparseSpMatDescr_t;
+using cusparseDnVecDescr_t = hipsparseDnVecDescr_t;
+using cusparseStatus_t = hipsparseStatus_t;
+using cusparseSolvePolicy_t = hipsparseSolvePolicy_t;
+using cusparseOperation_t = hipsparseOperation_t;
+using cusparseDirection_t = hipsparseDirection_t;
+
+#define CUSPARSE_STATUS_SUCCESS HIPSPARSE_STATUS_SUCCESS
+#define CUSPARSE_STATUS_ALLOC_FAILED HIPSPARSE_STATUS_ALLOC_FAILED
+#define CUSPARSE_STATUS_ZERO_PIVOT HIPSPARSE_STATUS_ZERO_PIVOT
+
+#define CUSPARSE_MATRIX_TYPE_GENERAL HIPSPARSE_MATRIX_TYPE_GENERAL
+#define CUSPARSE_INDEX_BASE_ZERO HIPSPARSE_INDEX_BASE_ZERO
+#define CUSPARSE_INDEX_32I HIPSPARSE_INDEX_32I
+#define CUSPARSE_DIRECTION_ROW HIPSPARSE_DIRECTION_ROW
+#define CUSPARSE_OPERATION_NON_TRANSPOSE HIPSPARSE_OPERATION_NON_TRANSPOSE
+#define CUSPARSE_OPERATION_TRANSPOSE HIPSPARSE_OPERATION_TRANSPOSE
+#define CUSPARSE_FILL_MODE_LOWER HIPSPARSE_FILL_MODE_LOWER
+#define CUSPARSE_FILL_MODE_UPPER HIPSPARSE_FILL_MODE_UPPER
+#define CUSPARSE_DIAG_TYPE_UNIT HIPSPARSE_DIAG_TYPE_UNIT
+#define CUSPARSE_DIAG_TYPE_NON_UNIT HIPSPARSE_DIAG_TYPE_NON_UNIT
+#define CUSPARSE_SOLVE_POLICY_USE_LEVEL HIPSPARSE_SOLVE_POLICY_USE_LEVEL
+#define CUSPARSE_SPMV_ALG_DEFAULT HIPSPARSE_SPMV_ALG_DEFAULT
+
+#define cusparseCreate hipsparseCreate
+#define cusparseDestroy hipsparseDestroy
+#define cusparseCreateMatDescr hipsparseCreateMatDescr
+#define cusparseDestroyMatDescr hipsparseDestroyMatDescr
+#define cusparseSetMatType hipsparseSetMatType
+#define cusparseSetMatIndexBase hipsparseSetMatIndexBase
+#define cusparseSetMatFillMode hipsparseSetMatFillMode
+#define cusparseSetMatDiagType hipsparseSetMatDiagType
+
+#define cusparseDbsrmv hipsparseDbsrmv
+#define cusparseSbsrmv hipsparseSbsrmv
+#define cusparseDbsr2csr hipsparseDbsr2csr
+#define cusparseSbsr2csr hipsparseSbsr2csr
+
+#define cusparseCreateCsr hipsparseCreateCsr
+#define cusparseDestroySpMat hipsparseDestroySpMat
+#define cusparseCreateDnVec hipsparseCreateDnVec
+#define cusparseDestroyDnVec hipsparseDestroyDnVec
+#define cusparseSpMV hipsparseSpMV
+#define cusparseSpMV_bufferSize hipsparseSpMV_bufferSize
+
+#define cusparseCreateBsrilu02Info hipsparseCreateBsrilu02Info
+#define cusparseDestroyBsrilu02Info hipsparseDestroyBsrilu02Info
+#define cusparseCreateBsrsv2Info hipsparseCreateBsrsv2Info
+#define cusparseDestroyBsrsv2Info hipsparseDestroyBsrsv2Info
+#define cusparseXbsrilu02_zeroPivot hipsparseXbsrilu02_zeroPivot
+#define cusparseXbsrilu02_numericBoost hipsparseXbsrilu02_numericBoost
+#define cusparseDbsrilu02_numericBoost hipsparseDbsrilu02_numericBoost
+#define cusparseSbsrilu02_bufferSize hipsparseSbsrilu02_bufferSize
+#define cusparseDbsrilu02_bufferSize hipsparseDbsrilu02_bufferSize
+#define cusparseSbsrsv2_bufferSize hipsparseSbsrsv2_bufferSize
+#define cusparseDbsrsv2_bufferSize hipsparseDbsrsv2_bufferSize
+#define cusparseSbsrilu02_analysis hipsparseSbsrilu02_analysis
+#define cusparseDbsrilu02_analysis hipsparseDbsrilu02_analysis
+#define cusparseSbsrsv2_analysis hipsparseSbsrsv2_analysis
+#define cusparseDbsrsv2_analysis hipsparseDbsrsv2_analysis
+#define cusparseSbsrilu02 hipsparseSbsrilu02
+#define cusparseDbsrilu02 hipsparseDbsrilu02
+#define cusparseSbsrsv2_solve hipsparseSbsrsv2_solve
+#define cusparseDbsrsv2_solve hipsparseDbsrsv2_solve
+
+#endif

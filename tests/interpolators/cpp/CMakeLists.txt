@@ -35,6 +35,11 @@ foreach(CPPFILE ${CPPFILES})
       CUDA::cudart
     )
   endif()
+  if (OD_HIP_GPU)
+    target_link_libraries(${TARGETNAME}
+      hip::host
+    )
+  endif()
 
   target_include_directories(${TARGETNAME}
     PRIVATE

@@ -132,6 +132,8 @@ endif()
 #   ST: single threaded (Default)
 #   MT: multi threaded
 #   GPU: GPU support
+# USE_HIP selects HIP/ROCm instead of NVIDIA CUDA for OPENDARTS_CONFIG=GPU.
+option(USE_HIP "Build OPENDARTS_CONFIG=GPU with HIP/ROCm instead of NVIDIA CUDA" OFF)
 if (NOT DEFINED OPENDARTS_CONFIG)
   set(OPENDARTS_CONFIG "ST")
 endif()
@@ -149,7 +151,12 @@ elseif(${OPENDARTS_CONFIG} STREQUAL "MT" OR GPU_CONFIG)
   # depends on the proprietary multi-threaded bos_solvers. Pass
   # -D BOS_SOLVERS_DIR=<path> to link the proprietary bos_solvers instead.
   if (GPU_CONFIG)
-    set(CUDA 1)
+    if(USE_HIP)
+      set(OD_HIP_GPU TRUE)
+      message(STATUS "  GPU backend: HIP/ROCm")
+    else()
+      set(CUDA 1)
+    endif()
   endif()
   if(NOT ENABLE_BOS_SOLVERS)
     message(STATUS "  openDARTS ${OPENDARTS_CONFIG} build using the in-tree open-source solvers (no BOS_SOLVERS_DIR)")
@@ -312,6 +319,7 @@ add_feature_info(ONLY_SOLVERS ONLY_SOLVERS "Build only solvers")
 # build script) for a fast CUDA-toolkit-only build that forgoes the AMGX solver.
 option(WITH_AMGX "Build the AMGX GPU solver (thirdparty/AMGX submodule; ON by default for GPU builds)" ON)
 add_feature_info(WITH_AMGX WITH_AMGX "Build the AMGX GPU solver")
+add_feature_info(USE_HIP USE_HIP "Build the GPU configuration with HIP/ROCm instead of NVIDIA CUDA")
 # cuDSS (NVIDIA sparse direct solver) is a PREBUILT dependency (no source
 # build, unlike AMGX). ON by default -- it is only consumed inside the GPU
 # (CUDA) branch, so this is effectively "on for GPU builds, ignored on CPU".
@@ -462,6 +470,7 @@ if(CUDA)
         enable_language(CUDA)
         set(CMAKE_CUDA_STANDARD 20)
         set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+        set(OD_GPU_LANG CUDA)
         if(NOT CPU_ARCH STREQUAL "off")
             message(STATUS "GPU host code CPU baseline: -march=${CPU_ARCH}")
             set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -march=${CPU_ARCH}")
@@ -564,6 +573,68 @@ if(CUDA)
     else()
         message(FATAL_ERROR "CUDA requested but not found!")
     endif()
+elseif(OD_HIP_GPU)
+    message(STATUS "HIP/ROCm GPU build. NVIDIA CUDA is not used.")
+    if(NOT ROCM_PATH)
+        if(DEFINED ENV{ROCM_PATH} AND NOT "$ENV{ROCM_PATH}" STREQUAL "")
+            set(ROCM_PATH "$ENV{ROCM_PATH}")
+        elseif(EXISTS "/opt/rocm")
+            set(ROCM_PATH "/opt/rocm")
+        endif()
+        if(ROCM_PATH)
+            set(ROCM_PATH "${ROCM_PATH}" CACHE PATH "ROCm prefix used to find hipcc, hipBLAS and hipSPARSE")
+        endif()
+    endif()
+    if(NOT ROCM_PATH)
+        message(FATAL_ERROR
+            "USE_HIP is ON but no ROCm prefix was found. Pass "
+            "-D ROCM_PATH=/path/to/rocm (and -D CMAKE_PREFIX_PATH=/path/to/rocm) "
+            "or put the ROCm bin directory on PATH.")
+    endif()
+    # Clean ROCm containers do not put /opt/rocm/bin on PATH, so hip-config.cmake
+    # is not found unless the prefix is on CMAKE_PREFIX_PATH.
+    list(PREPEND CMAKE_PREFIX_PATH "${ROCM_PATH}")
+    if(NOT CMAKE_HIP_COMPILER)
+        if(EXISTS "${ROCM_PATH}/lib/llvm/bin/clang++")
+            set(_od_hip_compiler "${ROCM_PATH}/lib/llvm/bin/clang++")
+        elseif(EXISTS "${ROCM_PATH}/llvm/bin/clang++")
+            set(_od_hip_compiler "${ROCM_PATH}/llvm/bin/clang++")
+        elseif(EXISTS "${ROCM_PATH}/bin/amdclang++")
+            set(_od_hip_compiler "${ROCM_PATH}/bin/amdclang++")
+        endif()
+        if(_od_hip_compiler)
+            set(CMAKE_HIP_COMPILER "${_od_hip_compiler}" CACHE FILEPATH "HIP compiler (ROCm Clang, not the hipcc wrapper)")
+        endif()
+        unset(_od_hip_compiler)
+    endif()
+    enable_language(HIP)
+    if(CMAKE_HIP_ARCHITECTURES)
+        list(REMOVE_DUPLICATES CMAKE_HIP_ARCHITECTURES)
+    endif()
+    set(CMAKE_HIP_STANDARD 20)
+    set(CMAKE_HIP_STANDARD_REQUIRED ON)
+    set(OD_GPU_LANG HIP)
+    if(NOT CPU_ARCH STREQUAL "off")
+        message(STATUS "GPU host code CPU baseline: -march=${CPU_ARCH}")
+        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -march=${CPU_ARCH}")
+    else()
+        message(STATUS "GPU host code CPU baseline: -march omitted (CPU_ARCH=off)")
+    endif()
+    find_package(hip CONFIG REQUIRED)
+    find_package(hipblas CONFIG REQUIRED)
+    find_package(hipsparse CONFIG REQUIRED)
+    find_package(rocthrust CONFIG REQUIRED)
+    # AMGX, cuDSS and cuSOLVER sparse QR have no HIP counterparts.
+    if(WITH_AMGX)
+        message(STATUS "AMGX is NVIDIA-only; disabling it for the HIP GPU build")
+        set(WITH_AMGX OFF)
+    endif()
+    if(WITH_CUDSS)
+        message(STATUS "cuDSS is NVIDIA-only; disabling it for the HIP GPU build")
+        set(WITH_CUDSS OFF)
+    endif()
+    add_compile_definitions(WITH_GPU OD_HIP_GPU)
+    message(STATUS "HIP found. Enabling HIP support. Architectures: ${CMAKE_HIP_ARCHITECTURES}")
 else()
     message(STATUS "CUDA support is disabled.")
 endif()
@@ -632,6 +703,25 @@ if(CUDA)
       list(APPEND CMAKE_INSTALL_RPATH "${CUDAToolkit_LIBRARY_DIR}")
       message(STATUS "Adding CUDA toolkit library dir to install RPATH: ${CUDAToolkit_LIBRARY_DIR}")
     endif()
+  endif()
+elseif(OD_HIP_GPU)
+  # hip_compat is first so the shared device sources, which still spell the
+  # runtime calls the way the NVIDIA sources do, bind to hipMalloc and the
+  # rest. nvcc injects cuda_runtime.h into every .cu; the HIP compile does not,
+  # so force-include the same header (resolved through hip_compat).
+  target_include_directories(opendarts_compiler_flags BEFORE INTERFACE
+    "${CMAKE_SOURCE_DIR}/hip_compat")
+  include_directories(BEFORE
+    "${CMAKE_SOURCE_DIR}/hip_compat")
+  target_link_libraries(opendarts_compiler_flags INTERFACE
+    hip::host
+    roc::hipblas
+    roc::hipsparse)
+  target_compile_options(opendarts_compiler_flags INTERFACE
+    $<$<COMPILE_LANGUAGE:HIP>:SHELL:-include cuda_runtime.h>)
+  if(EXISTS "${ROCM_PATH}/lib")
+    list(APPEND CMAKE_INSTALL_RPATH "${ROCM_PATH}/lib")
+    message(STATUS "Adding ROCm library dir to install RPATH: ${ROCM_PATH}/lib")
   endif()
 endif()
 # ------------------------------------------------------------------------------

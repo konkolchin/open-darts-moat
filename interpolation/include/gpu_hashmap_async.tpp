@@ -96,7 +96,7 @@ __device__ int insert_vector_element(gpu_hash_map<vector_element_t, VECTOR_SIZE>
 
     for (int i = 0; i < hashmap->size; i++)
     {
-#ifdef __CUDA_ARCH__
+#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__)
         unsigned long long current_key_ull = atomicCAS(
             reinterpret_cast<unsigned long long *>(&hashmap->data[slot].key),
             static_cast<unsigned long long>(empty_key),
@@ -155,7 +155,7 @@ __global__ void copy_hashmap_data(gpu_hash_map<vector_element_t, VECTOR_SIZE> *s
 
     for (int i = 0; i < dst_hashmap->size; i++)
     {
-#ifdef __CUDA_ARCH__
+#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__)
         unsigned long long current_key_ull = atomicCAS(
             reinterpret_cast<unsigned long long *>(&dst_hashmap->data[dst_slot].key),
             static_cast<unsigned long long>(empty_key),

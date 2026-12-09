@@ -25,7 +25,9 @@
 #include "linsolv_bicgstab.hpp"
 #include "linsolv_gmres_gpu.hpp"
 #include "linsolv_cusparse_ilu.hpp"
+#ifndef OD_HIP_GPU
 #include "linsolv_cusolv.hpp"
+#endif
 #ifdef WITH_CUDSS
 #include "linsolv_cudss.hpp"
 #endif
@@ -479,8 +481,13 @@ int engine_base_gpu::init_base(conn_mesh *mesh_, std::vector<ms_well *> &well_li
     }
     else if (params->linear_type == sim_params::GPU_CUSOLVER)
     {
+#ifndef OD_HIP_GPU
       linear_solver = new linsolv_cusolv<N_VARS>();
       linear_solver_type_str = "GPU_CUSOLVER";
+#else
+      std::cout << "cuSOLVER sparse QR has no HIP counterpart; using the BiCGStab + "
+                   "hipSPARSE-ILU(0) GPU solver instead." << std::endl;
+#endif
     }
 #ifdef OPENDARTS_GPU_HAS_AMGX
     else if (params->linear_type == sim_params::GPU_BICGSTAB_CPR_AMGX

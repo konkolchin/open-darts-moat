@@ -388,9 +388,9 @@ grad_operators_active_kernel(const unsigned int n_res_blocks, const value_t *op_
       }
     }
   }
-  mass = __any_sync(0xffffffffu, mass);
-  energy = __any_sync(0xffffffffu, energy);
-  if ((threadIdx.x & 31) == 0)
+  mass = __any_sync(OD_WARP_FULL_MASK, mass);
+  energy = __any_sync(OD_WARP_FULL_MASK, energy);
+  if ((threadIdx.x & ((unsigned)warpSize - 1u)) == 0)
   {
     if (mass)
       atomicOr(&flags[0], 1);

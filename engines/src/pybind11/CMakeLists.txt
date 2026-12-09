@@ -45,7 +45,7 @@ target_precompile_headers(engines
     "${CMAKE_CURRENT_SOURCE_DIR}/py_globals.h"
 )
 
-if (CUDA)
+if (CUDA OR OD_HIP_GPU)
   set(CUDA_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/py_engine_super_gpu.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/py_gpu_tools.cpp
@@ -54,7 +54,7 @@ if (CUDA)
   set_source_files_properties(
     ${CUDA_SOURCES}
 
-    PROPERTIES LANGUAGE CUDA)
+    PROPERTIES LANGUAGE ${OD_GPU_LANG})
 
   target_sources(engines PRIVATE
     ${CUDA_SOURCES}

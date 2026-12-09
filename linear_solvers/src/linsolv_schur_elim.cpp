@@ -36,7 +36,7 @@ namespace opendarts
       using opendarts::config::index_t;
       using opendarts::config::mat_float;
 
-#if defined(__CUDACC__)
+#if defined(__CUDACC__) || defined(__HIPCC__)
 #define OD_SE_HD __host__ __device__
 #else
 #define OD_SE_HD
@@ -48,7 +48,7 @@ namespace opendarts
       // does not compile there.
       OD_SE_HD inline bool se_isfinite(double v)
       {
-#if defined(__CUDA_ARCH__)
+#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__)
         return ::isfinite(v);
 #else
         return std::isfinite(v);
