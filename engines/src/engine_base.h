@@ -49,7 +49,9 @@ using namespace opendarts::linear_solvers;
 // is intentionally not included here.
 #include "linsolv_cpr_gpu.hpp"
 #include "linsolv_cusparse_ilu.hpp"
+#ifndef OD_HIP_GPU
 #include "linsolv_cusolv.hpp"
+#endif
 #include "linsolv_bicgstab.hpp"
 #ifdef WITH_AMGX
 #include "linsolv_amgx.hpp"

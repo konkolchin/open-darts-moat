@@ -149,18 +149,18 @@ set(OD_LINEAR_SOLVERS_PUBLIC_HEADER_FILES
 )
 
 # GPU solver sources -----------------------------------------------------------
-# Only compiled for a CUDA configuration (OPENDARTS_CONFIG=GPU). The .cu files
-# carry CUDA kernels; the .cpp wrappers and csr_matrix.cpp issue CUDA runtime /
-# cuSPARSE / cuBLAS / cuSOLVER calls and are therefore compiled by nvcc too.
+# Compiled for OPENDARTS_CONFIG=GPU (NVIDIA CUDA or AMD HIP). The .cu files
+# carry device kernels; the .cpp wrappers and csr_matrix.cpp issue the GPU
+# runtime / sparse / BLAS calls. HIP keeps the CUDA spelling and compiles
+# those files as LANGUAGE HIP. cuSOLVER sparse QR, AMGX and cuDSS stay NVIDIA-only.
 set(OD_GPU_SOLVERS_SRC_FILES "")
 set(OD_GPU_SOLVERS_HEADER_FILES "")
-if(CUDA)
+if(CUDA OR OD_HIP_GPU)
   set(OD_GPU_SOLVERS_SRC_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/gpu_tools.cu
     ${CMAKE_CURRENT_SOURCE_DIR}/linsolv_bicgstab.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/linsolv_gmres_gpu.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/linsolv_cusparse_ilu.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/linsolv_cusolv.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/linsolv_cpr_gpu.cu
     ${CMAKE_CURRENT_SOURCE_DIR}/linsolv_mcsgs.cu
   )
@@ -169,36 +169,42 @@ if(CUDA)
     ${CMAKE_CURRENT_SOURCE_DIR}/../include/linsolv_bicgstab.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../include/linsolv_gmres_gpu.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../include/linsolv_cusparse_ilu.hpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../include/linsolv_cusolv.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../include/linsolv_cpr_gpu.hpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../include/linsolv_mcsgs.hpp
   )
-  # csr_matrix.cpp and the .cpp GPU wrappers must be compiled as CUDA.
-  # linsolv_schur_elim.cpp carries CUDA kernels behind WITH_GPU and is listed in
-  # the always-built sources; in a GPU configuration it must go through nvcc too.
-  set_source_files_properties(
+  set(_od_gpu_lang_sources
+    ${CMAKE_CURRENT_SOURCE_DIR}/gpu_tools.cu
+    ${CMAKE_CURRENT_SOURCE_DIR}/linsolv_cpr_gpu.cu
+    ${CMAKE_CURRENT_SOURCE_DIR}/linsolv_mcsgs.cu
     ${CMAKE_CURRENT_SOURCE_DIR}/csr_matrix.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/linsolv_bicgstab.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/linsolv_gmres_gpu.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/linsolv_cusparse_ilu.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/linsolv_cusolv.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/linsolv_schur_elim.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/linsolv_block_row_perm.cpp
-    PROPERTIES LANGUAGE CUDA
+  )
+  if(CUDA)
+    list(APPEND OD_GPU_SOLVERS_SRC_FILES ${CMAKE_CURRENT_SOURCE_DIR}/linsolv_cusolv.cpp)
+    list(APPEND OD_GPU_SOLVERS_HEADER_FILES ${CMAKE_CURRENT_SOURCE_DIR}/../include/linsolv_cusolv.hpp)
+    list(APPEND _od_gpu_lang_sources ${CMAKE_CURRENT_SOURCE_DIR}/linsolv_cusolv.cpp)
+  endif()
+  set_source_files_properties(
+    ${_od_gpu_lang_sources}
+    PROPERTIES LANGUAGE ${OD_GPU_LANG}
   )
   # AMGX is opt-in (-D WITH_AMGX=ON); it is the only GPU solver with a heavy
   # thirdparty dependency.
-  if(WITH_AMGX)
+  if(CUDA AND WITH_AMGX)
     list(APPEND OD_GPU_SOLVERS_SRC_FILES ${CMAKE_CURRENT_SOURCE_DIR}/linsolv_amgx.cpp)
     list(APPEND OD_GPU_SOLVERS_HEADER_FILES ${CMAKE_CURRENT_SOURCE_DIR}/../include/linsolv_amgx.hpp)
-    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/linsolv_amgx.cpp PROPERTIES LANGUAGE CUDA)
+    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/linsolv_amgx.cpp PROPERTIES LANGUAGE ${OD_GPU_LANG})
   endif()
   # cuDSS is opt-in (-D WITH_CUDSS=ON); prebuilt NVIDIA library, imported via
   # thirdparty/thirdparty_cudss.cmake as cudss::cudss.
-  if(WITH_CUDSS)
+  if(CUDA AND WITH_CUDSS)
     list(APPEND OD_GPU_SOLVERS_SRC_FILES ${CMAKE_CURRENT_SOURCE_DIR}/linsolv_cudss.cpp)
     list(APPEND OD_GPU_SOLVERS_HEADER_FILES ${CMAKE_CURRENT_SOURCE_DIR}/../include/linsolv_cudss.hpp)
-    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/linsolv_cudss.cpp PROPERTIES LANGUAGE CUDA)
+    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/linsolv_cudss.cpp PROPERTIES LANGUAGE ${OD_GPU_LANG})
   endif()
 endif()
 # ------------------------------------------------------------------------------

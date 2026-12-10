@@ -1,3 +1,7 @@
+# 2.1.1 [Future]
+- Build system and CI/CD:
+  - AMD GPU (HIP) builds: `./helper_scripts/build_install_darts_gpu.sh --rocm` with `CMAKE_PREFIX_PATH` set to the ROCm prefix (or `/opt/rocm/bin` on `PATH`). The NVIDIA CUDA GPU build is the same script without `--rocm`. Device hashmap inserts use GPU atomics on HIP, and warp collectives follow the device wavefront width. AMGX, cuDSS and cuSOLVER sparse QR stay NVIDIA-only ([#1](https://github.com/konkolchin/open-darts-moat/pull/1)).
+
 # 2.1.0 [26-10-2026]
 - **PT evaluation for saturation initialization is now inferred automatically.** `PropertyContainer.compute_saturation(state_pt=None, evaluate_PT_from_PHflash=False)` is now `compute_saturation(state_pt=None)`. When `state_pt` is supplied, PH/PS flash objects automatically use their direct PT evaluation path. **Migration:** `compute_saturation(state, evaluate_PT_from_PHflash=True)` → `compute_saturation(state)`.
 - Add OLGA-style linear IPR support for controlling injectivity/productivity of DFM wells ([!305](https://gitlab.com/open-darts/open-darts/-/merge_requests/305))

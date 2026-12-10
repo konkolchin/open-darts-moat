@@ -33,13 +33,13 @@ if(NOT ENABLE_BOS_SOLVERS)
   target_compile_definitions(darts_interpolation PUBLIC OPENDARTS_LINEAR_SOLVERS)
 endif()
 
-if (CUDA)
+if (CUDA OR OD_HIP_GPU)
   set(CUDA_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/evaluator_iface.cpp
   )
   set_source_files_properties(
     ${CUDA_SOURCES}
-    PROPERTIES LANGUAGE CUDA)
+    PROPERTIES LANGUAGE ${OD_GPU_LANG})
 
   target_sources(darts_interpolation PRIVATE
     ${CUDA_SOURCES}
@@ -52,10 +52,12 @@ if (CUDA)
     ${INTERPOLATION_INCLUDE_DIR}/multilinear_adaptive_gpu_interpolator.tpp
   )
 
-  target_link_libraries(darts_interpolation
-    PRIVATE
-      CUDA::cudart
-  )
+  if (CUDA)
+    target_link_libraries(darts_interpolation
+      PRIVATE
+        CUDA::cudart
+    )
+  endif()
 endif()
 
 target_sources(darts_interpolation

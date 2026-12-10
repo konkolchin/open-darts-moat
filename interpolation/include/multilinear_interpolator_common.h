@@ -5,7 +5,7 @@
 
 
 // define those to avoid warning indication in syntax check for non-nvcc compilers
-#ifndef __NVCC__
+#if !defined(__NVCC__) && !defined(__HIPCC__)
 #define __forceinline__
 #define __host__
 #define __device__

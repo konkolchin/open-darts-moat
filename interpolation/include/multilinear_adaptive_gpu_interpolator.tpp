@@ -454,10 +454,18 @@ __global__ void multilinear_adaptive3_check_hypercube_ready_kernel(
   }
 
   // Count the states with a missing hypercube once per warp. Every lane reaches the
-  // ballot (there is no early return above), so the block size must be a multiple of 32.
-  const unsigned missing_lanes = __ballot_sync(0xffffffffu, missing);
-  if (missing_lanes != 0u && (threadIdx.x & 31u) == 0u)
+  // ballot (there is no early return above), so the block size must be a multiple of
+  // the warp/wavefront width. The mask and the lane-0 check follow that width:
+  // NVIDIA warps are 32, AMD wavefronts are 32 or 64.
+#ifdef __HIPCC__
+  const unsigned long long missing_lanes = __ballot_sync(OD_WARP_FULL_MASK, missing);
+  if (missing_lanes != 0ull && (threadIdx.x & ((unsigned)warpSize - 1u)) == 0u)
+    atomicAdd(&batch_status_d[0], __popcll(missing_lanes));
+#else
+  const unsigned missing_lanes = __ballot_sync(OD_WARP_FULL_MASK, missing);
+  if (missing_lanes != 0u && (threadIdx.x & ((unsigned)warpSize - 1u)) == 0u)
     atomicAdd(&batch_status_d[0], __popc(missing_lanes));
+#endif
 }
 
 template <typename value_t, uint8_t N_DIMS, uint16_t N_OPS, bool FIRST_STAGE>

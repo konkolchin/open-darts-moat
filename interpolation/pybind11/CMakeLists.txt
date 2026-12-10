@@ -38,7 +38,7 @@ pybind11_add_module(interpolators
   ${INTERPOLATION_PYBIND11_PUBLIC_HEADER_FILES}
 )
 
-if (CUDA)
+if (CUDA OR OD_HIP_GPU)
   set_source_files_properties(
     ${CMAKE_CURRENT_SOURCE_DIR}/py_operator_set_interpolator_all.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/py_operator_set_interpolator_all_part1.cpp
@@ -56,7 +56,7 @@ if (CUDA)
     ${CMAKE_CURRENT_SOURCE_DIR}/py_operator_set_interpolator_rates_part3.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/py_operator_set_interpolator_pz_cap_gra.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/py_operator_set_interpolator_pze_gra.cpp
-    PROPERTIES LANGUAGE CUDA)
+    PROPERTIES LANGUAGE ${OD_GPU_LANG})
 endif()
 
 if(NOT ENABLE_BOS_SOLVERS)

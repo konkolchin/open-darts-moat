@@ -14,6 +14,10 @@
 #define KERNEL_1D_THREAD_STREAM(n_threads_total, n_threads_block, stream) \
 <<<(n_threads_total + n_threads_block - 1) / n_threads_block, n_threads_block, 0, stream>>>
 
+#ifndef OD_WARP_FULL_MASK
+#define OD_WARP_FULL_MASK 0xffffffffu
+#endif
+
 #define KERNEL_1D_WARP(n_rows_total, n_threads_block) \
 <<<(n_rows_total * 32) / n_threads_block, n_threads_block>>>
 

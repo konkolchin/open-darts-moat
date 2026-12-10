@@ -343,11 +343,11 @@ set(OD_ENGINES_ENGINES_PUBLIC_HEADER_FILES
 # This is always a static library since we wish to use it internally only
 add_library(engines_engines OBJECT "")
 
-if (CUDA)
+if (CUDA OR OD_HIP_GPU)
   set_source_files_properties(
     ${CMAKE_CURRENT_SOURCE_DIR}/engine_base_gpu.cpp
 
-    PROPERTIES LANGUAGE CUDA)
+    PROPERTIES LANGUAGE ${OD_GPU_LANG})
 
   target_sources(engines_engines PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/engine_base_gpu.cpp

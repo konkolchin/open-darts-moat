@@ -11,7 +11,7 @@
 #include "gpu_tools.h"
 
 // define those to avoid warning indication in syntax check for non-nvcc compilers
-#ifndef __NVCC__
+#if !defined(__NVCC__) && !defined(__HIPCC__)
 #ifndef __forceinline__
 #define __forceinline__
 #endif

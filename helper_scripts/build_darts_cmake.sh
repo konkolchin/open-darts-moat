@@ -32,6 +32,11 @@ Help_Info()
   echo "   CPU_ARCH env var : -march value for the GPU build host code: native (default), an explicit"
   echo "                      ISA baseline such as x86-64-v3 for redistributable builds, or off."
   echo "   HYPRE_OPENMP env : Build HYPRE with OpenMP (parallel BoomerAMG/ILU in CPR/MGR). Default: true; set HYPRE_OPENMP=0 to build HYPRE sequentially. Slightly changes solver numerics. Requires -c to (re)build HYPRE."
+  echo "   AMD GPU (HIP)    : ./helper_scripts/build_install_darts_gpu.sh --rocm"
+  echo "                      or OD_CMAKE_ARGS='-D USE_HIP=ON -D WITH_AMGX=OFF' with -G. Pass"
+  echo "                      -D CMAKE_PREFIX_PATH=/opt/rocm (or put /opt/rocm/bin on PATH)."
+  echo "                      CMAKE_HIP_ARCHITECTURES is auto-detected; override per machine,"
+  echo "                      do not pin it in CMake."
 }
 
 ensure_reaktoro_conda()

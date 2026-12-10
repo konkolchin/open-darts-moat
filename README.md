@@ -21,6 +21,15 @@ The recent version of openDARTS is available for Python 3.10 to 3.13 for x86_64 
 
 To build openDARTS please check the [instructions in our wiki](https://gitlab.com/open-darts/open-darts/-/wikis/Build-instructions).
 
+The CUDA device code also builds as HIP for AMD GPUs on ROCm. The NVIDIA CUDA GPU build is unchanged.
+
+```bash
+export CMAKE_PREFIX_PATH=/opt/rocm${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}
+./helper_scripts/build_install_darts_gpu.sh --rocm
+```
+
+`CMAKE_PREFIX_PATH=/opt/rocm` is required on a clean ROCm install that does not put `/opt/rocm/bin` on `PATH`. Do not pin `CMAKE_HIP_ARCHITECTURES` in CMake; pass it at configure time if auto-detect is wrong. AMGX, cuDSS and cuSOLVER sparse QR stay NVIDIA-only; the AMD GPU default solver is `GPU_GMRES_CPR_AMG` (HYPRE AMG + device CPR) with hipSPARSE ILU(0) as the fallback.
+
 ## Tutorials
 
 Check the [tutorial section in the documentation](https://open-darts.gitlab.io/open-darts/getting_started/tutorial.html) and Jupyter Notebooks with basic [Geothermal](https://gitlab.com/open-darts/darts-models/-/tree/main/teaching/EAGE?ref_type=heads) and [GCS](https://gitlab.com/open-darts/darts-models/-/tree/main/teaching/CCS_workshop?ref_type=heads) models.

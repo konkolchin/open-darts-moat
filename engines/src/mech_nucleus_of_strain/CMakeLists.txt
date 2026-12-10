@@ -32,10 +32,13 @@ target_link_libraries(_proxygeomech
     OpenMP::OpenMP_CXX
 )
 
-if(CUDA)
+if(CUDA OR OD_HIP_GPU)
   target_sources(_proxygeomech PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/nucleus_of_strain_cuda.cu)
+  set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/nucleus_of_strain_cuda.cu PROPERTIES LANGUAGE ${OD_GPU_LANG})
   target_compile_definitions(_proxygeomech PRIVATE USE_CUDA)
-  target_link_libraries(_proxygeomech PRIVATE CUDA::cudart)
+  if(CUDA)
+    target_link_libraries(_proxygeomech PRIVATE CUDA::cudart)
+  endif()
 endif()
 
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${NUCLEUS_OF_STRAIN_SRC_FILES} ${NUCLEUS_OF_STRAIN_HEADER_FILES})
