@@ -10,7 +10,7 @@
 #include <limits>
 
 // define those to avoid warnings on non-NVCC compilers
-#ifndef __NVCC__
+#if !defined(__NVCC__) && !defined(__HIPCC__)
 #ifndef __forceinline__
 #define __forceinline__
 #endif
